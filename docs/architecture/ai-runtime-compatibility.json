@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "source": {
+    "repository": "ai-livestream-commerce-vn",
+    "commit": "eead8f2e211b77c4c40e925c7c8e6d7284634684",
+    "previously_verified_commit": "6ff71f39f6139d31206893a38523e1d8d59e8191",
+    "openapi_path": "services/product/backend_service/contracts/v1/openapi.json",
+    "openapi_sha256": "a9669f322a904efc33521827c9e20ecc1c75dc5b9112517507300afba84a0a19",
+    "openapi_changed_since_previous_commit": false
+  },
+  "livento_boundary": {
+    "mode": "read_only_adapter",
+    "browser_calls_ai_runtime_directly": false,
+    "tenant_unsafe_upstream_prefixes": [
+      "/api/v1/entities",
+      "/api/v1/script-sets"
+    ],
+    "tenant_unsafe_policy": "do_not_proxy_until_upstream_tenant_namespace"
+  },
+  "required_upstream_routes": [
+    "GET /health/live",
+    "GET /health/ready",
+    "POST /api/v1/sessions",
+    "POST /api/v1/sessions/{session_id}/say",
+    "POST /api/v1/sessions/{session_id}/interrupt",
+    "POST /api/v1/sessions/{session_id}/stop",
+    "POST /api/v1/sessions/{session_id}/attach",
+    "POST /api/v1/sessions/{session_id}/events",
+    "PATCH /api/v1/sessions/{session_id}/config",
+    "POST /api/v1/media/livekit/room/{session_id}",
+    "GET /api/v1/avatars"
+  ],
+  "operational_contract": {
+    "readiness_ready_status": 200,
+    "readiness_not_ready_status": 503,
+    "protected_auth_fails_closed": true,
+    "production_redis_requires_tls": true,
+    "production_remote_postgres_requires_tls": true,
+    "logical_rate_limit_store_is_shared": true,
+    "rate_limit_identity_prefers_authenticated_identity": true,
+    "remote_provider_composition_is_required": true,
+    "self_host_avatar_stub_is_not_production_ready": true,
+    "tts_voice_store_is_provider_neutral": true,
+    "production_tts_voice_store_is_durable": true,
+    "vieneu_uses_sdk_model_source_by_default": true
+  },
+  "source_assertions": [
+    {
+      "path": "services/product/backend_service/src/backend/api/health.py",
+      "contains_all": [
+        "status_code=200 if resp[\"ok\"] else 503",
+        "@router.get(\"/health/live\")",
+        "@router.get(\"/health/ready\")"
+      ]
+    },
+    {
+      "path": "services/product/backend_service/src/backend/api/security/authentication.py",
+      "contains_all": [
+        "hmac.compare_digest",
+        "auth configuration unavailable",
+        "raise HTTPException(status_code=401"
+      ]
+    },
+    {
+      "path": "services/product/backend_service/src/backend/application/clients/composition.py",
+      "contains_all": [
+        "ensure_remote_engines_registered",
+        "register_llm_engine(\"openai_compat\")",
+        "register_tts_engine(\"remote_http\")"
+      ]
+    },
+    {
+      "path": "services/product/backend_service/src/backend/application/rate_limit.py",
+      "contains_all": [
+        "class RedisRateLimitStore",
+        "class SharedQuotaLimiter",
+        "def quota_identity_key"
+      ]
+    },
+    {
+      "path": "services/product/backend_service/src/backend/config.py",
+      "contains_all": [
+        "RATE_LIMIT_TRUST_PROXY_CLIENT_IP",
+        "rediss://",
+        "sslmode"
+      ]
+    },
+    {
+      "path": "services/product/avatar_service/src/avatar/api/health.py",
+      "contains_all": [
+        "status_code=503",
+        "test_stub_only",
+        "status_code=200"
+      ]
+    },
+    {
+      "path": "services/product/tts_service/src/tts/config.py",
+      "contains_all": [
+        "TTS_AUTH_TOKEN",
+        "TTS_VOICE_STORE_URI",
+        "TTS_VOICE_STORE_TEST_ONLY"
+      ]
+    },
+    {
+      "path": "services/product/tts_service/src/tts/voices/object_store.py",
+      "contains_all": [
+        "class ObjectStore(Protocol)",
+        "class FilesystemObjectStore",
+        "class S3ObjectStore",
+        "import boto3"
+      ]
+    }
+  ]
+}

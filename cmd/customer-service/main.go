@@ -1,0 +1,129 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/livento/livento/cmd/customer-service/internal/assistant"
+	httpdelivery "github.com/livento/livento/cmd/customer-service/internal/delivery/http"
+	"github.com/livento/livento/cmd/customer-service/internal/notification"
+	"github.com/livento/livento/cmd/customer-service/internal/payment"
+	"github.com/livento/livento/cmd/customer-service/internal/repository"
+	"github.com/livento/livento/cmd/customer-service/internal/usecase"
+	"github.com/livento/livento/pkg/config"
+	"github.com/livento/livento/pkg/database"
+	"github.com/livento/livento/pkg/httpserver"
+	"github.com/livento/livento/pkg/mailer"
+	"github.com/livento/livento/pkg/middleware"
+	"github.com/livento/livento/pkg/observability"
+	"github.com/livento/livento/pkg/response"
+)
+
+var version = "dev"
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	stopTracing, err := observability.BootstrapTracing(rootCtx, "customer-service", version)
+	if err != nil {
+		logger.Error("failed to initialize tracing", "error_kind", "otel_initialization", "reason", err.Error())
+		os.Exit(1)
+	}
+	defer func() {
+		if err := stopTracing(); err != nil {
+			logger.Error("failed to flush tracing", "error_kind", "otel_shutdown")
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(rootCtx, 10*time.Second)
+	defer cancel()
+	db, err := database.NewPostgresPool(ctx, config.LoadDatabaseConfig())
+	if err != nil {
+		logger.Error("failed to connect to database", "error", err)
+		os.Exit(1)
+	}
+	defer database.Close(db)
+	redisClient, err := database.NewRedisClient(ctx, config.LoadRedisConfig())
+	if err != nil {
+		logger.Error("failed to connect to redis", "error_kind", "redis_connect")
+		os.Exit(1)
+	}
+	defer func() {
+		if err := redisClient.Close(); err != nil {
+			logger.Warn("failed to close redis client", "error_kind", "redis_close")
+		}
+	}()
+
+	smtpConfig := config.LoadSMTPConfig()
+	emailNotifier := notification.NewEmailNotifier(
+		mailer.NewSMTPMailer(smtpConfig.Host, smtpConfig.Port, smtpConfig.Username, smtpConfig.Password, smtpConfig.Sender),
+		config.GetEnv("SUPPORT_NOTIFICATION_EMAIL", ""),
+	)
+	chatAssistant := assistant.NewOpenAIResponses(assistant.OpenAIResponsesConfig{
+		Endpoint: config.GetEnv("SUPPORT_AI_API_URL", "https://api.openai.com/v1/responses"),
+		APIKey:   config.GetEnv("SUPPORT_AI_API_KEY", ""),
+		Model:    config.GetEnv("SUPPORT_AI_MODEL", ""),
+		Timeout:  config.GetEnvDuration("SUPPORT_AI_TIMEOUT", 15*time.Second),
+	})
+	momoProvider := payment.NewMoMo(payment.MoMoConfig{
+		Endpoint:    config.GetEnv("MOMO_ENDPOINT", "https://test-payment.momo.vn/v2/gateway/api/create"),
+		PartnerCode: config.GetEnv("MOMO_PARTNER_CODE", ""), AccessKey: config.GetEnv("MOMO_ACCESS_KEY", ""),
+		SecretKey: config.GetEnv("MOMO_SECRET_KEY", ""), PartnerName: config.GetEnv("MOMO_PARTNER_NAME", "LIVENTO"),
+		StoreID: config.GetEnv("MOMO_STORE_ID", "LIVENTO"), RequestType: config.GetEnv("MOMO_REQUEST_TYPE", "captureWallet"),
+		Timeout: config.GetEnvDuration("MOMO_TIMEOUT", 10*time.Second),
+	})
+
+	repo := repository.NewPostgresRepository(db)
+	customerUsecase := usecase.NewCustomerUsecase(repo, chatAssistant, momoProvider, emailNotifier, usecase.Config{
+		PublicWebURL: strings.TrimRight(config.GetEnv("PUBLIC_WEB_URL", "http://localhost:5173"), "/"),
+		PublicAPIURL: strings.TrimRight(config.GetEnv("PUBLIC_API_URL", config.GetEnv("PUBLIC_BASE_URL", "http://localhost:8080")), "/"),
+		CheckoutTTL:  config.GetEnvDuration("PAYMENT_CHECKOUT_TTL", 15*time.Minute),
+	})
+
+	httpConfig := config.LoadHTTPServerConfig()
+	internalSecret := strings.TrimSpace(config.GetEnv("CUSTOMER_INTERNAL_SECRET", ""))
+	if httpConfig.AppEnv == "production" && len(internalSecret) < 32 {
+		logger.Error("CUSTOMER_INTERNAL_SECRET must contain at least 32 characters in production")
+		os.Exit(1)
+	}
+	rateLimitStore := middleware.NewRedisRateLimitStore(redisClient, httpConfig.RateLimitRedisPrefix)
+	router := httpserver.NewBaseRouterWithRateLimitStore(httpConfig, logger, rateLimitStore)
+	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		response.JSON(w, r, http.StatusOK, map[string]string{"status": "ok", "service": "customer-service"})
+	})
+	router.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		checkCtx, checkCancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer checkCancel()
+		if err := db.Ping(checkCtx); err != nil {
+			response.Error(w, r, http.StatusServiceUnavailable, "NOT_READY", "database unavailable")
+			return
+		}
+		if err := redisClient.Ping(checkCtx).Err(); err != nil {
+			response.Error(w, r, http.StatusServiceUnavailable, "NOT_READY", "redis unavailable")
+			return
+		}
+		response.JSON(w, r, http.StatusOK, map[string]string{"status": "ready"})
+	})
+	httpdelivery.NewHandler(
+		customerUsecase,
+		config.LoadJWTConfig(),
+		internalSecret,
+	).RegisterRoutes(router)
+
+	port := config.GetEnv("PORT", "8012")
+	if err := httpserver.Run(rootCtx, fmt.Sprintf(":%s", port), router, logger,
+		httpConfig.ReadHeaderTimeout, httpConfig.ReadTimeout, httpConfig.WriteTimeout,
+		httpConfig.IdleTimeout, 10*time.Second); err != nil {
+		logger.Error("customer-service stopped", "error", err)
+		os.Exit(1)
+	}
+}

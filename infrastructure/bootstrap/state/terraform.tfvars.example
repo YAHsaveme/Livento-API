@@ -1,0 +1,7 @@
+aws_region       = "ap-southeast-1"
+state_bucket_name = "livento-replace-account-id-terraform-state"
+
+tags = {
+  Owner      = "platform-team"
+  CostCenter = "livento"
+}

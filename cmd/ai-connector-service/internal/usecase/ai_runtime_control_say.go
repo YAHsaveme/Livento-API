@@ -1,0 +1,320 @@
+package usecase
+
+import (
+	"context"
+	"fmt"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"strings"
+	"unicode/utf8"
+)
+
+func (u *aiRuntimeControlUsecase) Say(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeSayRequest) (*domain.AIRuntimeSayResponse, error) {
+	req.Text = strings.TrimSpace(req.Text)
+	if !runtimeStringLengthBetween(req.Text, 1, maxRuntimeSayLength) {
+		return nil, fmt.Errorf("%w: text must contain 1-%d characters", domain.ErrValidation, maxRuntimeSayLength)
+	}
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	response, err := u.runtime().Say(ctx, session.RuntimeSessionID, req)
+	if err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+func (u *aiRuntimeControlUsecase) Interrupt(ctx context.Context, tenantID, streamSessionID string) error {
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return err
+	}
+	return u.runtime().Interrupt(ctx, session.RuntimeSessionID)
+}
+
+func (u *aiRuntimeControlUsecase) Stop(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error) {
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	now := u.clock()
+	if _, err := u.sessions.MarkRuntimeSessionStatus(ctx, tenantID, streamSessionID, domain.AIRuntimeSessionStatusStopping, "", now); err != nil {
+		return nil, err
+	}
+	if err := u.stopRuntimeMembers(ctx, runtimeMembersForSession(session)); err != nil {
+		_, _ = u.sessions.MarkRuntimeSessionStatus(
+			context.WithoutCancel(ctx),
+			tenantID,
+			streamSessionID,
+			domain.AIRuntimeSessionStatusActive,
+			sanitizeRuntimeError(err),
+			u.clock(),
+		)
+		return nil, err
+	}
+	stopped, err := u.sessions.MarkRuntimeSessionStatus(ctx, tenantID, streamSessionID, domain.AIRuntimeSessionStatusStopped, "", u.clock())
+	if err != nil {
+		return nil, err
+	}
+	u.observer.Stop(streamSessionID)
+	return stopped, nil
+}
+
+func (u *aiRuntimeControlUsecase) Attach(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeAttachRequest) (map[string]any, error) {
+	if len(req.Products) == 0 || len(req.Products) > maxRuntimeProducts {
+		return nil, fmt.Errorf("%w: products must contain 1-%d items", domain.ErrValidation, maxRuntimeProducts)
+	}
+	if err := validateRuntimeProducts(req.Products); err != nil {
+		return nil, err
+	}
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	return u.runtime().Attach(ctx, session.RuntimeSessionID, req)
+}
+
+func (u *aiRuntimeControlUsecase) Events(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeEventsRequest) (*domain.AIRuntimeEventsResponse, error) {
+	if len(req.Events) == 0 || len(req.Events) > maxRuntimeCommentBatch {
+		return nil, fmt.Errorf("%w: events must contain 1-%d items", domain.ErrValidation, maxRuntimeCommentBatch)
+	}
+	seen := make(map[string]struct{}, len(req.Events))
+	for i := range req.Events {
+		event := &req.Events[i]
+		event.EventID = strings.TrimSpace(event.EventID)
+		event.Platform = strings.ToLower(strings.TrimSpace(event.Platform))
+		event.SourceStreamID = strings.TrimSpace(event.SourceStreamID)
+		if event.EventID == "" || event.Platform == "" || event.SourceStreamID == "" || event.OccurredAt <= 0 {
+			return nil, fmt.Errorf("%w: every event requires event_id, platform, source_stream_id and occurred_at", domain.ErrValidation)
+		}
+		if _, exists := seen[event.EventID]; exists {
+			return nil, fmt.Errorf("%w: duplicate event_id %q", domain.ErrValidation, event.EventID)
+		}
+		seen[event.EventID] = struct{}{}
+		switch event.Type {
+		case "viewer.comment":
+			event.Payload.Text = strings.TrimSpace(event.Payload.Text)
+			if !runtimeStringLengthBetween(event.Payload.Text, 1, maxRuntimeChatLength) {
+				return nil, fmt.Errorf("%w: comment text must contain 1-%d characters", domain.ErrValidation, maxRuntimeChatLength)
+			}
+		case "viewer.join", "viewer.follow", "viewer.like":
+		default:
+			return nil, fmt.Errorf("%w: unsupported event type %q", domain.ErrValidation, event.Type)
+		}
+	}
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	response, err := u.runtime().Events(ctx, session.RuntimeSessionID, req)
+	if err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+func (u *aiRuntimeControlUsecase) ApplyConfig(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeRuntimeConfig) (*domain.AIRuntimeConfigResponse, error) {
+	if req.CommentRate != nil && (*req.CommentRate < 0.2 || *req.CommentRate > 5) {
+		return nil, fmt.Errorf("%w: comment_rate must be between 0.2 and 5", domain.ErrValidation)
+	}
+	if req.DemandPivotEnterShare != nil && (*req.DemandPivotEnterShare <= 0 || *req.DemandPivotEnterShare > 1) {
+		return nil, fmt.Errorf("%w: demand_pivot_enter_share must be in (0,1]", domain.ErrValidation)
+	}
+	if req.DemandPivotExitShare != nil && (*req.DemandPivotExitShare <= 0 || *req.DemandPivotExitShare > 1) {
+		return nil, fmt.Errorf("%w: demand_pivot_exit_share must be in (0,1]", domain.ErrValidation)
+	}
+	if req.DemandPivotEnterShare != nil && req.DemandPivotExitShare != nil && *req.DemandPivotExitShare >= *req.DemandPivotEnterShare {
+		return nil, fmt.Errorf("%w: pivot shares must satisfy exit < enter", domain.ErrValidation)
+	}
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	response, err := u.runtime().ApplyConfig(ctx, session.RuntimeSessionID, req)
+	if err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+func (u *aiRuntimeControlUsecase) BindScriptSet(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeScriptSetBindingRequest) (map[string]any, error) {
+	req.ScriptSetID = strings.TrimSpace(req.ScriptSetID)
+	if req.ScriptSetID == "" || utf8.RuneCountInString(req.ScriptSetID) > 128 {
+		return nil, fmt.Errorf("%w: script_set_id must contain 1-128 characters", domain.ErrValidation)
+	}
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	return u.runtime().BindScriptSet(ctx, session.RuntimeSessionID, req)
+}
+
+func (u *aiRuntimeControlUsecase) Ingest(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeIngestRequest) (map[string]any, error) {
+	if len(req.Comments) == 0 || len(req.Comments) > maxRuntimeCommentBatch {
+		return nil, fmt.Errorf("%w: comments must contain 1-%d items", domain.ErrValidation, maxRuntimeCommentBatch)
+	}
+	for _, comment := range req.Comments {
+		if !runtimeStringLengthBetween(strings.TrimSpace(comment.Text), 1, maxRuntimeChatLength) {
+			return nil, fmt.Errorf("%w: each comment must contain 1-%d characters", domain.ErrValidation, maxRuntimeChatLength)
+		}
+	}
+	now := float64(u.clock().UnixMilli()) / 1000
+	events := make([]domain.AIRuntimePlatformEvent, 0, len(req.Comments))
+	for index, comment := range req.Comments {
+		occurredAt := now
+		if comment.T != nil {
+			occurredAt = *comment.T
+		}
+		events = append(events, domain.AIRuntimePlatformEvent{
+			EventID:        "legacy-ingest-" + shortHash(streamSessionID, fmt.Sprint(index), fmt.Sprint(occurredAt), comment.Text),
+			Platform:       "livento",
+			SourceStreamID: streamSessionID,
+			OccurredAt:     occurredAt,
+			Type:           "viewer.comment",
+			Viewer:         &domain.AIRuntimeViewerReference{ViewerID: "legacy-viewer"},
+			Payload:        domain.AIRuntimeEventPayload{Text: comment.Text},
+		})
+	}
+	result, err := u.Events(ctx, tenantID, streamSessionID, domain.AIRuntimeEventsRequest{Events: events})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"events": result.Events, "accepted": result.Accepted, "duplicate": result.Duplicate, "rejected": result.Rejected}, nil
+}
+
+func (u *aiRuntimeControlUsecase) Chat(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeChatRequest) (*domain.AIRuntimeChatResponse, error) {
+	req.Text = strings.TrimSpace(req.Text)
+	req.Author = strings.TrimSpace(req.Author)
+	if req.Author == "" {
+		req.Author = "viewer"
+	}
+	if !runtimeStringLengthBetween(req.Text, 1, maxRuntimeChatLength) {
+		return nil, fmt.Errorf("%w: text must contain 1-%d characters", domain.ErrValidation, maxRuntimeChatLength)
+	}
+	if !runtimeStringLengthBetween(req.Author, 1, maxRuntimeChatAuthorLength) {
+		return nil, fmt.Errorf("%w: author must contain 1-%d characters", domain.ErrValidation, maxRuntimeChatAuthorLength)
+	}
+	eventID := "studio-chat-" + shortHash(streamSessionID, fmt.Sprint(req.TS), req.Author, req.Text)
+	occurredAt := float64(u.clock().UnixMilli()) / 1000
+	if req.TS != nil {
+		occurredAt = *req.TS
+	}
+	result, err := u.Events(ctx, tenantID, streamSessionID, domain.AIRuntimeEventsRequest{Events: []domain.AIRuntimePlatformEvent{{
+		EventID:        eventID,
+		Platform:       "livento-studio",
+		SourceStreamID: streamSessionID,
+		OccurredAt:     occurredAt,
+		Type:           "viewer.comment",
+		Viewer:         &domain.AIRuntimeViewerReference{ViewerID: req.Author, DisplayName: req.Author},
+		Payload:        domain.AIRuntimeEventPayload{Text: req.Text},
+	}}})
+	if err != nil {
+		return nil, err
+	}
+	response := &domain.AIRuntimeChatResponse{Accepted: result.Accepted > 0}
+	if len(result.Events) > 0 {
+		response.CommentID = result.Events[0].CommentID
+	}
+	return response, nil
+}
+
+func (u *aiRuntimeControlUsecase) CreatePlan(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimePlanRequest) (*domain.AIRuntimePlanResponse, error) {
+	if len(req.Products) > maxRuntimeProducts {
+		return nil, fmt.Errorf("%w: products exceeds %d items", domain.ErrValidation, maxRuntimeProducts)
+	}
+	if err := validateRuntimeProducts(req.Products); err != nil {
+		return nil, err
+	}
+	req.Persona = strings.TrimSpace(req.Persona)
+	if utf8.RuneCountInString(req.Persona) > maxRuntimePersonaLength {
+		return nil, fmt.Errorf("%w: persona exceeds %d characters", domain.ErrValidation, maxRuntimePersonaLength)
+	}
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	response, err := u.runtime().CreatePlan(ctx, session.RuntimeSessionID, req)
+	if err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+func (u *aiRuntimeControlUsecase) MintMediaToken(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeMediaToken, error) {
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	members := runtimeMembersForSession(session)
+	if len(members) == 0 {
+		return nil, domain.ErrAIRuntimeInvalidTransition
+	}
+	primary := members[0]
+	for _, member := range members {
+		if member.Role == "primary" {
+			primary = member
+			break
+		}
+	}
+	media, err := u.runtime().MintMediaToken(ctx, primary.RuntimeSessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &media, nil
+}
+
+func (u *aiRuntimeControlUsecase) MintMediaSources(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeMediaSourcesResponse, error) {
+	session, err := u.activeSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := u.mintMediaSourcesForSession(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	return &domain.AIRuntimeMediaSourcesResponse{Sources: sources}, nil
+}
+
+func (u *aiRuntimeControlUsecase) activeSession(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error) {
+	session, err := u.sessions.GetRuntimeSession(ctx, strings.TrimSpace(tenantID), strings.TrimSpace(streamSessionID))
+	if err != nil {
+		return nil, err
+	}
+	if session.Status != domain.AIRuntimeSessionStatusActive || session.RuntimeSessionID == "" {
+		return nil, domain.ErrAIRuntimeInvalidTransition
+	}
+	return session, nil
+}
+
+func (u *aiRuntimeControlUsecase) runtime() AIRuntimeProviderClient {
+	return u.provider
+}
+
+func (u *aiRuntimeControlUsecase) markStartFailed(ctx context.Context, tenantID, streamSessionID string, cause error) {
+	_, updateErr := u.sessions.MarkRuntimeSessionStatus(
+		context.WithoutCancel(ctx),
+		tenantID,
+		streamSessionID,
+		domain.AIRuntimeSessionStatusFailed,
+		sanitizeRuntimeError(cause),
+		u.clock(),
+	)
+	if updateErr != nil {
+		u.logger.Error("failed to mark AI runtime start failure",
+			"stream_session_id", streamSessionID,
+			"error", updateErr,
+		)
+	}
+}
+
+func (u *aiRuntimeControlUsecase) releaseRuntimeBudget(ctx context.Context, tenantID, requestID, reason string) {
+	if u.budget == nil || strings.TrimSpace(requestID) == "" {
+		return
+	}
+	u.budget.Release(context.WithoutCancel(ctx), tenantID, requestID, reason)
+}
+
+type runtimeMemberStartSpec struct {
+	Cast   domain.AIRuntimeCastMember
+	Avatar *domain.AIRuntimeAvatar
+}

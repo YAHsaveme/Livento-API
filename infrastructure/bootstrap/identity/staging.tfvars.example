@@ -1,0 +1,25 @@
+aws_region           = "ap-southeast-1"
+github_repository    = "replace-owner/livento"
+github_owner_id      = "replace-with-numeric-owner-id"
+github_repository_id = "replace-with-numeric-repository-id"
+github_environment  = "staging"
+
+# The GitHub provider is account-wide and must remain owned by the original
+# foundation identity state. Staging references that reviewed provider.
+create_github_oidc_provider      = false
+existing_github_oidc_provider_arn = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
+
+state_bucket_arn  = "arn:aws:s3:::livento-replace-account-id-terraform-state"
+state_kms_key_arn = "arn:aws:kms:ap-southeast-1:000000000000:key/replace"
+
+terraform_state_prefixes = ["livento/staging/"]
+
+# Attach only a reviewed staging deployment policy. A permissions boundary is
+# mandatory as soon as this set is non-empty.
+deployment_policy_arns   = []
+permissions_boundary_arn = null
+
+tags = {
+  Owner      = "platform-team"
+  CostCenter = "livento-staging"
+}

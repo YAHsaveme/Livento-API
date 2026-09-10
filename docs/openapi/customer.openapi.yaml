@@ -1,0 +1,311 @@
+openapi: 3.0.3
+info:
+  title: LIVENTO Customer Support, Pricing and Billing API
+  version: 1.1.0
+paths:
+  /api/v1/customer/plans:
+    get:
+      summary: List active commercial plans
+      responses:
+        '200':
+          description: Active plans from PostgreSQL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanListEnvelope'
+  /api/v1/customer/plans/catalog:
+    get:
+      summary: Read the complete pricing and entitlement comparison catalog
+      responses:
+        '200':
+          description: Versioned commercial catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanCatalogEnvelope'
+  /api/v1/customer/inquiries:
+    post:
+      summary: Persist a customer inquiry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InquiryInput'
+      responses:
+        '202': { description: Inquiry accepted and persisted }
+        '400': { description: Invalid input }
+        '429': { description: Rate limited }
+  /api/v1/customer/support/conversations:
+    post:
+      summary: Start a persisted support conversation
+      responses:
+        '201': { description: Conversation, access token and assistant response }
+  /api/v1/customer/support/conversations/{conversationID}/messages:
+    post:
+      summary: Continue a guest support conversation
+      parameters:
+        - { in: path, name: conversationID, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: X-Support-Token, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Persisted customer and assistant messages }
+        '403': { description: Invalid conversation token }
+  /api/v1/workspaces/{tenantID}/billing/checkout:
+    post:
+      security: [{ bearerAuth: [] }]
+      summary: Create an idempotent MoMo checkout using the current promotional amount
+      parameters:
+        - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
+        - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [plan_code, provider]
+              properties:
+                plan_code: { type: string, pattern: '^[a-z][a-z0-9_-]{1,49}$' }
+                provider: { type: string, enum: [momo] }
+      responses:
+        '201': { description: Trusted provider checkout URL }
+        '403': { description: User is not a tenant member }
+        '503': { description: Payment provider is not configured }
+  /api/v1/workspaces/{tenantID}/billing/orders/{orderID}:
+    get:
+      security: [{ bearerAuth: [] }]
+      summary: Read server-verified payment status
+      parameters:
+        - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: orderID, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Payment order }
+  /api/v1/workspaces/{tenantID}/billing/subscription:
+    get:
+      security: [{ bearerAuth: [] }]
+      summary: Read the effective subscription and immutable entitlement snapshot
+      parameters:
+        - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Paid subscription, or the effective Free plan when no paid subscription exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionEnvelope'
+  /api/v1/workspaces/{tenantID}/billing/entitlements:
+    get:
+      security: [{ bearerAuth: [] }]
+      summary: Alias for the effective subscription entitlement snapshot
+      parameters:
+        - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Effective entitlement snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionEnvelope'
+  /api/v1/customer/payments/momo/ipn:
+    post:
+      summary: Receive, verify and deduplicate a MoMo IPN
+      responses:
+        '204': { description: Verified event processed or deduplicated }
+        '401': { description: Invalid signature }
+  /internal/v1/entitlements/consume:
+    post:
+      summary: Atomically and idempotently consume an integer plan quota
+      description: Private service-network endpoint. The public gateway strips the internal secret header.
+      parameters:
+        - { in: header, name: X-Livento-Internal-Secret, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntitlementConsumptionInput'
+      responses:
+        '200':
+          description: Allowed or denied quota decision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntitlementConsumptionEnvelope'
+        '401': { description: Internal authentication failed }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    APIEnvelope:
+      type: object
+      required: [success]
+      properties:
+        success: { type: boolean }
+        data: {}
+    PlanListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/APIEnvelope'
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/ServicePlan' }
+    PlanCatalogEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/APIEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/PlanCatalog' }
+    SubscriptionEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/APIEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Subscription' }
+    EntitlementConsumptionEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/APIEnvelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/EntitlementConsumption' }
+    PlanCatalog:
+      type: object
+      required: [plans, entitlements]
+      properties:
+        plans:
+          type: array
+          items: { $ref: '#/components/schemas/ServicePlan' }
+        entitlements:
+          type: array
+          items: { $ref: '#/components/schemas/EntitlementDefinition' }
+    ServicePlan:
+      type: object
+      required:
+        - id
+        - code
+        - name
+        - amount_vnd
+        - original_amount_vnd
+        - discount_amount_vnd
+        - discount_percent
+        - billing_period_unit
+        - billing_period_count
+        - features
+        - benefit_groups
+        - entitlements
+        - catalog_version
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        description: { type: string }
+        amount_vnd: { type: integer, format: int64, minimum: 0 }
+        original_amount_vnd: { type: integer, format: int64, minimum: 0 }
+        monthly_equivalent_vnd: { type: integer, format: int64, minimum: 0, nullable: true }
+        discount_amount_vnd: { type: integer, format: int64, minimum: 0 }
+        discount_percent: { type: number, minimum: 0, maximum: 100 }
+        billing_period_months: { type: integer, minimum: 0, maximum: 36 }
+        billing_period_unit: { type: string, enum: [trial, day, month] }
+        billing_period_count: { type: integer, minimum: 1, maximum: 36 }
+        features: { type: array, items: { type: string } }
+        benefit_groups:
+          type: array
+          items: { $ref: '#/components/schemas/BenefitGroup' }
+        entitlements:
+          type: object
+          additionalProperties: {}
+        badge: { type: string }
+        value_note: { type: string }
+        cta_label: { type: string }
+        catalog_version: { type: integer, minimum: 1 }
+        featured: { type: boolean }
+        checkout_enabled: { type: boolean }
+    BenefitGroup:
+      type: object
+      required: [title, items]
+      properties:
+        title: { type: string }
+        items: { type: array, items: { type: string } }
+    EntitlementDefinition:
+      type: object
+      required: [key, group_key, label, value_type, enforcement_mode]
+      properties:
+        key: { type: string }
+        group_key: { type: string }
+        label: { type: string }
+        description: { type: string }
+        value_type: { type: string, enum: [boolean, integer, string] }
+        unit: { type: string }
+        enforcement_mode: { type: string, enum: [catalog, quota, configuration, provider] }
+    Subscription:
+      type: object
+      required:
+        - tenant_id
+        - plan_code
+        - plan_catalog_version
+        - status
+        - provider
+        - plan_snapshot
+        - entitlements_snapshot
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        plan_code: { type: string }
+        plan_catalog_version: { type: integer, minimum: 1 }
+        status: { type: string, enum: [active, past_due, cancelled, expired] }
+        current_period_start: { type: string, format: date-time }
+        current_period_end: { type: string, format: date-time }
+        provider: { type: string }
+        plan_snapshot: { type: object, additionalProperties: {} }
+        entitlements_snapshot: { type: object, additionalProperties: {} }
+        updated_at: { type: string, format: date-time }
+    EntitlementConsumptionInput:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, entitlement_key, event_key, quantity]
+      properties:
+        tenant_id: { type: string, format: uuid }
+        entitlement_key: { type: string, pattern: '^[a-z][a-z0-9_]{1,79}$' }
+        event_key: { type: string, minLength: 8, maxLength: 128 }
+        quantity: { type: integer, minimum: 1, maximum: 1000000 }
+    EntitlementConsumption:
+      type: object
+      required:
+        - tenant_id
+        - plan_code
+        - plan_catalog_version
+        - entitlement_key
+        - event_key
+        - requested_quantity
+        - limit_quantity
+        - used_quantity
+        - remaining_quantity
+        - allowed
+        - period_start
+        - period_end
+      properties:
+        tenant_id: { type: string, format: uuid }
+        plan_code: { type: string }
+        plan_catalog_version: { type: integer, minimum: 1 }
+        entitlement_key: { type: string }
+        event_key: { type: string }
+        requested_quantity: { type: integer, format: int64, minimum: 1 }
+        limit_quantity: { type: integer, format: int64, minimum: 0 }
+        used_quantity: { type: integer, format: int64, minimum: 0 }
+        remaining_quantity: { type: integer, format: int64, minimum: 0 }
+        allowed: { type: boolean }
+        period_start: { type: string, format: date-time }
+        period_end: { type: string, format: date-time }
+    InquiryInput:
+      type: object
+      additionalProperties: false
+      required: [full_name, email, topic, message, source]
+      properties:
+        full_name: { type: string, minLength: 2, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 254 }
+        phone: { type: string, maxLength: 24 }
+        company: { type: string, maxLength: 160 }
+        topic: { type: string, minLength: 2, maxLength: 120 }
+        message: { type: string, minLength: 10, maxLength: 4000 }
+        source: { type: string, enum: [website, pricing, chat] }

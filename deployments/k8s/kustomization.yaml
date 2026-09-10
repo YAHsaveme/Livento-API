@@ -1,0 +1,90 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: livento
+
+resources:
+  - namespace.yaml
+  - serviceaccount.yaml
+  - configmap.yaml
+  - policies.yaml
+  - availability
+  - autoscaling
+  - observability
+  - infra.yaml
+  - apps.yaml
+  - gateway.yaml
+
+patches:
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: auth-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: tenant-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: ai-host-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: stream-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: platform-connector-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: ai-connector-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: realtime-gateway
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: usage-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: analytics-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: moderation-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: audit-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: customer-service
+  - path: patches/deployment-hardening.yaml
+    target:
+      kind: Deployment
+      name: nginx
+  - path: patches/resources-light.yaml
+    target:
+      kind: Deployment
+      labelSelector: app in (auth-service,tenant-service,ai-host-service,audit-service,customer-service)
+  - path: patches/resources-standard.yaml
+    target:
+      kind: Deployment
+      labelSelector: app in (platform-connector-service,usage-service,analytics-service,moderation-service)
+  - path: patches/resources-heavy.yaml
+    target:
+      kind: Deployment
+      labelSelector: app in (stream-service,ai-connector-service,realtime-gateway)
+  - path: patches/hpa-managed-deployment.yaml
+    target:
+      kind: Deployment
+      labelSelector: app in (nginx,auth-service,tenant-service,ai-host-service,stream-service,platform-connector-service,ai-connector-service,realtime-gateway,usage-service,analytics-service,moderation-service,audit-service,customer-service)
+  - path: patches/graceful-drain.yaml
+    target:
+      kind: Deployment
+      labelSelector: app in (stream-service,ai-connector-service,realtime-gateway,usage-service,analytics-service)

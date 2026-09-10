@@ -1,0 +1,185 @@
+package usecase
+
+import (
+	"context"
+	"testing"
+
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+)
+
+type runtimeCatalogControlStub struct {
+	domain.AIRuntimeControlUsecase
+	attached *domain.AIRuntimeAttachRequest
+	planned  *domain.AIRuntimePlanRequest
+}
+
+func (s *runtimeCatalogControlStub) Attach(
+	_ context.Context,
+	_,
+	_ string,
+	req domain.AIRuntimeAttachRequest,
+) (map[string]any, error) {
+	s.attached = &req
+	return map[string]any{"ok": true}, nil
+}
+
+func (s *runtimeCatalogControlStub) CreatePlan(
+	_ context.Context,
+	_,
+	_ string,
+	req domain.AIRuntimePlanRequest,
+) (*domain.AIRuntimePlanResponse, error) {
+	s.planned = &req
+	return &domain.AIRuntimePlanResponse{
+		OK:        true,
+		SessionID: "runtime-1",
+		Plan: domain.AIRuntimeRunPlan{
+			Phases: []string{"opening", "selling", "closing"},
+			Selling: []domain.AIRuntimeSellingPhase{{
+				ProductID:   req.Products[0].ID,
+				ProductName: req.Products[0].Name,
+			}},
+		},
+	}, nil
+}
+
+func TestRuntimeCatalogPrepareWithReportAttachesApprovedProductsAndReturnsPlan(t *testing.T) {
+	repo := &fakeAIContextRepository{
+		products: []domain.AIProductContext{{
+			ID:                "product-1",
+			ExternalProductID: "sku-1",
+			Name:              "Livento product",
+		}},
+	}
+	control := &runtimeCatalogControlStub{}
+	sessionRepo := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{
+		TenantID:        "tenant-1",
+		StreamSessionID: "stream-1",
+		Metadata:        map[string]any{},
+	}}
+	preparer := NewDefaultRuntimeCatalogPreparer(repo, control, RuntimeCatalogPreparerOptions{
+		CreateRunPlan: true,
+		SessionRepo:   sessionRepo,
+	})
+
+	report, err := preparer.PrepareWithReport(context.Background(), "tenant-1", "stream-1")
+	if err != nil {
+		t.Fatalf("PrepareWithReport() error = %v", err)
+	}
+	if report.ProductCount != 1 || report.Plan == nil {
+		t.Fatalf("report = %#v, want one product and a run plan", report)
+	}
+	if control.attached == nil || len(control.attached.Products) != 1 {
+		t.Fatalf("attached = %#v, want one approved product", control.attached)
+	}
+	if control.attached.Products[0].ID != "sku-1" {
+		t.Fatalf("attached product ID = %q, want external tenant-safe ID", control.attached.Products[0].ID)
+	}
+	if control.planned == nil || len(control.planned.Products) != 1 {
+		t.Fatalf("planned = %#v, want the same frozen catalog", control.planned)
+	}
+	if sessionRepo.session.Metadata["catalog_preparation"] == nil {
+		t.Fatal("catalog preparation was not persisted in Livento session metadata")
+	}
+}
+
+func TestRuntimeCatalogPrepareWithReportPersistsEmptyApprovedCatalog(t *testing.T) {
+	repo := &fakeAIContextRepository{}
+	sessionRepo := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{
+		TenantID:        "tenant-1",
+		StreamSessionID: "stream-1",
+		Metadata:        map[string]any{},
+	}}
+	preparer := NewDefaultRuntimeCatalogPreparer(repo, &runtimeCatalogControlStub{}, RuntimeCatalogPreparerOptions{
+		CreateRunPlan: true,
+		SessionRepo:   sessionRepo,
+	})
+
+	report, err := preparer.PrepareWithReport(context.Background(), "tenant-1", "stream-1")
+	if err != nil {
+		t.Fatalf("PrepareWithReport() error = %v", err)
+	}
+	if report.ProductCount != 0 || report.Plan != nil {
+		t.Fatalf("report = %#v, want an empty approved catalog", report)
+	}
+	if sessionRepo.session.Metadata["catalog_preparation"] == nil {
+		t.Fatal("empty catalog preparation was not persisted")
+	}
+}
+
+func TestMapRuntimeProductUsesOnlyExactVNDPriceAndApprovedContext(t *testing.T) {
+	available := 0
+	product := domain.AIProductContext{
+		ID:                "product-1",
+		ExternalProductID: "sku-public-1",
+		Name:              "Áo Livento",
+		ShortDescription:  "Áo cotton",
+		PrimaryImageURL:   "https://cdn.example.test/product-1.jpg",
+		CurrentPrice: &domain.AIPriceContext{
+			Amount:          "329000",
+			CompareAtAmount: "490000",
+			Currency:        "VND",
+		},
+		CurrentInventory: &domain.AIInventoryContext{AvailableQuantity: &available},
+		LivePromotion:    &domain.AILivePromotionContext{PromotionText: "Giảm trong live"},
+		Variants: []domain.AIProductVariantContext{
+			{OptionValues: map[string]any{"color": "Đen", "size": "M"}},
+			{OptionValues: map[string]any{"color": "Trắng", "size": "L"}},
+		},
+		Claims: []domain.AIProductClaimContext{
+			{ClaimType: "material", Text: "Cotton 100%"},
+			{ClaimType: "warranty", Text: "Đổi lỗi trong 7 ngày"},
+		},
+	}
+
+	got := mapRuntimeProduct(product)
+
+	if got.ID != "sku-public-1" || got.Name != product.Name {
+		t.Fatalf("identity = %q/%q, want external id and product name", got.ID, got.Name)
+	}
+	if got.Price == nil || *got.Price != 329000 {
+		t.Fatalf("price = %#v, want 329000 VND", got.Price)
+	}
+	if got.OriginalPrice == nil || *got.OriginalPrice != 490000 {
+		t.Fatalf("original price = %#v, want 490000 VND", got.OriginalPrice)
+	}
+	if got.InStock || got.StockTotal == nil || *got.StockTotal != 0 {
+		t.Fatalf("stock = in_stock:%v total:%v, want false/0", got.InStock, got.StockTotal)
+	}
+	if len(got.Colors) != 2 || got.Colors[0] != "Trắng" || got.Colors[1] != "Đen" {
+		t.Fatalf("colors = %#v, want stable sorted values", got.Colors)
+	}
+	if got.Material != "Cotton 100%" || got.Warranty != "Đổi lỗi trong 7 ngày" {
+		t.Fatalf("approved claims were not mapped: %#v", got)
+	}
+	if got.Promotion != "Giảm trong live" || got.RefImage != product.PrimaryImageURL {
+		t.Fatalf("live facts = promotion:%q image:%q", got.Promotion, got.RefImage)
+	}
+}
+
+func TestMapRuntimeProductOmitsCurrencyAmbiguityAndFractionalVND(t *testing.T) {
+	for name, price := range map[string]domain.AIPriceContext{
+		"unsupported currency": {Amount: "9", Currency: "USD"},
+		"fractional VND":       {Amount: "329000.5", Currency: "VND"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := mapRuntimeProduct(domain.AIProductContext{
+				ID:           "product-1",
+				Name:         "Sản phẩm",
+				CurrentPrice: &price,
+			})
+			if got.Price != nil {
+				t.Fatalf("price = %d, want omitted to prevent an incorrect VND claim", *got.Price)
+			}
+		})
+	}
+}
+
+func TestDecimalToInt64RejectsInvalidAndOverflowValues(t *testing.T) {
+	values := []string{"", "1.2", "not-a-number", "9223372036854775808"}
+	for _, value := range values {
+		if got := decimalToInt64(&value); got != nil {
+			t.Fatalf("decimalToInt64(%q) = %d, want nil", value, *got)
+		}
+	}
+}

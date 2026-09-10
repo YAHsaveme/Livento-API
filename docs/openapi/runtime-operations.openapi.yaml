@@ -1,0 +1,99 @@
+openapi: 3.0.3
+info:
+  title: Livento Platform AI Operations
+  version: 1.0.0
+  description: >-
+    Explicit platform operators only. Workspace ownership never grants access.
+    Upstream resources are global. Provider credentials stay on the server.
+    The reviewed AI backend snapshot determines every allowed operation and schema.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/operations/ai-runtime/capabilities:
+    get:
+      operationId: getAIRuntimeOperationCatalog
+      summary: Read the reviewed operation catalog and request schemas
+      responses:
+        '200':
+          description: Livento response envelope with catalog in data
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/Catalog'}
+        '401': {description: Livento authentication required}
+        '403': {description: Authenticated user is not in the platform operator allowlist}
+        '503': {description: Integration disabled or server credentials missing}
+  /api/v1/operations/ai-runtime/execute:
+    post:
+      operationId: executeAIRuntimeOperation
+      summary: Execute a reviewed AI operation with server-held credentials
+      description: >-
+        2 MiB maximum input. No arbitrary URLs or unknown parameters. Path IDs
+        use letters, digits, hyphens and underscores, at most 256 characters.
+        Approval actor is replaced with the authenticated Livento user ID.
+        The upstream validates the selected operation body using its schema.
+        POST is the Livento transport method; operation_id determines the upstream
+        method. Mutations are not automatically retried. Stopping the client wait
+        does not prove cancellation of upstream work; use the batch cancel operation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Execution'}
+      responses:
+        '200':
+          description: Raw upstream JSON, WAV audio, or progress events; no Livento success envelope
+          content:
+            application/json: {schema: {type: object, additionalProperties: true}}
+            audio/wav: {schema: {type: string, format: binary}}
+            text/event-stream: {schema: {type: string}}
+        '201': {description: Resource created upstream}
+        '204': {description: Upstream operation completed without a body}
+        '400': {description: Invalid or unknown operation input}
+        '401': {description: Livento authentication required or upstream credential rejected}
+        '403': {description: Not an explicitly permitted operator}
+        '404': {description: Upstream resource not found}
+        '409': {description: Upstream revision or resource conflict}
+        '422': {description: Body failed upstream schema or business validation}
+        '429': {description: Rate limited; respect upstream retry guidance}
+        '502': {description: AI unreachable, redirect rejected, invalid response or response exceeds 32 MiB}
+        '503': {description: Integration disabled or selected operation credential missing}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Execution:
+      type: object
+      additionalProperties: false
+      required: [operation_id]
+      properties:
+        operation_id: {type: string, description: ID from the reviewed capabilities catalog}
+        parameters: {type: object, additionalProperties: {type: string}}
+        query: {type: object, additionalProperties: {type: string}}
+        body: {type: object, nullable: true, additionalProperties: true}
+        idempotency_key: {type: string, maxLength: 128, description: No CR/LF. Passed only to AI; support depends on selected operation.}
+    Catalog:
+      type: object
+      required: [operations, schemas]
+      properties:
+        operations:
+          type: array
+          items:
+            type: object
+            required: [id, method, path, body_required]
+            properties:
+              id: {type: string}
+              method: {type: string}
+              path: {type: string}
+              summary: {type: string}
+              description: {type: string}
+              body_required: {type: boolean}
+              body: {type: object, additionalProperties: true}
+              parameters: {type: array, nullable: true, items: {type: object, additionalProperties: true}}
+        schemas: {type: object, additionalProperties: {type: object}}

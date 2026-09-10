@@ -1,0 +1,19 @@
+port: 7880
+bind_addresses:
+    - ""
+rtc:
+    tcp_port: 7881
+    port_range_start: 50060
+    port_range_end: 50100
+    use_external_ip: false
+redis:
+    address: redis:6379
+    username: ""
+    password: ""
+    db: 0
+turn:
+    cert_file: ""
+    key_file: ""
+    tls_port: 5349
+    udp_port: 3478
+    external_tls: false

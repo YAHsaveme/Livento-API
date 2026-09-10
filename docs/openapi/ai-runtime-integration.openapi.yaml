@@ -1,0 +1,1088 @@
+openapi: 3.0.3
+info:
+  title: Livento AI Runtime Control Plane API
+  version: 1.1.0
+  description: |
+    Tenant-safe Livento facade for ai-livestream-commerce-vn. Clients call this
+    API through Livento; they never call the AI runtime or receive its service
+    credentials. All successful and error payloads use the Livento envelope.
+    Runtime and avatar mutations require workspace role owner or admin. Read
+    operations and media-token minting require authenticated workspace access.
+    Product attach/run-plan creation require owner/admin. Studio normally uses
+    catalog/prepare so the backend loads only approved tenant-owned product
+    context; attach and plan/create remain available for trusted operator
+    workflows that need explicit payload control.
+servers:
+  - url: http://localhost:8080
+    description: Local Livento API Gateway
+  - url: https://api.livento.me
+    description: Production placeholder
+tags:
+  - name: AI Runtime Health
+  - name: AI Runtime Sessions
+  - name: AI Runtime Avatars
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/workspaces/{tenantID}/ai-runtime/health:
+    get:
+      tags: [AI Runtime Health]
+      operationId: getAIRuntimeHealth
+      summary: Read upstream AI runtime health
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          $ref: "#/components/responses/HealthResponse"
+        default:
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/ready:
+    get:
+      tags: [AI Runtime Health]
+      operationId: getAIRuntimeReadiness
+      summary: Read upstream AI runtime readiness
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          $ref: "#/components/responses/HealthResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/:
+    get:
+      tags: [AI Runtime Sessions]
+      operationId: getAIRuntimeSession
+      summary: Get the Livento-owned AI runtime mapping for a stream
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          $ref: "#/components/responses/SessionResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/start:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: startAIRuntimeSession
+      summary: Start one idempotent AI runtime session for a Livento stream
+      description: |
+        Validates the stream's tenant-owned AI host/config and optional Livento
+        avatar mapping before creating an upstream session. A replay of the same
+        request returns 200 and mints a fresh short-lived media token.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartSessionRequest"
+      responses:
+        "201":
+          $ref: "#/components/responses/StartSessionResponse"
+        "200":
+          description: Idempotent replay
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StartSessionEnvelope"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/say:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: sayWithAIRuntime
+      summary: Ask the active AI host to say a specific line
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SayRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/interrupt:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: interruptAIRuntime
+      summary: Interrupt the active AI host turn
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/stop:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: stopAIRuntimeSession
+      summary: Stop an active AI runtime session
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          $ref: "#/components/responses/SessionResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/ingest:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: ingestAIRuntimeComments
+      summary: Compatibility input normalized by Livento into canonical events
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IngestRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/ObjectResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/chat:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: sendAIRuntimeChat
+      summary: Compatibility input normalized by Livento into one canonical viewer.comment event
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/ChatResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/events:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: sendAIRuntimeEvents
+      summary: Send canonical idempotent viewer events to the AI Director
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EventsRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/ObjectResponse" }
+        "400": { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/config:
+    patch:
+      tags: [AI Runtime Sessions]
+      operationId: applyAIRuntimeConfig
+      summary: Apply bounded session-level Director tuning
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RuntimeConfigRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/ObjectResponse" }
+        "409": { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/script-set:
+    put:
+      tags: [AI Runtime Sessions]
+      operationId: bindAIRuntimeScriptSet
+      summary: Bind an approved script set to the active runtime session
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [script_set_id]
+              properties:
+                script_set_id: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200": { $ref: "#/components/responses/ObjectResponse" }
+        "409": { $ref: "#/components/responses/ErrorResponse" }
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/attach:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: attachAIRuntimeProducts
+      summary: Freeze an explicit tenant-approved product snapshot in the runtime
+      description: Owner/admin only. Prefer catalog/prepare from Livento Studio.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AttachRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/plan/create:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: createAIRuntimeRunPlan
+      summary: Create and attach a deterministic AI Director run plan
+      description: Owner/admin only.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlanRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/PlanResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/catalog/prepare:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: prepareAIRuntimeCatalog
+      summary: Load approved Livento catalog and generate the session run plan
+      description: |
+        Owner/admin only. The backend resolves products through tenant-scoped
+        Livento repositories, maps exact VND prices and approved claims, freezes
+        the upstream snapshot, and optionally creates the AI Director run plan.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          $ref: "#/components/responses/CatalogPreparationResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/media/token:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: mintAIRuntimeMediaToken
+      summary: Mint a fresh short-lived LiveKit client token
+      description: The token is returned to the authorized caller and never persisted.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          $ref: "#/components/responses/MediaTokenResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/media/sources:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: mintAIRuntimeMediaSources
+      summary: Mint fresh short-lived LiveKit connections for the full 1-4 KOL cast
+      description: |
+        Returns one real provider media room per canonical cast member in
+        position order. Tokens are ephemeral capabilities and must never be
+        persisted, logged, cached, or placed in analytics payloads. Speech,
+        events and Director controls remain targeted at the primary member.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          $ref: "#/components/responses/MediaSourcesResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/avatars/:
+    get:
+      tags: [AI Runtime Avatars]
+      operationId: listAIRuntimeAvatars
+      summary: List tenant-owned runtime avatar mappings
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: ai_host_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          $ref: "#/components/responses/AvatarListResponse"
+    post:
+      tags: [AI Runtime Avatars]
+      operationId: createAIRuntimeAvatar
+      summary: Create an upstream avatar and tenant-owned mapping
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAvatarRequest"
+      responses:
+        "201":
+          $ref: "#/components/responses/AvatarResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/avatars/{avatarID}/:
+    get:
+      tags: [AI Runtime Avatars]
+      operationId: getAIRuntimeAvatar
+      summary: Get one tenant-owned runtime avatar mapping
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/AvatarID"
+      responses:
+        "200":
+          $ref: "#/components/responses/AvatarResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [AI Runtime Avatars]
+      operationId: updateAIRuntimeAvatar
+      summary: Update the mapped upstream avatar
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/AvatarID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAvatarRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/AvatarResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [AI Runtime Avatars]
+      operationId: deleteAIRuntimeAvatar
+      summary: Delete the upstream avatar and soft-delete its Livento mapping
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/AvatarID"
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/avatars/{avatarID}/idle/regenerate:
+    post:
+      tags: [AI Runtime Avatars]
+      operationId: regenerateAIRuntimeAvatarIdle
+      summary: Regenerate idle frames for a mapped avatar
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/AvatarID"
+      responses:
+        "202":
+          $ref: "#/components/responses/ObjectResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TenantID:
+      name: tenantID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    StreamSessionID:
+      name: streamSessionID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AvatarID:
+      name: avatarID
+      in: path
+      required: true
+      description: Livento avatar mapping ID, not the upstream runtime avatar ID.
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+  responses:
+    HealthResponse:
+      description: AI runtime health
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/HealthEnvelope"
+    SessionResponse:
+      description: Livento AI runtime session mapping
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SessionEnvelope"
+    StartSessionResponse:
+      description: AI runtime session created
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/StartSessionEnvelope"
+    MediaTokenResponse:
+      description: Fresh media token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/MediaTokenEnvelope"
+    MediaSourcesResponse:
+      description: Fresh short-lived media capabilities for the canonical cast
+      headers:
+        Cache-Control:
+          schema: { type: string, example: "private, no-store" }
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/MediaSourcesEnvelope"
+    ChatResponse:
+      description: Chat accepted
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ChatEnvelope"
+    PlanResponse:
+      description: Run plan created
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/PlanEnvelope"
+    CatalogPreparationResponse:
+      description: Approved Livento catalog prepared in the AI runtime
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/CatalogPreparationEnvelope"
+    AvatarResponse:
+      description: Tenant-owned avatar mapping
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AvatarEnvelope"
+    AvatarListResponse:
+      description: Tenant-owned avatar mappings
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AvatarListEnvelope"
+    ObjectResponse:
+      description: Successful operation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ObjectEnvelope"
+    ErrorResponse:
+      description: Livento or upstream operation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+  schemas:
+    StartSessionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        avatar_id:
+          type: string
+          format: uuid
+          description: Tenant-owned Livento avatar mapping ID.
+        is_sandbox:
+          type: boolean
+          default: true
+    SayRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        generate:
+          type: boolean
+          default: false
+          description: False reads the approved text verbatim; true asks the upstream Director to generate a reply.
+    EventsRequest:
+      type: object
+      additionalProperties: false
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [event_id, platform, source_stream_id, occurred_at, type, payload]
+            properties:
+              event_id: { type: string, minLength: 1, maxLength: 128 }
+              platform: { type: string, minLength: 1, maxLength: 32 }
+              source_stream_id: { type: string, minLength: 1, maxLength: 256 }
+              occurred_at: { type: number }
+              type: { type: string, enum: [viewer.comment, viewer.join, viewer.follow, viewer.like] }
+              viewer:
+                type: object
+                required: [viewer_id]
+                properties:
+                  viewer_id: { type: string, minLength: 1, maxLength: 128 }
+                  display_name: { type: string, maxLength: 128 }
+                  avatar_url: { type: string, maxLength: 2048 }
+              payload:
+                type: object
+                properties:
+                  text: { type: string, minLength: 1, maxLength: 500 }
+                  count: { type: integer, minimum: 1, maximum: 100000 }
+    RuntimeConfigRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        comment_rate: { type: number, minimum: 0.2, maximum: 5 }
+        max_qa_clusters_per_window: { type: integer, minimum: 1, maximum: 20 }
+        qa_window_hard_timeout_sec: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 600 }
+        qa_topic_cooldown_sec: { type: number, minimum: 0, maximum: 3600 }
+        answer_cache_variants: { type: integer, minimum: 1, maximum: 20 }
+        prepared_turn_depth: { type: integer, minimum: 1, maximum: 20 }
+        transient_retry_count: { type: integer, minimum: 0, maximum: 3 }
+        demand_pivot_enter_share: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
+        demand_pivot_exit_share: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
+        demand_pivot_min_comments: { type: integer, minimum: 1, maximum: 1000 }
+        demand_pivot_score_margin: { type: number, minimum: 0, maximum: 1 }
+    ChatRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 500
+        author:
+          type: string
+          default: viewer
+        ts:
+          type: number
+          format: double
+    IngestRequest:
+      type: object
+      additionalProperties: false
+      required: [comments]
+      properties:
+        comments:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/RuntimeComment"
+        viewer_count:
+          type: integer
+          minimum: 0
+        msg_rate:
+          type: number
+          format: double
+          minimum: 0
+    RuntimeComment:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 500
+        t:
+          type: number
+          format: double
+    AttachRequest:
+      type: object
+      additionalProperties: false
+      required: [products]
+      properties:
+        products:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/RuntimeProduct"
+    PlanRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        products:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/RuntimeProduct"
+        persona:
+          type: string
+    RuntimeProduct:
+      type: object
+      additionalProperties: false
+      required: [id, name, in_stock]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Exact integer VND amount. Omit for non-VND or fractional prices.
+        original_price:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Exact integer VND compare-at amount.
+        promotion:
+          type: string
+        colors:
+          type: array
+          items: {type: string}
+        sizes:
+          type: array
+          items: {type: string}
+        material:
+          type: string
+        shipping:
+          type: string
+        warranty:
+          type: string
+        in_stock:
+          type: boolean
+        stock_total:
+          type: integer
+          minimum: 0
+        ref_image:
+          type: string
+          format: uri
+        features:
+          type: array
+          items: {type: string}
+    CreateAvatarRequest:
+      type: object
+      additionalProperties: false
+      required: [ai_host_id]
+      properties:
+        ai_host_id:
+          type: string
+          format: uuid
+        ai_host_config_id:
+          type: string
+          format: uuid
+        scope:
+          type: string
+          enum: [half, full]
+          default: half
+        ref_photo_url:
+          type: string
+          format: uri
+        voice:
+          type: string
+    UpdateAvatarRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        scope:
+          type: string
+          enum: [half, full]
+        ref_photo_url:
+          type: string
+          format: uri
+        voice:
+          type: string
+    RuntimeSession:
+      type: object
+      required:
+        - id
+        - tenant_id
+        - stream_session_id
+        - ai_host_id
+        - ai_host_config_id
+        - status
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        stream_session_id:
+          type: string
+          format: uuid
+        ai_host_id:
+          type: string
+          format: uuid
+        ai_host_config_id:
+          type: string
+          format: uuid
+        avatar_id:
+          type: string
+          format: uuid
+        ai_session_id:
+          type: string
+          description: Opaque provider session correlation ID; never use as tenant authority.
+        status:
+          type: string
+          enum: [starting, active, stopping, stopped, failed]
+        mode:
+          type: string
+        livekit_url:
+          type: string
+        last_error:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        started_at:
+          type: string
+          format: date-time
+        stopped_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RuntimeAvatar:
+      type: object
+      required: [id, tenant_id, ai_host_id, scope, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        ai_host_id:
+          type: string
+          format: uuid
+        ai_host_config_id:
+          type: string
+          format: uuid
+        scope:
+          type: string
+          enum: [half, full]
+        ref_photo_url:
+          type: string
+          format: uri
+        voice:
+          type: string
+        status:
+          type: string
+          enum: [creating, ready, updating, deleting, deleted, failed]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RuntimeHealth:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        status:
+          type: string
+        render_backend:
+          type: string
+        store_backend:
+          type: string
+        api_key_loaded:
+          type: boolean
+        director_enabled:
+          type: boolean
+        llm_engine:
+          type: string
+        tts_engine:
+          type: string
+        llm_load_error:
+          type: string
+        tts_load_error:
+          type: string
+    MediaToken:
+      type: object
+      required: [livekit_url, token, room]
+      properties:
+        livekit_url:
+          type: string
+        token:
+          type: string
+          description: Short-lived secret; do not persist or log.
+        room:
+          type: string
+    MediaSource:
+      type: object
+      additionalProperties: false
+      required: [ai_host_id, role, position, primary, livekit_url, token]
+      properties:
+        ai_host_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [primary, cohost]
+        position:
+          type: integer
+          minimum: 0
+          maximum: 3
+        primary:
+          type: boolean
+        livekit_url:
+          type: string
+          format: uri
+        token:
+          type: string
+          description: Short-lived secret; do not persist or log.
+    ChatResult:
+      type: object
+      required: [accepted]
+      properties:
+        accepted:
+          type: boolean
+        comment_id:
+          type: string
+        queue_stats:
+          type: object
+          additionalProperties: true
+    RunPlan:
+      type: object
+      required: [phases, opening, selling, closing]
+      properties:
+        phases:
+          type: array
+          items:
+            type: string
+            enum: [opening, selling, closing]
+        opening:
+          type: object
+          additionalProperties: true
+        selling:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        closing:
+          type: object
+          additionalProperties: true
+        persona:
+          type: string
+    CatalogPreparation:
+      type: object
+      required: [product_count]
+      properties:
+        product_count:
+          type: integer
+          minimum: 0
+        plan:
+          $ref: "#/components/schemas/RunPlan"
+    ErrorEnvelope:
+      type: object
+      required: [success, error]
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            retryable:
+              type: boolean
+        request_id:
+          type: string
+    ObjectEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        data:
+          type: object
+          additionalProperties: true
+        request_id:
+          type: string
+    HealthEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          $ref: "#/components/schemas/RuntimeHealth"
+        request_id: {type: string}
+    SessionEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          $ref: "#/components/schemas/RuntimeSession"
+        request_id: {type: string}
+    StartSessionEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          type: object
+          required: [session, replayed]
+          properties:
+            session:
+              $ref: "#/components/schemas/RuntimeSession"
+            livekit_client_token:
+              type: string
+              deprecated: true
+              description: Backward-compatible primary token. Prefer media_sources; do not persist or log.
+            media_sources:
+              type: array
+              minItems: 1
+              maxItems: 4
+              description: Fresh browser connections for every real cast member.
+              items:
+                $ref: "#/components/schemas/MediaSource"
+            replayed:
+              type: boolean
+        request_id: {type: string}
+    MediaTokenEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          $ref: "#/components/schemas/MediaToken"
+        request_id: {type: string}
+    MediaSourcesEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          type: object
+          required: [sources]
+          properties:
+            sources:
+              type: array
+              minItems: 1
+              maxItems: 4
+              items:
+                $ref: "#/components/schemas/MediaSource"
+        request_id: {type: string}
+    ChatEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          $ref: "#/components/schemas/ChatResult"
+        request_id: {type: string}
+    PlanEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          type: object
+          required: [ok, session_id, plan]
+          properties:
+            ok: {type: boolean}
+            session_id: {type: string}
+            plan:
+              $ref: "#/components/schemas/RunPlan"
+        request_id: {type: string}
+    CatalogPreparationEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          $ref: "#/components/schemas/CatalogPreparation"
+        request_id: {type: string}
+    AvatarEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          $ref: "#/components/schemas/RuntimeAvatar"
+        request_id: {type: string}
+    AvatarListEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          type: object
+          required: [avatars]
+          properties:
+            avatars:
+              type: array
+              items:
+                $ref: "#/components/schemas/RuntimeAvatar"
+        request_id: {type: string}

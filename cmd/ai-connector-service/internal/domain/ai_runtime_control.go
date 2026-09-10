@@ -1,0 +1,403 @@
+package domain
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+const (
+	AIRuntimeSessionStatusStarting = "starting"
+	AIRuntimeSessionStatusActive   = "active"
+	AIRuntimeSessionStatusStopping = "stopping"
+	AIRuntimeSessionStatusStopped  = "stopped"
+	AIRuntimeSessionStatusFailed   = "failed"
+
+	AIRuntimeAvatarStatusReady    = "ready"
+	AIRuntimeAvatarStatusUpdating = "updating"
+	AIRuntimeAvatarStatusDeleting = "deleting"
+	AIRuntimeAvatarStatusDeleted  = "deleted"
+	AIRuntimeAvatarStatusFailed   = "failed"
+)
+
+var (
+	ErrAIRuntimeSessionNotFound   = errors.New("AI runtime session not found")
+	ErrAIRuntimeAvatarNotFound    = errors.New("AI runtime avatar not found")
+	ErrAIRuntimeIdempotency       = errors.New("AI runtime idempotency conflict")
+	ErrAIRuntimeOperationPending  = errors.New("AI runtime operation is already in progress")
+	ErrAIRuntimeUnavailable       = errors.New("AI runtime is unavailable")
+	ErrAIRuntimeInvalidTransition = errors.New("invalid AI runtime session transition")
+)
+
+// AIRuntimeStreamBinding is the Livento-owned source of truth used when a
+// provider session is created. It prevents callers from substituting another
+// tenant's host or immutable host configuration.
+type AIRuntimeStreamBinding struct {
+	TenantID        string
+	StreamSessionID string
+	AIHostID        string
+	AIHostConfigID  string
+	StreamStatus    string
+	ScheduledStart  time.Time
+	ScheduledEnd    *time.Time
+	Cast            []AIRuntimeCastMember
+}
+
+type AIRuntimeCastMember struct {
+	AIHostID       string `json:"ai_host_id"`
+	AIHostConfigID string `json:"ai_host_config_id"`
+	Role           string `json:"role"`
+	Position       int    `json:"position"`
+}
+
+type AIRuntimeSession struct {
+	ID                     string                   `json:"id"`
+	TenantID               string                   `json:"tenant_id"`
+	StreamSessionID        string                   `json:"stream_session_id"`
+	AIHostID               string                   `json:"ai_host_id"`
+	AIHostConfigID         string                   `json:"ai_host_config_id"`
+	RuntimeAvatarMappingID string                   `json:"avatar_id,omitempty"`
+	RuntimeAvatarID        string                   `json:"-"`
+	RuntimeSessionID       string                   `json:"ai_session_id,omitempty"`
+	IdempotencyKey         string                   `json:"-"`
+	RequestHash            string                   `json:"-"`
+	Status                 string                   `json:"status"`
+	Mode                   string                   `json:"mode,omitempty"`
+	LiveKitURL             string                   `json:"livekit_url,omitempty"`
+	LastError              string                   `json:"last_error,omitempty"`
+	Metadata               map[string]any           `json:"metadata,omitempty"`
+	RuntimeMembers         []AIRuntimeSessionMember `json:"-"`
+	CreatedBy              string                   `json:"created_by,omitempty"`
+	StartedAt              *time.Time               `json:"started_at,omitempty"`
+	StoppedAt              *time.Time               `json:"stopped_at,omitempty"`
+	CreatedAt              time.Time                `json:"created_at"`
+	UpdatedAt              time.Time                `json:"updated_at"`
+}
+
+type AIRuntimeSessionClaim struct {
+	Session   *AIRuntimeSession
+	Acquired  bool
+	Duplicate bool
+	Conflict  bool
+}
+
+type AIRuntimeSessionStartCompletion struct {
+	RuntimeSessionID string
+	Mode             string
+	LiveKitURL       string
+	MetadataPatch    map[string]any
+	StartedAt        time.Time
+}
+
+// AIRuntimeSessionMember is a Livento-owned projection of one provider
+// session in a multi-KOL cast. Provider credentials are deliberately excluded
+// and are minted only when a browser or managed renderer needs to connect.
+type AIRuntimeSessionMember struct {
+	AIHostID               string `json:"ai_host_id"`
+	AIHostConfigID         string `json:"ai_host_config_id"`
+	RuntimeAvatarMappingID string `json:"runtime_avatar_mapping_id,omitempty"`
+	RuntimeAvatarID        string `json:"runtime_avatar_id,omitempty"`
+	RuntimeSessionID       string `json:"runtime_session_id"`
+	Role                   string `json:"role"`
+	Position               int    `json:"position"`
+	Mode                   string `json:"mode,omitempty"`
+	LiveKitURL             string `json:"livekit_url,omitempty"`
+}
+
+type AIRuntimeSessionRepository interface {
+	GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeStreamBinding, error)
+	ClaimRuntimeSession(ctx context.Context, session *AIRuntimeSession) (*AIRuntimeSessionClaim, error)
+	CompleteRuntimeSessionStart(ctx context.Context, tenantID, streamSessionID string, completion AIRuntimeSessionStartCompletion) (*AIRuntimeSession, error)
+	MarkRuntimeSessionStatus(ctx context.Context, tenantID, streamSessionID, status, lastError string, occurredAt time.Time) (*AIRuntimeSession, error)
+	MergeRuntimeSessionMetadata(ctx context.Context, tenantID, streamSessionID string, patch map[string]any) (*AIRuntimeSession, error)
+	GetRuntimeSession(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeSession, error)
+	ListActiveRuntimeSessions(ctx context.Context, limit int) ([]*AIRuntimeSession, error)
+	ResolveAISessionID(ctx context.Context, tenantID, streamSessionID string) (string, error)
+}
+
+type AIRuntimeAvatar struct {
+	ID              string     `json:"id"`
+	TenantID        string     `json:"tenant_id"`
+	AIHostID        string     `json:"ai_host_id"`
+	AIHostConfigID  string     `json:"ai_host_config_id,omitempty"`
+	RuntimeAvatarID string     `json:"-"`
+	Scope           string     `json:"scope"`
+	RefPhotoURL     string     `json:"ref_photo_url,omitempty"`
+	Voice           string     `json:"voice,omitempty"`
+	Status          string     `json:"status"`
+	CreatedBy       string     `json:"created_by,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	DeletedAt       *time.Time `json:"deleted_at,omitempty"`
+}
+
+type AIRuntimeAvatarRepository interface {
+	ValidateAIHostBinding(ctx context.Context, tenantID, aiHostID, aiHostConfigID string) error
+	CreateRuntimeAvatar(ctx context.Context, avatar *AIRuntimeAvatar) error
+	GetRuntimeAvatar(ctx context.Context, tenantID, avatarID string) (*AIRuntimeAvatar, error)
+	GetDefaultRuntimeAvatar(ctx context.Context, tenantID, aiHostID, aiHostConfigID string) (*AIRuntimeAvatar, error)
+	ListRuntimeAvatars(ctx context.Context, tenantID, aiHostID string) ([]*AIRuntimeAvatar, error)
+	UpdateRuntimeAvatar(ctx context.Context, avatar *AIRuntimeAvatar) error
+	DeleteRuntimeAvatar(ctx context.Context, tenantID, avatarID string, deletedAt time.Time) error
+}
+
+type AIRuntimeProduct struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description,omitempty"`
+	Price         *int64   `json:"price,omitempty"`
+	OriginalPrice *int64   `json:"original_price,omitempty"`
+	Promotion     string   `json:"promotion,omitempty"`
+	Colors        []string `json:"colors,omitempty"`
+	Sizes         []string `json:"sizes,omitempty"`
+	Material      string   `json:"material,omitempty"`
+	Shipping      string   `json:"shipping,omitempty"`
+	Warranty      string   `json:"warranty,omitempty"`
+	InStock       bool     `json:"in_stock"`
+	StockTotal    *int     `json:"stock_total,omitempty"`
+	RefImage      string   `json:"ref_image,omitempty"`
+	Features      []string `json:"features,omitempty"`
+}
+
+type AIRuntimeComment struct {
+	Text string   `json:"text"`
+	T    *float64 `json:"t,omitempty"`
+}
+
+type StartAIRuntimeSessionRequest struct {
+	AvatarID  string `json:"avatar_id,omitempty"`
+	IsSandbox *bool  `json:"is_sandbox,omitempty"`
+}
+
+type StartAIRuntimeSessionResponse struct {
+	Session            *AIRuntimeSession      `json:"session"`
+	LiveKitClientToken string                 `json:"livekit_client_token,omitempty"`
+	MediaSources       []AIRuntimeMediaSource `json:"media_sources,omitempty"`
+	Replayed           bool                   `json:"replayed"`
+}
+
+type AIRuntimeSayRequest struct {
+	Text     string `json:"text"`
+	Generate bool   `json:"generate"`
+}
+
+type AIRuntimeSayResponse struct {
+	OK    bool   `json:"ok"`
+	Reply string `json:"reply,omitempty"`
+}
+
+type AIRuntimeChatRequest struct {
+	Text   string   `json:"text"`
+	Author string   `json:"author,omitempty"`
+	TS     *float64 `json:"ts,omitempty"`
+}
+
+type AIRuntimeChatResponse struct {
+	Accepted   bool           `json:"accepted"`
+	CommentID  string         `json:"comment_id,omitempty"`
+	QueueStats map[string]any `json:"queue_stats,omitempty"`
+}
+
+// AIRuntimePlatformEvent mirrors the canonical AI Runtime /events envelope.
+// Livento adapters normalize every social platform into this shape before the
+// provider boundary so the AI Runtime never needs platform-specific routes.
+type AIRuntimePlatformEvent struct {
+	EventID        string                    `json:"event_id"`
+	Platform       string                    `json:"platform"`
+	SourceStreamID string                    `json:"source_stream_id"`
+	OccurredAt     float64                   `json:"occurred_at"`
+	Type           string                    `json:"type"`
+	Viewer         *AIRuntimeViewerReference `json:"viewer,omitempty"`
+	Payload        AIRuntimeEventPayload     `json:"payload"`
+}
+
+type AIRuntimeViewerReference struct {
+	ViewerID    string `json:"viewer_id"`
+	DisplayName string `json:"display_name,omitempty"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+}
+
+type AIRuntimeEventPayload struct {
+	Text  string `json:"text,omitempty"`
+	Count *int   `json:"count,omitempty"`
+}
+
+type AIRuntimeEventsRequest struct {
+	Events []AIRuntimePlatformEvent `json:"events"`
+}
+
+type AIRuntimeEventOutcome struct {
+	EventID   string `json:"event_id"`
+	Status    string `json:"status"`
+	CommentID string `json:"comment_id,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type AIRuntimeEventsResponse struct {
+	Events    []AIRuntimeEventOutcome `json:"events"`
+	Accepted  int                     `json:"accepted"`
+	Duplicate int                     `json:"duplicate"`
+	Rejected  int                     `json:"rejected"`
+}
+
+type AIRuntimeIngestRequest struct {
+	Comments    []AIRuntimeComment `json:"comments"`
+	ViewerCount *int               `json:"viewer_count,omitempty"`
+	MessageRate *float64           `json:"msg_rate,omitempty"`
+}
+
+type AIRuntimeAttachRequest struct {
+	Products      []AIRuntimeProduct      `json:"products"`
+	ShopProfile   *AIRuntimeShopProfile   `json:"shop_profile,omitempty"`
+	RuntimeConfig *AIRuntimeRuntimeConfig `json:"runtime_config,omitempty"`
+}
+
+type AIRuntimeShopProfile struct {
+	ShopName     string `json:"shop_name,omitempty"`
+	HostName     string `json:"host_name,omitempty"`
+	Address      string `json:"address,omitempty"`
+	Phone        string `json:"phone,omitempty"`
+	SellingStyle string `json:"selling_style,omitempty"`
+}
+
+// AIRuntimeRuntimeConfig intentionally contains only fields implemented by
+// the inspected AI Runtime. Pointer fields preserve partial PATCH semantics.
+type AIRuntimeRuntimeConfig struct {
+	CommentRate            *float64 `json:"comment_rate,omitempty"`
+	MaxQAClustersPerWindow *int     `json:"max_qa_clusters_per_window,omitempty"`
+	QAWindowHardTimeoutSec *float64 `json:"qa_window_hard_timeout_sec,omitempty"`
+	QATopicCooldownSec     *float64 `json:"qa_topic_cooldown_sec,omitempty"`
+	AnswerCacheVariants    *int     `json:"answer_cache_variants,omitempty"`
+	PreparedTurnDepth      *int     `json:"prepared_turn_depth,omitempty"`
+	TransientRetryCount    *int     `json:"transient_retry_count,omitempty"`
+	DemandPivotEnterShare  *float64 `json:"demand_pivot_enter_share,omitempty"`
+	DemandPivotExitShare   *float64 `json:"demand_pivot_exit_share,omitempty"`
+	DemandPivotMinComments *int     `json:"demand_pivot_min_comments,omitempty"`
+	DemandPivotScoreMargin *float64 `json:"demand_pivot_score_margin,omitempty"`
+}
+
+type AIRuntimeConfigResponse struct {
+	OK             bool `json:"ok"`
+	ConfigRevision int  `json:"config_revision,omitempty"`
+}
+
+type AIRuntimeScriptSetBindingRequest struct {
+	ScriptSetID string `json:"script_set_id"`
+}
+
+type AIRuntimePlanRequest struct {
+	Products []AIRuntimeProduct `json:"products,omitempty"`
+	Persona  string             `json:"persona,omitempty"`
+}
+
+type AIRuntimeOpeningPhase struct {
+	IntroShop   string `json:"intro_shop"`
+	Persona     string `json:"persona"`
+	PullView    string `json:"pull_view"`
+	CallToShare string `json:"call_to_share"`
+}
+
+type AIRuntimeSellingPhase struct {
+	ProductID        string   `json:"product_id"`
+	ProductName      string   `json:"product_name"`
+	KeySellingPoints []string `json:"key_selling_points"`
+	MinDurationSec   int      `json:"min_duration_sec"`
+	MaxDurationSec   int      `json:"max_duration_sec"`
+	TransitionCue    string   `json:"transition_cue"`
+}
+
+type AIRuntimeClosingPhase struct {
+	Thanks     string `json:"thanks"`
+	FollowCTA  string `json:"follow_cta"`
+	TeaserNext string `json:"teaser_next"`
+}
+
+type AIRuntimeRunPlan struct {
+	Phases  []string                `json:"phases"`
+	Opening AIRuntimeOpeningPhase   `json:"opening"`
+	Selling []AIRuntimeSellingPhase `json:"selling"`
+	Closing AIRuntimeClosingPhase   `json:"closing"`
+	Persona string                  `json:"persona,omitempty"`
+}
+
+type AIRuntimePlanResponse struct {
+	OK        bool             `json:"ok"`
+	SessionID string           `json:"session_id"`
+	Plan      AIRuntimeRunPlan `json:"plan"`
+}
+
+type AIRuntimeMediaToken struct {
+	LiveKitURL string `json:"livekit_url"`
+	Token      string `json:"token"`
+	Room       string `json:"room"`
+}
+
+// AIRuntimeMediaSource is the browser-safe, short-lived connection contract
+// for one real KOL media room. It contains no tenant, config or audit metadata.
+type AIRuntimeMediaSource struct {
+	AIHostID   string `json:"ai_host_id"`
+	Role       string `json:"role"`
+	Position   int    `json:"position"`
+	Primary    bool   `json:"primary"`
+	LiveKitURL string `json:"livekit_url"`
+	Token      string `json:"token"`
+}
+
+type AIRuntimeMediaSourcesResponse struct {
+	Sources []AIRuntimeMediaSource `json:"sources"`
+}
+
+type CreateAIRuntimeAvatarRequest struct {
+	AIHostID       string `json:"ai_host_id"`
+	AIHostConfigID string `json:"ai_host_config_id,omitempty"`
+	Scope          string `json:"scope,omitempty"`
+	RefPhotoURL    string `json:"ref_photo_url,omitempty"`
+	Voice          string `json:"voice,omitempty"`
+}
+
+type UpdateAIRuntimeAvatarRequest struct {
+	Scope       *string `json:"scope,omitempty"`
+	RefPhotoURL *string `json:"ref_photo_url,omitempty"`
+	Voice       *string `json:"voice,omitempty"`
+}
+
+type AIRuntimeHealth struct {
+	OK              bool   `json:"ok"`
+	Status          string `json:"status,omitempty"`
+	RenderBackend   string `json:"render_backend,omitempty"`
+	StoreBackend    string `json:"store_backend,omitempty"`
+	APIKeyLoaded    *bool  `json:"api_key_loaded,omitempty"`
+	DirectorEnabled *bool  `json:"director_enabled,omitempty"`
+	LLMEngine       string `json:"llm_engine,omitempty"`
+	TTSEngine       string `json:"tts_engine,omitempty"`
+	LLMLoadError    string `json:"llm_load_error,omitempty"`
+	TTSLoadError    string `json:"tts_load_error,omitempty"`
+}
+
+type AIRuntimeControlUsecase interface {
+	Health(ctx context.Context) (*AIRuntimeHealth, error)
+	Readiness(ctx context.Context) (*AIRuntimeHealth, error)
+	StartSession(ctx context.Context, tenantID, streamSessionID, actorID, idempotencyKey string, req StartAIRuntimeSessionRequest) (*StartAIRuntimeSessionResponse, error)
+	GetSession(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeSession, error)
+	Say(ctx context.Context, tenantID, streamSessionID string, req AIRuntimeSayRequest) (*AIRuntimeSayResponse, error)
+	Interrupt(ctx context.Context, tenantID, streamSessionID string) error
+	Stop(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeSession, error)
+	Attach(ctx context.Context, tenantID, streamSessionID string, req AIRuntimeAttachRequest) (map[string]any, error)
+	Events(ctx context.Context, tenantID, streamSessionID string, req AIRuntimeEventsRequest) (*AIRuntimeEventsResponse, error)
+	ApplyConfig(ctx context.Context, tenantID, streamSessionID string, req AIRuntimeRuntimeConfig) (*AIRuntimeConfigResponse, error)
+	BindScriptSet(ctx context.Context, tenantID, streamSessionID string, req AIRuntimeScriptSetBindingRequest) (map[string]any, error)
+	Ingest(ctx context.Context, tenantID, streamSessionID string, req AIRuntimeIngestRequest) (map[string]any, error)
+	Chat(ctx context.Context, tenantID, streamSessionID string, req AIRuntimeChatRequest) (*AIRuntimeChatResponse, error)
+	CreatePlan(ctx context.Context, tenantID, streamSessionID string, req AIRuntimePlanRequest) (*AIRuntimePlanResponse, error)
+	MintMediaToken(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeMediaToken, error)
+	MintMediaSources(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeMediaSourcesResponse, error)
+}
+
+type AIRuntimeAvatarUsecase interface {
+	CreateAvatar(ctx context.Context, tenantID, actorID string, req CreateAIRuntimeAvatarRequest) (*AIRuntimeAvatar, error)
+	GetAvatar(ctx context.Context, tenantID, avatarID string) (*AIRuntimeAvatar, error)
+	ListAvatars(ctx context.Context, tenantID, aiHostID string) ([]*AIRuntimeAvatar, error)
+	UpdateAvatar(ctx context.Context, tenantID, avatarID string, req UpdateAIRuntimeAvatarRequest) (*AIRuntimeAvatar, error)
+	DeleteAvatar(ctx context.Context, tenantID, avatarID string) error
+	RegenerateIdle(ctx context.Context, tenantID, avatarID string) (map[string]any, error)
+}

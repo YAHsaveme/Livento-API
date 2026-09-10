@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" role="img" aria-labelledby="title desc">
+  <title id="title">AI artifact pipeline</title>
+  <desc id="desc">Pipeline showing script processing into text, audio, frames, video and usage metadata.</desc>
+  <defs>
+    <style>
+      .bg{fill:#f8fafc}.title{font:700 24px Arial,sans-serif;fill:#0f172a}.h{font:700 16px Arial,sans-serif;fill:#0f172a}.t{font:13px Arial,sans-serif;fill:#334155}.box{fill:#fff;stroke:#2563eb;stroke-width:2;rx:12}.ai{fill:#ecfdf5;stroke:#16a34a}.out{fill:#fff7ed;stroke:#ea580c}.safe{fill:#fef2f2;stroke:#dc2626}.line{fill:none;stroke:#475569;stroke-width:2;marker-end:url(#arrow)}
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="1200" height="680"/>
+  <text x="48" y="52" class="title">AI Output Artifact Pipeline</text>
+  <text x="48" y="82" class="t">Large media artifacts are uploaded to storage. API/webhook payloads carry metadata, URLs, checksums and usage only.</text>
+
+  <rect x="60" y="150" width="160" height="84" class="box"/>
+  <text x="102" y="184" class="h">Script Input</text>
+  <text x="82" y="210" class="t">text, scenes, language</text>
+
+  <rect x="280" y="122" width="178" height="84" class="box ai"/>
+  <text x="316" y="156" class="h">Context Builder</text>
+  <text x="302" y="182" class="t">persona, product facts, policy</text>
+  <rect x="280" y="244" width="178" height="84" class="box safe"/>
+  <text x="312" y="278" class="h">Safety Guard</text>
+  <text x="303" y="304" class="t">input/output moderation</text>
+
+  <rect x="526" y="122" width="160" height="84" class="box ai"/>
+  <text x="580" y="156" class="h">LLM</text>
+  <text x="552" y="182" class="t">text response/deltas</text>
+  <rect x="526" y="244" width="160" height="84" class="box ai"/>
+  <text x="580" y="278" class="h">TTS</text>
+  <text x="555" y="304" class="t">audio chunks/file</text>
+  <rect x="526" y="366" width="160" height="84" class="box ai"/>
+  <text x="548" y="400" class="h">Avatar/Frames</text>
+  <text x="550" y="426" class="t">image frames/video</text>
+
+  <rect x="760" y="122" width="176" height="84" class="box out"/>
+  <text x="798" y="156" class="h">Text Result</text>
+  <text x="790" y="182" class="t">JSON payload/action suggestion</text>
+  <rect x="760" y="244" width="176" height="84" class="box out"/>
+  <text x="800" y="278" class="h">Audio Artifact</text>
+  <text x="792" y="304" class="t">url, format, duration_ms</text>
+  <rect x="760" y="366" width="176" height="84" class="box out"/>
+  <text x="806" y="400" class="h">Frame Artifact</text>
+  <text x="780" y="426" class="t">frame_index, timestamp, url</text>
+
+  <rect x="1000" y="244" width="150" height="84" class="box out"/>
+  <text x="1034" y="278" class="h">Final Video</text>
+  <text x="1024" y="304" class="t">url, thumbnail, duration</text>
+  <rect x="760" y="504" width="390" height="84" class="box"/>
+  <text x="898" y="538" class="h">Usage Metadata</text>
+  <text x="800" y="564" class="t">input_tokens, output_tokens, tts_characters, audio_duration_ms, gpu_seconds, latency_ms</text>
+
+  <path d="M220 192 H280" class="line"/>
+  <path d="M458 164 H526" class="line"/>
+  <path d="M458 286 H526" class="line"/>
+  <path d="M606 206 V244" class="line"/>
+  <path d="M606 328 V366" class="line"/>
+  <path d="M686 164 H760" class="line"/>
+  <path d="M686 286 H760" class="line"/>
+  <path d="M686 408 H760" class="line"/>
+  <path d="M936 408 C982 408 1000 352 1038 328" class="line"/>
+  <path d="M848 450 V504" class="line"/>
+  <path d="M1075 328 V504" class="line"/>
+</svg>

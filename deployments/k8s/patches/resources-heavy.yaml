@@ -1,0 +1,9 @@
+- op: add
+  path: /spec/template/spec/containers/0/resources
+  value:
+    requests:
+      cpu: 300m
+      memory: 384Mi
+    limits:
+      cpu: "2"
+      memory: 1536Mi

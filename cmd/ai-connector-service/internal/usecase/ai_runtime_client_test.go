@@ -1,0 +1,247 @@
+package usecase
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+)
+
+func TestHTTPAIRuntimeClientSubmitLiveInput(t *testing.T) {
+	var gotPath string
+	var gotAuth string
+	var gotIdempotencyKey string
+	var gotReq domain.AIRuntimeEventsRequest
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotIdempotencyKey = r.Header.Get("Idempotency-Key")
+		if r.Method != http.MethodPost {
+			t.Fatalf("method = %s, want POST", r.Method)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(domain.AIRuntimeEventsResponse{
+			Accepted: 1,
+			Events: []domain.AIRuntimeEventOutcome{{
+				EventID: "idem-1", Status: "accepted", CommentID: "comment-1",
+			}},
+		})
+	}))
+	defer server.Close()
+
+	client := NewHTTPAIRuntimeClient(server.URL, "secret-token", time.Second, nil)
+	resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", domain.LiveChatInputRequest{
+		RequestID:      "req-chat-1",
+		IdempotencyKey: "idem-1",
+		TenantID:       "tenant-1",
+		StreamID:       "stream-1",
+		Input: domain.LiveChatInput{
+			Type:     domain.LiveChatInputType,
+			Platform: "tiktok",
+			Message:  "Hello",
+		},
+		OutputRequested: domain.LiveChatOutputRequested{Text: true},
+	})
+	if err != nil {
+		t.Fatalf("SubmitLiveInput() error = %v", err)
+	}
+	if resp.AIJobID != "comment-1" {
+		t.Fatalf("ai job id = %s, want comment-1", resp.AIJobID)
+	}
+	if gotPath != "/api/v1/sessions/ai-sess-1/events" {
+		t.Fatalf("path = %s, want /api/v1/sessions/ai-sess-1/events", gotPath)
+	}
+	if gotAuth != "Bearer secret-token" {
+		t.Fatalf("auth = %q, want bearer token", gotAuth)
+	}
+	if gotIdempotencyKey != "idem-1" {
+		t.Fatalf("idempotency key = %q, want idem-1", gotIdempotencyKey)
+	}
+	if len(gotReq.Events) != 1 || gotReq.Events[0].Payload.Text != "Hello" || gotReq.Events[0].Type != "viewer.comment" {
+		t.Fatalf("request = %#v", gotReq)
+	}
+}
+
+func TestHTTPAIRuntimeClientSubmitGenerationRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/generation/jobs" {
+			t.Fatalf("path = %s, want /v1/generation/jobs", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"request_id":"req-1","status":"accepted","ai_job_id":"ai-job-1"}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil)
+	aiJobID, err := client.SubmitGenerationRequest(context.Background(), AIRuntimeRequest{
+		RequestID:      "req-1",
+		IdempotencyKey: "idem-1",
+		TenantID:       "tenant-1",
+	})
+	if err != nil {
+		t.Fatalf("SubmitGenerationRequest() error = %v", err)
+	}
+	if aiJobID != "ai-job-1" {
+		t.Fatalf("ai job id = %s, want ai-job-1", aiJobID)
+	}
+}
+
+func TestHTTPAIRuntimeClientReturnsStatusError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "runtime down", http.StatusBadGateway)
+	}))
+	defer server.Close()
+
+	client := NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil)
+	_, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", domain.LiveChatInputRequest{
+		RequestID:      "req-chat-1",
+		IdempotencyKey: "idem-1",
+		TenantID:       "tenant-1",
+		StreamID:       "stream-1",
+		Input:          domain.LiveChatInput{Type: domain.LiveChatInputType, Message: "Hello"},
+	})
+	if err == nil {
+		t.Fatal("SubmitLiveInput() error = nil, want status error")
+	}
+}
+
+func TestHTTPAIRuntimeClientUsesCurrentSessionContractAndAuthPlanes(t *testing.T) {
+	type requestRecord struct {
+		path string
+		auth string
+	}
+	var requests []requestRecord
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, requestRecord{
+			path: r.URL.Path,
+			auth: r.Header.Get("Authorization"),
+		})
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/sessions":
+			_, _ = w.Write([]byte(`{"session_id":"runtime-1","livekit_url":"ws://livekit","livekit_client_token":"short-lived","mode":"SANDBOX"}`))
+		case "/api/v1/engines":
+			_, _ = w.Write([]byte(`{"llm":"ready"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{
+		BaseURL:   server.URL + "/api/v1/",
+		ViewerKey: "viewer-secret",
+		AdminKey:  "admin-secret",
+		Timeout:   time.Second,
+	})
+	started, err := client.StartRuntimeSession(context.Background(), "", true)
+	if err != nil {
+		t.Fatalf("StartRuntimeSession() error = %v", err)
+	}
+	if started.SessionID != "runtime-1" || started.LiveKitClientToken != "short-lived" {
+		t.Fatalf("start response = %#v", started)
+	}
+	if _, err := client.EngineStatus(context.Background()); err != nil {
+		t.Fatalf("EngineStatus() error = %v", err)
+	}
+
+	if len(requests) != 2 {
+		t.Fatalf("request count = %d, want 2", len(requests))
+	}
+	if requests[0] != (requestRecord{path: "/api/v1/sessions", auth: "Bearer viewer-secret"}) {
+		t.Fatalf("viewer request = %#v", requests[0])
+	}
+	if requests[1] != (requestRecord{path: "/api/v1/engines", auth: "Bearer admin-secret"}) {
+		t.Fatalf("admin request = %#v", requests[1])
+	}
+}
+
+func TestHTTPAIRuntimeClientCanReadApprovedTextVerbatim(t *testing.T) {
+	var payload domain.AIRuntimeSayRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/sessions/runtime-1/say" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode say request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPAIRuntimeClient(server.URL+"/api/v1", "viewer-secret", time.Second, nil)
+	if _, err := client.Say(context.Background(), "runtime-1", domain.AIRuntimeSayRequest{
+		Text:     "Nội dung đã được duyệt",
+		Generate: false,
+	}); err != nil {
+		t.Fatalf("Say() error = %v", err)
+	}
+	if payload.Text != "Nội dung đã được duyệt" || payload.Generate {
+		t.Fatalf("payload = %#v, want generate=false", payload)
+	}
+}
+
+func TestHTTPAIRuntimeClientUsesOperationalHealthRoutesWithoutAuth(t *testing.T) {
+	type requestRecord struct {
+		method string
+		path   string
+		auth   string
+	}
+	var requests []requestRecord
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, requestRecord{
+			method: r.Method,
+			path:   r.URL.Path,
+			auth:   r.Header.Get("Authorization"),
+		})
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health/live":
+			_, _ = w.Write([]byte(`{"ok":true,"status":"live","render_backend":"gpu"}`))
+		case "/health/ready":
+			_, _ = w.Write([]byte(`{"ok":true,"status":"ready","render_backend":"gpu"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{
+		BaseURL:   server.URL + "/api/v1/",
+		ViewerKey: "viewer-secret",
+		AdminKey:  "admin-secret",
+		Timeout:   time.Second,
+	})
+	if health, err := client.Health(context.Background()); err != nil {
+		t.Fatalf("Health() error = %v", err)
+	} else if !health.OK || health.Status != "live" {
+		t.Fatalf("Health() = %#v", health)
+	}
+	if readiness, err := client.Readiness(context.Background()); err != nil {
+		t.Fatalf("Readiness() error = %v", err)
+	} else if !readiness.OK || readiness.Status != "ready" {
+		t.Fatalf("Readiness() = %#v", readiness)
+	}
+
+	want := []requestRecord{
+		{method: http.MethodGet, path: "/health/live"},
+		{method: http.MethodGet, path: "/health/ready"},
+	}
+	if len(requests) != len(want) {
+		t.Fatalf("request count = %d, want %d", len(requests), len(want))
+	}
+	for index := range want {
+		if requests[index] != want[index] {
+			t.Fatalf("request %d = %#v, want %#v", index, requests[index], want[index])
+		}
+	}
+}

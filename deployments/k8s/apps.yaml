@@ -1,0 +1,656 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-service
+  labels: &auth-labels
+    app: auth-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *auth-labels
+  template:
+    metadata:
+      labels: *auth-labels
+    spec:
+      containers:
+        - name: auth-service
+          image: livento-auth-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8001
+          envFrom: &app-env
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8001"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8001
+            httpGet:
+              path: /healthz
+              port: 8001
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8001
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth-service
+spec:
+  selector:
+    app: auth-service
+  ports:
+    - name: http
+      port: 8001
+      targetPort: 8001
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tenant-service
+  labels: &tenant-labels
+    app: tenant-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *tenant-labels
+  template:
+    metadata:
+      labels: *tenant-labels
+    spec:
+      containers:
+        - name: tenant-service
+          image: livento-tenant-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8002
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8002"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8002
+            httpGet:
+              path: /healthz
+              port: 8002
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8002
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tenant-service
+spec:
+  selector:
+    app: tenant-service
+  ports:
+    - name: http
+      port: 8002
+      targetPort: 8002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-host-service
+  labels: &ai-host-labels
+    app: ai-host-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *ai-host-labels
+  template:
+    metadata:
+      labels: *ai-host-labels
+    spec:
+      containers:
+        - name: ai-host-service
+          image: livento-ai-host-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8003
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8003"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8003
+            httpGet:
+              path: /healthz
+              port: 8003
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8003
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-host-service
+spec:
+  selector:
+    app: ai-host-service
+  ports:
+    - name: http
+      port: 8003
+      targetPort: 8003
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stream-service
+  labels: &stream-labels
+    app: stream-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *stream-labels
+  template:
+    metadata:
+      labels: *stream-labels
+    spec:
+      containers:
+        - name: stream-service
+          image: livento-stream-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8004
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8004"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8004
+            httpGet:
+              path: /healthz
+              port: 8004
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8004
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stream-service
+spec:
+  selector:
+    app: stream-service
+  ports:
+    - name: http
+      port: 8004
+      targetPort: 8004
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-connector-service
+  labels: &platform-labels
+    app: platform-connector-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *platform-labels
+  template:
+    metadata:
+      labels: *platform-labels
+    spec:
+      containers:
+        - name: platform-connector-service
+          image: livento-platform-connector-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8005
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8005"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8005
+            httpGet:
+              path: /healthz
+              port: 8005
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8005
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-connector-service
+spec:
+  selector:
+    app: platform-connector-service
+  ports:
+    - name: http
+      port: 8005
+      targetPort: 8005
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-connector-service
+  labels: &ai-connector-labels
+    app: ai-connector-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *ai-connector-labels
+  template:
+    metadata:
+      labels: *ai-connector-labels
+    spec:
+      containers:
+        - name: ai-connector-service
+          image: livento-ai-connector-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8006
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8006"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8006
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8006
+            periodSeconds: 10
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-connector-service
+spec:
+  selector:
+    app: ai-connector-service
+  ports:
+    - name: http
+      port: 8006
+      targetPort: 8006
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: realtime-gateway
+  labels: &realtime-labels
+    app: realtime-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *realtime-labels
+  template:
+    metadata:
+      labels: *realtime-labels
+    spec:
+      containers:
+        - name: realtime-gateway
+          image: livento-realtime-gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8007
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8007"
+            - name: REALTIME_KAFKA_GROUP_ID
+              value: "realtime-gateway"
+            - name: REALTIME_KAFKA_GROUP_SCOPE
+              value: "instance"
+            - name: REALTIME_INSTANCE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8007
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8007
+            initialDelaySeconds: 15
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: realtime-gateway
+spec:
+  selector:
+    app: realtime-gateway
+  ports:
+    - name: http
+      port: 8007
+      targetPort: 8007
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: usage-service
+  labels: &usage-labels
+    app: usage-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *usage-labels
+  template:
+    metadata:
+      labels: *usage-labels
+    spec:
+      containers:
+        - name: usage-service
+          image: livento-usage-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8008
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8008"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8008
+            httpGet:
+              path: /healthz
+              port: 8008
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8008
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: usage-service
+spec:
+  selector:
+    app: usage-service
+  ports:
+    - name: http
+      port: 8008
+      targetPort: 8008
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics-service
+  labels: &analytics-labels
+    app: analytics-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *analytics-labels
+  template:
+    metadata:
+      labels: *analytics-labels
+    spec:
+      containers:
+        - name: analytics-service
+          image: livento-analytics-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8009
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8009"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8009
+            httpGet:
+              path: /readyz
+              port: 8009
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8009
+            periodSeconds: 10
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics-service
+spec:
+  selector:
+    app: analytics-service
+  ports:
+    - name: http
+      port: 8009
+      targetPort: 8009
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: moderation-service
+  labels: &moderation-labels
+    app: moderation-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *moderation-labels
+  template:
+    metadata:
+      labels: *moderation-labels
+    spec:
+      containers:
+        - name: moderation-service
+          image: livento-moderation-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8010
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8010"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8010
+            httpGet:
+              path: /healthz
+              port: 8010
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8010
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: moderation-service
+spec:
+  selector:
+    app: moderation-service
+  ports:
+    - name: http
+      port: 8010
+      targetPort: 8010
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: audit-service
+  labels: &audit-labels
+    app: audit-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *audit-labels
+  template:
+    metadata:
+      labels: *audit-labels
+    spec:
+      containers:
+        - name: audit-service
+          image: livento-audit-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8011
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8011"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8011
+            httpGet:
+              path: /healthz
+              port: 8011
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8011
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: audit-service
+spec:
+  selector:
+    app: audit-service
+  ports:
+    - name: http
+      port: 8011
+      targetPort: 8011
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: customer-service
+  labels: &customer-labels
+    app: customer-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: *customer-labels
+  template:
+    metadata:
+      labels: *customer-labels
+    spec:
+      containers:
+        - name: customer-service
+          image: livento-customer-service:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8012
+          envFrom:
+            - configMapRef:
+                name: livento-config
+            - secretRef:
+                name: livento-secret
+          env:
+            - name: PORT
+              value: "8012"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          readinessProbe: &http-probe-8012
+            httpGet:
+              path: /readyz
+              port: 8012
+            periodSeconds: 10
+          livenessProbe:
+            <<: *http-probe-8012
+            httpGet:
+              path: /healthz
+              port: 8012
+            initialDelaySeconds: 15
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: customer-service
+spec:
+  selector:
+    app: customer-service
+  ports:
+    - name: http
+      port: 8012
+      targetPort: 8012

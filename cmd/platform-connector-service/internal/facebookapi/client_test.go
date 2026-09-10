@@ -1,0 +1,84 @@
+package facebookapi
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestListLiveVideoCommentsUsesServerOwnedLiveIDAndCursor(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v25.0/live-123/comments" {
+			t.Fatalf("path = %q", r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer page-token" {
+			t.Fatalf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		if r.URL.Query().Get("after") != "cursor-1" || r.URL.Query().Get("order") != "chronological" {
+			t.Fatalf("query = %s", r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"comment-1","from":{"id":"viewer-1","name":"Mai"},"message":"Giá bao nhiêu?","created_time":"2026-08-27T05:00:00Z"}],"paging":{"cursors":{"after":"cursor-2"}}}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(Config{BaseURL: server.URL + "/v25.0", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := client.ListLiveVideoComments(context.Background(), "page-token", "live-123", "cursor-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.AfterCursor != "cursor-2" || len(page.Comments) != 1 {
+		t.Fatalf("page = %+v", page)
+	}
+	comment := page.Comments[0]
+	if comment.ID != "comment-1" || comment.AuthorID != "viewer-1" || comment.Message != "Giá bao nhiêu?" {
+		t.Fatalf("comment = %+v", comment)
+	}
+	if !comment.CreatedTime.Equal(time.Date(2026, time.August, 27, 5, 0, 0, 0, time.UTC)) {
+		t.Fatalf("created_time = %s", comment.CreatedTime)
+	}
+}
+
+func TestListLiveVideoCommentsReturnsSanitizedProviderError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"message":"sensitive provider detail","code":4,"error_subcode":2446079,"is_transient":true}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL + "/v25.0", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.ListLiveVideoComments(context.Background(), "page-token", "live-123", "")
+	apiErr, ok := err.(*APIError)
+	if !ok || apiErr.Code != 4 || apiErr.Subcode != 2446079 || apiErr.RetryAfter != 7*time.Second {
+		t.Fatalf("error = %#v", err)
+	}
+	if strings.Contains(err.Error(), "sensitive provider detail") {
+		t.Fatalf("provider message leaked: %v", err)
+	}
+}
+
+func TestNewClientRejectsUntrustedEndpoint(t *testing.T) {
+	if _, err := NewClient(Config{BaseURL: "https://attacker.example/v25.0"}); err != ErrInvalidEndpoint {
+		t.Fatalf("NewClient() error = %v", err)
+	}
+	if _, err := NewClient(Config{BaseURL: "https://graph.facebook.com/latest"}); err != ErrInvalidEndpoint {
+		t.Fatalf("NewClient() unversioned error = %v", err)
+	}
+}
+
+func TestParseTimeAcceptsGraphAPIOffsetWithoutColon(t *testing.T) {
+	got := parseTime("2026-08-27T12:00:00+0700")
+	want := time.Date(2026, time.August, 27, 5, 0, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Fatalf("parseTime() = %s, want %s", got, want)
+	}
+}

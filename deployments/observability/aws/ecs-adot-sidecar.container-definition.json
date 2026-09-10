@@ -1,0 +1,47 @@
+{
+  "name": "livento-otel-collector",
+  "image": "public.ecr.aws/aws-observability/aws-otel-collector:v0.49.0@sha256:d2bdfff2c377c3d71d78bd5d9ce9862fd535b12134a5739d87a07801297cf9fd",
+  "essential": false,
+  "cpu": 128,
+  "memoryReservation": 256,
+  "readonlyRootFilesystem": true,
+  "portMappings": [
+    {
+      "name": "otlp-http",
+      "containerPort": 4318,
+      "protocol": "tcp"
+    }
+  ],
+  "environment": [
+    {
+      "name": "AWS_REGION",
+      "value": "ap-northeast-2"
+    },
+    {
+      "name": "AWS_STS_REGIONAL_ENDPOINTS",
+      "value": "regional"
+    },
+    {
+      "name": "GOMEMLIMIT",
+      "value": "192MiB"
+    }
+  ],
+  "secrets": [
+    {
+      "name": "AOT_CONFIG_CONTENT",
+      "valueFrom": "/livento/prod/shared/OTEL_COLLECTOR_CONFIG"
+    }
+  ],
+  "linuxParameters": {
+    "initProcessEnabled": true
+  },
+  "stopTimeout": 30,
+  "logConfiguration": {
+    "logDriver": "awslogs",
+    "options": {
+      "awslogs-group": "/livento/prod/otel-collector",
+      "awslogs-region": "ap-northeast-2",
+      "awslogs-stream-prefix": "ecs"
+    }
+  }
+}

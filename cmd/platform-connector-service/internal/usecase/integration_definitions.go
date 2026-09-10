@@ -1,0 +1,111 @@
+package usecase
+
+import "github.com/livento/livento/cmd/platform-connector-service/internal/domain"
+
+func defaultPlatformDefinitions() []domain.PlatformDefinition {
+	return []domain.PlatformDefinition{
+		{
+			ID: domain.PlatformTikTok, Name: "TikTok", Category: "social_commerce",
+			AccessLevel:      domain.PlatformAccessPartnerApproval,
+			ConnectionModes:  []string{"official_oauth", "manual_rtmp", "partner_api", "signed_webhook"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, RTMPPublish: true, Webhooks: true, Commerce: true, ContentPublishing: true},
+			DocumentationURL: "https://developers.tiktok.com/doc/",
+			Notes:            []string{"API công khai hỗ trợ đăng nhập và đăng nội dung; quyền điều khiển LIVE cần TikTok phê duyệt hoặc cấu hình RTMP thủ công."},
+		},
+		{
+			ID: domain.PlatformTikTokShop, Name: "TikTok Shop", Category: "commerce",
+			AccessLevel:      domain.PlatformAccessPartnerApproval,
+			ConnectionModes:  []string{"seller_authorization", "shop_open_api", "signed_webhook"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, Webhooks: true, Commerce: true},
+			DocumentationURL: "https://partner.tiktokshop.com/docv2/page/authorization-overview-202407",
+			Notes:            []string{"Kết nối riêng cho cửa hàng, sản phẩm và đơn hàng. Quyền TikTok Shop không dùng chung với TikTok Login Kit hoặc quyền LIVE."},
+		},
+		{
+			ID: domain.PlatformYouTube, Name: "YouTube", Category: "video",
+			AccessLevel:      domain.PlatformAccessPublicAPI,
+			ConnectionModes:  []string{"official_oauth", "official_live_api", "rtmps", "websub"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, CreateLive: true, RTMPPublish: true, LiveChatRead: true, LiveChatWrite: true, Webhooks: true, ViewerMetrics: true, ContentPublishing: true},
+			DocumentationURL: "https://developers.google.com/youtube/v3/live/getting-started",
+			Notes:            []string{"Có thể tạo broadcast, tạo stream, bind, chuyển trạng thái và đọc live chat bằng API chính thức."},
+		},
+		{
+			ID: domain.PlatformFacebook, Name: "Facebook", Category: "social",
+			AccessLevel:      domain.PlatformAccessAppReview,
+			ConnectionModes:  []string{"meta_oauth", "live_video_api", "rtmps", "graph_webhook"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, CreateLive: true, RTMPPublish: true, LiveChatRead: true, Webhooks: true, ViewerMetrics: true, ContentPublishing: true},
+			DocumentationURL: "https://developers.facebook.com/docs/live-video-api/",
+			Notes:            []string{"Tính năng LIVE và quyền Page cần Meta App Review; chỉ bật production sau khi quyền đã được phê duyệt."},
+		},
+		{
+			ID: domain.PlatformInstagram, Name: "Instagram", Category: "social",
+			AccessLevel:      domain.PlatformAccessManualRTMP,
+			ConnectionModes:  []string{"meta_oauth", "manual_rtmp", "graph_webhook"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, RTMPPublish: true, Webhooks: true, ViewerMetrics: true, ContentPublishing: true},
+			DocumentationURL: "https://developers.facebook.com/docs/instagram-platform/",
+			Notes:            []string{"Không giả định có API công khai để tạo Instagram Live; sử dụng Live Producer/RTMP khi tài khoản đủ điều kiện."},
+		},
+		{
+			ID: domain.PlatformTwitch, Name: "Twitch", Category: "gaming",
+			AccessLevel:      domain.PlatformAccessPublicAPI,
+			ConnectionModes:  []string{"official_oauth", "helix_api", "eventsub", "rtmps"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, RTMPPublish: true, LiveChatRead: true, LiveChatWrite: true, Webhooks: true, ViewerMetrics: true},
+			DocumentationURL: "https://dev.twitch.tv/docs/api/",
+			Notes:            []string{"Helix và EventSub quản lý dữ liệu/kênh; encoder phát media qua RTMP/RTMPS."},
+		},
+		{
+			ID: domain.PlatformShopee, Name: "Shopee Live", Category: "commerce",
+			AccessLevel:      domain.PlatformAccessPartnerApproval,
+			ConnectionModes:  []string{"seller_authorization", "partner_api", "partner_rtmp", "push_mechanism"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, RTMPPublish: true, Webhooks: true, Commerce: true},
+			DocumentationURL: "https://open.shopee.com/",
+			Notes:            []string{"Open Platform công khai chủ yếu cho sản phẩm, đơn hàng và vận hành shop; LIVE cần quyền đối tác theo thị trường."},
+		},
+		{
+			ID: domain.PlatformLazada, Name: "Lazada Live", Category: "commerce",
+			AccessLevel:      domain.PlatformAccessPartnerApproval,
+			ConnectionModes:  []string{"seller_oauth", "lazop", "partner_rtmp", "push_webhook"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, RTMPPublish: true, Webhooks: true, Commerce: true, ContentPublishing: true},
+			DocumentationURL: "https://open.lazada.com/apps/doc/getting_started",
+			Notes:            []string{"LazOP hỗ trợ seller, sản phẩm, đơn hàng và media; LazLive cần quyền đối tác riêng nếu API LIVE không xuất hiện trong app."},
+		},
+		{
+			ID: domain.PlatformZalo, Name: "Zalo", Category: "messaging",
+			AccessLevel:      domain.PlatformAccessLimitedAPI,
+			ConnectionModes:  []string{"zalo_oauth", "oa_openapi", "oa_webhook", "external_live_link"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, LiveChatRead: true, LiveChatWrite: true, Webhooks: true, ContentPublishing: true},
+			DocumentationURL: "https://developers.zalo.me/docs/",
+			Notes:            []string{"Zalo OA OpenAPI hỗ trợ nội dung và tương tác; không công bố API tạo livestream nên LIVENTO dùng liên kết live bên ngoài khi cần."},
+		},
+		{
+			ID: domain.PlatformX, Name: "X", Category: "social",
+			AccessLevel:      domain.PlatformAccessPartnerApproval,
+			ConnectionModes:  []string{"oauth2", "media_studio_partner", "manual_rtmp"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, RTMPPublish: true, Webhooks: true, ContentPublishing: true},
+			DocumentationURL: "https://developer.x.com/en/docs",
+			Notes:            []string{"Live production thường phụ thuộc Media Studio/đối tác; không bật tự động nếu chưa có quyền tài khoản."},
+		},
+		{
+			ID: domain.PlatformLinkedIn, Name: "LinkedIn Live", Category: "professional",
+			AccessLevel:      domain.PlatformAccessPartnerApproval,
+			ConnectionModes:  []string{"oauth2", "live_video_partner", "rtmps"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, CreateLive: true, RTMPPublish: true, Webhooks: true, ViewerMetrics: true, ContentPublishing: true},
+			DocumentationURL: "https://learn.microsoft.com/linkedin/marketing/community-management/shares/live-video-api/",
+			Notes:            []string{"Yêu cầu quyền LinkedIn Live Video API và quy trình xét duyệt ứng dụng."},
+		},
+		{
+			ID: domain.PlatformKick, Name: "Kick", Category: "gaming",
+			AccessLevel:      domain.PlatformAccessLimitedAPI,
+			ConnectionModes:  []string{"oauth2", "public_api", "webhook", "manual_rtmp"},
+			Capabilities:     domain.PlatformCapabilities{OAuth: true, RTMPPublish: true, LiveChatRead: true, LiveChatWrite: true, Webhooks: true, ViewerMetrics: true},
+			DocumentationURL: "https://docs.kick.com/",
+			Notes:            []string{"Dùng API chính thức cho dữ liệu được công bố và RTMP thủ công cho media nếu API không cấp stream key."},
+		},
+		{
+			ID: domain.PlatformCustom, Name: "Nền tảng tùy chỉnh", Category: "custom",
+			AccessLevel:     domain.PlatformAccessCustom,
+			ConnectionModes: []string{"canonical_webhook", "signed_webhook", "manual_rtmp"},
+			Capabilities:    domain.PlatformCapabilities{RTMPPublish: true, LiveChatRead: true, Webhooks: true, ViewerMetrics: true, Commerce: true},
+			Notes:           []string{"Fallback chuẩn cho nền tảng mới: webhook có chữ ký, canonical event schema và RTMP do khách hàng cung cấp."},
+		},
+	}
+}

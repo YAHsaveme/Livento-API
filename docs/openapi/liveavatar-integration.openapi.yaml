@@ -1,0 +1,480 @@
+openapi: 3.0.3
+info:
+  title: Livento LiveAvatar LITE Facade
+  version: 1.0.0
+  description: >
+    Tenant-safe backend facade for LiveAvatar LITE and Sandbox Mode. Provider,
+    LLM and TTS credentials never cross this API boundary.
+servers:
+  - url: https://api.livento.me
+security:
+  - bearerAuth: []
+tags:
+  - name: LiveAvatar
+paths:
+  /api/v1/workspaces/{tenantID}/live-avatar/voice-profiles/:
+    get:
+      tags: [LiveAvatar]
+      operationId: listLiveAvatarVoiceProfiles
+      description: Lists tenant-owned voice profiles without provider identifiers.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+      responses:
+        '200':
+          description: Active voice profiles visible to this workspace.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeTTSVoiceProfileList'
+    post:
+      tags: [LiveAvatar]
+      operationId: createLiveAvatarVoiceProfile
+      description: >
+        Owner/admin only. Idempotency-Key is mandatory. Send a bounded PCM WAV
+        body for a cloned profile, or preset=true with an empty body.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: display_name
+          in: query
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 128}
+        - name: style
+          in: query
+          required: false
+          schema: {type: string, maxLength: 64, default: natural}
+        - name: preset
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+      requestBody:
+        required: false
+        content:
+          audio/wav:
+            schema: {type: string, format: binary, maxLength: 1048576}
+          audio/x-wav:
+            schema: {type: string, format: binary, maxLength: 1048576}
+      responses:
+        '200':
+          description: Idempotent replay of an existing active voice profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeTTSVoiceProfileResult'
+        '201':
+          description: Voice profile enrolled and activated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeTTSVoiceProfileResult'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/workspaces/{tenantID}/live-avatar/voice-profiles/{voiceProfileID}:
+    delete:
+      tags: [LiveAvatar]
+      operationId: deleteLiveAvatarVoiceProfile
+      description: Owner/admin only. Deletes the provider profile before retiring the local mapping.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/VoiceProfileID'
+      responses:
+        '204': {description: Voice profile deleted.}
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/workspaces/{tenantID}/live-avatar/health:
+    get:
+      tags: [LiveAvatar]
+      operationId: getLiveAvatarHealth
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+      responses:
+        '200':
+          description: Configuration status without secret values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeLiveAvatarHealth'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/:
+    get:
+      tags: [LiveAvatar]
+      operationId: getLiveAvatarSession
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+      responses:
+        '200':
+          description: Tenant-safe session lifecycle projection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeLiveAvatarSession'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/start:
+    post:
+      tags: [LiveAvatar]
+      operationId: startLiveAvatarSession
+      description: Owner/admin only. Idempotency-Key is mandatory.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartLiveAvatarSessionRequest'
+      responses:
+        '201':
+          description: Session created and WebSocket connected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeLiveAvatarSessionStart'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/media:
+    get:
+      tags: [LiveAvatar]
+      operationId: getLiveAvatarMedia
+      description: Returns only the in-memory, short-lived LiveKit viewer token.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+      responses:
+        '200':
+          description: LiveKit viewer credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeLiveAvatarMedia'
+        '409':
+          $ref: '#/components/responses/Error'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/speak:
+    post:
+      tags: [LiveAvatar]
+      operationId: speakWithLiveAvatar
+      description: Owner/admin only. Synthesizes text with backend TTS and streams PCM to LiveAvatar.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties:
+                text:
+                  type: string
+                  minLength: 1
+                  maxLength: 5000
+                voice_profile_id:
+                  type: string
+                  format: uuid
+                  description: Tenant-owned Livento voice profile ID. Provider IDs are never accepted.
+      responses:
+        '202':
+          $ref: '#/components/responses/SpeechAccepted'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/chat:
+    post:
+      tags: [LiveAvatar]
+      operationId: chatWithLiveAvatar
+      description: Owner/admin only. Runs the custom LLM, then TTS, then LiveAvatar rendering.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 5000
+                voice_profile_id:
+                  type: string
+                  format: uuid
+                  description: Tenant-owned Livento voice profile ID. Provider IDs are never accepted.
+      responses:
+        '202':
+          $ref: '#/components/responses/SpeechAccepted'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/interrupt:
+    post:
+      tags: [LiveAvatar]
+      operationId: interruptLiveAvatar
+      description: Owner/admin only.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+      responses:
+        '200':
+          $ref: '#/components/responses/CommandAccepted'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/listening/start:
+    post:
+      tags: [LiveAvatar]
+      operationId: startLiveAvatarListening
+      description: Owner/admin only.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+      responses:
+        '200':
+          $ref: '#/components/responses/CommandAccepted'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/listening/stop:
+    post:
+      tags: [LiveAvatar]
+      operationId: stopLiveAvatarListening
+      description: Owner/admin only.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+      responses:
+        '200':
+          $ref: '#/components/responses/CommandAccepted'
+  /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/stop:
+    post:
+      tags: [LiveAvatar]
+      operationId: stopLiveAvatarSession
+      description: Owner/admin only.
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - $ref: '#/components/parameters/StreamSessionID'
+      responses:
+        '200':
+          description: Session stopped.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeLiveAvatarSession'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TenantID:
+      name: tenantID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    StreamSessionID:
+      name: streamSessionID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    VoiceProfileID:
+      name: voiceProfileID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+  responses:
+    CommandAccepted:
+      description: Command accepted.
+      content:
+        application/json:
+          schema:
+            type: object
+    SpeechAccepted:
+      description: Speech accepted for rendering.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/EnvelopeLiveAvatarSpeech'
+    Error:
+      description: Error envelope.
+      content:
+        application/json:
+          schema:
+            type: object
+  schemas:
+    TTSVoiceProfile:
+      type: object
+      additionalProperties: false
+      required: [id, profile_kind, display_name, style, status, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        profile_kind: {type: string, enum: [preset, cloned]}
+        display_name: {type: string, minLength: 1, maxLength: 128}
+        style: {type: string, maxLength: 64}
+        status: {type: string, enum: [active]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    TTSVoiceProfileResult:
+      type: object
+      additionalProperties: false
+      required: [profile, replayed]
+      properties:
+        profile:
+          $ref: '#/components/schemas/TTSVoiceProfile'
+        replayed: {type: boolean}
+    TTSVoiceProfileList:
+      type: object
+      additionalProperties: false
+      required: [profiles]
+      properties:
+        profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/TTSVoiceProfile'
+    EnvelopeTTSVoiceProfileResult:
+      type: object
+      properties:
+        success: {type: boolean}
+        data:
+          $ref: '#/components/schemas/TTSVoiceProfileResult'
+    EnvelopeTTSVoiceProfileList:
+      type: object
+      properties:
+        success: {type: boolean}
+        data:
+          $ref: '#/components/schemas/TTSVoiceProfileList'
+    StartLiveAvatarSessionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        avatar_id:
+          type: string
+          maxLength: 255
+        is_sandbox:
+          type: boolean
+        quality:
+          type: string
+          enum: [low, medium, high]
+        encoding:
+          type: string
+          enum: [H264, VP8]
+    LiveAvatarHealth:
+      type: object
+      required: [ok, enabled, configured, mode, sandbox_default, production_avatar_configured, llm_configured, tts_configured]
+      properties:
+        ok: {type: boolean}
+        enabled: {type: boolean}
+        configured: {type: boolean}
+        mode: {type: string, enum: [LITE]}
+        sandbox_default: {type: boolean}
+        production_avatar_configured: {type: boolean}
+        llm_configured: {type: boolean}
+        tts_configured: {type: boolean}
+    LiveAvatarSession:
+      type: object
+      required:
+        - id
+        - tenant_id
+        - stream_session_id
+        - avatar_id
+        - mode
+        - transport
+        - is_sandbox
+        - status
+        - connection_state
+      properties:
+        id: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        stream_session_id: {type: string, format: uuid}
+        ai_host_id: {type: string, format: uuid}
+        ai_host_config_id: {type: string, format: uuid}
+        provider_session_id: {type: string}
+        avatar_id: {type: string}
+        mode: {type: string, enum: [LITE]}
+        transport: {type: string, enum: [managed_livekit, livento_livekit]}
+        is_sandbox: {type: boolean}
+        status: {type: string, enum: [starting, active, stopping, stopped, failed]}
+        connection_state: {type: string, enum: [connecting, connected, closing, closed, failed]}
+        last_event_type: {type: string}
+        last_event_at: {type: string, format: date-time}
+        last_error: {type: string}
+        metadata: {type: object, additionalProperties: true}
+        started_at: {type: string, format: date-time}
+        stopped_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    LiveAvatarMedia:
+      type: object
+      required: [livekit_url, token]
+      properties:
+        livekit_url: {type: string, format: uri}
+        token: {type: string}
+        room: {type: string}
+        expires_in_seconds: {type: integer, minimum: 1}
+    LiveAvatarSpeech:
+      type: object
+      required: [accepted, event_id]
+      properties:
+        accepted: {type: boolean}
+        event_id: {type: string}
+        reply: {type: string}
+    LiveAvatarSessionStart:
+      type: object
+      required: [session, replayed]
+      properties:
+        session:
+          $ref: '#/components/schemas/LiveAvatarSession'
+        media:
+          $ref: '#/components/schemas/LiveAvatarMedia'
+        replayed: {type: boolean}
+    EnvelopeLiveAvatarHealth:
+      type: object
+      properties:
+        success: {type: boolean}
+        data:
+          $ref: '#/components/schemas/LiveAvatarHealth'
+    EnvelopeLiveAvatarSession:
+      type: object
+      properties:
+        success: {type: boolean}
+        data:
+          $ref: '#/components/schemas/LiveAvatarSession'
+    EnvelopeLiveAvatarSessionStart:
+      type: object
+      properties:
+        success: {type: boolean}
+        data:
+          $ref: '#/components/schemas/LiveAvatarSessionStart'
+    EnvelopeLiveAvatarMedia:
+      type: object
+      properties:
+        success: {type: boolean}
+        data:
+          $ref: '#/components/schemas/LiveAvatarMedia'
+    EnvelopeLiveAvatarSpeech:
+      type: object
+      properties:
+        success: {type: boolean}
+        data:
+          $ref: '#/components/schemas/LiveAvatarSpeech'

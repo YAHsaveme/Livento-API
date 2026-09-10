@@ -1,0 +1,337 @@
+{
+  "ai_commit": "eead8f2e211b77c4c40e925c7c8e6d7284634684",
+  "contracts": [
+    {
+      "service": "backend_service",
+      "source": "services/product/backend_service/contracts/v1/openapi.json",
+      "snapshot": "docs/openapi/upstream/backend_service.openapi.json",
+      "sha256": "a9669f322a904efc33521827c9e20ecc1c75dc5b9112517507300afba84a0a19",
+      "operations": [
+        {
+          "method": "GET",
+          "path": "/api/v1/admin/config",
+          "operation_id": "admin_config_api_v1_admin_config_get"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/admin/health",
+          "operation_id": "admin_health_api_v1_admin_health_get"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/avatars",
+          "operation_id": "avatars_list_api_v1_avatars_get"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/avatars",
+          "operation_id": "avatars_create_api_v1_avatars_post"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/v1/avatars/{avatar_id}",
+          "operation_id": "avatars_delete_api_v1_avatars__avatar_id__delete"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/avatars/{avatar_id}",
+          "operation_id": "avatars_get_api_v1_avatars__avatar_id__get"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/v1/avatars/{avatar_id}",
+          "operation_id": "avatars_put_api_v1_avatars__avatar_id__put"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/avatars/{avatar_id}/idle/regenerate",
+          "operation_id": "avatars_idle_regenerate_api_v1_avatars__avatar_id__idle_regenerate_post"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/engines",
+          "operation_id": "engines_status_api_v1_engines_get"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/engines/llm",
+          "operation_id": "swap_llm_api_v1_engines_llm_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/engines/tts",
+          "operation_id": "swap_tts_api_v1_engines_tts_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/engines/tts/preset",
+          "operation_id": "set_tts_preset_api_v1_engines_tts_preset_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/engines/tts/preview",
+          "operation_id": "preview_tts_api_v1_engines_tts_preview_post"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/entities",
+          "operation_id": "entities_list_api_v1_entities_get"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/entities/suggestions",
+          "operation_id": "entities_suggestions_api_v1_entities_suggestions_post"
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/v1/entities/{entity_id}",
+          "operation_id": "entities_delete_api_v1_entities__entity_id__delete"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/entities/{entity_id}",
+          "operation_id": "entities_get_api_v1_entities__entity_id__get"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/v1/entities/{entity_id}",
+          "operation_id": "entities_put_api_v1_entities__entity_id__put"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/entities/{entity_id}/render-preview",
+          "operation_id": "entities_render_preview_api_v1_entities__entity_id__render_preview_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/media/livekit/room/{session_id}",
+          "operation_id": "media_livekit_room_api_v1_media_livekit_room__session_id__post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets",
+          "operation_id": "create_script_set_api_v1_script_sets_post"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/script-sets/{set_id}",
+          "operation_id": "get_script_set_api_v1_script_sets__set_id__get"
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/v1/script-sets/{set_id}",
+          "operation_id": "patch_script_set_api_v1_script_sets__set_id__patch"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/approve-batch",
+          "operation_id": "approve_batch_api_v1_script_sets__set_id__approve_batch_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/generate-batch",
+          "operation_id": "generate_batch_api_v1_script_sets__set_id__generate_batch_post"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/script-sets/{set_id}/generation-batches/{batch_id}",
+          "operation_id": "get_generation_batch_api_v1_script_sets__set_id__generation_batches__batch_id__get"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/generation-batches/{batch_id}/cancel",
+          "operation_id": "cancel_generation_batch_api_v1_script_sets__set_id__generation_batches__batch_id__cancel_post"
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/script-sets/{set_id}/generation-batches/{batch_id}/events",
+          "operation_id": "generation_batch_events_api_v1_script_sets__set_id__generation_batches__batch_id__events_get"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/products/{product_id}/approve",
+          "operation_id": "approve_product_api_v1_script_sets__set_id__products__product_id__approve_post"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/v1/script-sets/{set_id}/products/{product_id}/draft",
+          "operation_id": "put_draft_api_v1_script_sets__set_id__products__product_id__draft_put"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/products/{product_id}/fix",
+          "operation_id": "fix_product_api_v1_script_sets__set_id__products__product_id__fix_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/products/{product_id}/generate",
+          "operation_id": "generate_product_api_v1_script_sets__set_id__products__product_id__generate_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/products/{product_id}/generation-preview",
+          "operation_id": "product_generation_preview_api_v1_script_sets__set_id__products__product_id__generation_preview_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/products/{product_id}/segments/{segment_index}/regenerate",
+          "operation_id": "regenerate_segment_api_v1_script_sets__set_id__products__product_id__segments__segment_index__regenerate_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/script-sets/{set_id}/products/{product_id}/submit",
+          "operation_id": "submit_for_gate_api_v1_script_sets__set_id__products__product_id__submit_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/sessions",
+          "operation_id": "sessions_start_api_v1_sessions_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/sessions/{session_id}/attach",
+          "operation_id": "sessions_attach_api_v1_sessions__session_id__attach_post"
+        },
+        {
+          "method": "PATCH",
+          "path": "/api/v1/sessions/{session_id}/config",
+          "operation_id": "sessions_config_api_v1_sessions__session_id__config_patch"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/sessions/{session_id}/events",
+          "operation_id": "sessions_events_api_v1_sessions__session_id__events_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/sessions/{session_id}/interrupt",
+          "operation_id": "sessions_interrupt_api_v1_sessions__session_id__interrupt_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/sessions/{session_id}/plan/create",
+          "operation_id": "sessions_plan_create_api_v1_sessions__session_id__plan_create_post"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/sessions/{session_id}/say",
+          "operation_id": "sessions_say_api_v1_sessions__session_id__say_post"
+        },
+        {
+          "method": "PUT",
+          "path": "/api/v1/sessions/{session_id}/script-set",
+          "operation_id": "sessions_bind_script_set_api_v1_sessions__session_id__script_set_put"
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/sessions/{session_id}/stop",
+          "operation_id": "sessions_stop_api_v1_sessions__session_id__stop_post"
+        }
+      ]
+    },
+    {
+      "service": "avatar_service",
+      "source": "services/product/avatar_service/contracts/v1/openapi.json",
+      "snapshot": "docs/openapi/upstream/avatar_service.openapi.json",
+      "sha256": "486b6ebf188a839d84a684813bf90d8b023a73efef5f052cb3503ea9129ecf62",
+      "operations": [
+        {
+          "method": "GET",
+          "path": "/v1/avatars",
+          "operation_id": "list_avatars_v1_avatars_get"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sessions",
+          "operation_id": "create_session_v1_sessions_post"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/sessions/{session_id}",
+          "operation_id": "session_status_v1_sessions__session_id__get"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sessions/{session_id}/interrupt",
+          "operation_id": "interrupt_session_v1_sessions__session_id__interrupt_post"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/sessions/{session_id}/stop",
+          "operation_id": "stop_session_v1_sessions__session_id__stop_post"
+        }
+      ]
+    },
+    {
+      "service": "tts_service",
+      "source": "services/product/tts_service/contracts/v1/openapi.json",
+      "snapshot": "docs/openapi/upstream/tts_service.openapi.json",
+      "sha256": "9bf6c9e2f5cd66008b368701c0e5d609d7a8176afff74f6a56ad9f8f510a62e7",
+      "operations": [
+        {
+          "method": "GET",
+          "path": "/v1/audio/capabilities",
+          "operation_id": "audio_capabilities_v1_audio_capabilities_get"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/audio/metrics",
+          "operation_id": "audio_metrics_v1_audio_metrics_get"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/audio/speech",
+          "operation_id": "synthesize_v1_audio_speech_post"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/speech",
+          "operation_id": "synthesize_v1_speech_post"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/speech/formats",
+          "operation_id": "list_formats_v1_speech_formats_get"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/voices",
+          "operation_id": "list_voices_v1_voices_get"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/voices",
+          "operation_id": "create_voice_profile_v1_voices_post"
+        },
+        {
+          "method": "DELETE",
+          "path": "/v1/voices/{voice_profile_id}",
+          "operation_id": "delete_voice_profile_v1_voices__voice_profile_id__delete"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/voices/{voice_profile_id}",
+          "operation_id": "get_voice_profile_v1_voices__voice_profile_id__get"
+        }
+      ]
+    },
+    {
+      "service": "llm_service",
+      "source": "services/product/llm_service/contracts/v1/openapi.json",
+      "snapshot": "docs/openapi/upstream/llm_service.openapi.json",
+      "sha256": "a46a443802321e3254bf40632e4f6be96df25bba5200f05e050336a2739b7d94",
+      "operations": [
+        {
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "operation_id": "chat_completions_v1_chat_completions_post"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/models",
+          "operation_id": "list_models_v1_models_get"
+        }
+      ]
+    }
+  ]
+}

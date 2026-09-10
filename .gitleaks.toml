@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "AI compatibility manifest stores a public SHA-256 digest, not a credential"
+regexTarget = "line"
+paths = ['''^docs/architecture/ai-runtime-compatibility\.json$''']
+regexes = ['''"openapi_sha256"\s*:\s*"[a-f0-9]{64}"''']

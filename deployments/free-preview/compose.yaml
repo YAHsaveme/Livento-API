@@ -1,0 +1,652 @@
+name: livento-free-preview
+
+x-healthcheck: &app-healthcheck
+  interval: 15s
+  timeout: 5s
+  start_period: 45s
+  retries: 8
+  test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${PORT}/healthz"]
+
+x-base-environment: &base-environment
+  APP_ENV: production
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+  DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-4}
+  DB_MIN_CONNS: ${DB_MIN_CONNS:-1}
+  DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-15m}
+  REDIS_URL: redis://redis:6379/0
+  KAFKA_BROKERS: kafka:9094
+  KAFKA_CONSUMER_MAX_ATTEMPTS: ${KAFKA_CONSUMER_MAX_ATTEMPTS:-8}
+  KAFKA_CONSUMER_INITIAL_BACKOFF: ${KAFKA_CONSUMER_INITIAL_BACKOFF:-1s}
+  KAFKA_CONSUMER_MAX_BACKOFF: ${KAFKA_CONSUMER_MAX_BACKOFF:-30s}
+  KAFKA_DLQ_ENABLED: ${KAFKA_DLQ_ENABLED:-true}
+  KAFKA_DLQ_TOPIC_SUFFIX: ${KAFKA_DLQ_TOPIC_SUFFIX:-.dlq}
+  PUBLIC_BASE_URL: https://${API_DOMAIN:?API_DOMAIN is required}
+  PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:?PUBLIC_WEB_URL is required}
+  ALLOWED_ORIGINS: ${PUBLIC_WEB_URL:?PUBLIC_WEB_URL is required}
+  OTEL_TRACING_ENABLED: ${OTEL_TRACING_ENABLED:-false}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+  OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
+  OTEL_EXPORTER_OTLP_COMPRESSION: ${OTEL_EXPORTER_OTLP_COMPRESSION:-gzip}
+  OTEL_TRACE_SAMPLE_RATIO: ${OTEL_TRACE_SAMPLE_RATIO:-0.1}
+  OTEL_DEPLOYMENT_ENVIRONMENT: ${OTEL_DEPLOYMENT_ENVIRONMENT:-production}
+  OTEL_SERVICE_VERSION: ${OTEL_SERVICE_VERSION:-free-preview}
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+  JWT_ISSUER: livento-auth
+  JWT_AUDIENCE: livento-api
+  JWT_REQUIRE_TOKEN_TYPE: "true"
+  JWT_ACCESS_TTL: 15m
+  JWT_REFRESH_TTL: 168h
+  CSRF_KEY: ${CSRF_KEY:?CSRF_KEY is required}
+  METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:?METRICS_BEARER_TOKEN is required}
+  AUDIT_LOG_PATH: /tmp/livento-audit.jsonl
+  AUDIT_LOG_HMAC_SECRET: ${AUDIT_LOG_HMAC_SECRET:?AUDIT_LOG_HMAC_SECRET is required}
+  AUDIT_LOG_SYNC: "true"
+  AUDIT_LOG_MAX_METADATA_BYTES: "32768"
+  HTTP_MAX_BODY_BYTES: "1048576"
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URL: https://${API_DOMAIN:?API_DOMAIN is required}/api/v1/auth/google/callback
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASS: ${SMTP_PASS:-}
+  SMTP_SENDER: ${SMTP_SENDER:-}
+  WORKSPACE_INVITATION_TTL: 72h
+
+x-app-service: &app-service
+  restart: unless-stopped
+  init: true
+  networks:
+    - private
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  depends_on:
+    redis:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+  healthcheck:
+    <<: *app-healthcheck
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+  mem_limit: 256m
+  cpus: 0.35
+
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks:
+      - private
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - "60"
+      - "1000"
+      - --loglevel
+      - warning
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 8
+      test: ["CMD", "redis-cli", "ping"]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 384m
+    cpus: 0.25
+
+  kafka:
+    image: bitnamilegacy/kafka:3.7
+    restart: unless-stopped
+    networks:
+      - private
+    environment:
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+      KAFKA_CFG_NODE_ID: "0"
+      KAFKA_CFG_PROCESS_ROLES: controller,broker
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+      KAFKA_CFG_LISTENERS: PLAINTEXT://:9094,CONTROLLER://:9093
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9094
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CFG_NUM_PARTITIONS: "3"
+      KAFKA_CFG_DEFAULT_REPLICATION_FACTOR: "1"
+      KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_CFG_LOG_RETENTION_HOURS: "24"
+      KAFKA_CFG_LOG_SEGMENT_BYTES: "268435456"
+      KAFKA_CFG_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+    volumes:
+      - kafka-data:/bitnami/kafka
+    healthcheck:
+      interval: 15s
+      timeout: 8s
+      start_period: 60s
+      retries: 10
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server 127.0.0.1:9094 --list"]
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    mem_limit: 896m
+    cpus: 0.75
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    restart: unless-stopped
+    networks:
+      - private
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:?CLICKHOUSE_DB is required}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?CLICKHOUSE_USER is required}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD is required}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping"]
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    mem_limit: 1536m
+    cpus: 0.75
+
+  livekit:
+    image: livekit/livekit-server:latest
+    restart: unless-stopped
+    networks:
+      - private
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - 7881:7881/tcp
+      - 7882:7882/udp
+    depends_on:
+      redis:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: "3"
+    mem_limit: 768m
+    cpus: 0.75
+
+  auth-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/auth-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8001"
+
+  tenant-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/tenant-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8002"
+
+  ai-host-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/ai-host-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8003"
+
+  stream-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/stream-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8004"
+      LIVEKIT_HOST: ${LIVEKIT_PUBLIC_URL:?LIVEKIT_PUBLIC_URL is required}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
+      LIVEKIT_TIMEOUT: 10s
+      LIVEKIT_DIRECT_OUTPUT_SECRETS_ENABLED: "false"
+      AI_CONNECTOR_INTERNAL_URL: http://ai-connector-service:8006
+      AI_CONNECTOR_INTERNAL_SECRET: ${AI_RUNTIME_MEDIA_SECRET:?AI_RUNTIME_MEDIA_SECRET is required}
+      AI_CONNECTOR_INTERNAL_TIMEOUT: 5s
+      PLATFORM_CONNECTOR_INTERNAL_URL: http://platform-connector-service:8005
+      PLATFORM_CONNECTOR_INTERNAL_TIMEOUT: 5s
+      PLATFORM_CONNECTOR_INTERNAL_SECRET: ${PLATFORM_CONNECTOR_INTERNAL_SECRET:?PLATFORM_CONNECTOR_INTERNAL_SECRET is required}
+      STREAM_EVENT_PUBLISHING_ENABLED: "true"
+      STREAM_AI_WEBHOOK_SECRET: ${STREAM_SERVICE_WEBHOOK_SECRET:?STREAM_SERVICE_WEBHOOK_SECRET is required}
+      STREAM_SERVICE_WEBHOOK_SECRET: ${STREAM_SERVICE_WEBHOOK_SECRET:?STREAM_SERVICE_WEBHOOK_SECRET is required}
+      STREAM_SCHEDULER_ENABLED: "true"
+      CHAT_SIMULATOR_ENABLED: "false"
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+
+  platform-connector-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/platform-connector-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8005"
+      PLATFORM_EVENT_SIMULATOR_ENABLED: "false"
+      COMMENT_DISPATCHER_ENABLED: "true"
+      COMMENT_DISPATCHER_BATCH_SIZE: ${COMMENT_DISPATCHER_BATCH_SIZE:-16}
+      COMMENT_DISPATCHER_WORKER_COUNT: ${COMMENT_DISPATCHER_WORKER_COUNT:-4}
+      COMMENT_DISPATCHER_MAX_ATTEMPTS: ${COMMENT_DISPATCHER_MAX_ATTEMPTS:-10}
+      COMMENT_DISPATCHER_POLL_INTERVAL: ${COMMENT_DISPATCHER_POLL_INTERVAL:-2s}
+      COMMENT_DISPATCHER_RETRY_DELAY: ${COMMENT_DISPATCHER_RETRY_DELAY:-5s}
+      COMMENT_DISPATCHER_LEASE_DURATION: ${COMMENT_DISPATCHER_LEASE_DURATION:-1m}
+      COMMENT_DISPATCHER_PUBLISH_TIMEOUT: ${COMMENT_DISPATCHER_PUBLISH_TIMEOUT:-10s}
+      COMMENT_RELAY_DEFAULT_TTL: ${COMMENT_RELAY_DEFAULT_TTL:-4h}
+      COMMENT_RELAY_MIN_TTL: ${COMMENT_RELAY_MIN_TTL:-15m}
+      COMMENT_RELAY_MAX_TTL: ${COMMENT_RELAY_MAX_TTL:-12h}
+      COMMENT_RELAY_MAX_ACTIVE_GRANTS: ${COMMENT_RELAY_MAX_ACTIVE_GRANTS:-3}
+      COMMENT_RELAY_RATE_LIMIT_PER_SECOND: ${COMMENT_RELAY_RATE_LIMIT_PER_SECOND:-25}
+      COMMENT_RELAY_RATE_LIMIT_PER_MINUTE: ${COMMENT_RELAY_RATE_LIMIT_PER_MINUTE:-600}
+      YOUTUBE_COMMENT_COLLECTOR_ENABLED: ${YOUTUBE_COMMENT_COLLECTOR_ENABLED:-false}
+      YOUTUBE_API_BASE_URL: ${YOUTUBE_API_BASE_URL:-https://www.googleapis.com/youtube/v3}
+      YOUTUBE_COMMENT_COLLECTOR_WORKER_ID: ${YOUTUBE_COMMENT_COLLECTOR_WORKER_ID:-}
+      YOUTUBE_COMMENT_COLLECTOR_SCAN_INTERVAL: ${YOUTUBE_COMMENT_COLLECTOR_SCAN_INTERVAL:-2s}
+      YOUTUBE_COMMENT_COLLECTOR_LEASE_DURATION: ${YOUTUBE_COMMENT_COLLECTOR_LEASE_DURATION:-5m}
+      YOUTUBE_COMMENT_COLLECTOR_REFRESH_BEFORE: ${YOUTUBE_COMMENT_COLLECTOR_REFRESH_BEFORE:-5m}
+      YOUTUBE_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE: ${YOUTUBE_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE:-10s}
+      YOUTUBE_COMMENT_COLLECTOR_DISCOVERY_RETRY: ${YOUTUBE_COMMENT_COLLECTOR_DISCOVERY_RETRY:-15s}
+      YOUTUBE_COMMENT_COLLECTOR_MIN_BACKOFF: ${YOUTUBE_COMMENT_COLLECTOR_MIN_BACKOFF:-2s}
+      YOUTUBE_COMMENT_COLLECTOR_MAX_BACKOFF: ${YOUTUBE_COMMENT_COLLECTOR_MAX_BACKOFF:-5m}
+      YOUTUBE_COMMENT_COLLECTOR_BINDING_SCAN_LIMIT: ${YOUTUBE_COMMENT_COLLECTOR_BINDING_SCAN_LIMIT:-100}
+      YOUTUBE_COMMENT_COLLECTOR_BATCH_SIZE: ${YOUTUBE_COMMENT_COLLECTOR_BATCH_SIZE:-20}
+      FACEBOOK_COMMENT_COLLECTOR_ENABLED: ${FACEBOOK_COMMENT_COLLECTOR_ENABLED:-false}
+      FACEBOOK_COMMENT_APP_REVIEW_APPROVED: ${FACEBOOK_COMMENT_APP_REVIEW_APPROVED:-false}
+      FACEBOOK_GRAPH_API_BASE_URL: ${FACEBOOK_GRAPH_API_BASE_URL:-}
+      FACEBOOK_COMMENT_COLLECTOR_WORKER_ID: ${FACEBOOK_COMMENT_COLLECTOR_WORKER_ID:-}
+      FACEBOOK_COMMENT_COLLECTOR_SCAN_INTERVAL: ${FACEBOOK_COMMENT_COLLECTOR_SCAN_INTERVAL:-3s}
+      FACEBOOK_COMMENT_COLLECTOR_LEASE_DURATION: ${FACEBOOK_COMMENT_COLLECTOR_LEASE_DURATION:-5m}
+      FACEBOOK_COMMENT_COLLECTOR_REFRESH_BEFORE: ${FACEBOOK_COMMENT_COLLECTOR_REFRESH_BEFORE:-5m}
+      FACEBOOK_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE: ${FACEBOOK_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE:-10s}
+      FACEBOOK_COMMENT_COLLECTOR_MIN_BACKOFF: ${FACEBOOK_COMMENT_COLLECTOR_MIN_BACKOFF:-3s}
+      FACEBOOK_COMMENT_COLLECTOR_MAX_BACKOFF: ${FACEBOOK_COMMENT_COLLECTOR_MAX_BACKOFF:-5m}
+      FACEBOOK_COMMENT_COLLECTOR_BINDING_SCAN_LIMIT: ${FACEBOOK_COMMENT_COLLECTOR_BINDING_SCAN_LIMIT:-100}
+      FACEBOOK_COMMENT_COLLECTOR_BATCH_SIZE: ${FACEBOOK_COMMENT_COLLECTOR_BATCH_SIZE:-20}
+      PLATFORM_TOKEN_ENCRYPTION_KEY_ID: v1
+      PLATFORM_TOKEN_ENCRYPTION_KEY: ${PLATFORM_TOKEN_ENCRYPTION_KEY:?PLATFORM_TOKEN_ENCRYPTION_KEY is required}
+      PLATFORM_TOKEN_ENCRYPTION_PREVIOUS_KEYS: ${PLATFORM_TOKEN_ENCRYPTION_PREVIOUS_KEYS:-}
+      PLATFORM_CONNECTOR_INTERNAL_SECRET: ${PLATFORM_CONNECTOR_INTERNAL_SECRET:?PLATFORM_CONNECTOR_INTERNAL_SECRET is required}
+      PLATFORM_OAUTH_STATE_SECRET: ${PLATFORM_OAUTH_STATE_SECRET:?PLATFORM_OAUTH_STATE_SECRET is required}
+      PLATFORM_OAUTH_ALLOWED_REDIRECT_ORIGINS: ${PLATFORM_OAUTH_ALLOWED_REDIRECT_ORIGINS:?PLATFORM_OAUTH_ALLOWED_REDIRECT_ORIGINS is required}
+      BROADCAST_RTMP_ALLOWED_HOST_SUFFIXES: ${BROADCAST_RTMP_ALLOWED_HOST_SUFFIXES:-}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      TIKTOK_REDIRECT_URI: ${PUBLIC_WEB_URL:?PUBLIC_WEB_URL is required}/tiktok/oauth/callback
+      TIKTOK_OAUTH_STATE_SECRET: ${TIKTOK_OAUTH_STATE_SECRET:?TIKTOK_OAUTH_STATE_SECRET is required}
+      TIKTOK_SCOPES: ${TIKTOK_SCOPES:-user.info.basic}
+      TIKTOK_LIVE_RTMP_ENABLED: ${TIKTOK_LIVE_RTMP_ENABLED:-false}
+      TIKTOK_LIVE_PARTNER_APPROVED: ${TIKTOK_LIVE_PARTNER_APPROVED:-false}
+      TIKTOK_SHOP_APP_KEY: ${TIKTOK_SHOP_APP_KEY:-}
+      TIKTOK_SHOP_APP_SECRET: ${TIKTOK_SHOP_APP_SECRET:-}
+      TIKTOK_SHOP_SERVICE_ID: ${TIKTOK_SHOP_SERVICE_ID:-}
+      TIKTOK_SHOP_AUTHORIZATION_URL: ${TIKTOK_SHOP_AUTHORIZATION_URL:-https://services.tiktokshop.com/open/authorize}
+      TIKTOK_SHOP_TOKEN_URL: ${TIKTOK_SHOP_TOKEN_URL:-https://auth.tiktok-shops.com/api/v2/token/get}
+      TIKTOK_SHOP_REFRESH_TOKEN_URL: ${TIKTOK_SHOP_REFRESH_TOKEN_URL:-https://auth.tiktok-shops.com/api/v2/token/refresh}
+      TIKTOK_SHOP_API_BASE_URL: ${TIKTOK_SHOP_API_BASE_URL:-https://open-api.tiktokglobalshop.com}
+      TIKTOK_SHOP_APP_APPROVED: ${TIKTOK_SHOP_APP_APPROVED:-false}
+      TIKTOK_SHOP_WEBHOOK_CONFIGURED: ${TIKTOK_SHOP_WEBHOOK_CONFIGURED:-false}
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      FACEBOOK_GRAPH_API_VERSION: ${FACEBOOK_GRAPH_API_VERSION:-}
+      FACEBOOK_WEBHOOK_VERIFY_TOKEN: ${FACEBOOK_WEBHOOK_VERIFY_TOKEN:-}
+      FACEBOOK_LIVE_RTMP_ENABLED: ${FACEBOOK_LIVE_RTMP_ENABLED:-false}
+      FACEBOOK_LIVE_APP_REVIEW_APPROVED: ${FACEBOOK_LIVE_APP_REVIEW_APPROVED:-false}
+      INSTAGRAM_WEBHOOK_VERIFY_TOKEN: ${INSTAGRAM_WEBHOOK_VERIFY_TOKEN:-}
+      INSTAGRAM_LIVE_RTMP_ENABLED: ${INSTAGRAM_LIVE_RTMP_ENABLED:-false}
+      INSTAGRAM_APP_REVIEW_APPROVED: ${INSTAGRAM_APP_REVIEW_APPROVED:-false}
+      YOUTUBE_WEBHOOK_VERIFY_TOKEN: ${YOUTUBE_WEBHOOK_VERIFY_TOKEN:-}
+      YOUTUBE_WEBHOOK_SECRET: ${YOUTUBE_WEBHOOK_SECRET:-}
+      TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
+      TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
+      TWITCH_EVENTSUB_SECRET: ${TWITCH_EVENTSUB_SECRET:-}
+      TWITCH_EVENTSUB_MANAGER_ENABLED: ${TWITCH_EVENTSUB_MANAGER_ENABLED:-false}
+      TWITCH_EVENTSUB_CALLBACK_URL: ${TWITCH_EVENTSUB_CALLBACK_URL:-}
+      TWITCH_CHAT_BOT_USER_ID: ${TWITCH_CHAT_BOT_USER_ID:-}
+      TWITCH_HELIX_BASE_URL: ${TWITCH_HELIX_BASE_URL:-https://api.twitch.tv/helix}
+      TWITCH_TOKEN_URL: ${TWITCH_TOKEN_URL:-https://id.twitch.tv/oauth2/token}
+      TWITCH_EVENTSUB_SCAN_INTERVAL: ${TWITCH_EVENTSUB_SCAN_INTERVAL:-2s}
+      TWITCH_EVENTSUB_LEASE_DURATION: ${TWITCH_EVENTSUB_LEASE_DURATION:-30s}
+      TWITCH_EVENTSUB_PENDING_CHECK: ${TWITCH_EVENTSUB_PENDING_CHECK:-30s}
+      TWITCH_EVENTSUB_MIN_BACKOFF: ${TWITCH_EVENTSUB_MIN_BACKOFF:-2s}
+      TWITCH_EVENTSUB_MAX_BACKOFF: ${TWITCH_EVENTSUB_MAX_BACKOFF:-5m}
+      TWITCH_EVENTSUB_BINDING_SCAN_LIMIT: ${TWITCH_EVENTSUB_BINDING_SCAN_LIMIT:-100}
+      TWITCH_EVENTSUB_BATCH_SIZE: ${TWITCH_EVENTSUB_BATCH_SIZE:-10}
+      SHOPEE_PARTNER_ID: ${SHOPEE_PARTNER_ID:-}
+      SHOPEE_PARTNER_KEY: ${SHOPEE_PARTNER_KEY:-}
+      SHOPEE_PUSH_SECRET: ${SHOPEE_PUSH_SECRET:-}
+      SHOPEE_LIVE_PARTNER_APPROVED: ${SHOPEE_LIVE_PARTNER_APPROVED:-false}
+      SHOPEE_LIVE_RTMP_ENABLED: ${SHOPEE_LIVE_RTMP_ENABLED:-false}
+      LAZADA_APP_KEY: ${LAZADA_APP_KEY:-}
+      LAZADA_APP_SECRET: ${LAZADA_APP_SECRET:-}
+      LAZADA_WEBHOOK_SECRET: ${LAZADA_WEBHOOK_SECRET:-}
+      LAZADA_LIVE_PARTNER_APPROVED: ${LAZADA_LIVE_PARTNER_APPROVED:-false}
+      LAZADA_LIVE_RTMP_ENABLED: ${LAZADA_LIVE_RTMP_ENABLED:-false}
+      ZALO_APP_ID: ${ZALO_APP_ID:-}
+      ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
+      ZALO_OA_WEBHOOK_SECRET: ${ZALO_OA_WEBHOOK_SECRET:-}
+      X_CLIENT_ID: ${X_CLIENT_ID:-}
+      X_CLIENT_SECRET: ${X_CLIENT_SECRET:-}
+      X_WEBHOOK_SECRET: ${X_WEBHOOK_SECRET:-}
+      X_LIVE_PARTNER_APPROVED: ${X_LIVE_PARTNER_APPROVED:-false}
+      X_LIVE_RTMP_ENABLED: ${X_LIVE_RTMP_ENABLED:-false}
+      LINKEDIN_CLIENT_ID: ${LINKEDIN_CLIENT_ID:-}
+      LINKEDIN_CLIENT_SECRET: ${LINKEDIN_CLIENT_SECRET:-}
+      LINKEDIN_WEBHOOK_SECRET: ${LINKEDIN_WEBHOOK_SECRET:-}
+      LINKEDIN_LIVE_PARTNER_APPROVED: ${LINKEDIN_LIVE_PARTNER_APPROVED:-false}
+      LINKEDIN_LIVE_RTMP_ENABLED: ${LINKEDIN_LIVE_RTMP_ENABLED:-false}
+      KICK_CLIENT_ID: ${KICK_CLIENT_ID:-}
+      KICK_CLIENT_SECRET: ${KICK_CLIENT_SECRET:-}
+      KICK_WEBHOOK_SECRET: ${KICK_WEBHOOK_SECRET:-}
+      CUSTOM_PLATFORM_WEBHOOK_SECRET: ${CUSTOM_PLATFORM_WEBHOOK_SECRET:-}
+
+  ai-connector-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/ai-connector-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8006"
+      STREAM_SERVICE_URL: http://stream-service:8004
+      STREAM_SERVICE_WEBHOOK_SECRET: ${STREAM_SERVICE_WEBHOOK_SECRET:?STREAM_SERVICE_WEBHOOK_SECRET is required}
+      AI_CONNECTOR_PUBLIC_URL: https://${API_DOMAIN:?API_DOMAIN is required}
+      AI_RUNTIME_BASE_URL: ${AI_RUNTIME_BASE_URL:?AI_RUNTIME_BASE_URL is required}
+      AI_RUNTIME_GENERATION_ENABLED: ${AI_RUNTIME_GENERATION_ENABLED:-false}
+      AI_RUNTIME_VIEWER_TOKEN: ${AI_RUNTIME_VIEWER_TOKEN:?AI_RUNTIME_VIEWER_TOKEN is required}
+      AI_RUNTIME_ADMIN_TOKEN: ${AI_RUNTIME_ADMIN_TOKEN:-}
+      AI_RUNTIME_OPERATOR_USER_IDS: ${AI_RUNTIME_OPERATOR_USER_IDS:-}
+      AI_RUNTIME_OPERATOR_SECRET: ${AI_RUNTIME_OPERATOR_SECRET:?AI_RUNTIME_OPERATOR_SECRET is required}
+      AI_RUNTIME_MEDIA_SECRET: ${AI_RUNTIME_MEDIA_SECRET:?AI_RUNTIME_MEDIA_SECRET is required}
+      AI_CONNECTOR_WRITE_TIMEOUT: ${AI_CONNECTOR_WRITE_TIMEOUT:-60s}
+      AI_RUNTIME_EVENT_BRIDGE_ENABLED: ${AI_RUNTIME_CONFIGURED:-false}
+      AI_RUNTIME_LIFECYCLE_CONSUMER_ENABLED: ${AI_RUNTIME_CONFIGURED:-false}
+      AI_RUNTIME_SESSION_SANDBOX: "false"
+      AI_RUNTIME_CATALOG_MAX_PRODUCTS: ${AI_RUNTIME_CATALOG_MAX_PRODUCTS:-20}
+      AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT: ${AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT:-8}
+      AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT: ${AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT:-20}
+      AI_RUNTIME_AUTO_CREATE_PLAN: ${AI_RUNTIME_AUTO_CREATE_PLAN:-true}
+      LIVEAVATAR_ENABLED: ${LIVEAVATAR_ENABLED:-false}
+      LIVEAVATAR_API_BASE_URL: ${LIVEAVATAR_API_BASE_URL:-https://api.liveavatar.com}
+      LIVEAVATAR_API_KEY: ${LIVEAVATAR_API_KEY:-}
+      LIVEAVATAR_SANDBOX_DEFAULT: ${LIVEAVATAR_SANDBOX_DEFAULT:-true}
+      LIVEAVATAR_SANDBOX_AVATAR_ID: ${LIVEAVATAR_SANDBOX_AVATAR_ID:-dd73ea75-1218-4ef3-92ce-606d5f7fbc0a}
+      LIVEAVATAR_API_TIMEOUT: ${LIVEAVATAR_API_TIMEOUT:-20s}
+      LIVEAVATAR_WS_CONNECT_TIMEOUT: ${LIVEAVATAR_WS_CONNECT_TIMEOUT:-20s}
+      LIVEAVATAR_WS_KEEPALIVE_INTERVAL: ${LIVEAVATAR_WS_KEEPALIVE_INTERVAL:-2m}
+      LIVEAVATAR_ALLOWED_WS_HOST_SUFFIXES: ${LIVEAVATAR_ALLOWED_WS_HOST_SUFFIXES:-.liveavatar.com,.livekit.cloud}
+      LIVEAVATAR_ALLOW_INSECURE_LOCAL_WS: ${LIVEAVATAR_ALLOW_INSECURE_LOCAL_WS:-false}
+      LIVEAVATAR_LLM_BASE_URL: ${LIVEAVATAR_LLM_BASE_URL:-}
+      LIVEAVATAR_LLM_API_KEY: ${LIVEAVATAR_LLM_API_KEY:-}
+      LIVEAVATAR_LLM_MODEL: ${LIVEAVATAR_LLM_MODEL:-}
+      LIVEAVATAR_TTS_BASE_URL: ${LIVEAVATAR_TTS_BASE_URL:-}
+      LIVEAVATAR_TTS_API_KEY: ${LIVEAVATAR_TTS_API_KEY:-}
+      LIVEAVATAR_TTS_MODEL: ${LIVEAVATAR_TTS_MODEL:-}
+      LIVEAVATAR_TTS_PROVIDER: ${LIVEAVATAR_TTS_PROVIDER:-openai-compatible}
+      LIVEAVATAR_TTS_MAX_REFERENCE_WAV_BYTES: ${LIVEAVATAR_TTS_MAX_REFERENCE_WAV_BYTES:-1048576}
+      LIVEAVATAR_ELEVENLABS_BASE_URL: ${LIVEAVATAR_ELEVENLABS_BASE_URL:-https://api.elevenlabs.io}
+      LIVEAVATAR_ELEVENLABS_API_KEY: ${LIVEAVATAR_ELEVENLABS_API_KEY:-}
+      LIVEAVATAR_ELEVENLABS_VOICE_ID: ${LIVEAVATAR_ELEVENLABS_VOICE_ID:-}
+      LIVEAVATAR_ELEVENLABS_MODEL_ID: ${LIVEAVATAR_ELEVENLABS_MODEL_ID:-eleven_flash_v2_5}
+      LIVEAVATAR_ELEVENLABS_SPEED: ${LIVEAVATAR_ELEVENLABS_SPEED:-1.15}
+      LIVEAVATAR_PIPELINE_TIMEOUT: ${LIVEAVATAR_PIPELINE_TIMEOUT:-45s}
+      LIVEAVATAR_TTS_MAX_PCM_BYTES: ${LIVEAVATAR_TTS_MAX_PCM_BYTES:-16777216}
+      LIVEAVATAR_MAX_TEXT_BYTES: ${LIVEAVATAR_MAX_TEXT_BYTES:-5000}
+      TTS_VOICE_OPERATION_LEASE: ${TTS_VOICE_OPERATION_LEASE:-90s}
+      TTS_VOICE_RECONCILE_INTERVAL: ${TTS_VOICE_RECONCILE_INTERVAL:-15s}
+      TTS_VOICE_RECONCILE_BATCH_SIZE: ${TTS_VOICE_RECONCILE_BATCH_SIZE:-20}
+      TTS_VOICE_RECONCILE_MAX_ATTEMPTS: ${TTS_VOICE_RECONCILE_MAX_ATTEMPTS:-12}
+      AI_RUNTIME_CALLBACK_URL: https://${API_DOMAIN:?API_DOMAIN is required}/webhooks/ai/events/
+      AI_CHAT_CONSUMER_ENABLED: ${AI_RUNTIME_CONFIGURED:-false}
+      AI_CONTEXT_ENABLED: "true"
+      AI_CONTEXT_ALLOW_AI_WITHOUT_CONTEXT: "false"
+      AI_WEBHOOK_SECRET: ${AI_WEBHOOK_SECRET:?AI_WEBHOOK_SECRET is required}
+      AI_SIGNATURE_SECRET: ${AI_WEBHOOK_SECRET:?AI_WEBHOOK_SECRET is required}
+      AI_WEBHOOK_SIGNATURE_REQUIRED: "true"
+      AI_WEBHOOK_EVENT_PUBLISHING_ENABLED: "true"
+      USAGE_SERVICE_URL: http://usage-service:8008
+      BUDGET_POLICY_ENABLED: "true"
+      BUDGET_INTERNAL_SECRET: ${BUDGET_INTERNAL_SECRET:?BUDGET_INTERNAL_SECRET is required}
+      BUDGET_FAIL_OPEN: "false"
+
+  realtime-gateway:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/realtime-gateway:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8007"
+      REALTIME_KAFKA_ENABLED: "true"
+      REALTIME_KAFKA_GROUP_ID: realtime-gateway
+      REALTIME_KAFKA_GROUP_SCOPE: shared
+      REALTIME_INSTANCE_ID: livento-free-preview
+      REALTIME_REQUIRE_AUTH: "true"
+      REALTIME_TENANT_VALIDATION_MODE: strict
+      REALTIME_TENANT_ACCESS_SOURCE: database
+      REALTIME_ALLOW_QUERY_TOKEN: "false"
+      REALTIME_INTERNAL_ROUTES_ENABLED: "true"
+      REALTIME_INTERNAL_SECRET: ${REALTIME_INTERNAL_SECRET:?REALTIME_INTERNAL_SECRET is required}
+
+  usage-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/usage-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8008"
+      USAGE_BILLING_CONSUMER_ENABLED: "true"
+      USAGE_BILLING_PUBLISH_RECORDED_EVENTS: "true"
+      BUDGET_INTERNAL_SECRET: ${BUDGET_INTERNAL_SECRET:?BUDGET_INTERNAL_SECRET is required}
+
+  analytics-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/analytics-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8009"
+      CLICKHOUSE_DSN: clickhouse://${CLICKHOUSE_USER:?CLICKHOUSE_USER is required}:${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD is required}@clickhouse:9000/${CLICKHOUSE_DB:?CLICKHOUSE_DB is required}
+      ANALYTICS_MIGRATIONS_ENABLED: "true"
+      ANALYTICS_CONSUMER_ENABLED: "true"
+      ANALYTICS_RAW_RETENTION_DAYS: "30"
+      ANALYTICS_FACT_RETENTION_DAYS: "180"
+      ANALYTICS_QUERY_MAX_RANGE_DAYS: "180"
+      ANALYTICS_VIEWER_HASH_SALT: ${ANALYTICS_VIEWER_HASH_SALT:?ANALYTICS_VIEWER_HASH_SALT is required}
+      ANALYTICS_WEB_TRAFFIC_ENABLED: ${ANALYTICS_WEB_TRAFFIC_ENABLED:-false}
+      ANALYTICS_WEB_TRAFFIC_TENANT_ID: ${ANALYTICS_WEB_TRAFFIC_TENANT_ID:-}
+      ANALYTICS_WEB_TRAFFIC_SITE_ID: ${ANALYTICS_WEB_TRAFFIC_SITE_ID:-livento-web}
+      ANALYTICS_WEB_TRAFFIC_VISITOR_HASH_SALT: ${ANALYTICS_WEB_TRAFFIC_VISITOR_HASH_SALT:-}
+      ANALYTICS_WEB_TRAFFIC_ALLOWED_ORIGINS: ${ANALYTICS_WEB_TRAFFIC_ALLOWED_ORIGINS:-https://livento.vercel.app}
+      ANALYTICS_WEB_TRAFFIC_RATE_LIMIT_PER_MINUTE: ${ANALYTICS_WEB_TRAFFIC_RATE_LIMIT_PER_MINUTE:-120}
+      ANALYTICS_WEB_TRAFFIC_RATE_LIMIT_FAIL_CLOSED: "true"
+      ANALYTICS_WEB_TRAFFIC_MAX_BODY_BYTES: "32768"
+      ANALYTICS_WEB_TRAFFIC_COOKIE_MAX_AGE_DAYS: "90"
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    mem_limit: 384m
+
+  moderation-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/moderation-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8010"
+      MODERATION_CHAT_GATE_ENABLED: ${MODERATION_CHAT_GATE_ENABLED:-true}
+      MODERATION_CHAT_RAW_TOPIC: ${MODERATION_CHAT_RAW_TOPIC:-livestream.chat.message.received}
+      MODERATION_CHAT_APPROVED_TOPIC: ${MODERATION_CHAT_APPROVED_TOPIC:-livestream.chat.message.approved}
+      MODERATION_CHAT_CONSUMER_GROUP_ID: ${MODERATION_CHAT_CONSUMER_GROUP_ID:-moderation-chat-gate}
+
+  audit-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/audit-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8011"
+
+  customer-service:
+    <<: *app-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/customer-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      <<: *base-environment
+      PORT: "8012"
+      PUBLIC_API_URL: https://${API_DOMAIN:?API_DOMAIN is required}
+      SUPPORT_NOTIFICATION_EMAIL: ${SUPPORT_NOTIFICATION_EMAIL:-}
+      SUPPORT_AI_API_URL: ${SUPPORT_AI_API_URL:-}
+      SUPPORT_AI_API_KEY: ${SUPPORT_AI_API_KEY:-}
+      SUPPORT_AI_MODEL: ${SUPPORT_AI_MODEL:-}
+      MOMO_ENDPOINT: ${MOMO_ENDPOINT:-}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      CUSTOMER_INTERNAL_SECRET: ${CUSTOMER_INTERNAL_SECRET:?CUSTOMER_INTERNAL_SECRET is required}
+
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    user: 101:101
+    read_only: true
+    networks:
+      - private
+    volumes:
+      - ./gateway.conf:/etc/nginx/nginx.conf:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /var/cache/nginx:size=32m,mode=0755
+      - /var/log/nginx:size=16m,mode=0755
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      tenant-service:
+        condition: service_healthy
+      ai-host-service:
+        condition: service_healthy
+      stream-service:
+        condition: service_healthy
+      platform-connector-service:
+        condition: service_healthy
+      ai-connector-service:
+        condition: service_healthy
+      realtime-gateway:
+        condition: service_healthy
+      usage-service:
+        condition: service_healthy
+      analytics-service:
+        condition: service_healthy
+      moderation-service:
+        condition: service_healthy
+      audit-service:
+        condition: service_healthy
+      customer-service:
+        condition: service_healthy
+    healthcheck:
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 8
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/healthz"]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 128m
+    cpus: 0.25
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    networks:
+      - private
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?API_DOMAIN is required}
+      LIVEKIT_DOMAIN: ${LIVEKIT_DOMAIN:?LIVEKIT_DOMAIN is required}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      - 80:80/tcp
+      - 443:443/tcp
+      - 443:443/udp
+    depends_on:
+      gateway:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    mem_limit: 256m
+    cpus: 0.35
+
+volumes:
+  redis-data:
+  kafka-data:
+  clickhouse-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  private:
+    driver: bridge

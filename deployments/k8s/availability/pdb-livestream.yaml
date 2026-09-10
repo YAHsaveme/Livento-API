@@ -1,0 +1,59 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-ai-host-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: ai-host-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-stream-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: stream-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-platform-connector-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: platform-connector-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-ai-connector-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: ai-connector-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-realtime-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: realtime-gateway
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-moderation-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: moderation-service

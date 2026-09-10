@@ -1,0 +1,922 @@
+{
+  "info": {
+    "_postman_id": "7f1cda62-71b0-4a8c-a06e-livento-modules",
+    "name": "Livento Module Test Scenario",
+    "description": "Detailed Postman scenario for validating the Livento modules that currently have implemented runtime behavior: gateway health, auth, tenant/workspace, and AI host. Run order matters. Start infra and app services first with docker compose --profile app up -d, then apply migrations. AI Host requests use direct service URL because the current gateway path does not include the service route prefix.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "gateway_url",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "auth_url",
+      "value": "http://localhost:8001"
+    },
+    {
+      "key": "tenant_url",
+      "value": "http://localhost:8002"
+    },
+    {
+      "key": "ai_host_url",
+      "value": "http://localhost:8003"
+    },
+    {
+      "key": "primary_email",
+      "value": "postman.primary.{{$timestamp}}@livento.test"
+    },
+    {
+      "key": "secondary_email",
+      "value": "postman.secondary.{{$timestamp}}@livento.test"
+    },
+    {
+      "key": "primary_password",
+      "value": "PostmanPass123!"
+    },
+    {
+      "key": "new_password",
+      "value": "PostmanPass456!"
+    },
+    {
+      "key": "access_token",
+      "value": ""
+    },
+    {
+      "key": "refresh_token",
+      "value": ""
+    },
+    {
+      "key": "primary_user_id",
+      "value": ""
+    },
+    {
+      "key": "secondary_user_id",
+      "value": ""
+    },
+    {
+      "key": "tenant_id",
+      "value": ""
+    },
+    {
+      "key": "ai_host_id",
+      "value": ""
+    },
+    {
+      "key": "ai_host_config_id",
+      "value": ""
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.request.headers.upsert({ key: 'Accept', value: 'application/json' });",
+          "if (pm.request.body && pm.request.body.mode === 'raw') {",
+          "  pm.request.headers.upsert({ key: 'Content-Type', value: 'application/json' });",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Read Me / Prerequisites",
+      "description": "Before running the collection: 1. Start dependencies and app services: docker compose --profile app up -d. 2. Apply migrations against the local Postgres database. 3. Keep SMTP configured if you want real forgot-password email delivery. Without SMTP, the forgot-password request can return 500. 4. Run this collection sequentially because later requests reuse variables saved by earlier responses."
+    },
+    {
+      "name": "01 - Health Checks",
+      "item": [
+        {
+          "name": "Gateway health",
+          "request": {
+            "method": "GET",
+            "url": "{{gateway_url}}/healthz"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('gateway is healthy', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Auth service health",
+          "request": {
+            "method": "GET",
+            "url": "{{auth_url}}/healthz"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('auth service is healthy', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tenant service health",
+          "request": {
+            "method": "GET",
+            "url": "{{tenant_url}}/healthz"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('tenant service is healthy', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "AI Host service health",
+          "request": {
+            "method": "GET",
+            "url": "{{ai_host_url}}/healthz"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('ai host service is healthy', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 - Auth Module",
+      "item": [
+        {
+          "name": "Register primary user",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{primary_email}}\",\n  \"password\": \"{{primary_password}}\",\n  \"full_name\": \"Postman Primary User\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('created primary user', function () { pm.response.to.have.status(201); });",
+                  "const json = pm.response.json();",
+                  "pm.test('response has user id and no password_hash', function () {",
+                  "  pm.expect(json.id).to.be.a('string').and.not.empty;",
+                  "  pm.expect(json.password_hash).to.be.undefined;",
+                  "});",
+                  "pm.collectionVariables.set('primary_user_id', json.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register secondary user",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{secondary_email}}\",\n  \"password\": \"{{primary_password}}\",\n  \"full_name\": \"Postman Secondary User\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('created secondary user', function () { pm.response.to.have.status(201); });",
+                  "const json = pm.response.json();",
+                  "pm.collectionVariables.set('secondary_user_id', json.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register duplicate email returns conflict",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/register",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{primary_email}}\",\n  \"password\": \"{{primary_password}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('duplicate email is rejected', function () { pm.response.to.have.status(409); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login primary user",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{primary_email}}\",\n  \"password\": \"{{primary_password}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('login succeeded', function () { pm.response.to.have.status(200); });",
+                  "const json = pm.response.json();",
+                  "pm.test('token pair returned', function () {",
+                  "  pm.expect(json.access_token).to.be.a('string').and.not.empty;",
+                  "  pm.expect(json.refresh_token).to.be.a('string').and.not.empty;",
+                  "  pm.expect(json.expires_in).to.be.a('number');",
+                  "});",
+                  "pm.collectionVariables.set('access_token', json.access_token);",
+                  "pm.collectionVariables.set('refresh_token', json.refresh_token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login invalid password returns unauthorized",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/login",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{primary_email}}\",\n  \"password\": \"wrong-password\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('invalid password is rejected', function () { pm.response.to.have.status(401); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refresh token rotates token pair",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/refresh",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('refresh succeeded', function () { pm.response.to.have.status(200); });",
+                  "const json = pm.response.json();",
+                  "pm.test('new token pair returned', function () {",
+                  "  pm.expect(json.access_token).to.be.a('string').and.not.empty;",
+                  "  pm.expect(json.refresh_token).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.collectionVariables.set('access_token', json.access_token);",
+                  "pm.collectionVariables.set('refresh_token', json.refresh_token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Forgot password request",
+          "description": "This expects 200 only when SMTP is configured. If local SMTP is not configured, current service can return 500 because it attempts real email delivery.",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/forgot-password",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{primary_email}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('forgot password returns expected operational status', function () {",
+                  "  pm.expect([200, 500]).to.include(pm.response.code);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reset password invalid OTP",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/reset-password",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{primary_email}}\",\n  \"otp\": \"000000\",\n  \"new_password\": \"{{new_password}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('invalid OTP is rejected', function () { pm.response.to.have.status(400); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03 - Tenant Module",
+      "item": [
+        {
+          "name": "Create workspace",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Workspace\",\n  \"slug\": \"postman-workspace-{{$timestamp}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('workspace created', function () { pm.response.to.have.status(201); });",
+                  "const json = pm.response.json();",
+                  "pm.test('workspace has default config', function () {",
+                  "  pm.expect(json.id).to.be.a('string').and.not.empty;",
+                  "  pm.expect(json.config).to.have.property('max_active_jobs');",
+                  "  pm.expect(json.config).to.have.property('monthly_budget_usd');",
+                  "});",
+                  "pm.collectionVariables.set('tenant_id', json.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List workspaces",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('workspace list returned', function () { pm.response.to.have.status(200); });",
+                  "pm.test('response is an array', function () { pm.expect(pm.response.json()).to.be.an('array'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get workspace",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/{{tenant_id}}/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('workspace returned', function () { pm.response.to.have.status(200); });",
+                  "pm.test('workspace id matches variable', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('tenant_id')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update workspace",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/{{tenant_id}}/",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Workspace Updated\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('workspace updated', function () { pm.response.to.have.status(200); });",
+                  "pm.test('name updated', function () { pm.expect(pm.response.json().name).to.eql('Postman Workspace Updated'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invite secondary user as member",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/{{tenant_id}}/members/",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": \"{{secondary_user_id}}\",\n  \"role\": \"member\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('member invited', function () { pm.response.to.have.status(201); });",
+                  "pm.test('role is member', function () { pm.expect(pm.response.json().role).to.eql('member'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List workspace members",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/{{tenant_id}}/members/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('members returned', function () { pm.response.to.have.status(200); });",
+                  "pm.test('at least owner and invited member are present', function () { pm.expect(pm.response.json().length).to.be.at.least(2); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update member role to admin",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/{{tenant_id}}/members/{{secondary_user_id}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"admin\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('role updated', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove secondary member",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/{{tenant_id}}/members/{{secondary_user_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('member removed', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create workspace without auth returns unauthorized",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"No Auth Workspace\",\n  \"slug\": \"no-auth\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('missing auth rejected', function () { pm.response.to.have.status(401); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 - AI Host Module (Direct Service Route)",
+      "description": "Current ai-host-service mounts routes at /api/v1/workspaces/{tenantID}/ai-hosts. These requests use ai_host_url directly. The gateway path /api/v1/ai-hosts currently does not map to this exact prefix.",
+      "item": [
+        {
+          "name": "Create AI host",
+          "request": {
+            "method": "POST",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman AI Host\",\n  \"description\": \"AI host created by Postman scenario\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('ai host created', function () { pm.response.to.have.status(201); });",
+                  "const json = pm.response.json();",
+                  "pm.collectionVariables.set('ai_host_id', json.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List AI hosts",
+          "request": {
+            "method": "GET",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('ai host list returned', function () { pm.response.to.have.status(200); });",
+                  "pm.test('response is an array', function () { pm.expect(pm.response.json()).to.be.an('array'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get AI host",
+          "request": {
+            "method": "GET",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('ai host returned', function () { pm.response.to.have.status(200); });",
+                  "pm.test('ai host id matches variable', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('ai_host_id')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Update AI host",
+          "request": {
+            "method": "PUT",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman AI Host Updated\",\n  \"description\": \"Updated by Postman\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('ai host updated', function () { pm.response.to.have.status(200); });",
+                  "pm.test('name updated', function () { pm.expect(pm.response.json().name).to.eql('Postman AI Host Updated'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Create draft AI host config",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "{{primary_user_id}}"
+              }
+            ],
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}/configs",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"media_profile\": {\n    \"style_preset\": \"cinematic\",\n    \"resolution\": \"1080p\",\n    \"frame_count\": 120,\n    \"voice_provider\": \"openai\",\n    \"voice_id\": \"alloy\",\n    \"audio_settings\": {\n      \"background_music\": true,\n      \"volume_level\": 70\n    }\n  },\n  \"prompt_config\": {\n    \"system_prompt\": \"Generate a concise livestream host script for a product showcase.\",\n    \"max_duration_sec\": 60,\n    \"banned_keywords\": [\"unsafe\", \"copyrighted\"]\n  }\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('config draft created', function () { pm.response.to.have.status(201); });",
+                  "const json = pm.response.json();",
+                  "pm.test('config starts as draft', function () { pm.expect(json.status).to.eql('draft'); });",
+                  "pm.collectionVariables.set('ai_host_config_id', json.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject invalid AI host config",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-User-ID",
+                "value": "{{primary_user_id}}"
+              }
+            ],
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}/configs",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"media_profile\": {\n    \"style_preset\": \"cinematic\",\n    \"resolution\": \"360p\",\n    \"frame_count\": 0,\n    \"voice_provider\": \"openai\",\n    \"voice_id\": \"alloy\"\n  },\n  \"prompt_config\": {\n    \"system_prompt\": \"\",\n    \"max_duration_sec\": 1\n  }\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('invalid config rejected', function () { pm.response.to.have.status(400); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List AI host configs",
+          "request": {
+            "method": "GET",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}/configs"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('configs returned', function () { pm.response.to.have.status(200); });",
+                  "pm.test('response is an array', function () { pm.expect(pm.response.json()).to.be.an('array'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve draft config",
+          "request": {
+            "method": "PUT",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}/configs/{{ai_host_config_id}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"approved\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('config approved', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Activate approved config",
+          "request": {
+            "method": "PUT",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}/configs/{{ai_host_config_id}}/status",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"active\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('config activated', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get active config",
+          "request": {
+            "method": "GET",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}/active-config"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('active config returned', function () { pm.response.to.have.status(200); });",
+                  "pm.test('active config id matches variable', function () { pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('ai_host_config_id')); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Delete AI host",
+          "request": {
+            "method": "DELETE",
+            "url": "{{ai_host_url}}/api/v1/workspaces/{{tenant_id}}/ai-hosts/{{ai_host_id}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('ai host deleted', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "05 - Cleanup",
+      "item": [
+        {
+          "name": "Delete workspace",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": "{{gateway_url}}/api/v1/tenants/workspaces/{{tenant_id}}/"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('workspace deleted or already unavailable', function () { pm.expect([200, 404, 500]).to.include(pm.response.code); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Revoke current refresh token",
+          "request": {
+            "method": "POST",
+            "url": "{{gateway_url}}/api/v1/auth/revoke",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('refresh token revoked', function () { pm.response.to.have.status(200); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

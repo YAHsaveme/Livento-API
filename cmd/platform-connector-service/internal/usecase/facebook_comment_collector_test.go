@@ -1,0 +1,138 @@
+package usecase
+
+import (
+	"context"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
+	"github.com/livento/livento/cmd/platform-connector-service/internal/facebookapi"
+)
+
+type fakeFacebookLiveAPI struct {
+	page        *facebookapi.LiveVideoCommentPage
+	err         error
+	token       string
+	liveID      string
+	afterCursor string
+}
+
+func (a *fakeFacebookLiveAPI) ListLiveVideoComments(_ context.Context, token, liveID, afterCursor string) (*facebookapi.LiveVideoCommentPage, error) {
+	a.token = token
+	a.liveID = liveID
+	a.afterCursor = afterCursor
+	return a.page, a.err
+}
+
+func TestFacebookCollectorIngestsOnlyBoundSessionCommentsAndPersistsCursor(t *testing.T) {
+	now := time.Date(2026, time.August, 27, 6, 0, 0, 0, time.UTC)
+	boundAt := now.Add(-10 * time.Second)
+	binding := facebookBinding(boundAt)
+	binding.PageCursor = "cursor-1"
+	repository := &fakeLiveCommentBindingRepository{binding: binding}
+	api := &fakeFacebookLiveAPI{page: &facebookapi.LiveVideoCommentPage{
+		AfterCursor: "cursor-2", PollingInterval: 4 * time.Second,
+		Comments: []facebookapi.LiveVideoComment{
+			{ID: "stale", Message: "Tin cũ", CreatedTime: boundAt.Add(-time.Second)},
+			{ID: "comment-1", AuthorID: "viewer-1", AuthorName: "Mai", Message: "Giá bao nhiêu?", CreatedTime: now},
+		},
+	}}
+	ingestor := &fakeCanonicalChatIngestor{}
+	collector := testFacebookCollector(repository, api, ingestor, &fakeCollectorTokenProvider{token: "page-token"}, now)
+
+	if err := collector.runCycle(context.Background()); err != nil {
+		t.Fatalf("runCycle() error = %v", err)
+	}
+	if !repository.ensured || !repository.ensuredBoundAt.Equal(boundAt) {
+		t.Fatalf("binding ensured/boundAt = %v/%s", repository.ensured, repository.ensuredBoundAt)
+	}
+	if api.token != "page-token" || api.liveID != "live-123" || api.afterCursor != "cursor-1" {
+		t.Fatalf("provider call = token:%q live:%q cursor:%q", api.token, api.liveID, api.afterCursor)
+	}
+	if len(ingestor.requests) != 1 {
+		t.Fatalf("ingested requests = %d", len(ingestor.requests))
+	}
+	request := ingestor.requests[0]
+	if request.TenantID != "tenant-1" || request.SessionID != "session-1" ||
+		request.PlatformConnectionID != "connection-1" || request.PlatformAccountID != "page-1" {
+		t.Fatalf("server-scoped request = %#v", request)
+	}
+	if request.IdempotencyKey != "facebook:live-123:comment-1" || request.Metadata["source"] != "facebook_graph_api" {
+		t.Fatalf("canonical request = %#v", request)
+	}
+	if repository.completedCursor != "cursor-2" || repository.completedInterval != 4*time.Second {
+		t.Fatalf("cursor/interval = %q/%v", repository.completedCursor, repository.completedInterval)
+	}
+}
+
+func TestFacebookCollectorKeepsCursorWhenProviderOmitsPaging(t *testing.T) {
+	now := time.Date(2026, time.August, 27, 6, 5, 0, 0, time.UTC)
+	binding := facebookBinding(now.Add(-time.Minute))
+	binding.PageCursor = "cursor-existing"
+	repository := &fakeLiveCommentBindingRepository{binding: binding}
+	api := &fakeFacebookLiveAPI{page: &facebookapi.LiveVideoCommentPage{PollingInterval: 3 * time.Second}}
+	collector := testFacebookCollector(repository, api, &fakeCanonicalChatIngestor{}, &fakeCollectorTokenProvider{token: "page-token"}, now)
+
+	if err := collector.runCycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if repository.completedCursor != "cursor-existing" {
+		t.Fatalf("cursor = %q", repository.completedCursor)
+	}
+}
+
+func TestFacebookCollectorMarksAuthorizationRequiredForGraphPermissionError(t *testing.T) {
+	now := time.Date(2026, time.August, 27, 6, 10, 0, 0, time.UTC)
+	repository := &fakeLiveCommentBindingRepository{binding: facebookBinding(now.Add(-time.Minute))}
+	api := &fakeFacebookLiveAPI{err: &facebookapi.APIError{StatusCode: http.StatusForbidden, Code: 200}}
+	collector := testFacebookCollector(repository, api, &fakeCanonicalChatIngestor{}, &fakeCollectorTokenProvider{token: "page-token"}, now)
+
+	if err := collector.runCycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if repository.authCode != "authorization_required" || repository.backoffCode != "" {
+		t.Fatalf("auth/backoff = %q/%q", repository.authCode, repository.backoffCode)
+	}
+}
+
+func TestFacebookCollectorEndsBindingWhenCanonicalSessionIsGone(t *testing.T) {
+	now := time.Date(2026, time.August, 27, 6, 15, 0, 0, time.UTC)
+	repository := &fakeLiveCommentBindingRepository{binding: facebookBinding(now.Add(-time.Minute))}
+	api := &fakeFacebookLiveAPI{page: &facebookapi.LiveVideoCommentPage{
+		AfterCursor: "cursor-2", PollingInterval: 3 * time.Second,
+		Comments: []facebookapi.LiveVideoComment{{ID: "comment-1", Message: "Còn hàng không?", CreatedTime: now}},
+	}}
+	collector := testFacebookCollector(repository, api, &fakeCanonicalChatIngestor{err: domain.ErrCommentSessionNotFound}, &fakeCollectorTokenProvider{token: "page-token"}, now)
+
+	if err := collector.runCycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if repository.endedReason != "session_not_found" {
+		t.Fatalf("ended reason = %q", repository.endedReason)
+	}
+}
+
+func testFacebookCollector(
+	repository domain.LiveCommentBindingRepository,
+	api FacebookLiveAPI,
+	ingestor CanonicalChatIngestor,
+	tokens PlatformAccessTokenProvider,
+	now time.Time,
+) *FacebookCommentCollector {
+	return NewFacebookCommentCollector(repository, tokens, api, ingestor, nil, FacebookCommentCollectorOptions{
+		Enabled: true, WorkerID: "facebook-worker-1", ScanInterval: 3 * time.Second,
+		LeaseDuration: 5 * time.Minute, RefreshBefore: 5 * time.Minute,
+		InitialHistoryGrace: 10 * time.Second, MinBackoff: 3 * time.Second,
+		MaxBackoff: time.Minute, BindingScanLimit: 10, BatchSize: 5,
+	}, catalogClock{now: now})
+}
+
+func facebookBinding(boundAt time.Time) *domain.LiveCommentBinding {
+	return &domain.LiveCommentBinding{
+		ID: "binding-1", TenantID: "tenant-1", SessionID: "session-1",
+		PlatformConnectionID: "connection-1", Platform: domain.PlatformFacebook,
+		ExternalAccountID: "page-1", ExternalLiveID: "live-123", ExternalChatID: "live-123",
+		State: domain.LiveCommentBindingActive, BoundAt: &boundAt,
+	}
+}

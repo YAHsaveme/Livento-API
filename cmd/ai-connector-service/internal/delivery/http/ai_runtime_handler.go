@@ -1,0 +1,495 @@
+package http
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/usecase"
+	"github.com/livento/livento/pkg/middleware"
+	"github.com/livento/livento/pkg/response"
+)
+
+type AIRuntimeHandler struct {
+	control domain.AIRuntimeControlUsecase
+	avatars domain.AIRuntimeAvatarUsecase
+	catalog usecase.RuntimeCatalogManager
+}
+
+func NewAIRuntimeHandler(
+	control domain.AIRuntimeControlUsecase,
+	avatars domain.AIRuntimeAvatarUsecase,
+	catalog ...usecase.RuntimeCatalogManager,
+) *AIRuntimeHandler {
+	handler := &AIRuntimeHandler{control: control, avatars: avatars}
+	if len(catalog) > 0 {
+		handler.catalog = catalog[0]
+	}
+	return handler
+}
+
+// RegisterRoutes mounts the tenant-safe Livento facade. Runtime credentials,
+// runtime-only avatar IDs, and admin controls never cross this route boundary.
+func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
+	r.Get("/health", h.Health)
+	r.Get("/ready", h.Readiness)
+
+	r.Route("/sessions/{sessionID}", func(r chi.Router) {
+		r.Get("/", h.GetSession)
+		r.With(requireAIRuntimeOperator).Post("/start", h.StartSession)
+		r.With(requireAIRuntimeOperator).Post("/say", h.Say)
+		r.With(requireAIRuntimeOperator).Post("/interrupt", h.Interrupt)
+		r.With(requireAIRuntimeOperator).Post("/stop", h.Stop)
+		r.With(requireAIRuntimeOperator).Post("/attach", h.Attach)
+		r.With(requireAIRuntimeOperator).Post("/events", h.Events)
+		r.With(requireAIRuntimeOperator).Patch("/config", h.ApplyConfig)
+		r.With(requireAIRuntimeOperator).Put("/script-set", h.BindScriptSet)
+		// Compatibility inputs are normalized to the canonical /events provider
+		// contract inside the use case. New clients should call /events directly.
+		r.With(requireAIRuntimeOperator).Post("/ingest", h.Ingest)
+		r.With(requireAIRuntimeOperator).Post("/chat", h.Chat)
+		r.With(requireAIRuntimeOperator).Post("/plan/create", h.CreatePlan)
+		r.With(requireAIRuntimeOperator).Post("/catalog/prepare", h.PrepareCatalog)
+		r.Post("/media/token", h.MintMediaToken)
+		r.Post("/media/sources", h.MintMediaSources)
+	})
+
+	r.Route("/avatars", func(r chi.Router) {
+		r.With(requireAIRuntimeOperator).Post("/", h.CreateAvatar)
+		r.Get("/", h.ListAvatars)
+		r.Route("/{avatarID}", func(r chi.Router) {
+			r.Get("/", h.GetAvatar)
+			r.With(requireAIRuntimeOperator).Put("/", h.UpdateAvatar)
+			r.With(requireAIRuntimeOperator).Delete("/", h.DeleteAvatar)
+			r.With(requireAIRuntimeOperator).Post("/idle/regenerate", h.RegenerateAvatarIdle)
+		})
+	})
+}
+
+func (h *AIRuntimeHandler) Health(w http.ResponseWriter, r *http.Request) {
+	result, err := h.control.Health(r.Context())
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) Readiness(w http.ResponseWriter, r *http.Request) {
+	result, err := h.control.Readiness(r.Context())
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if !result.OK {
+		status = http.StatusServiceUnavailable
+	}
+	response.JSON(w, r, status, result)
+}
+
+func (h *AIRuntimeHandler) StartSession(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, actorID, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.StartAIRuntimeSessionRequest
+	if err := decodeRuntimeJSON(r, &req, true); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.StartSession(
+		r.Context(),
+		tenantID,
+		sessionID,
+		actorID,
+		strings.TrimSpace(r.Header.Get("Idempotency-Key")),
+		req,
+	)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	if result.Replayed {
+		status = http.StatusOK
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	response.JSON(w, r, status, result)
+}
+
+func (h *AIRuntimeHandler) GetSession(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	result, err := h.control.GetSession(r.Context(), tenantID, sessionID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) Say(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.AIRuntimeSayRequest
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.Say(r.Context(), tenantID, sessionID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) Interrupt(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	if err := h.control.Interrupt(r.Context(), tenantID, sessionID); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (h *AIRuntimeHandler) Stop(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	result, err := h.control.Stop(r.Context(), tenantID, sessionID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) Attach(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.AIRuntimeAttachRequest
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.Attach(r.Context(), tenantID, sessionID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) Events(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.AIRuntimeEventsRequest
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.Events(r.Context(), tenantID, sessionID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) ApplyConfig(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.AIRuntimeRuntimeConfig
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.ApplyConfig(r.Context(), tenantID, sessionID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) BindScriptSet(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.AIRuntimeScriptSetBindingRequest
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.BindScriptSet(r.Context(), tenantID, sessionID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) Ingest(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.AIRuntimeIngestRequest
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.Ingest(r.Context(), tenantID, sessionID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusAccepted, result)
+}
+
+func (h *AIRuntimeHandler) Chat(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.AIRuntimeChatRequest
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.Chat(r.Context(), tenantID, sessionID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusAccepted, result)
+}
+
+func (h *AIRuntimeHandler) CreatePlan(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	var req domain.AIRuntimePlanRequest
+	if err := decodeRuntimeJSON(r, &req, true); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.control.CreatePlan(r.Context(), tenantID, sessionID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) PrepareCatalog(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	if h.catalog == nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "AI_RUNTIME_CATALOG_DISABLED", "AI runtime catalog preparation is not configured")
+		return
+	}
+	result, err := h.catalog.PrepareWithReport(r.Context(), tenantID, sessionID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) MintMediaToken(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	result, err := h.control.MintMediaToken(r.Context(), tenantID, sessionID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) MintMediaSources(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	result, err := h.control.MintMediaSources(r.Context(), tenantID, sessionID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) CreateAvatar(w http.ResponseWriter, r *http.Request) {
+	tenantID := chi.URLParam(r, "tenantID")
+	actorID := middleware.GetUserID(r.Context())
+	var req domain.CreateAIRuntimeAvatarRequest
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.avatars.CreateAvatar(r.Context(), tenantID, actorID, req)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusCreated, result)
+}
+
+func (h *AIRuntimeHandler) GetAvatar(w http.ResponseWriter, r *http.Request) {
+	result, err := h.avatars.GetAvatar(r.Context(), chi.URLParam(r, "tenantID"), chi.URLParam(r, "avatarID"))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) ListAvatars(w http.ResponseWriter, r *http.Request) {
+	result, err := h.avatars.ListAvatars(
+		r.Context(),
+		chi.URLParam(r, "tenantID"),
+		r.URL.Query().Get("ai_host_id"),
+	)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"avatars": result})
+}
+
+func (h *AIRuntimeHandler) UpdateAvatar(w http.ResponseWriter, r *http.Request) {
+	var req domain.UpdateAIRuntimeAvatarRequest
+	if err := decodeRuntimeJSON(r, &req, false); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	result, err := h.avatars.UpdateAvatar(
+		r.Context(),
+		chi.URLParam(r, "tenantID"),
+		chi.URLParam(r, "avatarID"),
+		req,
+	)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *AIRuntimeHandler) DeleteAvatar(w http.ResponseWriter, r *http.Request) {
+	err := h.avatars.DeleteAvatar(r.Context(), chi.URLParam(r, "tenantID"), chi.URLParam(r, "avatarID"))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"deleted": chi.URLParam(r, "avatarID")})
+}
+
+func (h *AIRuntimeHandler) RegenerateAvatarIdle(w http.ResponseWriter, r *http.Request) {
+	result, err := h.avatars.RegenerateIdle(r.Context(), chi.URLParam(r, "tenantID"), chi.URLParam(r, "avatarID"))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusAccepted, result)
+}
+
+func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	var runtimeErr *usecase.AIRuntimeHTTPError
+	switch {
+	case errors.Is(err, domain.ErrValidation):
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
+	case errors.Is(err, domain.ErrAIRuntimeSessionNotFound):
+		response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_SESSION_NOT_FOUND", "AI runtime session was not found")
+	case errors.Is(err, domain.ErrAIRuntimeAvatarNotFound):
+		response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_AVATAR_NOT_FOUND", "AI runtime avatar was not found")
+	case errors.Is(err, domain.ErrAIRuntimeIdempotency):
+		response.Error(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency key or stream session was already used with another request")
+	case errors.Is(err, domain.ErrAIRuntimeOperationPending):
+		response.Error(w, r, http.StatusConflict, "AI_RUNTIME_OPERATION_PENDING", err.Error())
+	case errors.Is(err, domain.ErrAIRuntimeInvalidTransition):
+		response.Error(w, r, http.StatusConflict, "AI_RUNTIME_INVALID_STATE", err.Error())
+	case errors.As(err, &runtimeErr):
+		status := runtimeErr.StatusCode
+		if status < 400 || status > 599 {
+			status = http.StatusBadGateway
+		}
+		response.Error(w, r, status, "AI_RUNTIME_UPSTREAM_ERROR", runtimeErr.Detail)
+	case errors.Is(err, domain.ErrAIRuntimeUnavailable):
+		response.Error(w, r, http.StatusServiceUnavailable, "AI_RUNTIME_UNAVAILABLE", "AI runtime is unavailable")
+	default:
+		response.Error(w, r, http.StatusInternalServerError, "AI_RUNTIME_ERROR", "AI runtime operation failed")
+	}
+}
+
+func runtimeIdentity(w http.ResponseWriter, r *http.Request) (string, string, string, bool) {
+	tenantID := strings.TrimSpace(chi.URLParam(r, "tenantID"))
+	sessionID := strings.TrimSpace(chi.URLParam(r, "sessionID"))
+	actorID := strings.TrimSpace(middleware.GetUserID(r.Context()))
+	if tenantID == "" || sessionID == "" {
+		response.Error(w, r, http.StatusBadRequest, "MISSING_PARAMS", "tenantID and sessionID are required")
+		return "", "", "", false
+	}
+	if actorID == "" {
+		response.Error(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated user is required")
+		return "", "", "", false
+	}
+	return tenantID, sessionID, actorID, true
+}
+
+func decodeRuntimeJSON(r *http.Request, dst any, optional bool) error {
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		if optional && errors.Is(err, io.EOF) {
+			return nil
+		}
+		return errors.New("request body must be valid JSON")
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("request body must contain exactly one JSON value")
+	}
+	return nil
+}
+
+func requireAIRuntimeOperator(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch middleware.GetTenantRole(r.Context()) {
+		case "owner", "admin":
+			next.ServeHTTP(w, r)
+		default:
+			response.Error(w, r, http.StatusForbidden, "FORBIDDEN", "owner or admin workspace role is required")
+		}
+	})
+}

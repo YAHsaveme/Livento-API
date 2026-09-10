@@ -1,0 +1,4 @@
+bucket     = "livento-replace-account-id-terraform-state"
+key        = "livento/production/core.tfstate"
+region     = "ap-southeast-1"
+kms_key_id = "arn:aws:kms:ap-southeast-1:000000000000:key/replace"

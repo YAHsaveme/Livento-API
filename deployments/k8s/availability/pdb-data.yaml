@@ -1,0 +1,29 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-usage-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: usage-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-analytics-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: analytics-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-audit-pdb
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: audit-service

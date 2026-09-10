@@ -1,0 +1,4507 @@
+openapi: 3.0.3
+info:
+  title: Livento Local API
+  version: 0.7.0
+  description: Local OpenAPI contract for the currently runnable Livento modules.
+servers:
+  - url: http://localhost:8080
+    description: NGINX API Gateway
+  - url: http://localhost:8001
+    description: Auth service direct
+  - url: http://localhost:8002
+    description: Tenant service direct
+  - url: http://localhost:8003
+    description: AI Host service direct
+  - url: http://localhost:8004
+    description: Stream service direct
+  - url: http://localhost:8005
+    description: Platform connector service direct
+  - url: http://localhost:8010
+    description: Moderation service direct
+  - url: http://localhost:8008
+    description: Usage and budget service direct
+  - url: http://localhost:8009
+    description: Analytics service direct
+tags:
+  - name: Gateway
+  - name: Platform Webhooks
+  - name: Stream Chat Simulator
+  - name: Stream Sessions
+  - name: Moderation Queue
+  - name: Auth
+  - name: Tenant
+  - name: AI Host
+  - name: AI Runtime
+  - name: Studio Projects
+  - name: Platform Connector
+  - name: Budget Policy
+  - name: Internal Budget
+  - name: Analytics
+paths:
+  # BEGIN GENERATED runtime-operations paths
+  /api/v1/operations/ai-runtime/capabilities:
+    get:
+      security: [{bearerAuth: []}]
+      operationId: getAIRuntimeOperationCatalog
+      summary: Read the reviewed operation catalog and request schemas
+      responses:
+        '200':
+          description: Livento response envelope with catalog in data
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, data]
+                properties:
+                  success: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/AIRuntimeOperationsCatalog'}
+        '401': {description: Livento authentication required}
+        '403': {description: Authenticated user is not in the platform operator allowlist}
+        '503': {description: Integration disabled or server credentials missing}
+  /api/v1/operations/ai-runtime/execute:
+    post:
+      security: [{bearerAuth: []}]
+      operationId: executeAIRuntimeOperation
+      summary: Execute a reviewed AI operation with server-held credentials
+      description: >-
+        2 MiB maximum input. No arbitrary URLs or unknown parameters. Path IDs
+        use letters, digits, hyphens and underscores, at most 256 characters.
+        Approval actor is replaced with the authenticated Livento user ID.
+        The upstream validates the selected operation body using its schema.
+        POST is the Livento transport method; operation_id determines the upstream
+        method. Mutations are not automatically retried. Stopping the client wait
+        does not prove cancellation of upstream work; use the batch cancel operation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AIRuntimeOperationsExecution'}
+      responses:
+        '200':
+          description: Raw upstream JSON, WAV audio, or progress events; no Livento success envelope
+          content:
+            application/json: {schema: {type: object, additionalProperties: true}}
+            audio/wav: {schema: {type: string, format: binary}}
+            text/event-stream: {schema: {type: string}}
+        '201': {description: Resource created upstream}
+        '204': {description: Upstream operation completed without a body}
+        '400': {description: Invalid or unknown operation input}
+        '401': {description: Livento authentication required or upstream credential rejected}
+        '403': {description: Not an explicitly permitted operator}
+        '404': {description: Upstream resource not found}
+        '409': {description: Upstream revision or resource conflict}
+        '422': {description: Body failed upstream schema or business validation}
+        '429': {description: Rate limited; respect upstream retry guidance}
+        '502': {description: AI unreachable, redirect rejected, invalid response or response exceeds 32 MiB}
+        '503': {description: Integration disabled or selected operation credential missing}
+  # END GENERATED runtime-operations paths
+  /healthz:
+    get:
+      tags: [Gateway]
+      summary: Gateway health check
+      responses:
+        "200":
+          description: Gateway is healthy
+  /api/v1/workspaces/{tenantID}/streams/:
+    get:
+      tags: [Stream Sessions]
+      summary: List Studio projects and livestream sessions in a workspace
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/StreamStatus" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: Ordered stream session list
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/StreamSession" }
+    post:
+      tags: [Stream Sessions]
+      summary: Create an idempotent Studio project or livestream session
+      description: Owner/admin only. A 1–4 member canonical cast may be pinned atomically at creation.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateStreamSessionRequest" }
+      responses:
+        "201":
+          description: Created or safely replayed session
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/StreamSession" }
+        "400": { description: Invalid session or cast }
+        "403": { description: Owner/admin role required }
+        "409": { description: Idempotency key conflict }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/:
+    get:
+      tags: [Stream Sessions]
+      summary: Get a tenant-scoped Studio project or livestream session
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: Stream session
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/StreamSession" }
+        "404": { description: Session not found in this workspace }
+    patch:
+      tags: [Stream Sessions]
+      summary: Update editable Studio project metadata
+      description: Owner/admin only. Terminal sessions cannot be edited.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateStreamSessionRequest" }
+      responses:
+        "200": { description: Updated session }
+        "400": { description: Invalid metadata or scheduling data }
+        "403": { description: Owner/admin role required }
+        "404": { description: Session not found in this workspace }
+        "409": { description: Session lifecycle is not editable }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/start:
+    post:
+      tags: [Stream Sessions]
+      summary: Move a draft or scheduled session into preparation
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
+      responses:
+        "202": { description: Preparation requested }
+        "409": { description: Invalid lifecycle transition }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/ready:
+    post:
+      tags: [Stream Sessions]
+      summary: Mark provider, cast, media and destinations ready
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
+      responses:
+        "200": { description: Session ready }
+        "409": { description: Invalid lifecycle transition }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/go-live:
+    post:
+      tags: [Stream Sessions]
+      summary: Mark a session live after egress is active
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
+      responses:
+        "200": { description: Session live }
+        "409": { description: Invalid lifecycle transition }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/stop:
+    post:
+      tags: [Stream Sessions]
+      summary: Request an orderly stop for an active session
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
+      responses:
+        "202": { description: Session moved to ending }
+        "409": { description: Invalid lifecycle transition }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/complete:
+    post:
+      tags: [Stream Sessions]
+      summary: Complete a stopped or live session
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
+      responses:
+        "200": { description: Session ended }
+        "409": { description: Invalid lifecycle transition }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/cancel:
+    post:
+      tags: [Stream Sessions]
+      summary: Cancel a non-live session
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
+      responses:
+        "200": { description: Session canceled }
+        "409": { description: Invalid lifecycle transition }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/cast:
+    get:
+      tags: [Stream Sessions]
+      summary: List the canonical ordered KOL cast for a stream session
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: Ordered cast members
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [members]
+                        properties:
+                          members:
+                            type: array
+                            items: { $ref: "#/components/schemas/StreamCastMember" }
+        "404": { description: Stream session not found }
+    put:
+      tags: [Stream Sessions]
+      summary: Replace the ordered KOL cast while the session is draft or scheduled
+      description: Requires workspace owner or admin. Exactly one member must have the primary role.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceStreamCastRequest"
+      responses:
+        "200":
+          description: Updated stream session with canonical cast
+        "400": { description: Invalid cast or presenter configuration }
+        "403": { description: Workspace role is not allowed to mutate the cast }
+        "404": { description: Stream session not found }
+        "409": { description: Session lifecycle no longer permits cast changes }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/duplicate:
+    post:
+      tags: [Studio Projects]
+      summary: Create an editable draft copy of a saved Studio project
+      description: Copies the canonical cast, script metadata and active media attachments, while removing destinations, runtime IDs and live/egress state. Owner/admin only and idempotent with Idempotency-Key.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, maxLength: 255 }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, maxLength: 255 }
+      responses:
+        "201": { description: Safe draft project copy }
+        "403": { description: Owner/admin role required }
+        "404": { description: Source project not found in this workspace }
+        "409": { description: Idempotency key was reused with another request }
+  /api/v1/workspaces/{tenantID}/studio-media/library:
+    get:
+      tags: [Studio Projects]
+      summary: List reusable uploaded and recorded media in the workspace library
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200": { description: Ready media with short-lived signed preview URLs }
+  /api/v1/workspaces/{tenantID}/studio-media/uploads:
+    post:
+      tags: [Studio Projects]
+      summary: Create a presigned Studio media upload
+      description: Owner/admin only. The browser uploads directly to object storage, then calls the completion endpoint for server-side HEAD validation.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [file_name, content_type, size_bytes, type]
+              properties:
+                file_name: { type: string, maxLength: 255 }
+                content_type: { type: string, enum: [image/jpeg, image/png, image/webp, image/avif, video/mp4, video/webm, video/quicktime, audio/mpeg, audio/mp4, audio/wav, audio/x-wav, audio/ogg, audio/webm] }
+                size_bytes: { type: integer, minimum: 1 }
+                type: { type: string, enum: [image, video, audio] }
+      responses:
+        "201": { description: "Upload URL, required headers, artifact ID and expiry" }
+        "400": { description: "Type, MIME or size is invalid" }
+        "503": { description: Object storage is not configured }
+  /api/v1/workspaces/{tenantID}/studio-media/uploads/{artifactID}/complete:
+    post:
+      tags: [Studio Projects]
+      summary: Validate and complete a direct Studio media upload
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: artifactID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                duration_ms: { type: integer, minimum: 0, maximum: 86400000 }
+                checksum_sha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200": { description: Reusable ready media artifact }
+        "400": { description: Uploaded object does not match its declared size or MIME type }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/assets/:
+    get:
+      tags: [Studio Projects]
+      summary: List the editable media timeline for a project
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200": { description: Ordered active media attachments }
+    post:
+      tags: [Studio Projects]
+      summary: Attach reusable media to a project timeline
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [artifact_id, role]
+              properties:
+                artifact_id: { type: string, format: uuid }
+                role: { type: string, enum: [primary_video, intro, outro, background, overlay, product_showcase, audio_track, thumbnail] }
+                sort_order: { type: integer }
+                playback_config:
+                  type: object
+                  properties:
+                    loop: { type: boolean }
+                    autoplay: { type: boolean }
+                    volume: { type: number, minimum: 0, maximum: 1 }
+                    start_offset_ms: { type: integer, minimum: 0 }
+                    ducking_enabled: { type: boolean, description: Automatically reduce this track while a KOL participant is speaking }
+                    ducking_level: { type: number, minimum: 0, maximum: 1, description: Fraction of base volume retained during speech }
+                    fade_ms: { type: integer, minimum: 0, maximum: 5000, description: Smooth volume transition duration }
+      responses:
+        "201": { description: Attached timeline item }
+        "403": { description: Owner/admin role required }
+        "409": { description: Project lifecycle is not editable }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/assets/{attachmentID}:
+    patch:
+      tags: [Studio Projects]
+      summary: Change role, order, loop, volume or start offset of a timeline item
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+        - name: attachmentID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                role: { type: string, enum: [primary_video, intro, outro, background, overlay, product_showcase, audio_track, thumbnail] }
+                sort_order: { type: integer }
+                playback_config:
+                  type: object
+                  properties:
+                    loop: { type: boolean }
+                    autoplay: { type: boolean }
+                    volume: { type: number, minimum: 0, maximum: 1 }
+                    start_offset_ms: { type: integer, minimum: 0 }
+                    ducking_enabled: { type: boolean, description: Automatically reduce this track while a KOL participant is speaking }
+                    ducking_level: { type: number, minimum: 0, maximum: 1, description: Fraction of base volume retained during speech }
+                    fade_ms: { type: integer, minimum: 0, maximum: 5000, description: Smooth volume transition duration }
+      responses:
+        "200": { description: Updated timeline item }
+    delete:
+      tags: [Studio Projects]
+      summary: Remove a timeline item without deleting reusable library media
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+        - name: attachmentID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Attachment removed }
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{sessionID}/events:
+    post:
+      tags: [AI Runtime]
+      summary: Send canonical normalized viewer events to the active AI session
+      description: Preferred replacement for compatibility chat/ingest routes. Accepts at most 100 idempotent events.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [event_id, platform, source_stream_id, occurred_at, type, payload]
+                    properties:
+                      event_id: { type: string, maxLength: 128 }
+                      platform: { type: string, maxLength: 32 }
+                      source_stream_id: { type: string, maxLength: 256 }
+                      occurred_at: { type: number }
+                      type: { type: string, enum: [viewer.comment, viewer.join, viewer.follow, viewer.like] }
+                      payload: { type: object }
+      responses:
+        "200": { description: "Per-event accepted, duplicate or rejected outcome" }
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{sessionID}/config:
+    patch:
+      tags: [AI Runtime]
+      summary: Apply bounded Director/runtime tuning to the active session
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                comment_rate: { type: number, minimum: 0.2, maximum: 5 }
+                max_qa_clusters_per_window: { type: integer, minimum: 1, maximum: 20 }
+                qa_window_hard_timeout_sec: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 600 }
+                qa_topic_cooldown_sec: { type: number, minimum: 0, maximum: 3600 }
+                answer_cache_variants: { type: integer, minimum: 1, maximum: 20 }
+                prepared_turn_depth: { type: integer, minimum: 1, maximum: 20 }
+                transient_retry_count: { type: integer, minimum: 0, maximum: 3 }
+                demand_pivot_enter_share: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
+                demand_pivot_exit_share: { type: number, minimum: 0, exclusiveMinimum: true, maximum: 1 }
+                demand_pivot_min_comments: { type: integer, minimum: 1, maximum: 1000 }
+                demand_pivot_score_margin: { type: number, minimum: 0, maximum: 1 }
+      responses:
+        "200": { description: Runtime config revision applied }
+        "409": { description: Runtime session is not active }
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{sessionID}/script-set:
+    put:
+      tags: [AI Runtime]
+      summary: Bind an approved AI Runtime script set to the active session
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [script_set_id]
+              properties:
+                script_set_id: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200": { description: Approved script binding snapshot installed }
+        "409": { description: Script set is not approved or incompatible with the session plan }
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{sessionID}/media/sources:
+    post:
+      tags: [AI Runtime]
+      summary: Mint short-lived LiveKit sources for every real KOL in the canonical cast
+      description: Tokens are returned with Cache-Control private, no-store and must never be persisted or logged.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: Ordered 1-4 KOL media source capabilities
+          headers:
+            Cache-Control:
+              schema: { type: string, example: "private, no-store" }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [sources]
+                        properties:
+                          sources:
+                            type: array
+                            minItems: 1
+                            maxItems: 4
+                            items:
+                              $ref: "#/components/schemas/AIRuntimeMediaSource"
+        "409": { description: AI runtime session is not active }
+        "503": { description: One or more provider media sources are unavailable }
+  /webhook/{platform}:
+    get:
+      tags: [Platform Webhooks]
+      summary: Verify a platform webhook callback URL
+      description: Supports Meta/Facebook and YouTube WebSub challenge verification.
+      parameters:
+        - $ref: "#/components/parameters/WebhookPlatform"
+        - name: hub.mode
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [subscribe, unsubscribe]
+        - name: hub.challenge
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: hub.verify_token
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: hub.topic
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Plain-text challenge echo
+        "400":
+          description: Invalid challenge request
+        "401":
+          description: Verify token mismatch
+    post:
+      tags: [Platform Webhooks]
+      summary: Receive a Facebook, TikTok, YouTube, or Twitch webhook
+      description: Signed provider inbox with durable retry. Twitch channel.chat.message callbacks are accepted only when the provider subscription ID, type, and broadcaster match a server-created tenant/session binding; unbound callbacks never choose tenant or session from their payload.
+      parameters:
+        - $ref: "#/components/parameters/WebhookPlatform"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+          application/atom+xml:
+            schema:
+              type: string
+      responses:
+        "200":
+          description: Webhook accepted
+        "400":
+          description: Invalid payload
+        "401":
+          description: Signature or token verification failed
+        "503":
+          description: Platform webhook secret is not configured, a prior delivery still owns the processing lease, or an exact provider subscription binding is not ready; the provider should retry
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/simulator/chat/messages:
+    get:
+      tags: [Stream Chat Simulator]
+      summary: List simulated chat messages for a stream session
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Simulated chat history
+    post:
+      tags: [Stream Chat Simulator]
+      summary: Simulate a single livestream chat message
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimulateChatMessageRequest"
+            example:
+              username: viewer_one
+              message: How much is this product?
+              message_type: question
+              sentiment: neutral
+              priority: 80
+              product_id: sku-001
+      responses:
+        "201":
+          description: Chat message simulated and published to SSE
+        "403":
+          description: Chat simulator is disabled
+        "404":
+          description: Stream session not found
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/simulator/chat/batches:
+    post:
+      tags: [Stream Chat Simulator]
+      summary: Simulate a batch of livestream chat messages
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimulateChatBatchRequest"
+      responses:
+        "201":
+          description: Batch simulated and published to SSE
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/simulator/chat/scenarios:
+    post:
+      tags: [Stream Chat Simulator]
+      summary: Generate and simulate a predefined chat scenario
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimulateChatScenarioRequest"
+            example:
+              scenario: flash_sale
+              count: 20
+              seed: 42
+              product_ids: [sku-001, sku-002]
+      responses:
+        "201":
+          description: Scenario generated, stored, and published to SSE
+  /api/v1/workspaces/{tenantID}/moderation/evaluate:
+    post:
+      tags: [Moderation Queue]
+      summary: Evaluate content with the moderation keyword rule engine
+      description: Returns allow/block/escalate/review policy evidence without creating a queue item.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvaluateModerationContentRequest"
+      responses:
+        "200":
+          description: Rule engine decision and matched evidence
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuleEvaluationResult"
+        "400":
+          description: Invalid moderation evaluation payload
+        "403":
+          description: User is not a member of the workspace
+  /api/v1/workspaces/{tenantID}/moderation/queue:
+    get:
+      tags: [Moderation Queue]
+      summary: List moderation queue items for a workspace
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: session_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModerationQueueStatus"
+        - name: severity
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModerationQueueSeverity"
+        - name: source_type
+          in: query
+          schema:
+            $ref: "#/components/schemas/ModerationQueueSourceType"
+        - name: platform
+          in: query
+          schema:
+            type: string
+            enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, api, simulator, custom]
+        - name: reviewer_id
+          in: query
+          schema:
+            type: string
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Moderation queue page
+    post:
+      tags: [Moderation Queue]
+      summary: Create a moderation queue item
+      description: Idempotent by Idempotency-Key header, idempotency_key body field, or source_type/source_id.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateModerationQueueItemRequest"
+      responses:
+        "201":
+          description: Queue item created or existing idempotent item returned
+        "400":
+          description: Invalid moderation queue payload
+        "403":
+          description: User is not a member of the workspace
+  /api/v1/workspaces/{tenantID}/moderation/queue/{itemID}:
+    get:
+      tags: [Moderation Queue]
+      summary: Get a moderation queue item
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/ModerationQueueItemID"
+      responses:
+        "200":
+          description: Queue item
+        "404":
+          description: Queue item not found
+    patch:
+      tags: [Moderation Queue]
+      summary: Update queue metadata, assignment, priority, or status
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/ModerationQueueItemID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateModerationQueueItemRequest"
+      responses:
+        "200":
+          description: Queue item updated
+        "409":
+          description: Queue item is terminal or transition is invalid
+    delete:
+      tags: [Moderation Queue]
+      summary: Soft-delete a moderation queue item
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/ModerationQueueItemID"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteModerationQueueItemRequest"
+      responses:
+        "204":
+          description: Queue item soft-deleted
+  /api/v1/workspaces/{tenantID}/moderation/queue/{itemID}/decision:
+    post:
+      tags: [Moderation Queue]
+      summary: Apply a moderation decision
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/ModerationQueueItemID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DecideModerationQueueItemRequest"
+      responses:
+        "200":
+          description: Decision applied
+        "409":
+          description: Queue item already has a terminal status
+  /api/v1/workspaces/{tenantID}/moderation/queue/{itemID}/events:
+    get:
+      tags: [Moderation Queue]
+      summary: List queue item audit events
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/ModerationQueueItemID"
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            maximum: 200
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Queue item audit trail
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterRequest"
+            example:
+              email: user@example.com
+              password: Password123!
+              full_name: Test User
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIUserResponse"
+        "400":
+          description: Invalid request
+        "409":
+          description: Email already exists
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Login and receive JWT token pair
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthRequest"
+            example:
+              email: user@example.com
+              password: Password123!
+      responses:
+        "200":
+          description: Token pair
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APITokenResponse"
+        "401":
+          description: Invalid credentials
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh token and receive a new token pair
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: New token pair
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APITokenResponse"
+        "401":
+          description: Invalid or revoked refresh token
+  /api/v1/auth/revoke:
+    post:
+      tags: [Auth]
+      summary: Revoke refresh token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: Token revoked
+        "401":
+          description: Invalid token
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout by revoking refresh token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: Token revoked
+  /api/v1/auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Request password reset OTP
+      description: Requires SMTP configuration for successful mail delivery.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ForgotPasswordRequest"
+      responses:
+        "200":
+          description: Request accepted
+        "500":
+          description: Mailer or OTP store error
+  /api/v1/auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Reset password with OTP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResetPasswordRequest"
+      responses:
+        "200":
+          description: Password reset
+        "400":
+          description: Invalid or expired OTP
+  /api/v1/auth/google/login:
+    get:
+      tags: [Auth]
+      summary: Start Google OAuth login
+      responses:
+        "307":
+          description: Redirect to Google OAuth
+        "500":
+          description: OAuth is not configured
+  /api/v1/auth/google/callback:
+    get:
+      tags: [Auth]
+      summary: Google OAuth callback
+      parameters:
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+            example: state-token
+        - name: code
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Token pair
+        "400":
+          description: Invalid state or missing code
+  /api/v1/tenants/workspaces/:
+    get:
+      tags: [Tenant]
+      summary: List workspaces for current user
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Workspace list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APITenantListResponse"
+        "401":
+          description: Missing or invalid bearer token
+    post:
+      tags: [Tenant]
+      summary: Create workspace
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkspaceRequest"
+            example:
+              name: Demo Workspace
+              slug: demo-workspace
+      responses:
+        "201":
+          description: Workspace created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APITenantResponse"
+        "401":
+          description: Missing or invalid bearer token
+  /api/v1/tenants/workspaces/{tenantID}/:
+    get:
+      tags: [Tenant]
+      summary: Get workspace
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Workspace
+        "403":
+          description: Permission denied
+        "404":
+          description: Workspace not found
+    put:
+      tags: [Tenant]
+      summary: Update workspace
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWorkspaceRequest"
+      responses:
+        "200":
+          description: Workspace updated
+    delete:
+      tags: [Tenant]
+      summary: Delete workspace
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Workspace deleted
+  /api/v1/tenants/workspaces/{tenantID}/members/:
+    get:
+      tags: [Tenant]
+      summary: List workspace members
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Member list
+    post:
+      tags: [Tenant]
+      summary: Invite member
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteMemberRequest"
+      responses:
+        "201":
+          description: Member added
+        "409":
+          description: User is already a member
+  /api/v1/tenants/workspaces/{tenantID}/members/{userID}:
+    put:
+      tags: [Tenant]
+      summary: Update member role
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/UserID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMemberRoleRequest"
+      responses:
+        "200":
+          description: Role updated
+    delete:
+      tags: [Tenant]
+      summary: Remove member
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/UserID"
+      responses:
+        "200":
+          description: Member removed
+        "403":
+          description: Cannot remove owner or permission denied
+  /api/v1/tenants/workspaces/{tenantID}/invitations/:
+    get:
+      tags: [Tenant]
+      summary: List pending workspace invitations
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Pending invitation list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIWorkspaceInvitationListResponse"
+        "403":
+          description: Owner or admin role required
+    post:
+      tags: [Tenant]
+      summary: Send a workspace invitation by email
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateWorkspaceInvitationRequest"
+      responses:
+        "201":
+          description: Invitation persisted and delivered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIWorkspaceInvitationResponse"
+        "409":
+          description: Pending invitation or membership already exists
+        "503":
+          description: SMTP invitation delivery is unavailable
+  /api/v1/tenants/workspaces/{tenantID}/invitations/{invitationID}:
+    delete:
+      tags: [Tenant]
+      summary: Revoke a pending workspace invitation
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - name: invitationID
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Invitation revoked
+        "403":
+          description: Owner or admin role required
+  /api/v1/tenants/workspaces/invitations/accept:
+    post:
+      tags: [Tenant]
+      summary: Accept an invitation using the authenticated email
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AcceptWorkspaceInvitationRequest"
+      responses:
+        "200":
+          description: Membership created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APITenantMemberResponse"
+        "400":
+          description: Token is invalid, expired, or belongs to another email
+  /api/v1/tenants/workspaces/{tenantID}/ownership/transfer:
+    post:
+      tags: [Tenant]
+      summary: Transfer workspace ownership to an active member
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferWorkspaceOwnershipRequest"
+      responses:
+        "200":
+          description: Ownership transferred atomically
+        "403":
+          description: Owner role required
+        "409":
+          description: Target member cannot receive ownership
+  /api/v1/workspaces/{tenantID}/ai-hosts/:
+    servers:
+      - url: http://localhost:8003
+        description: AI Host service direct route
+    get:
+      tags: [AI Host]
+      summary: List AI hosts for workspace
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: AI host list
+    post:
+      tags: [AI Host]
+      summary: Create AI host
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAIHostRequest"
+      responses:
+        "201":
+          description: AI host created
+  /api/v1/workspaces/{tenantID}/ai-hosts/{hostID}:
+    servers:
+      - url: http://localhost:8003
+        description: AI Host service direct route
+    get:
+      tags: [AI Host]
+      summary: Get AI host
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/HostID"
+      responses:
+        "200":
+          description: AI host
+        "404":
+          description: AI host not found
+    put:
+      tags: [AI Host]
+      summary: Update AI host
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/HostID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAIHostRequest"
+      responses:
+        "200":
+          description: AI host updated
+    delete:
+      tags: [AI Host]
+      summary: Delete AI host
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/HostID"
+      responses:
+        "200":
+          description: AI host deleted
+  /api/v1/workspaces/{tenantID}/ai-hosts/{hostID}/configs:
+    servers:
+      - url: http://localhost:8003
+        description: AI Host service direct route
+    get:
+      tags: [AI Host]
+      summary: List AI host configs
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/HostID"
+      responses:
+        "200":
+          description: Config list
+    post:
+      tags: [AI Host]
+      summary: Create draft config version
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/HostID"
+        - name: X-User-ID
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAIHostConfigRequest"
+      responses:
+        "201":
+          description: Draft config created
+        "400":
+          description: Invalid media or prompt configuration
+  /api/v1/workspaces/{tenantID}/ai-hosts/{hostID}/configs/{configID}/status:
+    servers:
+      - url: http://localhost:8003
+        description: AI Host service direct route
+    put:
+      tags: [AI Host]
+      summary: Approve or activate config
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/HostID"
+        - $ref: "#/components/parameters/ConfigID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateConfigStatusRequest"
+      responses:
+        "200":
+          description: Status updated
+        "400":
+          description: Invalid transition
+  /api/v1/workspaces/{tenantID}/ai-hosts/{hostID}/active-config:
+    servers:
+      - url: http://localhost:8003
+        description: AI Host service direct route
+    get:
+      tags: [AI Host]
+      summary: Get active config
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/HostID"
+      responses:
+        "200":
+          description: Active config
+        "404":
+          description: Active config not found
+  /api/v1/workspaces/{tenantID}/platforms/catalog:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    get:
+      tags: [Platform Connector]
+      summary: Lấy danh mục và mức sẵn sàng của các nền tảng livestream
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Capability matrix và trạng thái kết nối theo workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIPlatformIntegrationCatalogResponse"
+        "403":
+          description: Không có quyền truy cập workspace
+  /api/v1/workspaces/{tenantID}/platforms/sessions/{sessionID}/comment-readiness:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    get:
+      tags: [Platform Connector]
+      summary: Kiểm tra đường bình luận của đúng phiên livestream
+      description: Trạng thái được suy ra phía server từ tài khoản nền tảng, binding tenant/session, subscription hoặc live chat đã xác minh, companion còn hiệu lực, durable inbox và quyền gói dịch vụ. Client không được tự chọn ownership từ payload của nền tảng. Response dùng Cache-Control private, no-store.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: Trạng thái nguồn bình luận và đường chuyển tới KOL AI
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APISessionCommentReadinessResponse"
+        "403":
+          description: Không có quyền truy cập workspace
+        "404":
+          description: Không tìm thấy phiên livestream trong workspace
+  /api/v1/workspaces/{tenantID}/platforms/{platform}/integration-readiness:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    get:
+      tags: [Platform Connector]
+      summary: Kiểm tra mức sẵn sàng của một nền tảng
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/LivestreamPlatform"
+      responses:
+        "200":
+          description: Trạng thái credentials, approval, RTMP, webhook và connections
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIPlatformIntegrationStatusResponse"
+        "403":
+          description: Không có quyền truy cập workspace
+        "404":
+          description: Nền tảng chưa được hỗ trợ
+  /api/v1/workspaces/{tenantID}/platforms/{platform}/oauth/authorize:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    post:
+      tags: [Platform Connector]
+      summary: Bắt đầu kết nối tài khoản nền tảng
+      description: Owner/admin only. Supports YouTube, Facebook Pages, Twitch and TikTok Shop. TikTok keeps its dedicated Login Kit contract.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/LivestreamPlatform"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformOAuthAuthorizeRequest"
+      responses:
+        "200":
+          description: Signed, short-lived authorization request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIPlatformAuthorizationURLResponse"
+        "503":
+          description: Provider credentials or state protection are not configured
+  /api/v1/workspaces/{tenantID}/platforms/{platform}/oauth/token:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    post:
+      tags: [Platform Connector]
+      summary: Hoàn tất kết nối tài khoản nền tảng
+      description: Validates the tenant-, actor-, provider- and redirect-bound state, exchanges the one-time code server-side and encrypts all provider tokens before storage.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/LivestreamPlatform"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformOAuthExchangeRequest"
+      responses:
+        "200":
+          description: One or more channel or shop connections were stored
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIPlatformOAuthExchangeResponse"
+        "502":
+          description: Upstream provider rejected or failed the request
+  /api/v1/workspaces/{tenantID}/platforms/{platform}/connections:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    get:
+      tags: [Platform Connector]
+      summary: Liệt kê tài khoản đã kết nối của một nền tảng
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/LivestreamPlatform"
+      responses:
+        "200":
+          description: Connection metadata only; tokens are never returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIPlatformConnectionListResponse"
+  /api/v1/workspaces/{tenantID}/platforms/{platform}/connections/{connectionID}:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    delete:
+      tags: [Platform Connector]
+      summary: Ngắt kết nối và xóa token đã lưu
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/LivestreamPlatform"
+        - name: connectionID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Disconnected and credential ciphertext removed }
+  /api/v1/workspaces/{tenantID}/platforms/{platform}/connections/{connectionID}/refresh:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    post:
+      tags: [Platform Connector]
+      summary: Làm mới token của kết nối nền tảng
+      description: Owner/admin only. Rotated access and refresh tokens replace the previous ciphertext atomically. Providers without refresh tokens require reauthorization.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/LivestreamPlatform"
+        - name: connectionID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Connection metadata after refresh
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIPlatformConnectionResponse"
+        "502": { description: Provider rejected refresh; reconnect the account }
+  /api/v1/workspaces/{tenantID}/platforms/broadcast-destinations:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    get:
+      tags: [Platform Connector]
+      summary: List encrypted broadcast destinations
+      description: Returns metadata and redacted ingest hosts only. Stream keys are never returned.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Tenant-scoped destination list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIBroadcastDestinationListResponse"
+        "403":
+          description: Workspace access denied
+    post:
+      tags: [Platform Connector]
+      summary: Encrypt and store a broadcast destination
+      description: Owner/admin only. The RTMP URL and stream key are accepted once over HTTPS, encrypted with tenant-bound AES-256-GCM, and never returned.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBroadcastDestinationRequest"
+      responses:
+        "201":
+          description: Encrypted destination created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIBroadcastDestinationResponse"
+        "400":
+          description: Invalid RTMP/RTMPS destination
+        "403":
+          description: Insufficient role or host denied by production allowlist
+        "503":
+          description: Credential encryption key is unavailable
+  /api/v1/workspaces/{tenantID}/platforms/broadcast-destinations/{destinationID}:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    delete:
+      tags: [Platform Connector]
+      summary: Disable a broadcast destination
+      description: Owner/admin only. The destination is soft-disabled and can no longer be resolved for egress.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/DestinationID"
+      responses:
+        "204":
+          description: Destination disabled
+        "404":
+          description: Destination not found in this workspace
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/livekit/egress:
+    servers:
+      - url: http://localhost:8004
+        description: Stream service direct route
+    get:
+      tags: [Stream]
+      summary: List LiveKit egress jobs with secret-safe output metadata
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+        - name: active
+          in: query
+          schema: { type: boolean, default: true }
+      responses:
+        "200":
+          description: Egress list; output URLs are redacted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APILiveKitEgressListResponse"
+    post:
+      tags: [Stream]
+      summary: Start multi-platform egress using backend-managed destinations
+      description: Owner/admin only. Production accepts destination IDs and resolves secrets service-to-service; direct URLs are disabled by default.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartLiveKitEgressRequest"
+      responses:
+        "202":
+          description: Egress started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APILiveKitEgressResponse"
+        "403":
+          description: Insufficient role or direct output secrets are disabled
+        "503":
+          description: Broadcast destination resolver or media runtime unavailable
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/livekit/browser-source:
+    servers:
+      - url: http://localhost:8004
+        description: Stream service direct route
+    post:
+      tags: [Stream]
+      summary: Create a short-lived OBS Browser Source for the Livento stage
+      description: Owner/admin only. Returns a read-only LiveKit capability and signed composition manifest in the URL fragment, so reverse proxies do not receive the secrets. The capability expires after one hour and the manifest is revoked when the stream becomes terminal.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "201":
+          description: OBS Browser Source created with no-store response headers
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIOBSBrowserSourceResponse"
+        "403": { description: Owner or administrator role required }
+        "404": { description: Stream session not found }
+        "503": { description: LiveKit or managed Studio layout unavailable }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/livekit/egress/{egressID}/stop:
+    servers:
+      - url: http://localhost:8004
+        description: Stream service direct route
+    post:
+      tags: [Stream]
+      summary: Stop an active LiveKit egress job
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/EgressID"
+      responses:
+        "200":
+          description: Egress stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APILiveKitEgressResponse"
+  /api/v1/platforms/chat/messages:
+    post:
+      tags: [Platform Connector]
+      summary: Ingest normalized livestream chat message
+      description: Validates tenant/session/platform/account binding, persists a durable canonical inbox record with deterministic external-message deduplication, then publishes `livestream.chat.message.received` under a lease claim.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatMessageIngestRequest"
+            example:
+              tenant_id: tenant-001
+              session_id: session-001
+              platform: youtube
+              platform_connection_id: connection-001
+              platform_account_id: channel-001
+              platform_message_id: yt-msg-001
+              user_id: viewer-001
+              user_name: Huy
+              message: San pham nay gia bao nhieu?
+      responses:
+        "202":
+          description: Message accepted and event published
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIIngestionResponse"
+        "200":
+          description: Duplicate message ignored
+        "400":
+          description: Invalid payload
+        "401":
+          description: Missing or invalid bearer token
+        "403":
+          description: Tenant is outside the authenticated workspace scope
+        "409":
+          description: External platform message identity was reused with different canonical content
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/comment-relay/grants:
+    get:
+      tags: [Platform Connector]
+      summary: List revocable desktop comment relay grants for a livestream
+      description: Owner/admin only. Plaintext capabilities are never returned by list operations.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: Relay grants including expiry, revocation, and activity metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APICommentRelayGrantListResponse"
+        "403": { description: Owner or administrator role required }
+    post:
+      tags: [Platform Connector]
+      summary: Create a one-time desktop comment relay capability
+      description: Owner/admin only. The opaque capability is shown once; Livento persists only its SHA-256 digest. A maximum of three unexpired grants is allowed per session by default.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCommentRelayGrantRequest"
+      responses:
+        "201":
+          description: Relay capability created and returned once
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-store }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APICreatedCommentRelayGrantResponse"
+        "400": { description: Invalid expiry, label, or session identifier }
+        "403": { description: Owner or administrator role required }
+        "409": { description: Session inactive or active grant limit reached }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/comment-relay/grants/{grantID}:
+    delete:
+      tags: [Platform Connector]
+      summary: Revoke a desktop comment relay capability immediately
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+        - name: grantID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204": { description: Relay capability revoked }
+        "403": { description: Owner or administrator role required }
+        "404": { description: Grant not found }
+  /api/v1/comment-relay/messages:
+    post:
+      tags: [Platform Connector]
+      summary: Ingest a comment from an operator-controlled desktop companion
+      description: Uses a revocable relay capability rather than a user JWT. Tenant and session are resolved server-side from the capability and cannot be supplied by the companion. The resulting comment is persisted in the canonical inbox before moderation and AI response.
+      security:
+        - commentRelayAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommentRelayMessageRequest"
+      responses:
+        "202":
+          description: Comment accepted into the durable canonical inbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIIngestionResponse"
+        "200": { description: Duplicate provider message already accepted }
+        "400": { description: Invalid or unsupported companion payload }
+        "401": { description: Relay capability invalid, expired, or revoked }
+        "409": { description: Session is inactive or message identity conflicts }
+        "429": { description: Per-grant relay rate limit exceeded }
+  /api/v1/platforms/{platform}/livestream/events:
+    post:
+      tags: [Platform Connector]
+      summary: Route a platform livestream event through the canonical AI adapter
+      description: Development/demo simulator only. It is disabled by default in production, requires owner/admin, normalizes payloads into canonical events, and must never replace signed provider webhooks.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/LivestreamPlatform"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PlatformLivestreamRouteRequest"
+            example:
+              tenant_id: tenant-001
+              session_id: session-001
+              platform: tiktok
+              payload:
+                event_type: comment
+                comment_id: comment-001
+                comment: Gia bao nhieu?
+                user:
+                  open_id: viewer-001
+                  nickname: Mai
+                product_id: prod-001
+              metadata:
+                campaign_id: flash-sale
+      responses:
+        "202":
+          description: Event accepted or skipped after canonical routing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIPlatformLivestreamRouteResponse"
+        "200":
+          description: Duplicate event ignored
+        "400":
+          description: Invalid payload
+        "401":
+          description: Missing or invalid bearer token
+        "403":
+          description: Simulator disabled, tenant mismatch, or insufficient workspace role
+        "404":
+          description: Platform is not supported by the adapter router
+  /api/v1/platforms/scripts/media-jobs:
+    post:
+      tags: [Platform Connector]
+      summary: Request an AI media job from a normalized script payload
+      description: Publishes `livestream.script.received` and `ai.media.job.requested` after Redis idempotency/deduplication.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MediaJobRequest"
+            example:
+              tenant_id: tenant-001
+              user_id: user-001
+              session_id: session-001
+              script_id: script-001
+              script: Xin chao moi nguoi, hom nay minh gioi thieu san pham...
+              style: product-demo
+              duration_ms: 45000
+              output_types: [audio, video, thumbnail]
+      responses:
+        "202":
+          description: Media job request accepted and events published
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIIngestionResponse"
+        "200":
+          description: Duplicate media job ignored
+        "400":
+          description: Invalid payload
+        "401":
+          description: Missing or invalid bearer token
+        "403":
+          description: Tenant is outside the authenticated workspace scope
+  /api/v1/workspaces/{tenantID}/budget/summary:
+    get:
+      tags: [Budget Policy]
+      summary: Get the current monthly AI budget summary
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Current policy, actual cost, active reservations, remaining budget, and enforcement state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIBudgetSummary"
+        "403":
+          description: Tenant access denied
+        "404":
+          description: Budget policy not found
+  /api/v1/workspaces/{tenantID}/budget/policy:
+    get:
+      tags: [Budget Policy]
+      summary: Get the tenant AI budget policy
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Budget policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIBudgetPolicy"
+        "403":
+          description: Tenant access denied
+    put:
+      tags: [Budget Policy]
+      summary: Update the tenant AI budget policy
+      description: Requires the owner or admin tenant role and optimistic `expected_version`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBudgetPolicyRequest"
+      responses:
+        "200":
+          description: Updated budget policy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIBudgetPolicy"
+        "400":
+          description: Invalid policy thresholds, money amount, TTL, or downgrade profile
+        "403":
+          description: Owner or admin role required
+        "409":
+          description: Policy version conflict
+  /internal/v1/budget/evaluate:
+    post:
+      tags: [Internal Budget]
+      summary: Atomically evaluate and reserve an AI workload budget
+      security:
+        - internalSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BudgetEvaluationRequest"
+      responses:
+        "200":
+          description: Allow, downgrade, or lock decision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/APIBudgetDecision"
+        "400":
+          description: Invalid estimate or request identity
+        "401":
+          description: Invalid internal secret
+        "409":
+          description: Request ID reused with different inputs
+        "503":
+          description: Internal authentication is not configured
+  /internal/v1/budget/reservations/{requestID}/release:
+    post:
+      tags: [Internal Budget]
+      summary: Idempotently release an active AI budget reservation
+      security:
+        - internalSecret: []
+      parameters:
+        - name: requestID
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 255
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+                  maxLength: 255
+      responses:
+        "200":
+          description: Reservation released or already inactive
+        "401":
+          description: Invalid internal secret
+  /api/v1/workspaces/{tenantID}/analytics/viewers:
+    get:
+      tags: [Analytics]
+      summary: Lấy số người xem đồng thời và chuỗi thời gian
+      operationId: getAnalyticsViewers
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/AnalyticsFrom"
+        - $ref: "#/components/parameters/AnalyticsTo"
+        - name: session_id
+          in: query
+          schema: { type: string }
+        - name: platform
+          in: query
+          schema: { type: string, example: tiktok }
+        - name: interval
+          in: query
+          schema: { $ref: "#/components/schemas/AnalyticsInterval" }
+      responses:
+        "200":
+          description: Báo cáo viewer count từ platform snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIAnalyticsViewerReport" }
+        "400": { description: Bộ lọc analytics không hợp lệ }
+        "403": { description: Không có quyền truy cập workspace }
+  /api/v1/workspaces/{tenantID}/analytics/latency:
+    get:
+      tags: [Analytics]
+      summary: Lấy phân vị độ trễ AI p50, p90, p95 và p99
+      operationId: getAnalyticsLatency
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/AnalyticsFrom"
+        - $ref: "#/components/parameters/AnalyticsTo"
+        - name: session_id
+          in: query
+          schema: { type: string }
+        - name: model_id
+          in: query
+          schema: { type: string }
+        - name: interval
+          in: query
+          schema: { $ref: "#/components/schemas/AnalyticsInterval" }
+      responses:
+        "200":
+          description: Báo cáo latency AI
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIAnalyticsLatencyReport" }
+        "400": { description: Bộ lọc analytics không hợp lệ }
+        "403": { description: Không có quyền truy cập workspace }
+  /api/v1/workspaces/{tenantID}/analytics/cost:
+    get:
+      tags: [Analytics]
+      summary: Lấy chi phí provider đã ghi nhận, không cộng trùng usage ledger
+      operationId: getAnalyticsCost
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/AnalyticsFrom"
+        - $ref: "#/components/parameters/AnalyticsTo"
+        - name: session_id
+          in: query
+          schema: { type: string }
+        - name: group_by
+          in: query
+          schema: { type: string, enum: [provider, model], default: provider }
+        - name: interval
+          in: query
+          schema: { $ref: "#/components/schemas/AnalyticsInterval" }
+      responses:
+        "200":
+          description: Báo cáo chi phí USD chính xác đến micro-USD
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIAnalyticsCostReport" }
+        "400": { description: Bộ lọc analytics không hợp lệ }
+        "403": { description: Không có quyền truy cập workspace }
+  /api/v1/analytics/web-traffic/consent:
+    post:
+      tags: [Analytics]
+      summary: Lưu lựa chọn đo lường first-party bằng cookie HttpOnly
+      operationId: setWebTrafficConsent
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [granted, denied]
+      responses:
+        "204":
+          description: Lựa chọn đã được áp dụng; denied đồng thời xóa cookie visitor
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+              description: Cookie HttpOnly, SameSite=Lax và Secure trong production
+        "400": { description: Lựa chọn không hợp lệ }
+        "403": { description: Origin không thuộc allowlist }
+        "413": { description: Body vượt giới hạn }
+        "429": { description: Vượt giới hạn gửi }
+  /api/v1/analytics/web-traffic/events:
+    post:
+      tags: [Analytics]
+      summary: Nhận page view và click đã được người dùng chấp thuận
+      operationId: collectWebTrafficEvents
+      security: []
+      description: Không nhận IP, user-agent, nội dung form, query string, URL fragment, email hoặc số điện thoại.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebTrafficBatch"
+      responses:
+        "202":
+          description: Batch hợp lệ đã được ghi vào ClickHouse
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [accepted]
+                        properties:
+                          accepted: { type: integer, minimum: 1, maximum: 20 }
+        "204": { description: Không thu thập vì chưa consent hoặc có DNT/GPC }
+        "400": { description: Sự kiện không hợp lệ }
+        "403": { description: Origin không thuộc allowlist }
+        "413": { description: Body vượt giới hạn }
+        "429": { description: Vượt giới hạn gửi }
+        "503": { description: ClickHouse hoặc rate-limit store chưa sẵn sàng }
+  /api/v1/workspaces/{tenantID}/analytics/web-traffic:
+    get:
+      tags: [Analytics]
+      summary: Lấy báo cáo traffic website first-party theo dữ liệu thật
+      operationId: getWebTrafficReport
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/AnalyticsFrom"
+        - $ref: "#/components/parameters/AnalyticsTo"
+      responses:
+        "200":
+          description: Visitor, session, page view, click, engagement, frequency và breakdown
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIWebTrafficReport" }
+        "400": { description: Khoảng thời gian không hợp lệ }
+        "403": { description: Không có quyền truy cập workspace }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    commentRelayAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: LIVENTO_COMMENT_RELAY
+      description: One-time-issued, revocable lcr_ capability scoped to one workspace and livestream session.
+    internalSecret:
+      type: apiKey
+      in: header
+      name: X-Livento-Internal-Secret
+  parameters:
+    TenantID:
+      name: tenantID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    AnalyticsFrom:
+      name: from
+      in: query
+      required: false
+      description: Thời điểm bắt đầu RFC3339, mặc định 7 ngày trước
+      schema: { type: string, format: date-time }
+    AnalyticsTo:
+      name: to
+      in: query
+      required: false
+      description: Thời điểm kết thúc loại trừ RFC3339, mặc định hiện tại
+      schema: { type: string, format: date-time }
+    UserID:
+      name: userID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    HostID:
+      name: hostID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ConfigID:
+      name: configID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SessionID:
+      name: sessionID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DestinationID:
+      name: destinationID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    EgressID:
+      name: egressID
+      in: path
+      required: true
+      schema:
+        type: string
+    ModerationQueueItemID:
+      name: itemID
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WebhookPlatform:
+      name: platform
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [tiktok, facebook, youtube, twitch]
+    LivestreamPlatform:
+      name: platform
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [tiktok, tiktok_shop, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, api, simulator, custom]
+  requestBodies:
+    StreamTransition:
+      required: false
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/StreamTransitionRequest" }
+  schemas:
+    # BEGIN GENERATED runtime-operations schemas
+    AIRuntimeOperationsExecution:
+      type: object
+      additionalProperties: false
+      required: [operation_id]
+      properties:
+        operation_id: {type: string, description: ID from the reviewed capabilities catalog}
+        parameters: {type: object, additionalProperties: {type: string}}
+        query: {type: object, additionalProperties: {type: string}}
+        body: {type: object, nullable: true, additionalProperties: true}
+        idempotency_key: {type: string, maxLength: 128, description: No CR/LF. Passed only to AI; support depends on selected operation.}
+    AIRuntimeOperationsCatalog:
+      type: object
+      required: [operations, schemas]
+      properties:
+        operations:
+          type: array
+          items:
+            type: object
+            required: [id, method, path, body_required]
+            properties:
+              id: {type: string}
+              method: {type: string}
+              path: {type: string}
+              summary: {type: string}
+              description: {type: string}
+              body_required: {type: boolean}
+              body: {type: object, additionalProperties: true}
+              parameters: {type: array, nullable: true, items: {type: object, additionalProperties: true}}
+        schemas: {type: object, additionalProperties: {type: object}}
+    # END GENERATED runtime-operations schemas
+    AIRuntimeMediaSource:
+      type: object
+      additionalProperties: false
+      required: [ai_host_id, role, position, primary, livekit_url, token]
+      properties:
+        ai_host_id: { type: string, format: uuid }
+        role: { type: string, enum: [primary, cohost] }
+        position: { type: integer, minimum: 0, maximum: 3 }
+        primary: { type: boolean }
+        livekit_url: { type: string, format: uri }
+        token: { type: string, description: Short-lived secret; never persist, log or cache }
+    StreamCastRole:
+      type: string
+      enum: [primary, cohost]
+    StreamStatus:
+      type: string
+      enum: [draft, scheduled, preparing, ready, live, paused, ending, ended, canceled, failed]
+    StreamCastMemberInput:
+      type: object
+      required: [ai_host_id, ai_host_config_id, role, position]
+      properties:
+        ai_host_id: { type: string, format: uuid }
+        ai_host_config_id: { type: string, format: uuid }
+        role: { $ref: "#/components/schemas/StreamCastRole" }
+        position: { type: integer, minimum: 0, maximum: 3 }
+    StreamCastMember:
+      allOf:
+        - $ref: "#/components/schemas/StreamCastMemberInput"
+        - type: object
+          required: [id, tenant_id, stream_session_id, created_at, updated_at]
+          properties:
+            id: { type: string, format: uuid }
+            tenant_id: { type: string, format: uuid }
+            stream_session_id: { type: string, format: uuid }
+            created_by: { type: string }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+    ReplaceStreamCastRequest:
+      type: object
+      required: [members]
+      properties:
+        members:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items: { $ref: "#/components/schemas/StreamCastMemberInput" }
+    StreamTransitionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason: { type: string }
+        external_session_id: { type: string }
+        metadata: { type: object, additionalProperties: true }
+    CreateStreamSessionRequest:
+      type: object
+      additionalProperties: false
+      required: [ai_host_id, ai_host_config_id, title, scheduled_start_at]
+      properties:
+        ai_host_id: { type: string, format: uuid }
+        ai_host_config_id: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 255 }
+        description: { type: string }
+        platform: { type: string, enum: [tiktok], default: tiktok }
+        platform_account_id: { type: string }
+        status: { type: string, enum: [draft, scheduled], default: scheduled }
+        auto_start: { type: boolean, default: true }
+        priority: { type: integer }
+        scheduled_start_at: { type: string, format: date-time }
+        scheduled_end_at: { type: string, format: date-time }
+        metadata: { type: object, additionalProperties: true }
+        cast:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items: { $ref: "#/components/schemas/StreamCastMemberInput" }
+    UpdateStreamSessionRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        ai_host_config_id: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 255 }
+        description: { type: string }
+        platform_account_id: { type: string }
+        auto_start: { type: boolean }
+        priority: { type: integer }
+        scheduled_start_at: { type: string, format: date-time }
+        scheduled_end_at: { type: string, format: date-time }
+        metadata: { type: object, additionalProperties: true }
+    StreamSession:
+      type: object
+      required: [id, tenant_id, ai_host_id, ai_host_config_id, title, platform, status, auto_start, scheduled_start_at, created_by, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        ai_host_id: { type: string, format: uuid }
+        ai_host_config_id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        platform: { type: string, enum: [tiktok] }
+        platform_account_id: { type: string }
+        external_session_id: { type: string }
+        status: { $ref: "#/components/schemas/StreamStatus" }
+        auto_start: { type: boolean }
+        priority: { type: integer }
+        scheduled_start_at: { type: string, format: date-time }
+        scheduled_end_at: { type: string, format: date-time }
+        actual_start_at: { type: string, format: date-time }
+        actual_end_at: { type: string, format: date-time }
+        failure_reason: { type: string }
+        cancellation_reason: { type: string }
+        metadata: { type: object, additionalProperties: true }
+        cast:
+          type: array
+          minItems: 1
+          maxItems: 4
+          items: { $ref: "#/components/schemas/StreamCastMember" }
+        created_by: { type: string }
+        updated_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    PlatformCapabilities:
+      type: object
+      required: [oauth, create_live, rtmp_publish, live_chat_read, live_chat_write, webhooks, viewer_metrics, commerce, content_publishing]
+      properties:
+        oauth: { type: boolean }
+        create_live: { type: boolean }
+        rtmp_publish: { type: boolean }
+        live_chat_read: { type: boolean }
+        live_chat_write: { type: boolean }
+        webhooks: { type: boolean }
+        viewer_metrics: { type: boolean }
+        commerce: { type: boolean }
+        content_publishing: { type: boolean }
+    PlatformDefinition:
+      type: object
+      required: [id, name, category, access_level, connection_modes, capabilities]
+      properties:
+        id:
+          type: string
+          enum: [tiktok, tiktok_shop, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, custom]
+        name: { type: string }
+        category: { type: string, enum: [social, social_commerce, video, gaming, commerce, messaging, professional, custom] }
+        access_level:
+          type: string
+          enum: [public_api, public_api_limited, app_review, partner_approval, manual_rtmp, custom]
+        connection_modes:
+          type: array
+          items: { type: string }
+        capabilities:
+          $ref: "#/components/schemas/PlatformCapabilities"
+        documentation_url: { type: string, format: uri }
+        notes:
+          type: array
+          items: { type: string }
+    PlatformIntegrationStatus:
+      type: object
+      required: [platform, state, configured, partner_approved, rtmp_enabled, webhook_configured, connection_count, active_connection_count]
+      properties:
+        platform:
+          $ref: "#/components/schemas/PlatformDefinition"
+        state:
+          type: string
+          enum: [connected, ready_to_connect, missing_credentials, requires_partner_approval, manual_setup, implementation_pending]
+        configured: { type: boolean }
+        partner_approved: { type: boolean }
+        rtmp_enabled: { type: boolean }
+        webhook_configured: { type: boolean }
+        connection_count: { type: integer, minimum: 0 }
+        active_connection_count: { type: integer, minimum: 0 }
+        oauth_adapter_available: { type: boolean }
+        live_control_available: { type: boolean }
+        missing_configuration:
+          type: array
+          items: { type: string }
+        required_actions:
+          type: array
+          items: { type: string }
+    PlatformIntegrationCatalog:
+      type: object
+      required: [tenant_id, generated_at, items]
+      properties:
+        tenant_id: { type: string }
+        generated_at: { type: string, format: date-time }
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformIntegrationStatus"
+    SessionCommentReadiness:
+      type: object
+      required:
+        - tenant_id
+        - session_id
+        - platform
+        - account_connected
+        - session_linked
+        - source_mode
+        - state
+        - realtime_comments_entitled
+        - active_companion_count
+        - pending_delivery_count
+        - updated_at
+      properties:
+        tenant_id: { type: string, format: uuid }
+        session_id: { type: string, format: uuid }
+        platform: { type: string }
+        account_connected: { type: boolean }
+        session_linked: { type: boolean }
+        source_mode: { type: string, enum: [provider_api, companion, unavailable] }
+        state: { type: string, enum: [ready, provisioning, degraded, action_required, unavailable] }
+        provider_binding_state: { type: string }
+        realtime_comments_entitled: { type: boolean }
+        active_companion_count: { type: integer, minimum: 0 }
+        pending_delivery_count: { type: integer, format: int64, minimum: 0 }
+        last_source_success_at: { type: string, format: date-time }
+        last_comment_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    PlatformOAuthAuthorizeRequest:
+      type: object
+      required: [redirect_uri]
+      properties:
+        redirect_uri: { type: string, format: uri }
+    PlatformOAuthExchangeRequest:
+      type: object
+      required: [code, state, redirect_uri]
+      properties:
+        code: { type: string, minLength: 1 }
+        state: { type: string, minLength: 32 }
+        redirect_uri: { type: string, format: uri }
+    PlatformAuthorizationURL:
+      type: object
+      required: [platform, authorization_url, state, redirect_uri, scopes, expires_at]
+      properties:
+        platform: { type: string }
+        authorization_url: { type: string, format: uri }
+        state: { type: string }
+        redirect_uri: { type: string, format: uri }
+        scopes:
+          type: array
+          items: { type: string }
+        expires_at: { type: string, format: date-time }
+    PlatformConnection:
+      type: object
+      required: [id, tenant_id, platform, external_account_id, account_name, status, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string }
+        platform: { type: string }
+        external_account_id: { type: string }
+        account_name: { type: string }
+        status: { type: string, enum: [active, disconnected, expired] }
+        token_expires_at: { type: string, format: date-time }
+        refresh_expires_at: { type: string, format: date-time }
+        metadata: { type: object, additionalProperties: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    PlatformOAuthExchangeResponse:
+      type: object
+      required: [platform, connections]
+      properties:
+        platform: { type: string }
+        connections:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlatformConnection"
+    CreateBroadcastDestinationRequest:
+      type: object
+      required: [platform, name]
+      properties:
+        platform:
+          type: string
+          enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, custom]
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        rtmp_url:
+          type: string
+          writeOnly: true
+          description: Complete RTMP/RTMPS URL. Mutually exclusive with stream_url and stream_key.
+        stream_url:
+          type: string
+          writeOnly: true
+        stream_key:
+          type: string
+          writeOnly: true
+      oneOf:
+        - required: [rtmp_url]
+        - required: [stream_url, stream_key]
+    BroadcastDestination:
+      type: object
+      required: [id, tenant_id, platform, name, status, redacted_url, created_by, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        platform:
+          type: string
+          enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, custom]
+        name: { type: string }
+        status: { type: string, enum: [active, disabled] }
+        redacted_url:
+          type: string
+          example: rtmps://a.rtmp.youtube.com/…
+        created_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreateCommentRelayGrantRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          default: Ứng dụng bình luận trên máy tính
+        expires_in_minutes:
+          type: integer
+          minimum: 15
+          maximum: 720
+          default: 240
+    CommentRelayGrant:
+      type: object
+      required: [id, tenant_id, session_id, label, created_by, expires_at, message_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        session_id: { type: string, format: uuid }
+        label: { type: string }
+        created_by: { type: string }
+        expires_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+        last_message_at: { type: string, format: date-time, nullable: true }
+        message_count: { type: integer, format: int64, minimum: 0 }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        revoked_by: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    CreatedCommentRelayGrant:
+      type: object
+      required: [grant, token, ingest_path]
+      properties:
+        grant:
+          $ref: "#/components/schemas/CommentRelayGrant"
+        token:
+          type: string
+          writeOnly: true
+          pattern: '^lcr_[A-Za-z0-9_-]{43}$'
+          description: Returned exactly once and never recoverable from Livento storage.
+        ingest_path:
+          type: string
+          enum: [/api/v1/comment-relay/messages]
+    CommentRelayMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [external_message_id, text]
+      properties:
+        external_message_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Stable provider/companion message identifier for idempotent replay.
+        user_id: { type: string, maxLength: 255 }
+        user_name: { type: string, maxLength: 255 }
+        text: { type: string, minLength: 1, maxLength: 2000 }
+        language: { type: string, maxLength: 32 }
+        timestamp: { type: string, format: date-time }
+        source:
+          type: string
+          default: desktop_companion
+          enum: [desktop_companion, obs_companion, tiktok_studio_companion, youtube_live_control_room, facebook_live_producer]
+    StartLiveKitEgressRequest:
+      type: object
+      description: Supply destination_ids for broadcast, file_output for a reusable recording, or both. custom_base_url and storage credentials are server-managed and are never accepted from customer clients.
+      properties:
+        destination_ids:
+          type: array
+          minItems: 1
+          maxItems: 8
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        layout:
+          type: string
+          default: speaker
+        audio_only: { type: boolean, default: false }
+        video_only: { type: boolean, default: false }
+        file_output:
+          type: object
+          description: Requests an MP4 recording in Livento-managed object storage. Client filepath and storage credentials are ignored/rejected.
+          properties:
+            file_type: { type: string, enum: [mp4, MP4], default: mp4 }
+    LiveKitEgressStream:
+      type: object
+      properties:
+        url:
+          type: string
+          description: Redacted provider host; never contains a stream key.
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        status: { type: string }
+        error: { type: string }
+    LiveKitEgress:
+      type: object
+      required: [egress_id, status]
+      properties:
+        egress_id: { type: string }
+        room_id: { type: string }
+        room_name: { type: string }
+        status: { type: string }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: string, format: date-time }
+        stream_results:
+          type: array
+          items:
+            $ref: "#/components/schemas/LiveKitEgressStream"
+        file_results:
+          type: array
+          items:
+            type: object
+            properties:
+              filename: { type: string }
+              location: { type: string, description: Redacted storage location }
+              size: { type: integer, format: int64 }
+        recording_artifact_id:
+          type: string
+          format: uuid
+          description: Reusable Studio library artifact created for managed recording output.
+        error: { type: string }
+        error_code: { type: integer }
+        details: { type: string }
+    OBSBrowserSource:
+      type: object
+      required: [url, expires_at, width, height, fps, refresh_after_seconds]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: Copy directly into OBS Browser Source. LiveKit and manifest capabilities are encoded only in the URL fragment.
+        expires_at: { type: string, format: date-time }
+        width: { type: integer, enum: [1080, 1920] }
+        height: { type: integer, enum: [1080, 1920] }
+        fps: { type: integer, enum: [30] }
+        refresh_after_seconds:
+          type: integer
+          description: Recommended time to mint a replacement URL before reloading the OBS source.
+    APIBroadcastDestinationResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/BroadcastDestination"
+    APIBroadcastDestinationListResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [destinations]
+              properties:
+                destinations:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/BroadcastDestination"
+    APICreatedCommentRelayGrantResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/CreatedCommentRelayGrant"
+    APICommentRelayGrantListResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [grants]
+              properties:
+                grants:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/CommentRelayGrant"
+    APILiveKitEgressResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/LiveKitEgress"
+    APILiveKitEgressListResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [egress]
+              properties:
+                egress:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/LiveKitEgress"
+    APIOBSBrowserSourceResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/OBSBrowserSource"
+    AnalyticsInterval:
+      type: string
+      enum: [minute, 5m, 15m, hour, day, week]
+    AnalyticsViewerSummary:
+      type: object
+      required: [latest_viewers, peak_viewers, average_viewers, sample_count]
+      properties:
+        latest_viewers: { type: integer, format: int64, minimum: 0 }
+        peak_viewers: { type: integer, format: int64, minimum: 0 }
+        average_viewers: { type: number, format: double, minimum: 0 }
+        sample_count: { type: integer, format: int64, minimum: 0 }
+        latest_at: { type: string, format: date-time }
+    AnalyticsViewerPoint:
+      allOf:
+        - $ref: "#/components/schemas/AnalyticsViewerSummary"
+        - type: object
+          required: [timestamp]
+          properties:
+            timestamp: { type: string, format: date-time }
+    AnalyticsViewerReport:
+      type: object
+      required: [from, to, interval, source, summary, points]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        interval: { $ref: "#/components/schemas/AnalyticsInterval" }
+        session_id: { type: string }
+        platform: { type: string }
+        source: { type: string, enum: [platform_snapshot] }
+        summary: { $ref: "#/components/schemas/AnalyticsViewerSummary" }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/AnalyticsViewerPoint" }
+    AnalyticsLatencySummary:
+      type: object
+      required: [sample_count, average_ms, p50_ms, p90_ms, p95_ms, p99_ms, max_ms]
+      properties:
+        sample_count: { type: integer, format: int64, minimum: 0 }
+        average_ms: { type: number, format: double, minimum: 0 }
+        p50_ms: { type: number, format: double, minimum: 0 }
+        p90_ms: { type: number, format: double, minimum: 0 }
+        p95_ms: { type: number, format: double, minimum: 0 }
+        p99_ms: { type: number, format: double, minimum: 0 }
+        max_ms: { type: integer, format: int64, minimum: 0 }
+    AnalyticsLatencyPoint:
+      type: object
+      required: [timestamp, sample_count, average_ms, p50_ms, p95_ms, p99_ms]
+      properties:
+        timestamp: { type: string, format: date-time }
+        sample_count: { type: integer, format: int64, minimum: 0 }
+        average_ms: { type: number, format: double, minimum: 0 }
+        p50_ms: { type: number, format: double, minimum: 0 }
+        p95_ms: { type: number, format: double, minimum: 0 }
+        p99_ms: { type: number, format: double, minimum: 0 }
+    AnalyticsLatencyReport:
+      type: object
+      required: [from, to, interval, scope, unit, summary, points]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        interval: { $ref: "#/components/schemas/AnalyticsInterval" }
+        session_id: { type: string }
+        model_id: { type: string }
+        scope: { type: string, enum: [ai] }
+        unit: { type: string, enum: [milliseconds] }
+        summary: { $ref: "#/components/schemas/AnalyticsLatencySummary" }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/AnalyticsLatencyPoint" }
+    AnalyticsCostSummary:
+      type: object
+      required: [total_cost_usd, average_cost_per_event_usd, event_count, currency, pricing_basis]
+      properties:
+        total_cost_usd: { $ref: "#/components/schemas/USDMoney" }
+        average_cost_per_event_usd: { $ref: "#/components/schemas/USDMoney" }
+        event_count: { type: integer, format: int64, minimum: 0 }
+        currency: { type: string, enum: [USD] }
+        pricing_basis: { type: string, enum: [provider_reported] }
+    AnalyticsCostPoint:
+      type: object
+      required: [timestamp, cost_usd, cumulative_cost_usd, event_count]
+      properties:
+        timestamp: { type: string, format: date-time }
+        cost_usd: { $ref: "#/components/schemas/USDMoney" }
+        cumulative_cost_usd: { $ref: "#/components/schemas/USDMoney" }
+        event_count: { type: integer, format: int64, minimum: 0 }
+    AnalyticsCostBreakdownItem:
+      type: object
+      required: [key, cost_usd, event_count, percentage]
+      properties:
+        key: { type: string }
+        cost_usd: { $ref: "#/components/schemas/USDMoney" }
+        event_count: { type: integer, format: int64, minimum: 0 }
+        percentage: { type: number, format: double, minimum: 0, maximum: 100 }
+    AnalyticsCostReport:
+      type: object
+      required: [from, to, interval, group_by, summary, points, breakdown]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        interval: { $ref: "#/components/schemas/AnalyticsInterval" }
+        session_id: { type: string }
+        group_by: { type: string, enum: [provider, model] }
+        summary: { $ref: "#/components/schemas/AnalyticsCostSummary" }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/AnalyticsCostPoint" }
+        breakdown:
+          type: array
+          items: { $ref: "#/components/schemas/AnalyticsCostBreakdownItem" }
+    WebTrafficInputEvent:
+      type: object
+      additionalProperties: false
+      required: [event_id, event_type, session_id, path, device_class, occurred_at]
+      properties:
+        event_id: { type: string, format: uuid }
+        event_type: { type: string, enum: [page_view, click] }
+        session_id: { type: string, format: uuid }
+        path:
+          type: string
+          maxLength: 256
+          pattern: "^/[^?#]*$"
+          description: Chỉ path; không query string hoặc fragment
+        target_key:
+          type: string
+          pattern: "^[A-Za-z0-9._:/-]{1,120}$"
+          description: Chỉ dùng cho click; là key ngữ nghĩa, không phải text người dùng
+        referrer_host:
+          type: string
+          maxLength: 253
+          pattern: "^[a-z0-9.-]+$"
+        device_class: { type: string, enum: [mobile, tablet, desktop] }
+        occurred_at: { type: string, format: date-time }
+    WebTrafficBatch:
+      type: object
+      additionalProperties: false
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: { $ref: "#/components/schemas/WebTrafficInputEvent" }
+    WebTrafficSummary:
+      type: object
+      required: [page_views, sessions, unique_visitors, clicks, engaged_sessions, returning_visitors, average_views_per_session, average_clicks_per_session, average_sessions_per_visitor, engagement_rate]
+      properties:
+        page_views: { type: integer, format: int64, minimum: 0 }
+        sessions: { type: integer, format: int64, minimum: 0 }
+        unique_visitors: { type: integer, format: int64, minimum: 0 }
+        clicks: { type: integer, format: int64, minimum: 0 }
+        engaged_sessions: { type: integer, format: int64, minimum: 0 }
+        returning_visitors: { type: integer, format: int64, minimum: 0 }
+        average_views_per_session: { type: number, minimum: 0 }
+        average_clicks_per_session: { type: number, minimum: 0 }
+        average_sessions_per_visitor: { type: number, minimum: 0 }
+        engagement_rate: { type: number, minimum: 0, maximum: 100 }
+    WebTrafficPoint:
+      type: object
+      required: [timestamp, page_views, sessions, unique_visitors, clicks]
+      properties:
+        timestamp: { type: string, format: date-time }
+        page_views: { type: integer, format: int64, minimum: 0 }
+        sessions: { type: integer, format: int64, minimum: 0 }
+        unique_visitors: { type: integer, format: int64, minimum: 0 }
+        clicks: { type: integer, format: int64, minimum: 0 }
+    WebTrafficBreakdownItem:
+      type: object
+      required: [key, page_views, clicks, sessions, unique_visitors]
+      properties:
+        key: { type: string }
+        page_views: { type: integer, format: int64, minimum: 0 }
+        clicks: { type: integer, format: int64, minimum: 0 }
+        sessions: { type: integer, format: int64, minimum: 0 }
+        unique_visitors: { type: integer, format: int64, minimum: 0 }
+    WebTrafficFrequencyBucket:
+      type: object
+      required: [bucket, visitors]
+      properties:
+        bucket: { type: string, enum: ["1 phiên", "2-3 phiên", "4+ phiên"] }
+        visitors: { type: integer, format: int64, minimum: 0 }
+    WebTrafficReport:
+      type: object
+      required: [from, to, site_id, source, summary, points, top_pages, top_targets, frequency]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        site_id: { type: string }
+        source: { type: string, enum: [first_party_consent] }
+        summary: { $ref: "#/components/schemas/WebTrafficSummary" }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/WebTrafficPoint" }
+        top_pages:
+          type: array
+          items: { $ref: "#/components/schemas/WebTrafficBreakdownItem" }
+        top_targets:
+          type: array
+          items: { $ref: "#/components/schemas/WebTrafficBreakdownItem" }
+        frequency:
+          type: array
+          items: { $ref: "#/components/schemas/WebTrafficFrequencyBucket" }
+    APIWebTrafficReport:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/WebTrafficReport" }
+    APIAnalyticsViewerReport:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AnalyticsViewerReport" }
+    APIAnalyticsLatencyReport:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AnalyticsLatencyReport" }
+    APIAnalyticsCostReport:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/AnalyticsCostReport" }
+    APIEnvelope:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          nullable: true
+        error:
+          nullable: true
+    ModerationQueueStatus:
+      type: string
+      enum: [pending, in_review, approved, rejected, blocked, escalated, resolved, cancelled]
+    ModerationQueueSeverity:
+      type: string
+      enum: [low, medium, high, critical]
+    ModerationQueueSourceType:
+      type: string
+      enum: [chat_message, ai_output, platform_webhook, operator_report, system_policy]
+    ModerationQueueSubjectType:
+      type: string
+      enum: [comment, reply, script, product_claim, user, stream, other]
+    ModerationCategory:
+      type: string
+      enum: [spam, harassment, profanity, hate, self_harm, sexual, violence, illegal_goods, regulated_goods, policy_claim, hallucination_risk, privacy, copyright, platform_policy, fraud, other]
+    ModerationRuleAction:
+      type: string
+      enum: [allow, review, block, escalate]
+    EvaluateModerationContentRequest:
+      type: object
+      required: [source_type, subject_type, content_text]
+      properties:
+        platform:
+          type: string
+          enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, api, simulator, custom]
+          default: tiktok
+        source_type:
+          $ref: "#/components/schemas/ModerationQueueSourceType"
+        subject_type:
+          $ref: "#/components/schemas/ModerationQueueSubjectType"
+        content_text:
+          type: string
+        content_language:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+    RuleEvaluationResult:
+      type: object
+      properties:
+        version:
+          type: string
+        action:
+          $ref: "#/components/schemas/ModerationRuleAction"
+        status:
+          $ref: "#/components/schemas/ModerationQueueStatus"
+        severity:
+          $ref: "#/components/schemas/ModerationQueueSeverity"
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 100
+        risk_score:
+          type: number
+          minimum: 0
+          maximum: 1
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModerationCategory"
+        policy_reason:
+          type: string
+        matches:
+          type: array
+          items:
+            $ref: "#/components/schemas/RuleMatch"
+        passed:
+          type: boolean
+    RuleMatch:
+      type: object
+      properties:
+        rule_id:
+          type: string
+        rule_name:
+          type: string
+        action:
+          $ref: "#/components/schemas/ModerationRuleAction"
+        category:
+          $ref: "#/components/schemas/ModerationCategory"
+        severity:
+          $ref: "#/components/schemas/ModerationQueueSeverity"
+        risk_score:
+          type: number
+          minimum: 0
+          maximum: 1
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 100
+        match_type:
+          type: string
+          enum: [phrase, regex]
+        keyword:
+          type: string
+        excerpt:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+    ModerationQueueItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+          format: uuid
+        platform:
+          type: string
+          enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, api, simulator, custom]
+        source_type:
+          $ref: "#/components/schemas/ModerationQueueSourceType"
+        source_id:
+          type: string
+        external_event_id:
+          type: string
+        idempotency_key:
+          type: string
+        subject_type:
+          $ref: "#/components/schemas/ModerationQueueSubjectType"
+        subject_id:
+          type: string
+        author_id:
+          type: string
+        author_username:
+          type: string
+        content_text:
+          type: string
+        content_language:
+          type: string
+        content_hash:
+          type: string
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModerationCategory"
+        severity:
+          $ref: "#/components/schemas/ModerationQueueSeverity"
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 100
+        status:
+          $ref: "#/components/schemas/ModerationQueueStatus"
+        risk_score:
+          type: number
+          minimum: 0
+          maximum: 1
+        policy_reason:
+          type: string
+        reviewer_id:
+          type: string
+        decision_reason:
+          type: string
+        decision_metadata:
+          type: object
+          additionalProperties: true
+        metadata:
+          type: object
+          additionalProperties: true
+        due_at:
+          type: string
+          format: date-time
+        reviewed_at:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+        updated_by:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreateModerationQueueItemRequest:
+      type: object
+      required: [source_type, subject_type]
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        platform:
+          type: string
+          enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, api, simulator, custom]
+          default: tiktok
+        source_type:
+          $ref: "#/components/schemas/ModerationQueueSourceType"
+        source_id:
+          type: string
+        external_event_id:
+          type: string
+        idempotency_key:
+          type: string
+        subject_type:
+          $ref: "#/components/schemas/ModerationQueueSubjectType"
+        subject_id:
+          type: string
+        author_id:
+          type: string
+        author_username:
+          type: string
+        content_text:
+          type: string
+        content_language:
+          type: string
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModerationCategory"
+        severity:
+          $ref: "#/components/schemas/ModerationQueueSeverity"
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 100
+        risk_score:
+          type: number
+          minimum: 0
+          maximum: 1
+        policy_reason:
+          type: string
+        reviewer_id:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        due_at:
+          type: string
+          format: date-time
+    UpdateModerationQueueItemRequest:
+      type: object
+      properties:
+        categories:
+          type: array
+          items:
+            $ref: "#/components/schemas/ModerationCategory"
+        severity:
+          $ref: "#/components/schemas/ModerationQueueSeverity"
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 100
+        status:
+          $ref: "#/components/schemas/ModerationQueueStatus"
+        risk_score:
+          type: number
+          minimum: 0
+          maximum: 1
+        policy_reason:
+          type: string
+        reviewer_id:
+          type: string
+        decision_reason:
+          type: string
+        decision_metadata:
+          type: object
+          additionalProperties: true
+        metadata:
+          type: object
+          additionalProperties: true
+        due_at:
+          type: string
+          format: date-time
+    DecideModerationQueueItemRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [approve, reject, block, escalate, resolve, cancel]
+        reason:
+          type: string
+        reviewer_id:
+          type: string
+        decision_metadata:
+          type: object
+          additionalProperties: true
+    DeleteModerationQueueItemRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+    ModerationQueueEvent:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        item_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum: [created, updated, assigned, decision, deleted]
+        from_status:
+          $ref: "#/components/schemas/ModerationQueueStatus"
+        to_status:
+          $ref: "#/components/schemas/ModerationQueueStatus"
+        actor_id:
+          type: string
+        reason:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+        occurred_at:
+          type: string
+          format: date-time
+    SimulateChatMessageRequest:
+      type: object
+      properties:
+        platform:
+          type: string
+          enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, api, simulator, custom]
+        external_message_id:
+          type: string
+        user_id:
+          type: string
+        username:
+          type: string
+        display_name:
+          type: string
+        avatar_url:
+          type: string
+        message:
+          type: string
+        message_type:
+          type: string
+          enum: [comment, question, product_interest, purchase_intent, gift, like, follow, share, moderation_flag]
+        language:
+          type: string
+          example: en
+        sentiment:
+          type: string
+          enum: [positive, neutral, negative, mixed]
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 100
+        is_vip:
+          type: boolean
+        is_moderator:
+          type: boolean
+        gift_name:
+          type: string
+        gift_value:
+          type: integer
+        product_id:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+    SimulateChatBatchRequest:
+      type: object
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/SimulateChatMessageRequest"
+    SimulateChatScenarioRequest:
+      type: object
+      properties:
+        scenario:
+          type: string
+          enum: [mixed_live, product_showcase, flash_sale, faq, vip_gifts, moderation_edge]
+        count:
+          type: integer
+          default: 20
+        seed:
+          type: integer
+          format: int64
+        platform:
+          type: string
+          enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, api, simulator, custom]
+        language:
+          type: string
+          example: en
+        product_ids:
+          type: array
+          items:
+            type: string
+        metadata:
+          type: object
+          additionalProperties: true
+    SimulatedChatMessage:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        session_id:
+          type: string
+          format: uuid
+        platform:
+          type: string
+        user_id:
+          type: string
+        username:
+          type: string
+        message:
+          type: string
+        message_type:
+          type: string
+        sentiment:
+          type: string
+        priority:
+          type: integer
+        occurred_at:
+          type: string
+          format: date-time
+    SimulateChatBatchResponse:
+      type: object
+      properties:
+        count:
+          type: integer
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/SimulatedChatMessage"
+    RegisterRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 1
+        full_name:
+          type: string
+    AuthRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+    ResetPasswordRequest:
+      type: object
+      required: [email, otp, new_password]
+      properties:
+        email:
+          type: string
+          format: email
+        otp:
+          type: string
+          example: "123456"
+        new_password:
+          type: string
+    TokenResponse:
+      type: object
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        expires_in:
+          type: integer
+          format: int64
+    APITokenResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/TokenResponse"
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        google_id:
+          type: string
+        full_name:
+          type: string
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    APIUserResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/User"
+    CreateWorkspaceRequest:
+      type: object
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+    UpdateWorkspaceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+    Tenant:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        created_by:
+          type: string
+          format: uuid
+        config:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    APITenantResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/Tenant"
+    APITenantListResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items:
+                $ref: "#/components/schemas/Tenant"
+    InviteMemberRequest:
+      type: object
+      required: [user_id, role]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [admin, member]
+    UpdateMemberRoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [admin, member]
+    TenantMember:
+      type: object
+      required: [id, tenant_id, user_id, email, role, is_active, joined_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        full_name: { type: string }
+        role: { type: string, enum: [owner, admin, member] }
+        is_active: { type: boolean }
+        joined_at: { type: string, format: date-time }
+    CreateWorkspaceInvitationRequest:
+      type: object
+      required: [email, role]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        role: { type: string, enum: [admin, member] }
+    AcceptWorkspaceInvitationRequest:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string, minLength: 32, maxLength: 256 }
+    TransferWorkspaceOwnershipRequest:
+      type: object
+      required: [target_user_id]
+      properties:
+        target_user_id: { type: string, format: uuid }
+    WorkspaceInvitation:
+      type: object
+      required: [id, tenant_id, email, role, status, invited_by, expires_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        role: { type: string, enum: [admin, member] }
+        status: { type: string, enum: [pending, accepted, revoked, expired] }
+        invited_by: { type: string, format: uuid }
+        expires_at: { type: string, format: date-time }
+        accepted_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+    APITenantMemberResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/TenantMember" }
+    APIWorkspaceInvitationResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data: { $ref: "#/components/schemas/WorkspaceInvitation" }
+    APIWorkspaceInvitationListResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: "#/components/schemas/WorkspaceInvitation" }
+    CreateAIHostRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+    CreateAIHostConfigRequest:
+      type: object
+      required: [media_profile, prompt_config]
+      properties:
+        media_profile:
+          $ref: "#/components/schemas/MediaProfile"
+        prompt_config:
+          $ref: "#/components/schemas/PromptConfig"
+    MediaProfile:
+      type: object
+      required: [style_preset, resolution, frame_count, voice_provider, voice_id]
+      properties:
+        style_preset:
+          type: string
+          example: cinematic
+        resolution:
+          type: string
+          enum: [1080p, 720p, 4k]
+        frame_count:
+          type: integer
+          minimum: 1
+          maximum: 1000
+        voice_provider:
+          type: string
+          example: openai
+        voice_id:
+          type: string
+          example: alloy
+        audio_settings:
+          type: object
+          properties:
+            background_music:
+              type: boolean
+            volume_level:
+              type: integer
+              minimum: 0
+              maximum: 100
+    PromptConfig:
+      type: object
+      required: [system_prompt, max_duration_sec]
+      properties:
+        system_prompt:
+          type: string
+        max_duration_sec:
+          type: integer
+          minimum: 5
+          maximum: 600
+        banned_keywords:
+          type: array
+          items:
+            type: string
+    UpdateConfigStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [approved, active]
+    ChatMessageIngestRequest:
+      type: object
+      required: [tenant_id, session_id, message]
+      properties:
+        event_id:
+          type: string
+        request_id:
+          type: string
+        correlation_id:
+          type: string
+        idempotency_key:
+          type: string
+        tenant_id:
+          type: string
+        session_id:
+          type: string
+        stream_id:
+          type: string
+        platform:
+          type: string
+          example: youtube
+        platform_connection_id:
+          type: string
+          description: Optional platform connection asserted by the caller; it must belong to the same tenant and match the session binding.
+        platform_account_id:
+          type: string
+          description: Optional external account/channel asserted by the caller; it must match the stream session.
+        platform_message_id:
+          type: string
+          description: Stable provider comment/message identifier used for durable deduplication.
+        message_id:
+          type: string
+        user_id:
+          type: string
+        user_name:
+          type: string
+        message:
+          type: string
+        text:
+          type: string
+        language:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        metadata:
+          type: object
+          additionalProperties: true
+    PlatformLivestreamRouteRequest:
+      type: object
+      required: [tenant_id, session_id, payload]
+      properties:
+        tenant_id:
+          type: string
+        session_id:
+          type: string
+        stream_id:
+          type: string
+        platform:
+          type: string
+          enum: [tiktok, facebook, youtube, instagram, twitch, shopee, lazada, zalo, x, linkedin, kick, api, simulator, custom]
+        platform_connection_id:
+          type: string
+        platform_account_id:
+          type: string
+        source:
+          type: string
+        event_id:
+          type: string
+        request_id:
+          type: string
+        correlation_id:
+          type: string
+        idempotency_key:
+          type: string
+        received_at:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true
+        metadata:
+          type: object
+          additionalProperties: true
+    CanonicalLivestreamEvent:
+      type: object
+      properties:
+        event_id:
+          type: string
+        request_id:
+          type: string
+        correlation_id:
+          type: string
+        idempotency_key:
+          type: string
+        tenant_id:
+          type: string
+        session_id:
+          type: string
+        stream_id:
+          type: string
+        platform:
+          type: string
+        source:
+          type: string
+        platform_event_id:
+          type: string
+        event_type:
+          type: string
+          enum: [chat_message, question, product_interest, purchase_intent, gift, like, follow, share, stream_status, moderation_flag, unknown]
+        message_type:
+          type: string
+          enum: [chat, question, commerce_intent, engagement, moderation]
+        message:
+          type: object
+          properties:
+            id:
+              type: string
+            text:
+              type: string
+            normalized_text:
+              type: string
+            language:
+              type: string
+        viewer:
+          type: object
+          properties:
+            platform_user_id:
+              type: string
+            username:
+              type: string
+            display_name:
+              type: string
+            avatar_url:
+              type: string
+            is_vip:
+              type: boolean
+            is_moderator:
+              type: boolean
+        commerce:
+          type: object
+          properties:
+            product_refs:
+              type: array
+              items:
+                type: object
+                properties:
+                  product_id:
+                    type: string
+                  sku:
+                    type: string
+                  external_product_id:
+                    type: string
+                  variant_id:
+                    type: string
+            order_id:
+              type: string
+            cart_id:
+              type: string
+        engagement:
+          type: object
+          properties:
+            gift_id:
+              type: string
+            gift_name:
+              type: string
+            gift_value:
+              type: integer
+            like_count:
+              type: integer
+            share_count:
+              type: integer
+            follow_count:
+              type: integer
+        received_at:
+          type: string
+          format: date-time
+        metadata:
+          type: object
+          additionalProperties: true
+    PlatformLivestreamRouteResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [accepted, duplicate, skipped]
+        platform:
+          type: string
+        count:
+          type: integer
+        routed:
+          type: integer
+        duplicates:
+          type: integer
+        skipped:
+          type: array
+          items:
+            type: object
+            properties:
+              event_id:
+                type: string
+              reason:
+                type: string
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/CanonicalLivestreamEvent"
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/IngestionResponse"
+    MediaJobRequest:
+      type: object
+      required: [tenant_id, user_id, session_id, script]
+      properties:
+        request_id:
+          type: string
+        correlation_id:
+          type: string
+        idempotency_key:
+          type: string
+        tenant_id:
+          type: string
+        user_id:
+          type: string
+        session_id:
+          type: string
+        stream_id:
+          type: string
+        script_id:
+          type: string
+        script:
+          type: string
+        language:
+          type: string
+          default: vi
+        style:
+          type: string
+          default: default
+        duration_ms:
+          type: integer
+          minimum: 0
+        output_types:
+          type: array
+          items:
+            type: string
+            enum: [audio, video, thumbnail, image, frame, text]
+        metadata:
+          type: object
+          additionalProperties: true
+    IngestionResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [accepted, duplicate]
+        duplicate:
+          type: boolean
+        request_id:
+          type: string
+        event_id:
+          type: string
+        topics:
+          type: array
+          items:
+            type: string
+        normalized:
+          type: object
+          additionalProperties: true
+    APIIngestionResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/IngestionResponse"
+    APIPlatformLivestreamRouteResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/PlatformLivestreamRouteResponse"
+    APIPlatformIntegrationCatalogResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/PlatformIntegrationCatalog"
+    APIPlatformAuthorizationURLResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/PlatformAuthorizationURL"
+    APIPlatformOAuthExchangeResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/PlatformOAuthExchangeResponse"
+    APIPlatformConnectionResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/PlatformConnection"
+    APIPlatformConnectionListResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              required: [connections]
+              properties:
+                connections:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/PlatformConnection"
+    APIPlatformIntegrationStatusResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/PlatformIntegrationStatus"
+    APISessionCommentReadinessResponse:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/SessionCommentReadiness"
+    USDMoney:
+      type: string
+      pattern: '^\d+(\.\d{1,6})?$'
+      example: "100.000000"
+      description: Exact USD amount with up to six decimal places.
+    BudgetAction:
+      type: string
+      enum: [allow, downgrade, lock]
+    BudgetDowngradeProfile:
+      type: object
+      required: [disable_video, disable_images, disable_frames, preserve_text, preserve_audio]
+      properties:
+        disable_video:
+          type: boolean
+          enum: [true]
+        disable_images:
+          type: boolean
+          enum: [true]
+        disable_frames:
+          type: boolean
+          enum: [true]
+        max_resolution:
+          type: string
+          example: 720p
+        max_frame_rate:
+          type: integer
+          minimum: 0
+          example: 15
+        preserve_text:
+          type: boolean
+        preserve_audio:
+          type: boolean
+    BudgetPolicy:
+      type: object
+      required:
+        [tenant_id, enabled, currency, monthly_limit_usd, downgrade_threshold_bps, lock_threshold_bps, reservation_ttl_seconds, downgrade_profile, version]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        enabled:
+          type: boolean
+        currency:
+          type: string
+          enum: [USD]
+        monthly_limit_usd:
+          $ref: "#/components/schemas/USDMoney"
+        downgrade_threshold_bps:
+          type: integer
+          minimum: 1
+          maximum: 9999
+          example: 8000
+        lock_threshold_bps:
+          type: integer
+          minimum: 2
+          maximum: 10000
+          example: 10000
+        reservation_ttl_seconds:
+          type: integer
+          minimum: 30
+          maximum: 86400
+          example: 900
+        downgrade_profile:
+          $ref: "#/components/schemas/BudgetDowngradeProfile"
+        version:
+          type: integer
+          format: int64
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    BudgetSnapshot:
+      type: object
+      required: [period_start, period_end, actual_cost_usd, reserved_cost_usd, evaluated_at]
+      properties:
+        period_start:
+          type: string
+          format: date-time
+        period_end:
+          type: string
+          format: date-time
+        actual_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        reserved_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        evaluated_at:
+          type: string
+          format: date-time
+    BudgetSummary:
+      type: object
+      required: [policy, snapshot, current_action, current_reason, used_cost_usd, remaining_cost_usd, utilization_bps]
+      properties:
+        policy:
+          $ref: "#/components/schemas/BudgetPolicy"
+        snapshot:
+          $ref: "#/components/schemas/BudgetSnapshot"
+        current_action:
+          $ref: "#/components/schemas/BudgetAction"
+        current_reason:
+          type: string
+        used_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        remaining_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        utilization_bps:
+          type: integer
+          format: int64
+          minimum: 0
+    UpdateBudgetPolicyRequest:
+      type: object
+      required:
+        [enabled, monthly_limit_usd, downgrade_threshold_bps, lock_threshold_bps, reservation_ttl_seconds, downgrade_profile, expected_version]
+      properties:
+        enabled:
+          type: boolean
+        monthly_limit_usd:
+          $ref: "#/components/schemas/USDMoney"
+        downgrade_threshold_bps:
+          type: integer
+          minimum: 1
+          maximum: 9999
+        lock_threshold_bps:
+          type: integer
+          minimum: 2
+          maximum: 10000
+        reservation_ttl_seconds:
+          type: integer
+          minimum: 30
+          maximum: 86400
+        downgrade_profile:
+          $ref: "#/components/schemas/BudgetDowngradeProfile"
+        expected_version:
+          type: integer
+          format: int64
+          minimum: 1
+    BudgetEvaluationRequest:
+      type: object
+      required: [tenant_id, request_id, workload_type, estimated_cost_usd, downgraded_estimated_cost_usd]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        request_id:
+          type: string
+          maxLength: 255
+        workload_type:
+          type: string
+          enum: [generation, live_chat]
+        estimated_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        downgraded_estimated_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        metadata:
+          type: object
+          additionalProperties: true
+    BudgetDecision:
+      type: object
+      required:
+        [id, tenant_id, request_id, workload_type, action, reason, currency, policy_version, original_estimated_cost_usd, effective_estimated_cost_usd, projected_cost_usd, remaining_cost_usd, monthly_limit_usd, utilization_bps]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        request_id:
+          type: string
+        workload_type:
+          type: string
+        action:
+          $ref: "#/components/schemas/BudgetAction"
+        reason:
+          type: string
+        currency:
+          type: string
+          enum: [USD]
+        policy_version:
+          type: integer
+          format: int64
+        original_estimated_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        effective_estimated_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        projected_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        remaining_cost_usd:
+          $ref: "#/components/schemas/USDMoney"
+        monthly_limit_usd:
+          $ref: "#/components/schemas/USDMoney"
+        utilization_bps:
+          type: integer
+          format: int64
+        reservation_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        downgrade_profile:
+          allOf:
+            - $ref: "#/components/schemas/BudgetDowngradeProfile"
+          nullable: true
+    APIBudgetPolicy:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/BudgetPolicy"
+    APIBudgetSummary:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/BudgetSummary"
+    APIBudgetDecision:
+      allOf:
+        - $ref: "#/components/schemas/APIEnvelope"
+        - type: object
+          properties:
+            data:
+              $ref: "#/components/schemas/BudgetDecision"

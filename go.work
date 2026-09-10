@@ -1,0 +1,18 @@
+go 1.26.7
+
+use (
+	./cmd/ai-connector-service
+	./cmd/ai-host-service
+	./cmd/ai-publisher-agent
+	./cmd/analytics-service
+	./cmd/audit-service
+	./cmd/auth-service
+	./cmd/customer-service
+	./cmd/moderation-service
+	./cmd/platform-connector-service
+	./cmd/realtime-gateway
+	./cmd/stream-service
+	./cmd/tenant-service
+	./cmd/usage-service
+	./pkg
+)

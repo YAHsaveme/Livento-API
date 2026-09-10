@@ -1,0 +1,236 @@
+package usecase
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+)
+
+type LiveInputRuntimeClient interface {
+	SubmitLiveInput(ctx context.Context, aiSessionID string, req domain.LiveChatInputRequest) (domain.LiveChatInputResponse, error)
+}
+
+type HTTPAIRuntimeClient struct {
+	baseURL     string
+	apiKey      string
+	adminAPIKey string
+	httpClient  *http.Client
+	logger      *slog.Logger
+}
+
+func NewHTTPAIRuntimeClient(baseURL, apiKey string, timeout time.Duration, logger *slog.Logger) *HTTPAIRuntimeClient {
+	return NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{
+		BaseURL:   baseURL,
+		ViewerKey: apiKey,
+		Timeout:   timeout,
+		Logger:    logger,
+	})
+}
+
+type AIRuntimeClientOptions struct {
+	BaseURL   string
+	ViewerKey string
+	AdminKey  string
+	Timeout   time.Duration
+	Logger    *slog.Logger
+}
+
+func NewHTTPAIRuntimeClientWithOptions(opts AIRuntimeClientOptions) *HTTPAIRuntimeClient {
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &HTTPAIRuntimeClient{
+		baseURL:     normalizeAIRuntimeBaseURL(opts.BaseURL),
+		apiKey:      strings.TrimSpace(opts.ViewerKey),
+		adminAPIKey: strings.TrimSpace(opts.AdminKey),
+		httpClient: &http.Client{
+			Timeout: timeout,
+		},
+		logger: logger,
+	}
+}
+
+func (c *HTTPAIRuntimeClient) SubmitGenerationRequest(ctx context.Context, req AIRuntimeRequest) (string, error) {
+	var resp struct {
+		RequestID string `json:"request_id"`
+		Status    string `json:"status"`
+		AIJobID   string `json:"ai_job_id"`
+	}
+	if err := c.postJSON(ctx, "/v1/generation/jobs", req, &resp, req.RequestID, req.IdempotencyKey); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(resp.AIJobID) == "" {
+		return "", fmt.Errorf("ai runtime generation response missing ai_job_id")
+	}
+	return resp.AIJobID, nil
+}
+
+func (c *HTTPAIRuntimeClient) SubmitLiveInput(ctx context.Context, aiSessionID string, req domain.LiveChatInputRequest) (domain.LiveChatInputResponse, error) {
+	aiSessionID = strings.TrimSpace(aiSessionID)
+	if aiSessionID == "" {
+		return domain.LiveChatInputResponse{}, fmt.Errorf("ai_session_id is required")
+	}
+	path := "/api/v1/sessions/" + url.PathEscape(aiSessionID) + "/events"
+	timestamp := float64(time.Now().UTC().UnixMilli()) / 1000
+	if !req.Input.ReceivedAt.IsZero() {
+		timestamp = float64(req.Input.ReceivedAt.UnixMilli()) / 1000
+	}
+	eventID := firstNonEmpty(req.Input.PlatformMessageID, req.Input.MessageID, req.IdempotencyKey, req.RequestID)
+	viewerID := firstNonEmpty(req.Input.UserID, req.Input.UserName, "anonymous")
+	payload := domain.AIRuntimeEventsRequest{Events: []domain.AIRuntimePlatformEvent{{
+		EventID:        eventID,
+		Platform:       firstNonEmpty(req.Input.Platform, "unknown"),
+		SourceStreamID: firstNonEmpty(req.StreamID, aiSessionID),
+		OccurredAt:     timestamp,
+		Type:           "viewer.comment",
+		Viewer: &domain.AIRuntimeViewerReference{
+			ViewerID:    viewerID,
+			DisplayName: req.Input.UserName,
+		},
+		Payload: domain.AIRuntimeEventPayload{Text: req.Input.Message},
+	}}}
+	var upstream domain.AIRuntimeEventsResponse
+	if err := c.doJSON(ctx, http.MethodPost, path, payload, &upstream, runtimeAuthViewer, req.RequestID, req.IdempotencyKey); err != nil {
+		return domain.LiveChatInputResponse{}, err
+	}
+	status := "rejected"
+	commentID := ""
+	if len(upstream.Events) > 0 {
+		status = upstream.Events[0].Status
+		commentID = upstream.Events[0].CommentID
+	} else if upstream.Accepted > 0 {
+		status = "accepted"
+	}
+	return domain.LiveChatInputResponse{
+		RequestID: req.RequestID,
+		Status:    status,
+		AIJobID:   commentID,
+	}, nil
+}
+
+func (c *HTTPAIRuntimeClient) postJSON(ctx context.Context, path string, req any, dst any, requestID, idempotencyKey string) error {
+	return c.doJSON(ctx, http.MethodPost, path, req, dst, runtimeAuthViewer, requestID, idempotencyKey)
+}
+
+type runtimeAuthPlane int
+
+const (
+	runtimeAuthNone runtimeAuthPlane = iota
+	runtimeAuthViewer
+	runtimeAuthAdmin
+)
+
+func (c *HTTPAIRuntimeClient) doJSON(
+	ctx context.Context,
+	method string,
+	path string,
+	payload any,
+	dst any,
+	authPlane runtimeAuthPlane,
+	requestID string,
+	idempotencyKey string,
+) error {
+	if c == nil || c.baseURL == "" {
+		return fmt.Errorf("ai runtime base url is not configured")
+	}
+
+	var bodyReader io.Reader
+	if payload != nil {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("marshal ai runtime request: %w", err)
+		}
+		bodyReader = bytes.NewReader(body)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+	if err != nil {
+		return fmt.Errorf("build ai runtime request: %w", err)
+	}
+	if payload != nil {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("User-Agent", "livento-ai-connector/1.0")
+	if requestID != "" {
+		httpReq.Header.Set("X-Request-ID", requestID)
+	}
+	if idempotencyKey != "" {
+		httpReq.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	token := c.apiKey
+	if authPlane == runtimeAuthAdmin {
+		token = c.adminAPIKey
+	}
+	if authPlane != runtimeAuthNone && token != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	httpResp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("%w: call AI runtime: %v", domain.ErrAIRuntimeUnavailable, err)
+	}
+	defer httpResp.Body.Close()
+
+	respBody, err := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
+	if err != nil {
+		return fmt.Errorf("read ai runtime response: %w", err)
+	}
+	if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
+		return newAIRuntimeHTTPError(httpResp.StatusCode, respBody)
+	}
+	if len(respBody) == 0 || dst == nil {
+		return nil
+	}
+	if err := json.Unmarshal(respBody, dst); err != nil {
+		return fmt.Errorf("parse ai runtime response: %w", err)
+	}
+	return nil
+}
+
+func normalizeAIRuntimeBaseURL(value string) string {
+	value = strings.TrimRight(strings.TrimSpace(value), "/")
+	value = strings.TrimSuffix(value, "/api/v1")
+	return strings.TrimRight(value, "/")
+}
+
+// DummyAIRuntime keeps local development usable when no AI runtime is configured.
+type DummyAIRuntime struct {
+	logger *slog.Logger
+}
+
+func NewDummyAIRuntime(logger *slog.Logger) *DummyAIRuntime {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &DummyAIRuntime{logger: logger}
+}
+
+func (d *DummyAIRuntime) SubmitGenerationRequest(ctx context.Context, req AIRuntimeRequest) (string, error) {
+	d.logger.Info("dummy AI runtime received generation request", "job_id", req.RequestID)
+	return "ai_job_" + uuid.NewString(), nil
+}
+
+func (d *DummyAIRuntime) SubmitLiveInput(ctx context.Context, aiSessionID string, req domain.LiveChatInputRequest) (domain.LiveChatInputResponse, error) {
+	d.logger.Info("dummy AI runtime received live input", "request_id", req.RequestID, "ai_session_id", aiSessionID)
+	return domain.LiveChatInputResponse{
+		RequestID: req.RequestID,
+		Status:    "accepted",
+		AIJobID:   "ai_job_" + uuid.NewString(),
+	}, nil
+}

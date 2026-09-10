@@ -1,0 +1,225 @@
+package facebookapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+)
+
+const (
+	maxProviderResponseSize = 8 << 20
+	defaultPollInterval     = 3 * time.Second
+)
+
+var (
+	ErrAccessTokenRequired = errors.New("facebook page access token is required")
+	ErrInvalidEndpoint     = errors.New("facebook Graph API endpoint is invalid")
+)
+
+var graphVersionPathPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)
+
+type Config struct {
+	BaseURL    string
+	HTTPClient *http.Client
+}
+
+type Client struct {
+	baseURL    *url.URL
+	httpClient *http.Client
+}
+
+type APIError struct {
+	StatusCode int
+	Code       int
+	Subcode    int
+	Transient  bool
+	RetryAfter time.Duration
+}
+
+func (e *APIError) Error() string {
+	if e == nil {
+		return "facebook Graph API error"
+	}
+	return fmt.Sprintf("facebook Graph API returned HTTP %d (code=%d, subcode=%d)", e.StatusCode, e.Code, e.Subcode)
+}
+
+type LiveVideoCommentPage struct {
+	AfterCursor     string
+	PollingInterval time.Duration
+	Comments        []LiveVideoComment
+}
+
+type LiveVideoComment struct {
+	ID          string
+	AuthorID    string
+	AuthorName  string
+	Message     string
+	CreatedTime time.Time
+}
+
+func NewClient(config Config) (*Client, error) {
+	baseURL := strings.TrimSpace(config.BaseURL)
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, ErrInvalidEndpoint
+	}
+	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLoopback(parsed.Hostname())) {
+		return nil, ErrInvalidEndpoint
+	}
+	if parsed.Hostname() != "graph.facebook.com" && !isLoopback(parsed.Hostname()) {
+		return nil, ErrInvalidEndpoint
+	}
+	if parsed.Hostname() == "graph.facebook.com" && !graphVersionPathPattern.MatchString(strings.Trim(parsed.Path, "/")) {
+		return nil, ErrInvalidEndpoint
+	}
+
+	client := config.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 20 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}
+	}
+	return &Client{baseURL: parsed, httpClient: client}, nil
+}
+
+func (c *Client) ListLiveVideoComments(
+	ctx context.Context,
+	accessToken,
+	liveVideoID,
+	afterCursor string,
+) (*LiveVideoCommentPage, error) {
+	accessToken = strings.TrimSpace(accessToken)
+	if accessToken == "" {
+		return nil, ErrAccessTokenRequired
+	}
+	liveVideoID = strings.TrimSpace(liveVideoID)
+	if liveVideoID == "" {
+		return nil, errors.New("facebook live video id is required")
+	}
+
+	endpoint := *c.baseURL
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + url.PathEscape(liveVideoID) + "/comments"
+	query := url.Values{
+		"fields": {"id,from{id,name},message,created_time"},
+		"limit":  {"100"},
+		"order":  {"chronological"},
+	}
+	if afterCursor = strings.TrimSpace(afterCursor); afterCursor != "" {
+		query.Set("after", afterCursor)
+	}
+	endpoint.RawQuery = query.Encode()
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("create Facebook comments request: %w", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+accessToken)
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", "Livento-Platform-Connector/1.0")
+
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("Facebook Graph API unavailable: %w", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxProviderResponseSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("read Facebook Graph API response: %w", err)
+	}
+	if len(body) > maxProviderResponseSize {
+		return nil, errors.New("facebook Graph API response exceeded size limit")
+	}
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return nil, parseAPIError(response, body)
+	}
+
+	var payload struct {
+		Data []struct {
+			ID   string `json:"id"`
+			From struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"from"`
+			Message     string `json:"message"`
+			CreatedTime string `json:"created_time"`
+		} `json:"data"`
+		Paging struct {
+			Cursors struct {
+				After string `json:"after"`
+			} `json:"cursors"`
+		} `json:"paging"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, errors.New("decode Facebook comments response")
+	}
+
+	page := &LiveVideoCommentPage{
+		AfterCursor:     strings.TrimSpace(payload.Paging.Cursors.After),
+		PollingInterval: defaultPollInterval,
+		Comments:        make([]LiveVideoComment, 0, len(payload.Data)),
+	}
+	for _, item := range payload.Data {
+		comment := LiveVideoComment{
+			ID: strings.TrimSpace(item.ID), AuthorID: strings.TrimSpace(item.From.ID),
+			AuthorName: strings.TrimSpace(item.From.Name), Message: strings.TrimSpace(item.Message),
+			CreatedTime: parseTime(item.CreatedTime),
+		}
+		if comment.ID == "" || comment.Message == "" {
+			continue
+		}
+		page.Comments = append(page.Comments, comment)
+	}
+	return page, nil
+}
+
+func parseAPIError(response *http.Response, body []byte) *APIError {
+	apiErr := &APIError{StatusCode: response.StatusCode, RetryAfter: parseRetryAfter(response.Header.Get("Retry-After"))}
+	var payload struct {
+		Error struct {
+			Code      int  `json:"code"`
+			Subcode   int  `json:"error_subcode"`
+			Transient bool `json:"is_transient"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &payload) == nil {
+		apiErr.Code = payload.Error.Code
+		apiErr.Subcode = payload.Error.Subcode
+		apiErr.Transient = payload.Error.Transient
+	}
+	return apiErr
+}
+
+func parseRetryAfter(value string) time.Duration {
+	seconds, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func parseTime(value string) time.Time {
+	value = strings.TrimSpace(value)
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05-0700",
+		"2006-01-02T15:04:05.000-0700",
+	} {
+		parsed, err := time.Parse(layout, value)
+		if err == nil {
+			return parsed.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+func isLoopback(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}

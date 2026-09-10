@@ -1,0 +1,906 @@
+# =============================================================================
+# Livento AI Livestream Platform - Docker Compose
+# =============================================================================
+# Usage:
+#   docker compose up -d                  # Start all infrastructure
+#   docker compose up -d postgres redis   # Start specific services
+#   docker compose --profile app up -d    # Start infra + app services
+#   docker compose down -v                # Stop and remove volumes
+# =============================================================================
+
+x-common: &common
+  restart: unless-stopped
+  networks:
+    - livento-network
+
+x-healthcheck-defaults: &healthcheck-defaults
+  interval: 10s
+  timeout: 5s
+  start_period: 30s
+  retries: 5
+
+x-app-common: &app-common
+  <<: *common
+  profiles:
+    - app
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+  healthcheck:
+    <<: *healthcheck-defaults
+    test: ["CMD-SHELL", "curl -fsS http://localhost:$${PORT}/healthz"]
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}?sslmode=disable
+  DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-20}
+  DB_MIN_CONNS: ${DB_MIN_CONNS:-2}
+  DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-30m}
+  REDIS_URL: redis://redis:6379/0
+  KAFKA_BROKERS: kafka:9094
+  KAFKA_CONSUMER_MAX_ATTEMPTS: ${KAFKA_CONSUMER_MAX_ATTEMPTS:-8}
+  KAFKA_CONSUMER_INITIAL_BACKOFF: ${KAFKA_CONSUMER_INITIAL_BACKOFF:-1s}
+  KAFKA_CONSUMER_MAX_BACKOFF: ${KAFKA_CONSUMER_MAX_BACKOFF:-30s}
+  KAFKA_DLQ_ENABLED: ${KAFKA_DLQ_ENABLED:-true}
+  KAFKA_DLQ_TOPIC_SUFFIX: ${KAFKA_DLQ_TOPIC_SUFFIX:-.dlq}
+  APP_ENV: ${APP_ENV:-development}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+  PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
+  ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8080}
+  RATE_LIMIT_GLOBAL_PER_MINUTE: ${RATE_LIMIT_GLOBAL_PER_MINUTE:-300}
+  RATE_LIMIT_FAIL_CLOSED: ${RATE_LIMIT_FAIL_CLOSED:-false}
+  RATE_LIMIT_REDIS_PREFIX: ${RATE_LIMIT_REDIS_PREFIX:-livento:ratelimit}
+  LOG_LEVEL: ${LOG_LEVEL:-debug}
+  OTEL_TRACING_ENABLED: ${OTEL_TRACING_ENABLED:-false}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+  OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
+  OTEL_EXPORTER_OTLP_COMPRESSION: ${OTEL_EXPORTER_OTLP_COMPRESSION:-gzip}
+  OTEL_TRACE_SAMPLE_RATIO: ${OTEL_TRACE_SAMPLE_RATIO:-0.1}
+  OTEL_DEPLOYMENT_ENVIRONMENT: ${OTEL_DEPLOYMENT_ENVIRONMENT:-development}
+  OTEL_SERVICE_VERSION: ${OTEL_SERVICE_VERSION:-dev}
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+  CSRF_KEY: ${CSRF_KEY:?CSRF_KEY is required}
+  METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-}
+  AUDIT_LOG_PATH: ${AUDIT_LOG_PATH:-/tmp/livento-audit/audit.jsonl}
+  AUDIT_LOG_HMAC_SECRET: ${AUDIT_LOG_HMAC_SECRET:-}
+  AUDIT_LOG_SYNC: ${AUDIT_LOG_SYNC:-true}
+  AUDIT_LOG_MAX_METADATA_BYTES: ${AUDIT_LOG_MAX_METADATA_BYTES:-32768}
+  JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+  JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-http://localhost:8080/api/v1/auth/google/callback}
+  SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASS: ${SMTP_PASS:-}
+  SMTP_SENDER: ${SMTP_SENDER:-}
+  WORKSPACE_INVITATION_TTL: ${WORKSPACE_INVITATION_TTL:-72h}
+  MINIO_ENDPOINT: minio:9000
+  MINIO_BUCKET: ${S3_BUCKET:-livento-assets}
+  MINIO_USE_SSL: "false"
+  S3_ENDPOINT: ${S3_INTERNAL_ENDPOINT:-http://minio:9000}
+  S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+  S3_REGION: ${S3_REGION:-us-east-1}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-livento_admin}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-livento_secret_key}
+  S3_BUCKET: ${S3_BUCKET:-livento-assets}
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL - Primary data store
+  # ---------------------------------------------------------------------------
+  postgres:
+    <<: *common
+    image: postgres:16-alpine
+    container_name: livento-postgres
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?POSTGRES_USER is required} -d ${POSTGRES_DB:?POSTGRES_DB is required}"]
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Redis - Cache, sessions, pub/sub
+  # ---------------------------------------------------------------------------
+  redis:
+    <<: *common
+    image: redis:7-alpine
+    container_name: livento-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    command: >
+      redis-server
+        --appendonly yes
+        --maxmemory 256mb
+        --maxmemory-policy allkeys-lru
+        --save 60 1000
+        --loglevel warning
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "redis-cli", "ping"]
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # Kafka (KRaft mode - NO Zookeeper)
+  # ---------------------------------------------------------------------------
+  kafka:
+    <<: *common
+    image: bitnamilegacy/kafka:3.7
+    container_name: livento-kafka
+    ports:
+      - "${KAFKA_EXTERNAL_PORT:-9092}:9092"
+    environment:
+      # KRaft configuration
+      KAFKA_CFG_NODE_ID: 0
+      KAFKA_CFG_PROCESS_ROLES: controller,broker
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+
+      # Listener configuration
+      KAFKA_CFG_LISTENERS: PLAINTEXT://:9094,CONTROLLER://:9093,EXTERNAL://:9092
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9094,EXTERNAL://localhost:9092
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+
+      # Performance tuning
+      KAFKA_CFG_NUM_PARTITIONS: 6
+      KAFKA_CFG_DEFAULT_REPLICATION_FACTOR: 1
+      KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_CFG_LOG_RETENTION_HOURS: 168
+      KAFKA_CFG_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_CFG_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      # Allow auto-create for development
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+    volumes:
+      - kafka_data:/bitnami/kafka
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:9094 --list"]
+      start_period: 40s
+      interval: 15s
+
+  # ---------------------------------------------------------------------------
+  # Kafka UI - Management dashboard
+  # ---------------------------------------------------------------------------
+  kafka-ui:
+    <<: *common
+    image: provectuslabs/kafka-ui:latest
+    container_name: livento-kafka-ui
+    ports:
+      - "${KAFKA_UI_PORT:-8090}:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: livento-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9094
+      DYNAMIC_CONFIG_ENABLED: "true"
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------------------
+  # ClickHouse - Analytics & event storage
+  # ---------------------------------------------------------------------------
+  clickhouse:
+    <<: *common
+    image: clickhouse/clickhouse-server:24-alpine
+    container_name: livento-clickhouse
+    ports:
+      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${CLICKHOUSE_NATIVE_PORT:-9004}:9000"
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:?CLICKHOUSE_DB is required}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:?CLICKHOUSE_USER is required}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD is required}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping"]
+      start_period: 15s
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  # ---------------------------------------------------------------------------
+  # MinIO - S3 Compatible Object Storage
+  # ---------------------------------------------------------------------------
+  minio:
+    <<: *common
+    image: minio/minio:RELEASE.2024-05-28T17-19-04Z
+    container_name: livento-minio
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-livento_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-livento_secret_key}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "mc", "ready", "local"]
+      start_period: 10s
+
+  createbuckets:
+    image: minio/mc
+    container_name: livento-minio-createbuckets
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - livento-network
+    entrypoint: >
+      /bin/sh -c "
+      /usr/bin/mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER:-livento_admin} ${MINIO_ROOT_PASSWORD:-livento_secret_key};
+      /usr/bin/mc mb myminio/livento-assets --ignore-existing;
+      /usr/bin/mc anonymous set download myminio/livento-assets;
+      exit 0;
+      "
+
+  # ---------------------------------------------------------------------------
+  # NGINX - API Gateway / Reverse Proxy
+  # ---------------------------------------------------------------------------
+  swagger-ui:
+    <<: *common
+    image: swaggerapi/swagger-ui:latest
+    container_name: livento-swagger-ui
+    profiles:
+      - app
+      - gateway
+    ports:
+      - "${SWAGGER_UI_PORT:-8081}:8080"
+    environment:
+      BASE_URL: /swagger
+      SWAGGER_JSON: /openapi/livento-local.openapi.yaml
+      TRY_IT_OUT_ENABLED: "true"
+      DISPLAY_REQUEST_DURATION: "true"
+    volumes:
+      - ./docs/openapi/livento-local.openapi.yaml:/openapi/livento-local.openapi.yaml:ro
+
+  nginx:
+    <<: *common
+    build:
+      context: ./deployments/nginx
+      dockerfile: Dockerfile
+    container_name: livento-nginx
+    ports:
+      - "${NGINX_PORT:-8080}:8080"
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      tenant-service:
+        condition: service_healthy
+      ai-host-service:
+        condition: service_healthy
+      stream-service:
+        condition: service_healthy
+      platform-connector-service:
+        condition: service_healthy
+      ai-connector-service:
+        condition: service_healthy
+      realtime-gateway:
+        condition: service_healthy
+      usage-service:
+        condition: service_healthy
+      analytics-service:
+        condition: service_healthy
+      moderation-service:
+        condition: service_healthy
+      audit-service:
+        condition: service_healthy
+      customer-service:
+        condition: service_healthy
+      swagger-ui:
+        condition: service_started
+    profiles:
+      - gateway
+      - app
+
+  frontend:
+    <<: *common
+    build:
+      context: ${LIVENTO_WEB_ROOT:-../Livento-Web}
+      dockerfile: deployments/studio/Dockerfile
+    container_name: livento-frontend
+    ports:
+      - "${FRONTEND_PORT:-3000}:8080"
+    depends_on:
+      nginx:
+        condition: service_started
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8080/healthz"]
+      start_period: 5s
+    profiles:
+      - frontend
+      - app
+
+  # ---------------------------------------------------------------------------
+  # LiveKit - Real-time Video, Audio, and Data
+  # ---------------------------------------------------------------------------
+  livekit:
+    <<: *common
+    image: livekit/livekit-server:latest
+    container_name: livento-livekit
+    command: --config /etc/livekit.yaml
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}"
+      NODE_IP: ${LIVEKIT_NODE_IP:-127.0.0.1}
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+      - "50060-50100:50060-50100/udp"
+    volumes:
+      - ./deployments/livekit/livekit.yaml:/etc/livekit.yaml
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  livekit-egress:
+    <<: *common
+    image: livekit/egress:latest
+    container_name: livento-livekit-egress
+    environment:
+      EGRESS_CONFIG_FILE: /etc/egress.yaml
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
+      LIVEKIT_WS_URL: ws://livekit:7880
+    volumes:
+      - ./deployments/livekit/egress.yaml:/etc/egress.yaml
+    depends_on:
+      - livekit
+      - redis
+
+  # ---------------------------------------------------------------------------
+  # Application services
+  # ---------------------------------------------------------------------------
+  auth-service:
+    <<: *app-common
+    container_name: livento-auth-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: auth-service
+    environment:
+      <<: *app-env
+      PORT: 8001
+    ports:
+      - "${AUTH_SERVICE_PORT:-8001}:8001"
+
+  tenant-service:
+    <<: *app-common
+    container_name: livento-tenant-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: tenant-service
+    environment:
+      <<: *app-env
+      PORT: 8002
+    ports:
+      - "${TENANT_SERVICE_PORT:-8002}:8002"
+
+  ai-host-service:
+    <<: *app-common
+    container_name: livento-ai-host-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: ai-host-service
+    environment:
+      <<: *app-env
+      PORT: 8003
+    ports:
+      - "${AI_HOST_SERVICE_PORT:-8003}:8003"
+
+  ai-publisher-agent:
+    <<: *common
+    container_name: livento-ai-publisher-agent
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: ai-publisher-agent
+    environment:
+      - APP_ENV=${APP_ENV:-development}
+      - LOG_LEVEL=${LOG_LEVEL:-debug}
+      - OTEL_TRACING_ENABLED=${OTEL_TRACING_ENABLED:-false}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      - OTEL_EXPORTER_OTLP_PROTOCOL=${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
+      - OTEL_EXPORTER_OTLP_COMPRESSION=${OTEL_EXPORTER_OTLP_COMPRESSION:-gzip}
+      - OTEL_TRACE_SAMPLE_RATIO=${OTEL_TRACE_SAMPLE_RATIO:-0.1}
+      - OTEL_DEPLOYMENT_ENVIRONMENT=${OTEL_DEPLOYMENT_ENVIRONMENT:-development}
+      - OTEL_SERVICE_VERSION=${OTEL_SERVICE_VERSION:-dev}
+      - KAFKA_BROKERS=kafka:9094
+      - LIVEKIT_HOST=ws://livekit:7880
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
+    depends_on:
+      kafka:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+
+  stream-service:
+    <<: *app-common
+    container_name: livento-stream-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: stream-service
+    environment:
+      <<: *app-env
+      PORT: 8004
+      LIVEKIT_HOST: ${LIVEKIT_HOST:-http://livekit:7880}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
+      LIVEKIT_TIMEOUT: ${LIVEKIT_TIMEOUT:-10s}
+      LIVEKIT_DIRECT_OUTPUT_SECRETS_ENABLED: ${LIVEKIT_DIRECT_OUTPUT_SECRETS_ENABLED:-true}
+      STUDIO_EGRESS_LAYOUT_URL: ${STUDIO_EGRESS_LAYOUT_URL:-http://frontend:8080/studio-layout.html}
+      STUDIO_LAYOUT_SIGNING_SECRET: ${STUDIO_LAYOUT_SIGNING_SECRET:-dev-only-change-this-studio-layout-secret}
+      AI_CONNECTOR_INTERNAL_URL: ${AI_CONNECTOR_INTERNAL_URL:-http://ai-connector-service:8006}
+      AI_CONNECTOR_INTERNAL_SECRET: ${AI_RUNTIME_MEDIA_SECRET:-change-me-internal-ai-runtime-media-secret}
+      AI_CONNECTOR_INTERNAL_TIMEOUT: ${AI_CONNECTOR_INTERNAL_TIMEOUT:-5s}
+      PLATFORM_CONNECTOR_INTERNAL_URL: ${PLATFORM_CONNECTOR_INTERNAL_URL:-http://platform-connector-service:8005}
+      PLATFORM_CONNECTOR_INTERNAL_TIMEOUT: ${PLATFORM_CONNECTOR_INTERNAL_TIMEOUT:-5s}
+      PLATFORM_CONNECTOR_INTERNAL_SECRET: ${PLATFORM_CONNECTOR_INTERNAL_SECRET:-change-me-internal-destination-secret}
+      STREAM_EVENT_PUBLISHING_ENABLED: ${STREAM_EVENT_PUBLISHING_ENABLED:-true}
+      STREAM_AI_WEBHOOK_SECRET: ${STREAM_AI_WEBHOOK_SECRET:-change-me-internal-stream-ai-secret}
+      STREAM_SERVICE_WEBHOOK_SECRET: ${STREAM_SERVICE_WEBHOOK_SECRET:-change-me-internal-stream-ai-secret}
+      STREAM_SCHEDULER_ENABLED: ${STREAM_SCHEDULER_ENABLED:-true}
+      STREAM_SCHEDULER_POLL_INTERVAL: ${STREAM_SCHEDULER_POLL_INTERVAL:-15s}
+      STREAM_SCHEDULER_BATCH_SIZE: ${STREAM_SCHEDULER_BATCH_SIZE:-25}
+      STREAM_PREPARATION_LEAD_TIME: ${STREAM_PREPARATION_LEAD_TIME:-2m}
+      STREAM_PREPARATION_TIMEOUT: ${STREAM_PREPARATION_TIMEOUT:-10m}
+      STREAM_ENDING_TIMEOUT: ${STREAM_ENDING_TIMEOUT:-5m}
+      STREAM_MAX_SCHEDULED_DURATION: ${STREAM_MAX_SCHEDULED_DURATION:-12h}
+      STREAM_START_GRACE_PERIOD: ${STREAM_START_GRACE_PERIOD:-5m}
+      CHAT_SIMULATOR_ENABLED: ${CHAT_SIMULATOR_ENABLED:-true}
+      CHAT_SIMULATOR_MAX_BATCH_SIZE: ${CHAT_SIMULATOR_MAX_BATCH_SIZE:-100}
+    ports:
+      - "${STREAM_SERVICE_PORT:-8004}:8004"
+
+  platform-connector-service:
+    <<: *app-common
+    container_name: livento-platform-connector-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: platform-connector-service
+    environment:
+      <<: *app-env
+      PORT: 8005
+      PLATFORM_EVENT_SIMULATOR_ENABLED: ${PLATFORM_EVENT_SIMULATOR_ENABLED:-true}
+      COMMENT_DISPATCHER_ENABLED: ${COMMENT_DISPATCHER_ENABLED:-true}
+      COMMENT_DISPATCHER_BATCH_SIZE: ${COMMENT_DISPATCHER_BATCH_SIZE:-16}
+      COMMENT_DISPATCHER_WORKER_COUNT: ${COMMENT_DISPATCHER_WORKER_COUNT:-4}
+      COMMENT_DISPATCHER_MAX_ATTEMPTS: ${COMMENT_DISPATCHER_MAX_ATTEMPTS:-10}
+      COMMENT_DISPATCHER_POLL_INTERVAL: ${COMMENT_DISPATCHER_POLL_INTERVAL:-2s}
+      COMMENT_DISPATCHER_RETRY_DELAY: ${COMMENT_DISPATCHER_RETRY_DELAY:-5s}
+      COMMENT_DISPATCHER_LEASE_DURATION: ${COMMENT_DISPATCHER_LEASE_DURATION:-1m}
+      COMMENT_DISPATCHER_PUBLISH_TIMEOUT: ${COMMENT_DISPATCHER_PUBLISH_TIMEOUT:-10s}
+      COMMENT_RELAY_DEFAULT_TTL: ${COMMENT_RELAY_DEFAULT_TTL:-4h}
+      COMMENT_RELAY_MIN_TTL: ${COMMENT_RELAY_MIN_TTL:-15m}
+      COMMENT_RELAY_MAX_TTL: ${COMMENT_RELAY_MAX_TTL:-12h}
+      COMMENT_RELAY_MAX_ACTIVE_GRANTS: ${COMMENT_RELAY_MAX_ACTIVE_GRANTS:-3}
+      COMMENT_RELAY_RATE_LIMIT_PER_SECOND: ${COMMENT_RELAY_RATE_LIMIT_PER_SECOND:-25}
+      COMMENT_RELAY_RATE_LIMIT_PER_MINUTE: ${COMMENT_RELAY_RATE_LIMIT_PER_MINUTE:-600}
+      YOUTUBE_COMMENT_COLLECTOR_ENABLED: ${YOUTUBE_COMMENT_COLLECTOR_ENABLED:-false}
+      YOUTUBE_API_BASE_URL: ${YOUTUBE_API_BASE_URL:-https://www.googleapis.com/youtube/v3}
+      YOUTUBE_COMMENT_COLLECTOR_WORKER_ID: ${YOUTUBE_COMMENT_COLLECTOR_WORKER_ID:-}
+      YOUTUBE_COMMENT_COLLECTOR_SCAN_INTERVAL: ${YOUTUBE_COMMENT_COLLECTOR_SCAN_INTERVAL:-2s}
+      YOUTUBE_COMMENT_COLLECTOR_LEASE_DURATION: ${YOUTUBE_COMMENT_COLLECTOR_LEASE_DURATION:-5m}
+      YOUTUBE_COMMENT_COLLECTOR_REFRESH_BEFORE: ${YOUTUBE_COMMENT_COLLECTOR_REFRESH_BEFORE:-5m}
+      YOUTUBE_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE: ${YOUTUBE_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE:-10s}
+      YOUTUBE_COMMENT_COLLECTOR_DISCOVERY_RETRY: ${YOUTUBE_COMMENT_COLLECTOR_DISCOVERY_RETRY:-15s}
+      YOUTUBE_COMMENT_COLLECTOR_MIN_BACKOFF: ${YOUTUBE_COMMENT_COLLECTOR_MIN_BACKOFF:-2s}
+      YOUTUBE_COMMENT_COLLECTOR_MAX_BACKOFF: ${YOUTUBE_COMMENT_COLLECTOR_MAX_BACKOFF:-5m}
+      YOUTUBE_COMMENT_COLLECTOR_BINDING_SCAN_LIMIT: ${YOUTUBE_COMMENT_COLLECTOR_BINDING_SCAN_LIMIT:-100}
+      YOUTUBE_COMMENT_COLLECTOR_BATCH_SIZE: ${YOUTUBE_COMMENT_COLLECTOR_BATCH_SIZE:-20}
+      FACEBOOK_COMMENT_COLLECTOR_ENABLED: ${FACEBOOK_COMMENT_COLLECTOR_ENABLED:-false}
+      FACEBOOK_COMMENT_APP_REVIEW_APPROVED: ${FACEBOOK_COMMENT_APP_REVIEW_APPROVED:-false}
+      FACEBOOK_GRAPH_API_BASE_URL: ${FACEBOOK_GRAPH_API_BASE_URL:-}
+      FACEBOOK_COMMENT_COLLECTOR_WORKER_ID: ${FACEBOOK_COMMENT_COLLECTOR_WORKER_ID:-}
+      FACEBOOK_COMMENT_COLLECTOR_SCAN_INTERVAL: ${FACEBOOK_COMMENT_COLLECTOR_SCAN_INTERVAL:-3s}
+      FACEBOOK_COMMENT_COLLECTOR_LEASE_DURATION: ${FACEBOOK_COMMENT_COLLECTOR_LEASE_DURATION:-5m}
+      FACEBOOK_COMMENT_COLLECTOR_REFRESH_BEFORE: ${FACEBOOK_COMMENT_COLLECTOR_REFRESH_BEFORE:-5m}
+      FACEBOOK_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE: ${FACEBOOK_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE:-10s}
+      FACEBOOK_COMMENT_COLLECTOR_MIN_BACKOFF: ${FACEBOOK_COMMENT_COLLECTOR_MIN_BACKOFF:-3s}
+      FACEBOOK_COMMENT_COLLECTOR_MAX_BACKOFF: ${FACEBOOK_COMMENT_COLLECTOR_MAX_BACKOFF:-5m}
+      FACEBOOK_COMMENT_COLLECTOR_BINDING_SCAN_LIMIT: ${FACEBOOK_COMMENT_COLLECTOR_BINDING_SCAN_LIMIT:-100}
+      FACEBOOK_COMMENT_COLLECTOR_BATCH_SIZE: ${FACEBOOK_COMMENT_COLLECTOR_BATCH_SIZE:-20}
+      PLATFORM_TOKEN_ENCRYPTION_KEY_ID: ${PLATFORM_TOKEN_ENCRYPTION_KEY_ID:-v1}
+      PLATFORM_TOKEN_ENCRYPTION_KEY: ${PLATFORM_TOKEN_ENCRYPTION_KEY:-}
+      PLATFORM_TOKEN_ENCRYPTION_PREVIOUS_KEYS: ${PLATFORM_TOKEN_ENCRYPTION_PREVIOUS_KEYS:-}
+      PLATFORM_CONNECTOR_INTERNAL_SECRET: ${PLATFORM_CONNECTOR_INTERNAL_SECRET:-change-me-internal-destination-secret}
+      PLATFORM_OAUTH_STATE_SECRET: ${PLATFORM_OAUTH_STATE_SECRET:-}
+      PLATFORM_OAUTH_ALLOWED_REDIRECT_ORIGINS: ${PLATFORM_OAUTH_ALLOWED_REDIRECT_ORIGINS:-http://localhost:3000}
+      BROADCAST_RTMP_ALLOWED_HOST_SUFFIXES: ${BROADCAST_RTMP_ALLOWED_HOST_SUFFIXES:-}
+      TIKTOK_CLIENT_KEY: ${TIKTOK_CLIENT_KEY:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      TIKTOK_REDIRECT_URI: ${TIKTOK_REDIRECT_URI:-}
+      TIKTOK_LIVE_RTMP_ENABLED: ${TIKTOK_LIVE_RTMP_ENABLED:-false}
+      TIKTOK_LIVE_PARTNER_APPROVED: ${TIKTOK_LIVE_PARTNER_APPROVED:-false}
+      TIKTOK_SHOP_APP_KEY: ${TIKTOK_SHOP_APP_KEY:-}
+      TIKTOK_SHOP_APP_SECRET: ${TIKTOK_SHOP_APP_SECRET:-}
+      TIKTOK_SHOP_SERVICE_ID: ${TIKTOK_SHOP_SERVICE_ID:-}
+      TIKTOK_SHOP_AUTHORIZATION_URL: ${TIKTOK_SHOP_AUTHORIZATION_URL:-https://services.tiktokshop.com/open/authorize}
+      TIKTOK_SHOP_TOKEN_URL: ${TIKTOK_SHOP_TOKEN_URL:-https://auth.tiktok-shops.com/api/v2/token/get}
+      TIKTOK_SHOP_REFRESH_TOKEN_URL: ${TIKTOK_SHOP_REFRESH_TOKEN_URL:-https://auth.tiktok-shops.com/api/v2/token/refresh}
+      TIKTOK_SHOP_API_BASE_URL: ${TIKTOK_SHOP_API_BASE_URL:-https://open-api.tiktokglobalshop.com}
+      TIKTOK_SHOP_APP_APPROVED: ${TIKTOK_SHOP_APP_APPROVED:-false}
+      TIKTOK_SHOP_WEBHOOK_CONFIGURED: ${TIKTOK_SHOP_WEBHOOK_CONFIGURED:-false}
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      FACEBOOK_GRAPH_API_VERSION: ${FACEBOOK_GRAPH_API_VERSION:-}
+      FACEBOOK_WEBHOOK_VERIFY_TOKEN: ${FACEBOOK_WEBHOOK_VERIFY_TOKEN:-}
+      FACEBOOK_LIVE_RTMP_ENABLED: ${FACEBOOK_LIVE_RTMP_ENABLED:-false}
+      FACEBOOK_LIVE_APP_REVIEW_APPROVED: ${FACEBOOK_LIVE_APP_REVIEW_APPROVED:-false}
+      INSTAGRAM_WEBHOOK_VERIFY_TOKEN: ${INSTAGRAM_WEBHOOK_VERIFY_TOKEN:-}
+      INSTAGRAM_LIVE_RTMP_ENABLED: ${INSTAGRAM_LIVE_RTMP_ENABLED:-false}
+      INSTAGRAM_APP_REVIEW_APPROVED: ${INSTAGRAM_APP_REVIEW_APPROVED:-false}
+      YOUTUBE_WEBHOOK_VERIFY_TOKEN: ${YOUTUBE_WEBHOOK_VERIFY_TOKEN:-}
+      YOUTUBE_WEBHOOK_SECRET: ${YOUTUBE_WEBHOOK_SECRET:-}
+      TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
+      TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
+      TWITCH_EVENTSUB_SECRET: ${TWITCH_EVENTSUB_SECRET:-}
+      TWITCH_EVENTSUB_MANAGER_ENABLED: ${TWITCH_EVENTSUB_MANAGER_ENABLED:-false}
+      TWITCH_EVENTSUB_CALLBACK_URL: ${TWITCH_EVENTSUB_CALLBACK_URL:-}
+      TWITCH_CHAT_BOT_USER_ID: ${TWITCH_CHAT_BOT_USER_ID:-}
+      TWITCH_HELIX_BASE_URL: ${TWITCH_HELIX_BASE_URL:-https://api.twitch.tv/helix}
+      TWITCH_TOKEN_URL: ${TWITCH_TOKEN_URL:-https://id.twitch.tv/oauth2/token}
+      TWITCH_EVENTSUB_SCAN_INTERVAL: ${TWITCH_EVENTSUB_SCAN_INTERVAL:-2s}
+      TWITCH_EVENTSUB_LEASE_DURATION: ${TWITCH_EVENTSUB_LEASE_DURATION:-30s}
+      TWITCH_EVENTSUB_PENDING_CHECK: ${TWITCH_EVENTSUB_PENDING_CHECK:-30s}
+      TWITCH_EVENTSUB_MIN_BACKOFF: ${TWITCH_EVENTSUB_MIN_BACKOFF:-2s}
+      TWITCH_EVENTSUB_MAX_BACKOFF: ${TWITCH_EVENTSUB_MAX_BACKOFF:-5m}
+      TWITCH_EVENTSUB_BINDING_SCAN_LIMIT: ${TWITCH_EVENTSUB_BINDING_SCAN_LIMIT:-100}
+      TWITCH_EVENTSUB_BATCH_SIZE: ${TWITCH_EVENTSUB_BATCH_SIZE:-10}
+      SHOPEE_PARTNER_ID: ${SHOPEE_PARTNER_ID:-}
+      SHOPEE_PARTNER_KEY: ${SHOPEE_PARTNER_KEY:-}
+      SHOPEE_PUSH_SECRET: ${SHOPEE_PUSH_SECRET:-}
+      SHOPEE_LIVE_PARTNER_APPROVED: ${SHOPEE_LIVE_PARTNER_APPROVED:-false}
+      SHOPEE_LIVE_RTMP_ENABLED: ${SHOPEE_LIVE_RTMP_ENABLED:-false}
+      LAZADA_APP_KEY: ${LAZADA_APP_KEY:-}
+      LAZADA_APP_SECRET: ${LAZADA_APP_SECRET:-}
+      LAZADA_WEBHOOK_SECRET: ${LAZADA_WEBHOOK_SECRET:-}
+      LAZADA_LIVE_PARTNER_APPROVED: ${LAZADA_LIVE_PARTNER_APPROVED:-false}
+      LAZADA_LIVE_RTMP_ENABLED: ${LAZADA_LIVE_RTMP_ENABLED:-false}
+      ZALO_APP_ID: ${ZALO_APP_ID:-}
+      ZALO_APP_SECRET: ${ZALO_APP_SECRET:-}
+      ZALO_OA_WEBHOOK_SECRET: ${ZALO_OA_WEBHOOK_SECRET:-}
+      X_CLIENT_ID: ${X_CLIENT_ID:-}
+      X_CLIENT_SECRET: ${X_CLIENT_SECRET:-}
+      X_WEBHOOK_SECRET: ${X_WEBHOOK_SECRET:-}
+      X_LIVE_PARTNER_APPROVED: ${X_LIVE_PARTNER_APPROVED:-false}
+      X_LIVE_RTMP_ENABLED: ${X_LIVE_RTMP_ENABLED:-false}
+      LINKEDIN_CLIENT_ID: ${LINKEDIN_CLIENT_ID:-}
+      LINKEDIN_CLIENT_SECRET: ${LINKEDIN_CLIENT_SECRET:-}
+      LINKEDIN_WEBHOOK_SECRET: ${LINKEDIN_WEBHOOK_SECRET:-}
+      LINKEDIN_LIVE_PARTNER_APPROVED: ${LINKEDIN_LIVE_PARTNER_APPROVED:-false}
+      LINKEDIN_LIVE_RTMP_ENABLED: ${LINKEDIN_LIVE_RTMP_ENABLED:-false}
+      KICK_CLIENT_ID: ${KICK_CLIENT_ID:-}
+      KICK_CLIENT_SECRET: ${KICK_CLIENT_SECRET:-}
+      KICK_WEBHOOK_SECRET: ${KICK_WEBHOOK_SECRET:-}
+      CUSTOM_PLATFORM_WEBHOOK_SECRET: ${CUSTOM_PLATFORM_WEBHOOK_SECRET:-}
+    ports:
+      - "${PLATFORM_CONNECTOR_SERVICE_PORT:-8005}:8005"
+
+  ai-connector-service:
+    <<: *app-common
+    container_name: livento-ai-connector-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: ai-connector-service
+    environment:
+      <<: *app-env
+      PORT: 8006
+      STREAM_SERVICE_URL: ${STREAM_SERVICE_URL:-http://stream-service:8004}
+      STREAM_SERVICE_WEBHOOK_SECRET: ${STREAM_SERVICE_WEBHOOK_SECRET:-change-me-internal-stream-ai-secret}
+      AI_CONNECTOR_PUBLIC_URL: ${AI_CONNECTOR_PUBLIC_URL:-http://ai-connector-service:8006}
+      AI_RUNTIME_BASE_URL: ${AI_RUNTIME_BASE_URL:-}
+      AI_RUNTIME_GENERATION_ENABLED: ${AI_RUNTIME_GENERATION_ENABLED:-false}
+      AI_RUNTIME_VIEWER_TOKEN: ${AI_RUNTIME_VIEWER_TOKEN:-}
+      AI_RUNTIME_ADMIN_TOKEN: ${AI_RUNTIME_ADMIN_TOKEN:-}
+      AI_RUNTIME_OPERATOR_USER_IDS: ${AI_RUNTIME_OPERATOR_USER_IDS:-}
+      AI_RUNTIME_OPERATOR_SECRET: ${AI_RUNTIME_OPERATOR_SECRET:-change-me-internal-ai-runtime-operator-secret}
+      AI_RUNTIME_MEDIA_SECRET: ${AI_RUNTIME_MEDIA_SECRET:-change-me-internal-ai-runtime-media-secret}
+      AI_RUNTIME_API_KEY: ${AI_RUNTIME_API_KEY:-}
+      AI_RUNTIME_TIMEOUT: ${AI_RUNTIME_TIMEOUT:-30s}
+      AI_CONNECTOR_WRITE_TIMEOUT: ${AI_CONNECTOR_WRITE_TIMEOUT:-60s}
+      AI_RUNTIME_EVENT_BRIDGE_ENABLED: ${AI_RUNTIME_EVENT_BRIDGE_ENABLED:-true}
+      AI_RUNTIME_EVENT_PUBLISH_TIMEOUT: ${AI_RUNTIME_EVENT_PUBLISH_TIMEOUT:-5s}
+      AI_RUNTIME_WS_RETRY_MIN: ${AI_RUNTIME_WS_RETRY_MIN:-1s}
+      AI_RUNTIME_WS_RETRY_MAX: ${AI_RUNTIME_WS_RETRY_MAX:-30s}
+      AI_RUNTIME_WS_RESUME_LIMIT: ${AI_RUNTIME_WS_RESUME_LIMIT:-500}
+      AI_RUNTIME_LIFECYCLE_CONSUMER_ENABLED: ${AI_RUNTIME_LIFECYCLE_CONSUMER_ENABLED:-true}
+      AI_RUNTIME_LIFECYCLE_CONSUMER_GROUP_ID: ${AI_RUNTIME_LIFECYCLE_CONSUMER_GROUP_ID:-ai-connector-runtime-lifecycle}
+      AI_RUNTIME_LIFECYCLE_TOPICS: ${AI_RUNTIME_LIFECYCLE_TOPICS:-stream.session.prepare_requested,stream.session.stop_requested,stream.session.ended,stream.session.canceled,stream.session.failed}
+      STREAM_SERVICE_RUNTIME_TIMEOUT: ${STREAM_SERVICE_RUNTIME_TIMEOUT:-10s}
+      AI_RUNTIME_SESSION_SANDBOX: ${AI_RUNTIME_SESSION_SANDBOX:-true}
+      AI_RUNTIME_CATALOG_MAX_PRODUCTS: ${AI_RUNTIME_CATALOG_MAX_PRODUCTS:-20}
+      AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT: ${AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT:-8}
+      AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT: ${AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT:-20}
+      AI_RUNTIME_AUTO_CREATE_PLAN: ${AI_RUNTIME_AUTO_CREATE_PLAN:-true}
+      AI_RUNTIME_CALLBACK_URL: ${AI_RUNTIME_CALLBACK_URL:-http://ai-connector-service:8006/webhooks/ai/events/}
+      AI_RUNTIME_DEFAULT_SESSION_ID: ${AI_RUNTIME_DEFAULT_SESSION_ID:-}
+      AI_RUNTIME_CHAT_TIMEOUT: ${AI_RUNTIME_CHAT_TIMEOUT:-10s}
+      AI_RUNTIME_CHAT_MAX_MESSAGE_LENGTH: ${AI_RUNTIME_CHAT_MAX_MESSAGE_LENGTH:-1000}
+      AI_RUNTIME_CHAT_OUTPUT_TEXT: ${AI_RUNTIME_CHAT_OUTPUT_TEXT:-true}
+      AI_RUNTIME_CHAT_OUTPUT_AUDIO: ${AI_RUNTIME_CHAT_OUTPUT_AUDIO:-true}
+      AI_RUNTIME_CHAT_OUTPUT_VIDEO: ${AI_RUNTIME_CHAT_OUTPUT_VIDEO:-false}
+      LIVEAVATAR_ENABLED: ${LIVEAVATAR_ENABLED:-false}
+      LIVEAVATAR_API_BASE_URL: ${LIVEAVATAR_API_BASE_URL:-https://api.liveavatar.com}
+      LIVEAVATAR_API_KEY: ${LIVEAVATAR_API_KEY:-}
+      LIVEAVATAR_SANDBOX_DEFAULT: ${LIVEAVATAR_SANDBOX_DEFAULT:-true}
+      LIVEAVATAR_SANDBOX_AVATAR_ID: ${LIVEAVATAR_SANDBOX_AVATAR_ID:-dd73ea75-1218-4ef3-92ce-606d5f7fbc0a}
+      LIVEAVATAR_DEFAULT_AVATAR_ID: ${LIVEAVATAR_DEFAULT_AVATAR_ID:-03f8332d-9046-42a1-bff3-3b2309f77b58}
+      LIVEAVATAR_API_TIMEOUT: ${LIVEAVATAR_API_TIMEOUT:-20s}
+      LIVEAVATAR_WS_CONNECT_TIMEOUT: ${LIVEAVATAR_WS_CONNECT_TIMEOUT:-20s}
+      LIVEAVATAR_WS_KEEPALIVE_INTERVAL: ${LIVEAVATAR_WS_KEEPALIVE_INTERVAL:-2m}
+      LIVEAVATAR_ALLOWED_WS_HOST_SUFFIXES: ${LIVEAVATAR_ALLOWED_WS_HOST_SUFFIXES:-.liveavatar.com,.livekit.cloud}
+      LIVEAVATAR_ALLOW_INSECURE_LOCAL_WS: ${LIVEAVATAR_ALLOW_INSECURE_LOCAL_WS:-false}
+      LIVEAVATAR_LLM_BASE_URL: ${LIVEAVATAR_LLM_BASE_URL:-}
+      LIVEAVATAR_LLM_API_KEY: ${LIVEAVATAR_LLM_API_KEY:-}
+      LIVEAVATAR_LLM_MODEL: ${LIVEAVATAR_LLM_MODEL:-}
+      LIVEAVATAR_TTS_BASE_URL: ${LIVEAVATAR_TTS_BASE_URL:-}
+      LIVEAVATAR_TTS_API_KEY: ${LIVEAVATAR_TTS_API_KEY:-}
+      LIVEAVATAR_TTS_MODEL: ${LIVEAVATAR_TTS_MODEL:-}
+      LIVEAVATAR_TTS_PROVIDER: ${LIVEAVATAR_TTS_PROVIDER:-elevenlabs}
+      LIVEAVATAR_TTS_MAX_REFERENCE_WAV_BYTES: ${LIVEAVATAR_TTS_MAX_REFERENCE_WAV_BYTES:-1048576}
+      LIVEAVATAR_ELEVENLABS_BASE_URL: ${LIVEAVATAR_ELEVENLABS_BASE_URL:-https://api.elevenlabs.io}
+      LIVEAVATAR_ELEVENLABS_API_KEY: ${LIVEAVATAR_ELEVENLABS_API_KEY:-}
+      LIVEAVATAR_ELEVENLABS_VOICE_ID: ${LIVEAVATAR_ELEVENLABS_VOICE_ID:-HG0MlJIknmaXREpTckfK}
+      LIVEAVATAR_ELEVENLABS_MODEL_ID: ${LIVEAVATAR_ELEVENLABS_MODEL_ID:-eleven_flash_v2_5}
+      LIVEAVATAR_ELEVENLABS_SPEED: ${LIVEAVATAR_ELEVENLABS_SPEED:-1.15}
+      LIVEAVATAR_PIPELINE_TIMEOUT: ${LIVEAVATAR_PIPELINE_TIMEOUT:-45s}
+      LIVEAVATAR_TTS_MAX_PCM_BYTES: ${LIVEAVATAR_TTS_MAX_PCM_BYTES:-16777216}
+      LIVEAVATAR_MAX_TEXT_BYTES: ${LIVEAVATAR_MAX_TEXT_BYTES:-5000}
+      TTS_VOICE_OPERATION_LEASE: ${TTS_VOICE_OPERATION_LEASE:-90s}
+      TTS_VOICE_RECONCILE_INTERVAL: ${TTS_VOICE_RECONCILE_INTERVAL:-15s}
+      TTS_VOICE_RECONCILE_BATCH_SIZE: ${TTS_VOICE_RECONCILE_BATCH_SIZE:-20}
+      TTS_VOICE_RECONCILE_MAX_ATTEMPTS: ${TTS_VOICE_RECONCILE_MAX_ATTEMPTS:-12}
+      AI_REQUEST_IDEMPOTENCY_LOCK_TTL: ${AI_REQUEST_IDEMPOTENCY_LOCK_TTL:-2m}
+      AI_CONTEXT_ENABLED: ${AI_CONTEXT_ENABLED:-true}
+      AI_CONTEXT_ALLOW_AI_WITHOUT_CONTEXT: ${AI_CONTEXT_ALLOW_AI_WITHOUT_CONTEXT:-false}
+      AI_CONTEXT_MAX_PRODUCTS: ${AI_CONTEXT_MAX_PRODUCTS:-5}
+      AI_CONTEXT_CLAIMS_PER_PRODUCT: ${AI_CONTEXT_CLAIMS_PER_PRODUCT:-6}
+      AI_CONTEXT_VARIANTS_PER_PRODUCT: ${AI_CONTEXT_VARIANTS_PER_PRODUCT:-4}
+      AI_CONTEXT_VIEWER_SIGNAL_LIMIT: ${AI_CONTEXT_VIEWER_SIGNAL_LIMIT:-5}
+      AI_CONTEXT_SNAPSHOT_TTL: ${AI_CONTEXT_SNAPSHOT_TTL:-720h}
+      AI_CHAT_CONSUMER_ENABLED: ${AI_CHAT_CONSUMER_ENABLED:-true}
+      AI_CHAT_CONSUMER_GROUP_ID: ${AI_CHAT_CONSUMER_GROUP_ID:-ai-connector-chat-runtime}
+      AI_CHAT_CONSUMER_TOPICS: ${AI_CHAT_CONSUMER_TOPICS:-livestream.chat.message.approved}
+      AI_WEBHOOK_SECRET: ${AI_WEBHOOK_SECRET:-change-me-to-a-random-hex-string-for-ai}
+      AI_SIGNATURE_SECRET: ${AI_SIGNATURE_SECRET:-change-me-to-a-random-hex-string-for-ai}
+      AI_WEBHOOK_SIGNATURE_REQUIRED: ${AI_WEBHOOK_SIGNATURE_REQUIRED:-false}
+      AI_WEBHOOK_TIMESTAMP_TOLERANCE: ${AI_WEBHOOK_TIMESTAMP_TOLERANCE:-5m}
+      AI_WEBHOOK_MAX_BODY_BYTES: ${AI_WEBHOOK_MAX_BODY_BYTES:-1048576}
+      AI_WEBHOOK_LOCK_TTL: ${AI_WEBHOOK_LOCK_TTL:-2m}
+      AI_WEBHOOK_PROCESSING_TIMEOUT: ${AI_WEBHOOK_PROCESSING_TIMEOUT:-30s}
+      AI_WEBHOOK_EVENT_PUBLISHING_ENABLED: ${AI_WEBHOOK_EVENT_PUBLISHING_ENABLED:-true}
+      USAGE_SERVICE_URL: ${USAGE_SERVICE_URL:-http://usage-service:8008}
+      BUDGET_POLICY_ENABLED: ${BUDGET_POLICY_ENABLED:-true}
+      BUDGET_INTERNAL_SECRET: ${BUDGET_INTERNAL_SECRET:-change-me-internal-budget-secret}
+      BUDGET_SERVICE_TIMEOUT: ${BUDGET_SERVICE_TIMEOUT:-3s}
+      BUDGET_FAIL_OPEN: ${BUDGET_FAIL_OPEN:-true}
+      BUDGET_ESTIMATE_BASE_REQUEST_MICROS: ${BUDGET_ESTIMATE_BASE_REQUEST_MICROS:-500}
+      BUDGET_ESTIMATE_TEXT_1K_MICROS: ${BUDGET_ESTIMATE_TEXT_1K_MICROS:-2000}
+      BUDGET_ESTIMATE_AUDIO_SECOND_MICROS: ${BUDGET_ESTIMATE_AUDIO_SECOND_MICROS:-20000}
+      BUDGET_ESTIMATE_VIDEO_SECOND_MICROS: ${BUDGET_ESTIMATE_VIDEO_SECOND_MICROS:-100000}
+      BUDGET_ESTIMATE_IMAGE_MICROS: ${BUDGET_ESTIMATE_IMAGE_MICROS:-40000}
+      BUDGET_ESTIMATE_FRAMES_SECOND_MICROS: ${BUDGET_ESTIMATE_FRAMES_SECOND_MICROS:-30000}
+    ports:
+      - "${AI_CONNECTOR_SERVICE_PORT:-8006}:8006"
+
+  realtime-gateway:
+    <<: *app-common
+    container_name: livento-realtime-gateway
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: realtime-gateway
+    environment:
+      <<: *app-env
+      PORT: 8007
+      REALTIME_KAFKA_ENABLED: ${REALTIME_KAFKA_ENABLED:-true}
+      REALTIME_KAFKA_GROUP_ID: ${REALTIME_KAFKA_GROUP_ID:-realtime-gateway}
+      REALTIME_KAFKA_GROUP_SCOPE: ${REALTIME_KAFKA_GROUP_SCOPE:-shared}
+      REALTIME_INSTANCE_ID: ${REALTIME_INSTANCE_ID:-livento-realtime-local}
+      REALTIME_KAFKA_READY_TIMEOUT: ${REALTIME_KAFKA_READY_TIMEOUT:-2s}
+      REALTIME_TOPICS: ${REALTIME_TOPICS:-stream.session.created,stream.session.scheduled,stream.session.prepare_requested,stream.session.ready,stream.session.started,stream.session.paused,stream.session.resumed,stream.session.stop_requested,stream.session.ended,stream.session.canceled,stream.session.failed,stream.session.emergency_stopped,stream.timeline.updated,stream.session.asset.attached,stream.session.asset.updated,stream.session.asset.detached,stream.session.asset.auto_attach_skipped,livestream.chat.message.received,livestream.script.received,ai.media.job.requested,platform.comment.moderated,ai.response.received,ai.artifact.ready,ai.frame.ready,ai.generation.completed,ai.generation.failed,ai.usage.reported,platform.reply.sent}
+      REALTIME_EVENT_DEDUPE_WINDOW: ${REALTIME_EVENT_DEDUPE_WINDOW:-4096}
+      REALTIME_SUBSCRIBER_RESTART_BACKOFF: ${REALTIME_SUBSCRIBER_RESTART_BACKOFF:-2s}
+      REALTIME_REQUIRE_AUTH: ${REALTIME_REQUIRE_AUTH:-true}
+      REALTIME_TENANT_VALIDATION_MODE: ${REALTIME_TENANT_VALIDATION_MODE:-strict}
+      REALTIME_TENANT_ACCESS_SOURCE: ${REALTIME_TENANT_ACCESS_SOURCE:-database}
+      REALTIME_TENANT_LOOKUP_TIMEOUT: ${REALTIME_TENANT_LOOKUP_TIMEOUT:-2s}
+      REALTIME_AUTH_COOKIE_NAME: ${REALTIME_AUTH_COOKIE_NAME:-livento_access_token}
+      REALTIME_ALLOW_QUERY_TOKEN: ${REALTIME_ALLOW_QUERY_TOKEN:-false}
+      REALTIME_SUBSCRIBER_BUFFER: ${REALTIME_SUBSCRIBER_BUFFER:-256}
+      REALTIME_REPLAY_LIMIT: ${REALTIME_REPLAY_LIMIT:-1000}
+      REALTIME_HEARTBEAT_INTERVAL: ${REALTIME_HEARTBEAT_INTERVAL:-25s}
+      REALTIME_SSE_RETRY_INTERVAL: ${REALTIME_SSE_RETRY_INTERVAL:-5s}
+      REALTIME_INTERNAL_ROUTES_ENABLED: ${REALTIME_INTERNAL_ROUTES_ENABLED:-true}
+      REALTIME_INTERNAL_SECRET: ${REALTIME_INTERNAL_SECRET:-}
+    ports:
+      - "${REALTIME_GATEWAY_PORT:-8007}:8007"
+
+  usage-service:
+    <<: *app-common
+    container_name: livento-usage-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: usage-service
+    environment:
+      <<: *app-env
+      PORT: 8008
+      USAGE_BILLING_CONSUMER_ENABLED: ${USAGE_BILLING_CONSUMER_ENABLED:-true}
+      USAGE_BILLING_CONSUMER_GROUP_ID: ${USAGE_BILLING_CONSUMER_GROUP_ID:-usage-billing-consumer}
+      USAGE_BILLING_CONSUMER_TOPICS: ${USAGE_BILLING_CONSUMER_TOPICS:-ai.usage.reported,livestream.ai.usage.reported,ai.generation.completed,livestream.ai.generation.completed,ai.response.completed,livestream.ai.response.completed}
+      USAGE_BILLING_PUBLISH_RECORDED_EVENTS: ${USAGE_BILLING_PUBLISH_RECORDED_EVENTS:-true}
+      USAGE_BILLING_CONSUMER_RESTART_BACKOFF: ${USAGE_BILLING_CONSUMER_RESTART_BACKOFF:-2s}
+      USAGE_SERVICE_SHUTDOWN_TIMEOUT: ${USAGE_SERVICE_SHUTDOWN_TIMEOUT:-10s}
+      BUDGET_INTERNAL_SECRET: ${BUDGET_INTERNAL_SECRET:-change-me-internal-budget-secret}
+    ports:
+      - "${USAGE_SERVICE_PORT:-8008}:8008"
+
+  analytics-service:
+    <<: *app-common
+    container_name: livento-analytics-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: analytics-service
+    environment:
+      <<: *app-env
+      PORT: 8009
+      CLICKHOUSE_DSN: clickhouse://${CLICKHOUSE_USER:?CLICKHOUSE_USER is required}:${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD is required}@clickhouse:9000/${CLICKHOUSE_DB:?CLICKHOUSE_DB is required}
+      ANALYTICS_MIGRATIONS_ENABLED: ${ANALYTICS_MIGRATIONS_ENABLED:-true}
+      ANALYTICS_CONSUMER_ENABLED: ${ANALYTICS_CONSUMER_ENABLED:-true}
+      ANALYTICS_CONSUMER_GROUP_ID: ${ANALYTICS_CONSUMER_GROUP_ID:-analytics-clickhouse-v1}
+      ANALYTICS_CONSUMER_TOPICS: ${ANALYTICS_CONSUMER_TOPICS:-stream.session.created,stream.session.scheduled,stream.session.ready,stream.session.started,stream.session.paused,stream.session.resumed,stream.session.ended,stream.session.canceled,stream.session.failed,stream.session.emergency_stopped,livestream.chat.message.received,platform.comment.moderated,livestream.moderation.flagged,ai.response.received,ai.response.completed,ai.response.failed,ai.generation.completed,ai.generation.failed,ai.usage.reported,livestream.billing.usage.recorded,platform.reply.sent,platform.viewer.count.updated}
+      ANALYTICS_RAW_RETENTION_DAYS: ${ANALYTICS_RAW_RETENTION_DAYS:-90}
+      ANALYTICS_FACT_RETENTION_DAYS: ${ANALYTICS_FACT_RETENTION_DAYS:-730}
+      ANALYTICS_QUERY_MAX_RANGE_DAYS: ${ANALYTICS_QUERY_MAX_RANGE_DAYS:-366}
+      ANALYTICS_QUERY_TIMEOUT: ${ANALYTICS_QUERY_TIMEOUT:-8s}
+      ANALYTICS_VIEWER_HASH_SALT: ${ANALYTICS_VIEWER_HASH_SALT:-change-me-analytics-viewer-salt}
+      ANALYTICS_WEB_TRAFFIC_ENABLED: ${ANALYTICS_WEB_TRAFFIC_ENABLED:-false}
+      ANALYTICS_WEB_TRAFFIC_TENANT_ID: ${ANALYTICS_WEB_TRAFFIC_TENANT_ID:-}
+      ANALYTICS_WEB_TRAFFIC_SITE_ID: ${ANALYTICS_WEB_TRAFFIC_SITE_ID:-livento-web}
+      ANALYTICS_WEB_TRAFFIC_VISITOR_HASH_SALT: ${ANALYTICS_WEB_TRAFFIC_VISITOR_HASH_SALT:-}
+      ANALYTICS_WEB_TRAFFIC_ALLOWED_ORIGINS: ${ANALYTICS_WEB_TRAFFIC_ALLOWED_ORIGINS:-http://localhost:4180,http://localhost:5173}
+      ANALYTICS_WEB_TRAFFIC_RATE_LIMIT_PER_MINUTE: ${ANALYTICS_WEB_TRAFFIC_RATE_LIMIT_PER_MINUTE:-120}
+      ANALYTICS_WEB_TRAFFIC_RATE_LIMIT_FAIL_CLOSED: ${ANALYTICS_WEB_TRAFFIC_RATE_LIMIT_FAIL_CLOSED:-false}
+      ANALYTICS_WEB_TRAFFIC_MAX_BODY_BYTES: ${ANALYTICS_WEB_TRAFFIC_MAX_BODY_BYTES:-32768}
+      ANALYTICS_WEB_TRAFFIC_COOKIE_MAX_AGE_DAYS: ${ANALYTICS_WEB_TRAFFIC_COOKIE_MAX_AGE_DAYS:-90}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "${ANALYTICS_SERVICE_PORT:-8009}:8009"
+
+  moderation-service:
+    <<: *app-common
+    container_name: livento-moderation-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: moderation-service
+    environment:
+      <<: *app-env
+      PORT: 8010
+      MODERATION_CHAT_GATE_ENABLED: ${MODERATION_CHAT_GATE_ENABLED:-true}
+      MODERATION_CHAT_RAW_TOPIC: ${MODERATION_CHAT_RAW_TOPIC:-livestream.chat.message.received}
+      MODERATION_CHAT_APPROVED_TOPIC: ${MODERATION_CHAT_APPROVED_TOPIC:-livestream.chat.message.approved}
+      MODERATION_CHAT_CONSUMER_GROUP_ID: ${MODERATION_CHAT_CONSUMER_GROUP_ID:-moderation-chat-gate}
+    ports:
+      - "${MODERATION_SERVICE_PORT:-8010}:8010"
+
+  audit-service:
+    <<: *app-common
+    container_name: livento-audit-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: audit-service
+    environment:
+      <<: *app-env
+      PORT: 8011
+    ports:
+      - "${AUDIT_SERVICE_PORT:-8011}:8011"
+
+  customer-service:
+    <<: *app-common
+    container_name: livento-customer-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: customer-service
+    environment:
+      <<: *app-env
+      PORT: 8012
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8080}
+      SUPPORT_NOTIFICATION_EMAIL: ${SUPPORT_NOTIFICATION_EMAIL:-}
+      SUPPORT_AI_API_URL: ${SUPPORT_AI_API_URL:-https://api.openai.com/v1/responses}
+      SUPPORT_AI_API_KEY: ${SUPPORT_AI_API_KEY:-}
+      SUPPORT_AI_MODEL: ${SUPPORT_AI_MODEL:-}
+      SUPPORT_AI_TIMEOUT: ${SUPPORT_AI_TIMEOUT:-15s}
+      MOMO_ENDPOINT: ${MOMO_ENDPOINT:-https://test-payment.momo.vn/v2/gateway/api/create}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      MOMO_PARTNER_NAME: ${MOMO_PARTNER_NAME:-LIVENTO}
+      MOMO_STORE_ID: ${MOMO_STORE_ID:-LIVENTO}
+      MOMO_REQUEST_TYPE: ${MOMO_REQUEST_TYPE:-captureWallet}
+      MOMO_TIMEOUT: ${MOMO_TIMEOUT:-10s}
+      PAYMENT_CHECKOUT_TTL: ${PAYMENT_CHECKOUT_TTL:-15m}
+      CUSTOMER_INTERNAL_SECRET: ${CUSTOMER_INTERNAL_SECRET:-change-me-internal-customer-secret}
+    ports:
+      - "${CUSTOMER_SERVICE_PORT:-8012}:8012"
+
+# =============================================================================
+# Volumes
+# =============================================================================
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  kafka_data:
+    driver: local
+  clickhouse_data:
+    driver: local
+  minio_data:
+    driver: local
+
+# =============================================================================
+# Networks
+# =============================================================================
+networks:
+  livento-network:
+    driver: bridge
+    name: livento-network

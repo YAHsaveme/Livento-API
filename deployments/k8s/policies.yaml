@@ -1,0 +1,159 @@
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: livento-default-limits
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: 100m
+        memory: 128Mi
+      default:
+        cpu: 500m
+        memory: 512Mi
+      max:
+        cpu: "2"
+        memory: 2Gi
+      min:
+        cpu: 25m
+        memory: 64Mi
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: livento-quota
+spec:
+  hard:
+    requests.cpu: "48"
+    requests.memory: 64Gi
+    limits.cpu: "192"
+    limits.memory: 192Gi
+    pods: "180"
+    services: "40"
+    secrets: "20"
+    configmaps: "20"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: livento-default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: livento-allow-namespace-traffic
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: livento-allow-external-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app: nginx
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: livento-allow-gateway
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values:
+          - auth-service
+          - tenant-service
+          - ai-host-service
+          - stream-service
+          - platform-connector-service
+          - ai-connector-service
+          - realtime-gateway
+          - usage-service
+          - analytics-service
+          - moderation-service
+          - audit-service
+          - customer-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: nginx
+      ports:
+        - protocol: TCP
+          port: 8001
+        - protocol: TCP
+          port: 8002
+        - protocol: TCP
+          port: 8003
+        - protocol: TCP
+          port: 8004
+        - protocol: TCP
+          port: 8005
+        - protocol: TCP
+          port: 8006
+        - protocol: TCP
+          port: 8007
+        - protocol: TCP
+          port: 8008
+        - protocol: TCP
+          port: 8009
+        - protocol: TCP
+          port: 8010
+        - protocol: TCP
+          port: 8011
+        - protocol: TCP
+          port: 8012
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-gateway-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: nginx
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-auth-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: auth-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: livento-tenant-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: tenant-service
+---

@@ -1,0 +1,64 @@
+cloud-architecture-diagram
+
+direction right
+colorMode pastel
+styleMode shadow
+typeface clean
+
+KhachHang [label: "Khách hàng LIVENTO\nWeb và mobile", icon: users, color: blue]
+
+Edge [label: "Edge miễn phí", color: orange] {
+  Cloudflare [label: "Cloudflare Free\nDNS + Pages + CDN\nDDoS + WAF + rate limit", icon: cloudflare, color: orange]
+}
+
+AWS [label: "AWS ap-northeast-2 (Seoul)", icon: aws, color: blue] {
+  ACM [label: "ACM\nTLS cho ALB", icon: aws-certificate-manager, color: red]
+  Cognito [label: "Cognito\nĐăng nhập + MFA + JWT", icon: aws-cognito, color: red]
+  ParameterStore [label: "SSM Parameter Store Standard\nSecureString theo service", icon: aws-systems-manager, color: pink]
+  S3 [label: "S3 riêng tư\nMedia + artifact + backup", icon: aws-simple-storage-service, color: green]
+  CloudWatch [label: "CloudWatch\nLog + metric + alarm", icon: aws-cloudwatch, color: pink]
+
+  VPC [label: "VPC 10.0.0.0/16 | 2 public subnet | Không NAT Gateway", icon: aws-vpc, color: green] {
+    IGW [label: "Internet Gateway\nChỉ dùng cho egress", icon: aws-internet-gateway, color: purple]
+    ALB [label: "Public ALB\nHTTPS + health + path routing\nSG chỉ nhận Cloudflare:443", icon: aws-elastic-load-balancing, color: purple]
+
+    SubnetA [label: "Public subnet A | ap-northeast-2a", color: purple] {
+      AppHost [label: "1 EC2 Spot ARM64\nASG min=1, desired=1, max=2\nKhông mở SSH", icon: aws-ec2, color: orange]
+      ECS [label: "ECS trên EC2 Spot\n11 Go services stateless\nPorts 8001-8011", icon: aws-elastic-container-service, color: orange]
+      Fargate [label: "Fargate Spot\nRender + export + backfill\nScale về 0", icon: aws-fargate, color: orange]
+    }
+
+    SubnetB [label: "Public subnet B | ap-northeast-2b", color: purple] {
+      DataHost [label: "1 EC2 On-Demand ARM64\nKafka + ClickHouse + Redis\nEBS gp3 mã hóa", icon: aws-ec2, color: orange]
+      RDS [label: "RDS PostgreSQL Single-AZ\ndb.t4g.small + gp3\nPubliclyAccessible=false", icon: aws-rds, color: blue]
+    }
+  }
+}
+
+DockerHub [label: "Docker Hub public\nARM64 + pin digest + scan + sign", icon: docker, color: blue]
+External [label: "Dịch vụ ngoài AWS\nLiveKit Cloud | AI Runtime | TikTok LIVE API", icon: server, color: grey]
+
+KhachHang > Cloudflare: livento.vercel.app
+Cloudflare > ALB: HTTPS 443
+KhachHang > Cognito: OIDC
+Cognito --> ECS: JWT
+ACM --> ALB: TLS
+ALB > ECS: SG ALB đến SG app
+AppHost > ECS
+ECS --> Fargate: job chịu gián đoạn
+ECS > RDS: 5432
+ECS > DataHost: 6379 / 9092 / 8123 / 9000
+ECS > S3: HTTPS
+ECS > External: HTTPS / WSS
+IGW --> AppHost, DataHost: 0.0.0.0/0 egress
+ParameterStore --> ECS: task role tối thiểu
+DockerHub --> AppHost: pull theo digest
+ECS --> CloudWatch
+DataHost --> CloudWatch
+
+legend [position: bottom-left] {
+  [connection: >, label: "Luồng request hoặc dữ liệu"]
+  [connection: -->, label: "Cấu hình, quan sát hoặc egress"]
+  [color: orange, label: "Compute tối ưu chi phí"]
+  [color: red, label: "Identity và TLS"]
+}

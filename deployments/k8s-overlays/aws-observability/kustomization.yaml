@@ -1,0 +1,37 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: livento
+
+resources:
+  - ../../k8s
+  - collector.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+configMapGenerator:
+  - name: livento-otel-collector-config
+    files:
+      - collector.yaml=otel-collector.xray.yaml
+
+patches:
+  - target:
+      kind: ConfigMap
+      name: livento-config
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: livento-config
+      data:
+        APP_ENV: production
+        LOG_LEVEL: info
+        OTEL_TRACING_ENABLED: "true"
+        OTEL_EXPORTER_OTLP_ENDPOINT: http://livento-otel-collector:4318
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ""
+        OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+        OTEL_EXPORTER_OTLP_COMPRESSION: gzip
+        OTEL_TRACE_SAMPLE_RATIO: "0.1"
+        OTEL_DEPLOYMENT_ENVIRONMENT: production
+        OTEL_SERVICE_VERSION: ""

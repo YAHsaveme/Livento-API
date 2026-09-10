@@ -1,0 +1,158 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"github.com/livento/livento/cmd/analytics-service/internal/domain"
+)
+
+func (r *ClickHouseRepository) WriteWebTrafficEvents(ctx context.Context, events []domain.WebTrafficEvent) error {
+	if r.db == nil {
+		return fmt.Errorf("ClickHouse connection is nil")
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin web traffic batch: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	statement, err := tx.PrepareContext(ctx, `INSERT INTO web_traffic_events (
+tenant_id,site_id,event_id,event_type,visitor_id_hash,session_id,path,target_key,referrer_host,device_class,
+occurred_at,received_at,ingestion_version
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return fmt.Errorf("prepare web traffic batch: %w", err)
+	}
+	defer statement.Close()
+	for _, event := range events {
+		if _, err := statement.ExecContext(ctx, event.TenantID, event.SiteID, event.EventID, event.EventType,
+			event.VisitorIDHash, event.SessionID, event.Path, event.TargetKey, event.ReferrerHost,
+			event.DeviceClass, event.OccurredAt, event.ReceivedAt, event.IngestionVersion); err != nil {
+			return fmt.Errorf("write web traffic event: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit web traffic batch: %w", err)
+	}
+	return nil
+}
+
+func (r *ClickHouseRepository) WebTrafficReport(ctx context.Context, tenantID, siteID string, period domain.TimeRange) (domain.WebTrafficReport, error) {
+	result := domain.WebTrafficReport{}
+	const filter = `tenant_id=? AND site_id=? AND occurred_at>=? AND occurred_at<?`
+	row := r.db.QueryRowContext(ctx, `SELECT
+countIf(event_type='page_view'), uniqExact(session_id), uniqExact(visitor_id_hash), countIf(event_type='click'),
+uniqExactIf(session_id,event_type='click') FROM web_traffic_events FINAL WHERE `+filter,
+		tenantID, siteID, period.From, period.To)
+	if err := row.Scan(&result.Summary.PageViews, &result.Summary.Sessions, &result.Summary.UniqueVisitors,
+		&result.Summary.Clicks, &result.Summary.EngagedSessions); err != nil {
+		return domain.WebTrafficReport{}, fmt.Errorf("query web traffic summary: %w", err)
+	}
+	returningRow := r.db.QueryRowContext(ctx, `SELECT count() FROM (
+SELECT visitor_id_hash FROM web_traffic_events FINAL WHERE `+filter+`
+GROUP BY visitor_id_hash HAVING uniqExact(session_id)>1)`, tenantID, siteID, period.From, period.To)
+	if err := returningRow.Scan(&result.Summary.ReturningVisitors); err != nil {
+		return domain.WebTrafficReport{}, fmt.Errorf("query returning web visitors: %w", err)
+	}
+	if result.Summary.Sessions > 0 {
+		result.Summary.AverageViewsPerSession = float64(result.Summary.PageViews) / float64(result.Summary.Sessions)
+		result.Summary.AverageClicksPerSession = float64(result.Summary.Clicks) / float64(result.Summary.Sessions)
+		result.Summary.EngagementRate = float64(result.Summary.EngagedSessions) * 100 / float64(result.Summary.Sessions)
+	}
+	if result.Summary.UniqueVisitors > 0 {
+		result.Summary.AverageSessionsPerVisitor = float64(result.Summary.Sessions) / float64(result.Summary.UniqueVisitors)
+	}
+
+	points, err := r.queryWebTrafficPoints(ctx, tenantID, siteID, period)
+	if err != nil {
+		return domain.WebTrafficReport{}, err
+	}
+	result.Points = points
+	pages, err := r.queryWebTrafficBreakdown(ctx, tenantID, siteID, period, "page")
+	if err != nil {
+		return domain.WebTrafficReport{}, err
+	}
+	result.TopPages = pages
+	targets, err := r.queryWebTrafficBreakdown(ctx, tenantID, siteID, period, "target")
+	if err != nil {
+		return domain.WebTrafficReport{}, err
+	}
+	result.TopTargets = targets
+	frequency, err := r.queryWebTrafficFrequency(ctx, tenantID, siteID, period)
+	if err != nil {
+		return domain.WebTrafficReport{}, err
+	}
+	result.Frequency = frequency
+	return result, nil
+}
+
+func (r *ClickHouseRepository) queryWebTrafficPoints(ctx context.Context, tenantID, siteID string, period domain.TimeRange) ([]domain.WebTrafficPoint, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT toStartOfDay(occurred_at) AS bucket,
+countIf(event_type='page_view'),uniqExact(session_id),uniqExact(visitor_id_hash),countIf(event_type='click')
+FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND occurred_at>=? AND occurred_at<?
+GROUP BY bucket ORDER BY bucket`, tenantID, siteID, period.From, period.To)
+	if err != nil {
+		return nil, fmt.Errorf("query web traffic points: %w", err)
+	}
+	defer rows.Close()
+	points := make([]domain.WebTrafficPoint, 0)
+	for rows.Next() {
+		var point domain.WebTrafficPoint
+		if err := rows.Scan(&point.Timestamp, &point.PageViews, &point.Sessions, &point.UniqueVisitors, &point.Clicks); err != nil {
+			return nil, err
+		}
+		points = append(points, point)
+	}
+	return points, rows.Err()
+}
+
+func (r *ClickHouseRepository) queryWebTrafficBreakdown(ctx context.Context, tenantID, siteID string, period domain.TimeRange, kind string) ([]domain.WebTrafficBreakdownItem, error) {
+	var query string
+	if kind == "page" {
+		query = `SELECT path,count(),toUInt64(0),uniqExact(session_id),uniqExact(visitor_id_hash)
+FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND event_type='page_view' AND occurred_at>=? AND occurred_at<?
+GROUP BY path ORDER BY count() DESC LIMIT 8`
+	} else {
+		query = `SELECT target_key,toUInt64(0),count(),uniqExact(session_id),uniqExact(visitor_id_hash)
+FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND event_type='click' AND target_key!='' AND occurred_at>=? AND occurred_at<?
+GROUP BY target_key ORDER BY count() DESC LIMIT 8`
+	}
+	rows, err := r.db.QueryContext(ctx, query, tenantID, siteID, period.From, period.To)
+	if err != nil {
+		return nil, fmt.Errorf("query web traffic %s breakdown: %w", kind, err)
+	}
+	defer rows.Close()
+	items := make([]domain.WebTrafficBreakdownItem, 0)
+	for rows.Next() {
+		var item domain.WebTrafficBreakdownItem
+		if err := rows.Scan(&item.Key, &item.PageViews, &item.Clicks, &item.Sessions, &item.UniqueVisitors); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+func (r *ClickHouseRepository) queryWebTrafficFrequency(ctx context.Context, tenantID, siteID string, period domain.TimeRange) ([]domain.WebTrafficFrequencyBucket, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT multiIf(session_count=1,'1 phiên',session_count<=3,'2-3 phiên','4+ phiên') AS bucket,count()
+FROM (SELECT visitor_id_hash,uniqExact(session_id) AS session_count FROM web_traffic_events FINAL
+WHERE tenant_id=? AND site_id=? AND occurred_at>=? AND occurred_at<? GROUP BY visitor_id_hash)
+GROUP BY bucket ORDER BY multiIf(bucket='1 phiên',1,bucket='2-3 phiên',2,3)`, tenantID, siteID, period.From, period.To)
+	if err != nil {
+		return nil, fmt.Errorf("query web traffic frequency: %w", err)
+	}
+	defer rows.Close()
+	items := make([]domain.WebTrafficFrequencyBucket, 0)
+	for rows.Next() {
+		var item domain.WebTrafficFrequencyBucket
+		if err := rows.Scan(&item.Bucket, &item.Visitors); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+var _ domain.WebTrafficRepository = (*ClickHouseRepository)(nil)
+var _ = sql.ErrNoRows

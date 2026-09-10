@@ -1,0 +1,215 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	chimiddleware "github.com/go-chi/chi/v5/middleware"
+
+	usageconfig "github.com/livento/livento/cmd/usage-service/internal/config"
+	usageconsumer "github.com/livento/livento/cmd/usage-service/internal/delivery/consumer"
+	usagehttp "github.com/livento/livento/cmd/usage-service/internal/delivery/http"
+	"github.com/livento/livento/cmd/usage-service/internal/repository"
+	"github.com/livento/livento/cmd/usage-service/internal/usecase"
+	pkgconfig "github.com/livento/livento/pkg/config"
+	"github.com/livento/livento/pkg/database"
+	"github.com/livento/livento/pkg/eventbus"
+	"github.com/livento/livento/pkg/httpserver"
+	pkgmiddleware "github.com/livento/livento/pkg/middleware"
+	"github.com/livento/livento/pkg/observability"
+)
+
+var version = "dev"
+
+type dbPinger interface {
+	Ping(ctx context.Context) error
+}
+
+func main() {
+	cfg := usageconfig.Load()
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: parseLogLevel(cfg.RequestLogLevel),
+	}))
+	slog.SetDefault(logger)
+
+	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	stopTracing, err := observability.BootstrapTracing(rootCtx, "usage-service", version)
+	if err != nil {
+		logger.Error("failed to initialize tracing", "error_kind", "otel_initialization", "reason", err.Error())
+		os.Exit(1)
+	}
+	defer func() {
+		if err := stopTracing(); err != nil {
+			logger.Error("failed to flush tracing", "error_kind", "otel_shutdown")
+		}
+	}()
+
+	logger.Info("starting usage-service",
+		"version", version,
+		"kafka_enabled", cfg.KafkaEnabled,
+		"topics", cfg.NormalizedTopics(),
+	)
+
+	dbPool, err := database.NewPostgresPool(rootCtx, pkgconfig.LoadDatabaseConfig())
+	if err != nil {
+		logger.Error("failed to connect usage-service to database", "error", err)
+		os.Exit(1)
+	}
+	defer database.Close(dbPool)
+
+	usageRepo := repository.NewPostgresUsageRepository(dbPool)
+	budgetRepo := repository.NewPostgresBudgetRepository(dbPool)
+	budgetService := usecase.NewBudgetService(budgetRepo, usecase.BudgetServiceOptions{})
+	budgetHandler := usagehttp.NewBudgetHandler(budgetService, cfg.BudgetInternalSecret)
+	publisher, closePublisher := buildUsagePublisher(cfg, logger)
+	defer closePublisher()
+
+	billingUsecase := usecase.NewBillingConsumer(usageRepo, publisher, logger, usecase.BillingConsumerOptions{})
+	billingConsumer := usageconsumer.NewBillingConsumer(billingUsecase, logger)
+	startUsageConsumers(rootCtx, cfg, billingConsumer.Handle, logger)
+
+	router := buildRouter(cfg, dbPool, budgetHandler)
+	addr := fmt.Sprintf(":%s", cfg.Port)
+	if err := httpserver.Run(rootCtx, addr, router, logger, cfg.ReadHeaderTimeout, cfg.ReadTimeout, cfg.WriteTimeout, cfg.IdleTimeout, cfg.ShutdownTimeout); err != nil {
+		logger.Error("usage-service server error", "error", err)
+		os.Exit(1)
+	}
+
+	logger.Info("usage-service stopped")
+}
+
+func buildUsagePublisher(cfg usageconfig.Config, logger *slog.Logger) (usecase.EventPublisher, func()) {
+	if !cfg.PublishRecordedEvents {
+		logger.Info("billing usage recorded event publishing disabled")
+		return nil, func() {}
+	}
+	producer := eventbus.NewProducer(pkgconfig.LoadKafkaConfig(), logger)
+	return producer, func() {
+		if err := producer.Close(); err != nil {
+			logger.Warn("failed to close usage event publisher", "error", err)
+		}
+	}
+}
+
+func startUsageConsumers(ctx context.Context, cfg usageconfig.Config, handler eventbus.MessageHandler, logger *slog.Logger) {
+	if !cfg.KafkaEnabled {
+		logger.Info("usage billing consumer disabled")
+		return
+	}
+
+	kafkaCfg := pkgconfig.LoadKafkaConfig()
+	kafkaCfg.GroupID = cfg.KafkaGroupID
+	for _, topic := range cfg.NormalizedTopics() {
+		topic := topic
+		go runUsageConsumer(ctx, kafkaCfg, topic, handler, cfg.ConsumerRestartBackoff, logger)
+		logger.Info("usage billing consumer started", "topic", topic, "group_id", kafkaCfg.GroupID)
+	}
+}
+
+func runUsageConsumer(ctx context.Context, kafkaCfg pkgconfig.KafkaConfig, topic string, handler eventbus.MessageHandler, restartBackoff time.Duration, logger *slog.Logger) {
+	if restartBackoff <= 0 {
+		restartBackoff = 2 * time.Second
+	}
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		consumer := eventbus.NewConsumer(kafkaCfg, topic, handler, logger)
+		err := consumer.Start(ctx)
+		if closeErr := consumer.Close(); closeErr != nil {
+			logger.Warn("failed to close usage billing consumer", "topic", topic, "error", closeErr)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+
+		logger.Error("usage billing consumer stopped unexpectedly",
+			"topic", topic,
+			"error", err,
+			"restart_backoff", restartBackoff.String(),
+		)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(restartBackoff):
+		}
+	}
+}
+
+func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.BudgetHandler) chi.Router {
+	r := chi.NewRouter()
+	r.Use(chimiddleware.RequestID)
+	r.Use(pkgmiddleware.TrustedRealIP(strings.EqualFold(pkgconfig.GetEnv("APP_ENV", "development"), "production")))
+	r.Use(chimiddleware.Logger)
+	r.Use(chimiddleware.Recoverer)
+
+	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  "ok",
+			"service": "usage-service",
+		})
+	})
+
+	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ping(ctx); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"status":  "not_ready",
+				"service": "usage-service",
+				"error":   err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":        "ready",
+			"service":       "usage-service",
+			"kafka_enabled": cfg.KafkaEnabled,
+			"topics":        cfg.NormalizedTopics(),
+		})
+	})
+
+	if budgetHandler != nil {
+		r.Route("/api/v1/workspaces/{tenantID}/budget", func(r chi.Router) {
+			r.Use(pkgmiddleware.Auth(pkgconfig.LoadJWTConfig()))
+			r.Use(pkgmiddleware.WorkspaceContext)
+			r.Get("/summary", budgetHandler.GetSummary)
+			r.Get("/policy", budgetHandler.GetPolicy)
+			r.Put("/policy", budgetHandler.UpdatePolicy)
+		})
+		r.Post("/internal/v1/budget/evaluate", budgetHandler.Evaluate)
+		r.Post("/internal/v1/budget/reservations/{requestID}/release", budgetHandler.Release)
+	}
+
+	return r
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func parseLogLevel(raw string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}

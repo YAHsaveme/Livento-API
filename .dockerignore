@@ -1,0 +1,60 @@
+# Version control
+.git
+.gitignore
+
+# Dependencies
+vendor/
+node_modules/
+**/node_modules/
+
+# Documentation
+docs/
+*.md
+LICENSE
+
+# IDE files
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Test files
+*_test.go
+**/*_test.go
+testdata/
+
+# Build artifacts
+build/
+dist/
+**/dist/
+*.exe
+*.test
+.gocache/
+**/.gocache/
+**/.terraform/
+
+# Environment files
+.env
+.env.*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Docker files
+docker-compose*.yml
+docker-compose*.yaml
+Dockerfile*
+
+# CI/CD
+.github/
+.gitlab-ci.yml
+
+# Misc
+tmp/
+*.log
+
+**/.next/
+.tmp/
+.cache/
+output/

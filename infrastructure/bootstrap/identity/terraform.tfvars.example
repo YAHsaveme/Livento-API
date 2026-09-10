@@ -1,0 +1,21 @@
+aws_region          = "ap-southeast-1"
+github_repository   = "replace-owner/livento"
+github_owner_id     = "replace-with-numeric-owner-id"
+github_repository_id = "replace-with-numeric-repository-id"
+github_environment = "production"
+
+state_bucket_arn  = "arn:aws:s3:::livento-replace-account-id-terraform-state"
+state_kms_key_arn = "arn:aws:kms:ap-southeast-1:000000000000:key/replace"
+
+terraform_state_prefixes = ["livento/production/"]
+
+# Attach only reviewed customer-managed policies. Do not use AdministratorAccess.
+deployment_policy_arns = []
+
+# Required before deployment_policy_arns is non-empty.
+permissions_boundary_arn = null
+
+tags = {
+  Owner      = "platform-team"
+  CostCenter = "livento"
+}

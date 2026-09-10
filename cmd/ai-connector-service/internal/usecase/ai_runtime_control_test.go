@@ -1,0 +1,371 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+)
+
+type memoryRuntimeControlRepo struct {
+	binding *domain.AIRuntimeStreamBinding
+	session *domain.AIRuntimeSession
+	avatars map[string]*domain.AIRuntimeAvatar
+}
+
+func (r *memoryRuntimeControlRepo) GetStreamBinding(context.Context, string, string) (*domain.AIRuntimeStreamBinding, error) {
+	if r.binding == nil {
+		return nil, domain.ErrAIRuntimeSessionNotFound
+	}
+	copyBinding := *r.binding
+	return &copyBinding, nil
+}
+
+func (r *memoryRuntimeControlRepo) ClaimRuntimeSession(_ context.Context, candidate *domain.AIRuntimeSession) (*domain.AIRuntimeSessionClaim, error) {
+	if r.session == nil {
+		copySession := *candidate
+		copySession.ID = "mapping-1"
+		copySession.CreatedAt = time.Now().UTC()
+		copySession.UpdatedAt = copySession.CreatedAt
+		r.session = &copySession
+		return &domain.AIRuntimeSessionClaim{Session: r.session, Acquired: true}, nil
+	}
+	conflict := r.session.StreamSessionID != candidate.StreamSessionID ||
+		r.session.IdempotencyKey != candidate.IdempotencyKey ||
+		r.session.RequestHash != candidate.RequestHash
+	return &domain.AIRuntimeSessionClaim{
+		Session:   r.session,
+		Duplicate: true,
+		Conflict:  conflict,
+	}, nil
+}
+
+func (r *memoryRuntimeControlRepo) CompleteRuntimeSessionStart(
+	_ context.Context,
+	_ string,
+	_ string,
+	completion domain.AIRuntimeSessionStartCompletion,
+) (*domain.AIRuntimeSession, error) {
+	if r.session == nil || r.session.Status != domain.AIRuntimeSessionStatusStarting {
+		return nil, domain.ErrAIRuntimeInvalidTransition
+	}
+	r.session.RuntimeSessionID = completion.RuntimeSessionID
+	r.session.Mode = completion.Mode
+	r.session.LiveKitURL = completion.LiveKitURL
+	r.session.Status = domain.AIRuntimeSessionStatusActive
+	r.session.StartedAt = &completion.StartedAt
+	if completion.MetadataPatch != nil {
+		if r.session.Metadata == nil {
+			r.session.Metadata = map[string]any{}
+		}
+		for key, value := range completion.MetadataPatch {
+			r.session.Metadata[key] = value
+		}
+		if members, ok := completion.MetadataPatch["runtime_members"].([]domain.AIRuntimeSessionMember); ok {
+			r.session.RuntimeMembers = append([]domain.AIRuntimeSessionMember(nil), members...)
+			delete(r.session.Metadata, "runtime_members")
+		}
+	}
+	return r.session, nil
+}
+
+func (r *memoryRuntimeControlRepo) MarkRuntimeSessionStatus(
+	_ context.Context,
+	_ string,
+	_ string,
+	status string,
+	lastError string,
+	occurredAt time.Time,
+) (*domain.AIRuntimeSession, error) {
+	if r.session == nil {
+		return nil, domain.ErrAIRuntimeSessionNotFound
+	}
+	r.session.Status = status
+	r.session.LastError = lastError
+	r.session.UpdatedAt = occurredAt
+	return r.session, nil
+}
+
+func (r *memoryRuntimeControlRepo) GetRuntimeSession(context.Context, string, string) (*domain.AIRuntimeSession, error) {
+	if r.session == nil {
+		return nil, domain.ErrAIRuntimeSessionNotFound
+	}
+	return r.session, nil
+}
+
+func (r *memoryRuntimeControlRepo) MergeRuntimeSessionMetadata(
+	_ context.Context,
+	_,
+	_ string,
+	patch map[string]any,
+) (*domain.AIRuntimeSession, error) {
+	if r.session == nil {
+		return nil, domain.ErrAIRuntimeSessionNotFound
+	}
+	if r.session.Metadata == nil {
+		r.session.Metadata = map[string]any{}
+	}
+	for key, value := range patch {
+		r.session.Metadata[key] = value
+	}
+	return r.session, nil
+}
+
+func (r *memoryRuntimeControlRepo) ListActiveRuntimeSessions(context.Context, int) ([]*domain.AIRuntimeSession, error) {
+	if r.session != nil && r.session.Status == domain.AIRuntimeSessionStatusActive {
+		return []*domain.AIRuntimeSession{r.session}, nil
+	}
+	return nil, nil
+}
+
+func (r *memoryRuntimeControlRepo) ResolveAISessionID(context.Context, string, string) (string, error) {
+	if r.session == nil || r.session.Status != domain.AIRuntimeSessionStatusActive {
+		return "", domain.ErrAIRuntimeSessionNotFound
+	}
+	return r.session.RuntimeSessionID, nil
+}
+
+func (r *memoryRuntimeControlRepo) ValidateAIHostBinding(context.Context, string, string, string) error {
+	return nil
+}
+
+func (r *memoryRuntimeControlRepo) CreateRuntimeAvatar(context.Context, *domain.AIRuntimeAvatar) error {
+	return nil
+}
+
+func (r *memoryRuntimeControlRepo) GetRuntimeAvatar(_ context.Context, _ string, avatarID string) (*domain.AIRuntimeAvatar, error) {
+	for _, avatar := range r.avatars {
+		if avatar.ID == avatarID {
+			copyAvatar := *avatar
+			return &copyAvatar, nil
+		}
+	}
+	return nil, domain.ErrAIRuntimeAvatarNotFound
+}
+
+func (r *memoryRuntimeControlRepo) GetDefaultRuntimeAvatar(_ context.Context, _ string, aiHostID, _ string) (*domain.AIRuntimeAvatar, error) {
+	if avatar := r.avatars[aiHostID]; avatar != nil {
+		copyAvatar := *avatar
+		return &copyAvatar, nil
+	}
+	return nil, domain.ErrAIRuntimeAvatarNotFound
+}
+
+func (r *memoryRuntimeControlRepo) ListRuntimeAvatars(context.Context, string, string) ([]*domain.AIRuntimeAvatar, error) {
+	return nil, nil
+}
+
+func (r *memoryRuntimeControlRepo) UpdateRuntimeAvatar(context.Context, *domain.AIRuntimeAvatar) error {
+	return nil
+}
+
+func (r *memoryRuntimeControlRepo) DeleteRuntimeAvatar(context.Context, string, string, time.Time) error {
+	return nil
+}
+
+type trackingRuntimeProvider struct {
+	*DummyAIRuntime
+	starts     int
+	mediaMints int
+	failAt     int
+	stopped    []string
+}
+
+func (p *trackingRuntimeProvider) StartRuntimeSession(context.Context, string, bool) (AIRuntimeProviderSessionStart, error) {
+	p.starts++
+	if p.failAt > 0 && p.starts == p.failAt {
+		return AIRuntimeProviderSessionStart{}, errors.New("provider start failed")
+	}
+	sessionID := fmt.Sprintf("runtime-%d", p.starts)
+	return AIRuntimeProviderSessionStart{
+		SessionID:          sessionID,
+		LiveKitURL:         "ws://livekit.test",
+		LiveKitClientToken: "initial-token-" + sessionID,
+		Mode:               "SANDBOX",
+	}, nil
+}
+
+func (p *trackingRuntimeProvider) MintMediaToken(_ context.Context, sessionID string) (domain.AIRuntimeMediaToken, error) {
+	p.mediaMints++
+	return domain.AIRuntimeMediaToken{
+		LiveKitURL: "ws://livekit.test",
+		Token:      "fresh-token-" + sessionID,
+		Room:       sessionID,
+	}, nil
+}
+
+func (p *trackingRuntimeProvider) Stop(_ context.Context, sessionID string) error {
+	p.stopped = append(p.stopped, sessionID)
+	return nil
+}
+
+func TestAIRuntimeStartIsIdempotentAndMintsFreshReplayToken(t *testing.T) {
+	repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+		TenantID:        "tenant-1",
+		StreamSessionID: "stream-1",
+		AIHostID:        "host-1",
+		AIHostConfigID:  "config-1",
+		StreamStatus:    "preparing",
+	}}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+	isSandbox := true
+	request := domain.StartAIRuntimeSessionRequest{IsSandbox: &isSandbox}
+
+	first, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "user-1", "event-1", request)
+	if err != nil {
+		t.Fatalf("first StartSession() error = %v", err)
+	}
+	if first.Replayed || first.LiveKitClientToken != "initial-token-runtime-1" {
+		t.Fatalf("first response = %#v", first)
+	}
+
+	replay, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "user-1", "event-1", request)
+	if err != nil {
+		t.Fatalf("replayed StartSession() error = %v", err)
+	}
+	if !replay.Replayed || replay.LiveKitClientToken != "fresh-token-runtime-1" {
+		t.Fatalf("replay response = %#v", replay)
+	}
+	if provider.starts != 1 || provider.mediaMints != 1 {
+		t.Fatalf("provider side effects = starts:%d media:%d, want 1/1", provider.starts, provider.mediaMints)
+	}
+}
+
+func TestAIRuntimeStartOrchestratesEveryCanonicalCastMember(t *testing.T) {
+	repo := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+			Cast: []domain.AIRuntimeCastMember{
+				{AIHostID: "host-2", AIHostConfigID: "config-2", Role: "cohost", Position: 1},
+				{AIHostID: "host-1", AIHostConfigID: "config-1", Role: "primary", Position: 0},
+				{AIHostID: "host-3", AIHostConfigID: "config-3", Role: "cohost", Position: 2},
+			},
+		},
+		avatars: map[string]*domain.AIRuntimeAvatar{
+			"host-1": {ID: "avatar-map-1", AIHostID: "host-1", RuntimeAvatarID: "provider-avatar-1", Status: domain.AIRuntimeAvatarStatusReady},
+			"host-2": {ID: "avatar-map-2", AIHostID: "host-2", RuntimeAvatarID: "provider-avatar-2", Status: domain.AIRuntimeAvatarStatusReady},
+			"host-3": {ID: "avatar-map-3", AIHostID: "host-3", RuntimeAvatarID: "provider-avatar-3", Status: domain.AIRuntimeAvatarStatusReady},
+		},
+	}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+	result, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "user-1", "event-1", domain.StartAIRuntimeSessionRequest{})
+	if err != nil {
+		t.Fatalf("StartSession() error = %v", err)
+	}
+	if provider.starts != 3 || len(result.MediaSources) != 3 || len(result.Session.RuntimeMembers) != 3 {
+		t.Fatalf("multi-KOL start = starts:%d sources:%d members:%d", provider.starts, len(result.MediaSources), len(result.Session.RuntimeMembers))
+	}
+	if !result.MediaSources[0].Primary || result.MediaSources[0].AIHostID != "host-1" || result.MediaSources[2].Position != 2 {
+		t.Fatalf("media sources are not canonical: %#v", result.MediaSources)
+	}
+	if result.Session.RuntimeSessionID != "runtime-1" {
+		t.Fatalf("primary projection runtime session = %q", result.Session.RuntimeSessionID)
+	}
+}
+
+func TestAIRuntimeStartCompensatesPartiallyStartedCast(t *testing.T) {
+	repo := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+			Cast: []domain.AIRuntimeCastMember{
+				{AIHostID: "host-1", AIHostConfigID: "config-1", Role: "primary", Position: 0},
+				{AIHostID: "host-2", AIHostConfigID: "config-2", Role: "cohost", Position: 1},
+			},
+		},
+		avatars: map[string]*domain.AIRuntimeAvatar{
+			"host-1": {ID: "avatar-map-1", AIHostID: "host-1", RuntimeAvatarID: "provider-avatar-1", Status: domain.AIRuntimeAvatarStatusReady},
+			"host-2": {ID: "avatar-map-2", AIHostID: "host-2", RuntimeAvatarID: "provider-avatar-2", Status: domain.AIRuntimeAvatarStatusReady},
+		},
+	}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil), failAt: 2}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+	_, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "user-1", "event-1", domain.StartAIRuntimeSessionRequest{})
+	if err == nil {
+		t.Fatal("StartSession() error = nil, want provider failure")
+	}
+	if len(provider.stopped) != 1 || provider.stopped[0] != "runtime-1" {
+		t.Fatalf("compensated sessions = %#v, want runtime-1", provider.stopped)
+	}
+	if repo.session == nil || repo.session.Status != domain.AIRuntimeSessionStatusFailed {
+		t.Fatalf("logical session status = %#v", repo.session)
+	}
+}
+
+func TestAIRuntimeStartRejectsIdempotencyPayloadChange(t *testing.T) {
+	repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+		TenantID:        "tenant-1",
+		StreamSessionID: "stream-1",
+		AIHostID:        "host-1",
+		AIHostConfigID:  "config-1",
+		StreamStatus:    "preparing",
+	}}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+	sandbox := true
+	if _, err := control.StartSession(
+		context.Background(),
+		"tenant-1",
+		"stream-1",
+		"user-1",
+		"event-1",
+		domain.StartAIRuntimeSessionRequest{IsSandbox: &sandbox},
+	); err != nil {
+		t.Fatalf("first StartSession() error = %v", err)
+	}
+
+	sandbox = false
+	_, err := control.StartSession(
+		context.Background(),
+		"tenant-1",
+		"stream-1",
+		"user-1",
+		"event-1",
+		domain.StartAIRuntimeSessionRequest{IsSandbox: &sandbox},
+	)
+	if !errors.Is(err, domain.ErrAIRuntimeIdempotency) {
+		t.Fatalf("changed request error = %v, want idempotency conflict", err)
+	}
+	if provider.starts != 1 {
+		t.Fatalf("provider starts = %d, want 1", provider.starts)
+	}
+}
+
+func TestAIRuntimeStartEvaluatesScheduledDurationAgainstBudget(t *testing.T) {
+	startAt := time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC)
+	endAt := startAt.Add(90 * time.Minute)
+	repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+		TenantID:        "tenant-1",
+		StreamSessionID: "stream-1",
+		AIHostID:        "host-1",
+		AIHostConfigID:  "config-1",
+		StreamStatus:    "preparing",
+		ScheduledStart:  startAt,
+		ScheduledEnd:    &endAt,
+	}}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	budgetClient := &fakeBudgetClient{decision: domain.BudgetDecision{Action: domain.BudgetActionAllow}}
+	guard := NewBudgetGuard(budgetClient, NewBudgetEstimator(DefaultBudgetCostRates()), false, nil)
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{BudgetGuard: guard})
+
+	if _, err := control.StartSession(
+		context.Background(),
+		"tenant-1",
+		"stream-1",
+		"user-1",
+		"event-1",
+		domain.StartAIRuntimeSessionRequest{},
+	); err != nil {
+		t.Fatalf("StartSession() error = %v", err)
+	}
+	if budgetClient.evaluation.RequestID != "ai-runtime-session:mapping-1" {
+		t.Fatalf("budget request id = %q", budgetClient.evaluation.RequestID)
+	}
+	if got := budgetClient.evaluation.Metadata["duration_seconds"]; got != int64(90*60) {
+		t.Fatalf("duration_seconds = %#v, want 5400", got)
+	}
+}

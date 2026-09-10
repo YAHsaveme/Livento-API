@@ -1,0 +1,4048 @@
+{
+  "components": {
+    "schemas": {
+      "ApproveBatchReq": {
+        "description": "Approve multiple products; each approval is a separate immutable record.",
+        "properties": {
+          "actor": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Actor",
+            "type": "string"
+          },
+          "product_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Product Ids",
+            "type": "array"
+          },
+          "version_ids": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "maxProperties": 200,
+            "title": "Version Ids",
+            "type": "object"
+          }
+        },
+        "required": [
+          "actor"
+        ],
+        "title": "ApproveBatchReq",
+        "type": "object"
+      },
+      "ApproveReq": {
+        "description": "Human approval of the exact current compiled version (Decision 14).",
+        "properties": {
+          "actor": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Actor",
+            "type": "string"
+          },
+          "version_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version_id",
+          "actor"
+        ],
+        "title": "ApproveReq",
+        "type": "object"
+      },
+      "AvatarCreateReq": {
+        "properties": {
+          "ref_photo_url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Photo Url"
+          },
+          "scope": {
+            "default": "half",
+            "enum": [
+              "half",
+              "full"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          }
+        },
+        "title": "AvatarCreateReq",
+        "type": "object"
+      },
+      "AvatarUpdateReq": {
+        "properties": {
+          "ref_photo_url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Photo Url"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "half",
+                  "full"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          }
+        },
+        "title": "AvatarUpdateReq",
+        "type": "object"
+      },
+      "BatchGenerateReq": {
+        "description": "One-click multi-product generation = per-product workflows (Decision 10).",
+        "properties": {
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "product_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Product Ids",
+            "type": "array"
+          },
+          "target_duration_s": {
+            "maximum": 7200.0,
+            "minimum": 60.0,
+            "title": "Target Duration S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target_duration_s"
+        ],
+        "title": "BatchGenerateReq",
+        "type": "object"
+      },
+      "CommentPayload": {
+        "description": "Payload for ``viewer.comment`` \u2014 the only semantically reduced event.",
+        "properties": {
+          "text": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "CommentPayload",
+        "type": "object"
+      },
+      "CountPayload": {
+        "additionalProperties": false,
+        "description": "Payload for join/follow/like events: optional batch count.",
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          }
+        },
+        "title": "CountPayload",
+        "type": "object"
+      },
+      "DraftIn": {
+        "description": "PUT draft: full replacement of the product's draft text (display+spoken).\n\n``display_text`` is the user-facing form; ``spoken_text`` is the exact TTS\nform the gate and later approval hash bind to (Decision 4). When only\n``display_text`` is supplied, the service's deterministic normalization\nderives ``spoken_text``.",
+        "properties": {
+          "display_text": {
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Display Text",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "spoken_text": {
+            "anyOf": [
+              {
+                "maxLength": 200000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spoken Text"
+          }
+        },
+        "required": [
+          "display_text"
+        ],
+        "title": "DraftIn",
+        "type": "object"
+      },
+      "EngineSwapReq": {
+        "properties": {
+          "device": {
+            "default": "auto",
+            "title": "Device",
+            "type": "string"
+          },
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "extra": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Extra",
+            "type": "object"
+          },
+          "max_model_len": {
+            "default": 4096,
+            "title": "Max Model Len",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "default": 128,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "model_path": {
+            "default": "",
+            "title": "Model Path",
+            "type": "string"
+          },
+          "n_ctx": {
+            "default": 4096,
+            "title": "N Ctx",
+            "type": "integer"
+          },
+          "n_gpu_layers": {
+            "default": -1,
+            "title": "N Gpu Layers",
+            "type": "integer"
+          },
+          "quantization": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quantization"
+          },
+          "ref_audio": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Audio"
+          },
+          "sample_rate": {
+            "default": 24000,
+            "title": "Sample Rate",
+            "type": "integer"
+          },
+          "temperature": {
+            "default": 0.7,
+            "title": "Temperature",
+            "type": "number"
+          }
+        },
+        "required": [
+          "engine"
+        ],
+        "title": "EngineSwapReq",
+        "type": "object"
+      },
+      "EntityDocument": {
+        "additionalProperties": false,
+        "description": "Aggregate root: the universal commerce entity envelope (Decision 10).",
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "entity_type": {
+            "enum": [
+              "product",
+              "shop",
+              "campaign"
+            ],
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/Fact"
+            },
+            "title": "Facts",
+            "type": "array"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "knowledge_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeBlock"
+            },
+            "title": "Knowledge Blocks",
+            "type": "array"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/Relation"
+            },
+            "title": "Relations",
+            "type": "array"
+          },
+          "revision": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "entity_type",
+          "name"
+        ],
+        "title": "EntityDocument",
+        "type": "object"
+      },
+      "EntityListOut": {
+        "properties": {
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/EntityDocument"
+            },
+            "title": "Entities",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entities"
+        ],
+        "title": "EntityListOut",
+        "type": "object"
+      },
+      "EventsIn": {
+        "description": "Bounded batch of canonical events (one-or-many share this schema).",
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/PlatformEvent"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Events",
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "EventsIn",
+        "type": "object"
+      },
+      "Fact": {
+        "additionalProperties": false,
+        "description": "One typed, revisioned fact value on an entity.\n\n``key`` is a canonical registry key (e.g. ``commerce.price.current``) or a\ncustom key (``custom.<slug>``) for facts the registry does not know.\n``labels`` are user-facing aliases for THIS fact instance (e.g. how the\noperator named the field in the workbench), distinct from the global\naliases the registry maps.",
+        "properties": {
+          "freshness": {
+            "default": "stable",
+            "enum": [
+              "stable",
+              "volatile"
+            ],
+            "title": "Freshness",
+            "type": "string"
+          },
+          "key": {
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "revision": {
+            "default": 1,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "type": {
+            "enum": [
+              "int",
+              "float",
+              "str",
+              "bool"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "key",
+          "type",
+          "value"
+        ],
+        "title": "Fact",
+        "type": "object"
+      },
+      "FactRowIn": {
+        "additionalProperties": false,
+        "description": "One user-facing label/value row (task 9.2).\n\nThe label resolves through the fact registry; unknown labels become\n``custom.<slug>`` facts instead of being rejected (task 9.3).",
+        "properties": {
+          "label": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "title": "FactRowIn",
+        "type": "object"
+      },
+      "FixReq": {
+        "description": "Constrained AI repair for a gate-failed version (Decision 5, Fix contract).",
+        "properties": {
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          }
+        },
+        "title": "FixReq",
+        "type": "object"
+      },
+      "GenerateReq": {
+        "description": "Start bounded plan + fixed-K segment generation for one product.",
+        "properties": {
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          },
+          "intent": {
+            "default": "selling",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Intent",
+            "type": "string"
+          },
+          "target_duration_s": {
+            "maximum": 7200.0,
+            "minimum": 60.0,
+            "title": "Target Duration S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target_duration_s"
+        ],
+        "title": "GenerateReq",
+        "type": "object"
+      },
+      "GenerationPreviewReq": {
+        "description": "No-LLM preview of planned work (Decision 11).",
+        "properties": {
+          "product_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Product Id",
+            "type": "string"
+          },
+          "target_duration_s": {
+            "maximum": 7200.0,
+            "minimum": 60.0,
+            "title": "Target Duration S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "product_id",
+          "target_duration_s"
+        ],
+        "title": "GenerationPreviewReq",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "KnowledgeBlock": {
+        "additionalProperties": false,
+        "description": "Long revisioned prose (description, usage, story, campaign background).\n\nKept out of facts on purpose: prose is retrieved per query (Decision 13),\nso it must not be serialized whole-document every turn.",
+        "properties": {
+          "content": {
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "custom",
+            "enum": [
+              "description",
+              "usage",
+              "story",
+              "campaign",
+              "custom"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "revision": {
+            "default": 1,
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "content"
+        ],
+        "title": "KnowledgeBlock",
+        "type": "object"
+      },
+      "KnowledgeBlockIn": {
+        "additionalProperties": false,
+        "description": "One raw/pasted knowledge block (task 9.4).",
+        "properties": {
+          "content": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "kind": {
+            "default": "custom",
+            "enum": [
+              "description",
+              "usage",
+              "story",
+              "campaign",
+              "custom"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Tags",
+            "type": "array"
+          },
+          "title": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "KnowledgeBlockIn",
+        "type": "object"
+      },
+      "LiveSessionBriefIn": {
+        "description": "Lightweight pre-live brief; no runtime session is created.",
+        "properties": {
+          "host_name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Host Name",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Note",
+            "type": "string"
+          },
+          "product_facts": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Product Facts",
+            "type": "object"
+          },
+          "shop_name": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Shop Name",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "LiveSessionBriefIn",
+        "type": "object"
+      },
+      "PathAttachReq": {
+        "properties": {
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/ProductEntityIn"
+            },
+            "maxItems": 100,
+            "title": "Products",
+            "type": "array"
+          },
+          "runtime_config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuntimeConfigReq"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shop_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ShopProfileIn"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shop Profile"
+          }
+        },
+        "required": [
+          "products"
+        ],
+        "title": "PathAttachReq",
+        "type": "object"
+      },
+      "PathRuntimeConfigUpdateReq": {
+        "description": "Runtime config for the canonical path-style /sessions/{id}/config route.\nsession_id comes from the URL, not the body.",
+        "properties": {
+          "answer_cache_variants": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Cache Variants"
+          },
+          "comment_rate": {
+            "anyOf": [
+              {
+                "maximum": 5.0,
+                "minimum": 0.2,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment Rate"
+          },
+          "demand_pivot_enter_share": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Pivot Enter Share"
+          },
+          "demand_pivot_exit_share": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Pivot Exit Share"
+          },
+          "demand_pivot_min_comments": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Pivot Min Comments"
+          },
+          "demand_pivot_score_margin": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Pivot Score Margin"
+          },
+          "max_qa_clusters_per_window": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Qa Clusters Per Window"
+          },
+          "prepared_turn_depth": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prepared Turn Depth"
+          },
+          "qa_topic_cooldown_sec": {
+            "anyOf": [
+              {
+                "maximum": 3600.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qa Topic Cooldown Sec"
+          },
+          "qa_window_hard_timeout_sec": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 600.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qa Window Hard Timeout Sec"
+          },
+          "transient_retry_count": {
+            "anyOf": [
+              {
+                "maximum": 3.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transient Retry Count"
+          }
+        },
+        "title": "PathRuntimeConfigUpdateReq",
+        "type": "object"
+      },
+      "PathSayReq": {
+        "properties": {
+          "generate": {
+            "default": true,
+            "title": "Generate",
+            "type": "boolean"
+          },
+          "text": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "PathSayReq",
+        "type": "object"
+      },
+      "PlanCreateReq": {
+        "description": "Optional products/persona for deterministic offline run-plan generation.",
+        "properties": {
+          "persona": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Persona"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/ProductEntityIn"
+            },
+            "maxItems": 100,
+            "title": "Products",
+            "type": "array"
+          }
+        },
+        "title": "PlanCreateReq",
+        "type": "object"
+      },
+      "PlatformEvent": {
+        "description": "One normalized viewer event from any source platform.",
+        "properties": {
+          "event_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommentPayload"
+              },
+              {
+                "$ref": "#/components/schemas/CountPayload"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Payload"
+          },
+          "platform": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Platform",
+            "type": "string"
+          },
+          "source_stream_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Source Stream Id",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "viewer.comment",
+              "viewer.join",
+              "viewer.follow",
+              "viewer.like"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "viewer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ViewerRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "event_id",
+          "platform",
+          "source_stream_id",
+          "occurred_at",
+          "type"
+        ],
+        "title": "PlatformEvent",
+        "type": "object"
+      },
+      "ProductEntityIn": {
+        "description": "Flat product input (Decision 12: simple UX at the boundary).\n\nConverts to an ``EntityDocument`` (product) via ``to_entity()``: canonical\nkeys (registry.py) for price/stock/promotion/shipping/warranty facts,\n``custom.*`` keys for material/ref_image, and a description knowledge block\ncarrying colors/sizes/features as tags.",
+        "properties": {
+          "colors": {
+            "items": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Colors",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Description",
+            "type": "string"
+          },
+          "features": {
+            "items": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Features",
+            "type": "array"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "in_stock": {
+            "default": true,
+            "title": "In Stock",
+            "type": "boolean"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Material"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "original_price": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Price"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "promotion": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promotion"
+          },
+          "ref_image": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Image"
+          },
+          "shipping": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shipping"
+          },
+          "sizes": {
+            "items": {
+              "maxLength": 500,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Sizes",
+            "type": "array"
+          },
+          "stock_total": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stock Total"
+          },
+          "warranty": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warranty"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ProductEntityIn",
+        "type": "object"
+      },
+      "RegenerateReq": {
+        "description": "Explicit human action: regenerate one segment as a new immutable version.",
+        "properties": {
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idempotency Key"
+          }
+        },
+        "title": "RegenerateReq",
+        "type": "object"
+      },
+      "Relation": {
+        "additionalProperties": false,
+        "description": "Link to another entity, typed so consumers can filter by kind.",
+        "properties": {
+          "metadata": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Metadata",
+            "type": "object"
+          },
+          "relation_type": {
+            "default": "custom",
+            "enum": [
+              "belongs_to_shop",
+              "related_product",
+              "campaign_targets",
+              "custom"
+            ],
+            "title": "Relation Type",
+            "type": "string"
+          },
+          "target_entity_id": {
+            "minLength": 1,
+            "title": "Target Entity Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_entity_id"
+        ],
+        "title": "Relation",
+        "type": "object"
+      },
+      "RenderPreviewReq": {
+        "additionalProperties": false,
+        "description": "Exact query-relevant context renderer input (task 9.8).",
+        "properties": {
+          "max_block_chars": {
+            "default": 400,
+            "maximum": 2000.0,
+            "minimum": 1.0,
+            "title": "Max Block Chars",
+            "type": "integer"
+          },
+          "selectors": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Selectors",
+            "type": "array"
+          }
+        },
+        "title": "RenderPreviewReq",
+        "type": "object"
+      },
+      "RuntimeConfigReq": {
+        "properties": {
+          "answer_cache_variants": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Cache Variants"
+          },
+          "comment_rate": {
+            "anyOf": [
+              {
+                "maximum": 5.0,
+                "minimum": 0.2,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment Rate"
+          },
+          "demand_pivot_enter_share": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Pivot Enter Share"
+          },
+          "demand_pivot_exit_share": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Pivot Exit Share"
+          },
+          "demand_pivot_min_comments": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Pivot Min Comments"
+          },
+          "demand_pivot_score_margin": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Demand Pivot Score Margin"
+          },
+          "max_qa_clusters_per_window": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Qa Clusters Per Window"
+          },
+          "prepared_turn_depth": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prepared Turn Depth"
+          },
+          "qa_topic_cooldown_sec": {
+            "anyOf": [
+              {
+                "maximum": 3600.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qa Topic Cooldown Sec"
+          },
+          "qa_window_hard_timeout_sec": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 600.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qa Window Hard Timeout Sec"
+          },
+          "transient_retry_count": {
+            "anyOf": [
+              {
+                "maximum": 3.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transient Retry Count"
+          }
+        },
+        "title": "RuntimeConfigReq",
+        "type": "object"
+      },
+      "ScriptSetBindReq": {
+        "description": "Bind a pre-live ScriptSet to a runtime session (Decision 17).",
+        "properties": {
+          "script_set_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Script Set Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "script_set_id"
+        ],
+        "title": "ScriptSetBindReq",
+        "type": "object"
+      },
+      "ScriptSetCreateIn": {
+        "description": "Create a ScriptSet aggregate (Decision 1).",
+        "properties": {
+          "brief": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LiveSessionBriefIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "product_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Product Ids",
+            "type": "array"
+          },
+          "transition_policy": {
+            "default": "ORDER_AGNOSTIC",
+            "enum": [
+              "ORDER_AWARE",
+              "ORDER_AGNOSTIC"
+            ],
+            "title": "Transition Policy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "ScriptSetCreateIn",
+        "type": "object"
+      },
+      "ScriptSetPatchIn": {
+        "description": "PATCH a ScriptSet; any change bumps ``revision`` (optimistic locking).",
+        "properties": {
+          "brief": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LiveSessionBriefIn"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "product_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Ids"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "transition_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ORDER_AWARE",
+                  "ORDER_AGNOSTIC"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transition Policy"
+          }
+        },
+        "title": "ScriptSetPatchIn",
+        "type": "object"
+      },
+      "ShopProfileIn": {
+        "properties": {
+          "address": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Address",
+            "type": "string"
+          },
+          "host_name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Host Name",
+            "type": "string"
+          },
+          "phone": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Phone",
+            "type": "string"
+          },
+          "selling_style": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Selling Style",
+            "type": "string"
+          },
+          "shop_name": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Shop Name",
+            "type": "string"
+          }
+        },
+        "title": "ShopProfileIn",
+        "type": "object"
+      },
+      "SimpleEntityUpsertReq": {
+        "additionalProperties": false,
+        "description": "The Data Studio form: simple common fields + arbitrary rows + prose.\n\n``common`` accepts ONLY the canonical keys below (unknown keys are a 400);\neach entry is a string the UI typed, coerced to the registry type.",
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Aliases",
+            "type": "array"
+          },
+          "common": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Common",
+            "type": "object"
+          },
+          "entity_type": {
+            "default": "product",
+            "enum": [
+              "product",
+              "shop",
+              "campaign"
+            ],
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "fact_rows": {
+            "items": {
+              "$ref": "#/components/schemas/FactRowIn"
+            },
+            "maxItems": 200,
+            "title": "Fact Rows",
+            "type": "array"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Id",
+            "type": "string"
+          },
+          "knowledge_blocks": {
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeBlockIn"
+            },
+            "maxItems": 50,
+            "title": "Knowledge Blocks",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Tags",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "SimpleEntityUpsertReq",
+        "type": "object"
+      },
+      "StartReq": {
+        "properties": {
+          "avatar_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Id"
+          },
+          "is_sandbox": {
+            "default": true,
+            "title": "Is Sandbox",
+            "type": "boolean"
+          }
+        },
+        "title": "StartReq",
+        "type": "object"
+      },
+      "SuggestedFact": {
+        "additionalProperties": false,
+        "description": "One extracted suggestion; advisory until the operator saves it.",
+        "properties": {
+          "key": {
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_.-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "type": {
+            "default": "str",
+            "enum": [
+              "int",
+              "float",
+              "str",
+              "bool"
+            ],
+            "title": "Type",
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          },
+          "value": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "value"
+        ],
+        "title": "SuggestedFact",
+        "type": "object"
+      },
+      "SuggestionReq": {
+        "additionalProperties": false,
+        "description": "Extraction input; advisory only, the save path never calls this.",
+        "properties": {
+          "block_kind": {
+            "default": "custom",
+            "enum": [
+              "description",
+              "usage",
+              "story",
+              "campaign",
+              "custom"
+            ],
+            "title": "Block Kind",
+            "type": "string"
+          },
+          "block_title": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Block Title",
+            "type": "string"
+          },
+          "entity_type": {
+            "default": "product",
+            "enum": [
+              "product",
+              "shop",
+              "campaign"
+            ],
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "SuggestionReq",
+        "type": "object"
+      },
+      "SuggestionResponse": {
+        "additionalProperties": false,
+        "description": "Advisory extraction result; save path never depends on it (task 9.6).",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "source_block_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Block Id"
+          },
+          "suggestions": {
+            "items": {
+              "$ref": "#/components/schemas/SuggestedFact"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          }
+        },
+        "title": "SuggestionResponse",
+        "type": "object"
+      },
+      "TTSPresetIn": {
+        "description": "Wave 2: select a TTS preset by id (Phase A dropdown).",
+        "properties": {
+          "preset_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Preset Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preset_id"
+        ],
+        "title": "TTSPresetIn",
+        "type": "object"
+      },
+      "TTSPreviewReq": {
+        "properties": {
+          "text": {
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "tts_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Tts Id",
+            "type": "string"
+          },
+          "voice_id": {
+            "default": "default",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Voice Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "tts_id"
+        ],
+        "title": "TTSPreviewReq",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "ViewerRef": {
+        "description": "Stable viewer identity when the source platform provides one.",
+        "properties": {
+          "avatar_url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Url"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "viewer_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Viewer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "viewer_id"
+        ],
+        "title": "ViewerRef",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "VN Live-Commerce Host \u2014 core API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/admin/config": {
+      "get": {
+        "description": "Sanitized config dump: present/missing for secrets, no secret values.",
+        "operationId": "admin_config_api_v1_admin_config_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Config Api V1 Admin Config Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Admin Config"
+      }
+    },
+    "/api/v1/admin/health": {
+      "get": {
+        "description": "Deep health \u2014 same payload as /health/ready.",
+        "operationId": "admin_health_api_v1_admin_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Admin Health Api V1 Admin Health Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Admin Health"
+      }
+    },
+    "/api/v1/avatars": {
+      "get": {
+        "operationId": "avatars_list_api_v1_avatars_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Avatars List Api V1 Avatars Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Avatars List"
+      },
+      "post": {
+        "operationId": "avatars_create_api_v1_avatars_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AvatarCreateReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Avatars Create Api V1 Avatars Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Avatars Create"
+      }
+    },
+    "/api/v1/avatars/{avatar_id}": {
+      "delete": {
+        "operationId": "avatars_delete_api_v1_avatars__avatar_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "avatar_id",
+            "required": true,
+            "schema": {
+              "title": "Avatar Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Avatars Delete Api V1 Avatars  Avatar Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Avatars Delete"
+      },
+      "get": {
+        "operationId": "avatars_get_api_v1_avatars__avatar_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "avatar_id",
+            "required": true,
+            "schema": {
+              "title": "Avatar Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Avatars Get Api V1 Avatars  Avatar Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Avatars Get"
+      },
+      "put": {
+        "operationId": "avatars_put_api_v1_avatars__avatar_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "avatar_id",
+            "required": true,
+            "schema": {
+              "title": "Avatar Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AvatarUpdateReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Avatars Put Api V1 Avatars  Avatar Id  Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Avatars Put"
+      }
+    },
+    "/api/v1/avatars/{avatar_id}/idle/regenerate": {
+      "post": {
+        "operationId": "avatars_idle_regenerate_api_v1_avatars__avatar_id__idle_regenerate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "avatar_id",
+            "required": true,
+            "schema": {
+              "title": "Avatar Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Avatars Idle Regenerate Api V1 Avatars  Avatar Id  Idle Regenerate Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Avatars Idle Regenerate"
+      }
+    },
+    "/api/v1/engines": {
+      "get": {
+        "description": "List available LLM/TTS presets + currently loaded engines.",
+        "operationId": "engines_status_api_v1_engines_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Engines Status Api V1 Engines Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Engines Status"
+      }
+    },
+    "/api/v1/engines/llm": {
+      "post": {
+        "description": "Swap the LLM engine at runtime. Unloads the old model (frees VRAM),\nloads the new one, re-configures the cloud RenderBackend.",
+        "operationId": "swap_llm_api_v1_engines_llm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EngineSwapReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Swap Llm Api V1 Engines Llm Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Swap Llm"
+      }
+    },
+    "/api/v1/engines/tts": {
+      "post": {
+        "description": "Swap the TTS engine at runtime. Unloads the old model (frees VRAM),\nloads the new one, re-configures the cloud RenderBackend.",
+        "operationId": "swap_tts_api_v1_engines_tts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EngineSwapReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Swap Tts Api V1 Engines Tts Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Swap Tts"
+      }
+    },
+    "/api/v1/engines/tts/preset": {
+      "post": {
+        "description": "Select a TTS preset by id (Phase A dropdown). Updates the EngineManager's\nin-memory TTS config without loading the model. The next ``POST /engines/tts``\nor full reload will apply it.",
+        "operationId": "set_tts_preset_api_v1_engines_tts_preset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TTSPresetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Set Tts Preset Api V1 Engines Tts Preset Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Tts Preset"
+      }
+    },
+    "/api/v1/engines/tts/preview": {
+      "post": {
+        "description": "Synthesize bounded browser-playable WAV without creating an avatar session.",
+        "operationId": "preview_tts_api_v1_engines_tts_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TTSPreviewReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Tts"
+      }
+    },
+    "/api/v1/entities": {
+      "get": {
+        "description": "List stored entities, optionally filtered by type (sorted by id).",
+        "operationId": "entities_list_api_v1_entities_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "entity_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "product",
+                    "shop",
+                    "campaign"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entity Type"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entities List"
+      }
+    },
+    "/api/v1/entities/suggestions": {
+      "post": {
+        "description": "Optional AI fact extraction (task 9.5); NEVER required before saving.\n\nAdvisory only: the operator moves accepted suggestions into the form and\nthe save path (PUT) is the single authority. Always 200: no engine, a\nstub engine, malformed output, or an engine failure all return an empty\nsuggestion list (with a ``note`` when the output did not parse).",
+        "operationId": "entities_suggestions_api_v1_entities_suggestions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entities Suggestions"
+      }
+    },
+    "/api/v1/entities/{entity_id}": {
+      "delete": {
+        "description": "Delete an entity; 204 on success, 404 when missing.",
+        "operationId": "entities_delete_api_v1_entities__entity_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entity_id",
+            "required": true,
+            "schema": {
+              "title": "Entity Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entities Delete"
+      },
+      "get": {
+        "description": "The full normalized entity document (task 9.7 advanced view).",
+        "operationId": "entities_get_api_v1_entities__entity_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entity_id",
+            "required": true,
+            "schema": {
+              "title": "Entity Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDocument"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entities Get"
+      },
+      "put": {
+        "description": "Save the Data Studio form (the single authority for facts/blocks).\n\nThe body id must match the path id; the stored document is returned at\n200. Concurrent stale writes (revision regression) surface as 409.",
+        "operationId": "entities_put_api_v1_entities__entity_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entity_id",
+            "required": true,
+            "schema": {
+              "title": "Entity Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimpleEntityUpsertReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityDocument"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entities Put"
+      }
+    },
+    "/api/v1/entities/{entity_id}/render-preview": {
+      "post": {
+        "description": "Exact query-relevant evidence/context rendering preview (task 9.8).",
+        "operationId": "entities_render_preview_api_v1_entities__entity_id__render_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entity_id",
+            "required": true,
+            "schema": {
+              "title": "Entity Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenderPreviewReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Entities Render Preview Api V1 Entities  Entity Id  Render Preview Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Entities Render Preview"
+      }
+    },
+    "/api/v1/media/livekit/room/{session_id}": {
+      "post": {
+        "description": "Mint a LiveKit room-join token for ``session_id`` (room name = session_id).\n\nRequires LIVEKIT_URL + LIVEKIT_API_KEY + LIVEKIT_API_SECRET. Returns 503 when\nany credential is missing so FE can show a clear \"media not configured\" state.",
+        "operationId": "media_livekit_room_api_v1_media_livekit_room__session_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Media Livekit Room Api V1 Media Livekit Room  Session Id  Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Media Livekit Room"
+      }
+    },
+    "/api/v1/script-sets": {
+      "post": {
+        "description": "Create a pre-live ScriptSet aggregate (task 11.2).",
+        "operationId": "create_script_set_api_v1_script_sets_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScriptSetCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create Script Set Api V1 Script Sets Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Script Set"
+      }
+    },
+    "/api/v1/script-sets/{set_id}": {
+      "get": {
+        "description": "Read one ScriptSet aggregate (task 11.2).",
+        "operationId": "get_script_set_api_v1_script_sets__set_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Script Set Api V1 Script Sets  Set Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Script Set"
+      },
+      "patch": {
+        "description": "Update ScriptSet metadata with revision/conflict handling (task 11.2).\n\n``revision`` is the optimistic-lock token: a mismatch returns 409\n``stale_revision`` so concurrent edits never silently clobber each other.",
+        "operationId": "patch_script_set_api_v1_script_sets__set_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScriptSetPatchIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Patch Script Set Api V1 Script Sets  Set Id  Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Script Set"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/approve-batch": {
+      "post": {
+        "description": "Approve multiple products; each approval is a separate immutable record\n(task 11.7). ``version_ids`` maps product_id -> exact version to approve.",
+        "operationId": "approve_batch_api_v1_script_sets__set_id__approve_batch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveBatchReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Approve Batch Api V1 Script Sets  Set Id  Approve Batch Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve Batch"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/generate-batch": {
+      "post": {
+        "description": "One-click multi-product generation (task 11.8).\n\nIdempotency identity: ``Idempotency-Key`` header or body\n``idempotency_key``. Returns 202 with the batch id, per-product planned\nworkflow summary, and total estimated semantic calls.",
+        "operationId": "generate_batch_api_v1_script_sets__set_id__generate_batch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchGenerateReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Generate Batch Api V1 Script Sets  Set Id  Generate Batch Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Generate Batch"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/generation-batches/{batch_id}": {
+      "get": {
+        "description": "Current snapshot of one generation batch (task 11.9).",
+        "operationId": "get_generation_batch_api_v1_script_sets__set_id__generation_batches__batch_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "title": "Batch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Generation Batch Api V1 Script Sets  Set Id  Generation Batches  Batch Id  Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Generation Batch"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/generation-batches/{batch_id}/cancel": {
+      "post": {
+        "description": "Cancel a batch: stop scheduling new semantic calls, preserve completed\nartifacts, emit a terminal event (task 11.9).",
+        "operationId": "cancel_generation_batch_api_v1_script_sets__set_id__generation_batches__batch_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "title": "Batch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Cancel Generation Batch Api V1 Script Sets  Set Id  Generation Batches  Batch Id  Cancel Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Generation Batch"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/generation-batches/{batch_id}/events": {
+      "get": {
+        "description": "SSE stream of generation progress for one batch (task 11.10).\n\nReconnect-safe: the first event is always ``batch.snapshot`` with the\ncurrent state and revision; replaying the snapshot never creates new jobs.\n\nUnknown batches fail with a JSON 404 BEFORE the stream starts (the\nsnapshot is resolved here, outside the streaming response).",
+        "operationId": "generation_batch_events_api_v1_script_sets__set_id__generation_batches__batch_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "batch_id",
+            "required": true,
+            "schema": {
+              "title": "Batch Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Generation Batch Events"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/products/{product_id}/approve": {
+      "post": {
+        "description": "Human-only approval of the exact current version (task 11.7).\n\nRequires an authenticated human actor; approval binds the exact version\n(gate PASS never approves).",
+        "operationId": "approve_product_api_v1_script_sets__set_id__products__product_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Approve Product Api V1 Script Sets  Set Id  Products  Product Id  Approve Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Approve Product"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/products/{product_id}/draft": {
+      "put": {
+        "description": "Create a new DRAFT version from manual text (task 11.3).\n\nThe draft version is immutable; repeated PUTs create newer versions.",
+        "operationId": "put_draft_api_v1_script_sets__set_id__products__product_id__draft_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Put Draft Api V1 Script Sets  Set Id  Products  Product Id  Draft Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Draft"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/products/{product_id}/fix": {
+      "post": {
+        "description": "Constrained AI repair for a gate-failed version (task 11.6).\n\nEligible only for gate-failed immutable versions; otherwise 409\n``fix_not_eligible``. The fixed result is a new DRAFT that must be\nsubmitted again \u2014 never auto-approved.",
+        "operationId": "fix_product_api_v1_script_sets__set_id__products__product_id__fix_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FixReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Fix Product Api V1 Script Sets  Set Id  Products  Product Id  Fix Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Fix Product"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/products/{product_id}/generate": {
+      "post": {
+        "description": "Start planning + fixed-K segment generation for one product (task 11.5).\n\nReturns 202 with the workflow id; repeated equivalent requests under the\nsame idempotency key return the existing workflow (Decision 12).",
+        "operationId": "generate_product_api_v1_script_sets__set_id__products__product_id__generate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Generate Product Api V1 Script Sets  Set Id  Products  Product Id  Generate Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Generate Product"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/products/{product_id}/generation-preview": {
+      "post": {
+        "description": "No-LLM preview of planned K and semantic-call budget (task 11.4).",
+        "operationId": "product_generation_preview_api_v1_script_sets__set_id__products__product_id__generation_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerationPreviewReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Product Generation Preview Api V1 Script Sets  Set Id  Products  Product Id  Generation Preview Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Product Generation Preview"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/products/{product_id}/segments/{segment_index}/regenerate": {
+      "post": {
+        "description": "Explicit human regeneration of one segment (task 11.6).\n\nOnly the named segment gets a new immutable version; eligibility and\nconflict guards return 409 for ineligible states.",
+        "operationId": "regenerate_segment_api_v1_script_sets__set_id__products__product_id__segments__segment_index__regenerate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "segment_index",
+            "required": true,
+            "schema": {
+              "title": "Segment Index",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegenerateReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Regenerate Segment Api V1 Script Sets  Set Id  Products  Product Id  Segments  Segment Index  Regenerate Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Regenerate Segment"
+      }
+    },
+    "/api/v1/script-sets/{set_id}/products/{product_id}/submit": {
+      "post": {
+        "description": "Submit the current DRAFT to the deterministic ScriptGate (task 11.3).\n\nGate completion with violations is HTTP 200 with domain state\n``gate_failed`` (Decision 16); PASS becomes ``REVIEWABLE``.",
+        "operationId": "submit_for_gate_api_v1_script_sets__set_id__products__product_id__submit_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "set_id",
+            "required": true,
+            "schema": {
+              "title": "Set Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "title": "Product Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Submit For Gate Api V1 Script Sets  Set Id  Products  Product Id  Submit Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Submit For Gate"
+      }
+    },
+    "/api/v1/sessions": {
+      "post": {
+        "operationId": "sessions_start_api_v1_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Start Api V1 Sessions Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Start"
+      }
+    },
+    "/api/v1/sessions/{session_id}/attach": {
+      "post": {
+        "description": "Attach a Director to a started session: build the FSM + embed the catalog.",
+        "operationId": "sessions_attach_api_v1_sessions__session_id__attach_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathAttachReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Attach Api V1 Sessions  Session Id  Attach Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Attach"
+      }
+    },
+    "/api/v1/sessions/{session_id}/config": {
+      "patch": {
+        "description": "Canonical path-style runtime config update.",
+        "operationId": "sessions_config_api_v1_sessions__session_id__config_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathRuntimeConfigUpdateReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Config Api V1 Sessions  Session Id  Config Patch",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Config"
+      }
+    },
+    "/api/v1/sessions/{session_id}/events": {
+      "post": {
+        "description": "Canonical viewer ingress: one canonical endpoint for one-or-many events.\n\nThe request body is a bounded list of normalized ``PlatformEvent``\nvalues; a single-event request uses the same schema and service path as\na multi-event batch. Every per-event outcome (accepted / duplicate /\nrejected) is a valid batch result -> 200. 404 when the session is\nunknown (no session meta AND no coordinator session).",
+        "operationId": "sessions_events_api_v1_sessions__session_id__events_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Events Api V1 Sessions  Session Id  Events Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Events"
+      }
+    },
+    "/api/v1/sessions/{session_id}/interrupt": {
+      "post": {
+        "operationId": "sessions_interrupt_api_v1_sessions__session_id__interrupt_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Interrupt Api V1 Sessions  Session Id  Interrupt Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Interrupt"
+      }
+    },
+    "/api/v1/sessions/{session_id}/plan/create": {
+      "post": {
+        "description": "Generate a minimal deterministic RunPlan and store on the session.",
+        "operationId": "sessions_plan_create_api_v1_sessions__session_id__plan_create_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PlanCreateReq"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Plan Create Api V1 Sessions  Session Id  Plan Create Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Plan Create"
+      }
+    },
+    "/api/v1/sessions/{session_id}/say": {
+      "post": {
+        "operationId": "sessions_say_api_v1_sessions__session_id__say_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathSayReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Say Api V1 Sessions  Session Id  Say Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Say"
+      }
+    },
+    "/api/v1/sessions/{session_id}/script-set": {
+      "put": {
+        "description": "Bind a ScriptSet to a live session when its scripts are ready.\n\nValidates existence, required products, approved versions, dependency\nfreshness, transition/order compatibility, and runtime catalog\ncompatibility. On success stores the binding snapshot (script_set_id +\nproduct -> approved version + exact spoken_text) in session state\nWITHOUT mutating authoring artifacts (task 12.3).\n\nNot-ready sets return HTTP 409 with structured ``missing``/``stale``/\n``incompatible``/``unapproved`` product details (Decision 16).",
+        "operationId": "sessions_bind_script_set_api_v1_sessions__session_id__script_set_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScriptSetBindReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Bind Script Set Api V1 Sessions  Session Id  Script Set Put",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Bind Script Set"
+      }
+    },
+    "/api/v1/sessions/{session_id}/stop": {
+      "post": {
+        "operationId": "sessions_stop_api_v1_sessions__session_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sessions Stop Api V1 Sessions  Session Id  Stop Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sessions Stop"
+      }
+    }
+  }
+}

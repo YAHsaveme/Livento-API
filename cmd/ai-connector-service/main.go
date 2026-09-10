@@ -1,0 +1,764 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	aiconsumer "github.com/livento/livento/cmd/ai-connector-service/internal/delivery/consumer"
+	aihttp "github.com/livento/livento/cmd/ai-connector-service/internal/delivery/http"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/repository"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/runtimeops"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/usecase"
+	"github.com/livento/livento/pkg/config"
+	"github.com/livento/livento/pkg/database"
+	"github.com/livento/livento/pkg/eventbus"
+	"github.com/livento/livento/pkg/httpserver"
+	liventomw "github.com/livento/livento/pkg/middleware"
+	"github.com/livento/livento/pkg/observability"
+)
+
+var version = "dev"
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+	slog.SetDefault(logger)
+
+	logger.Info("Starting ai-connector-service", "version", version)
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	stopTracing, err := observability.BootstrapTracing(ctx, "ai-connector-service", version)
+	if err != nil {
+		logger.Error("failed to initialize tracing", "error_kind", "otel_initialization", "reason", err.Error())
+		os.Exit(1)
+	}
+	defer func() {
+		if err := stopTracing(); err != nil {
+			logger.Error("failed to flush tracing", "error_kind", "otel_shutdown")
+		}
+	}()
+
+	// 1. Connect to Database
+	dbCfg := config.LoadDatabaseConfig()
+	if strings.TrimSpace(dbCfg.URL) == "" && !strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") {
+		// Default local DB for development
+		dbCfg.URL = "postgres://postgres:postgres@localhost:5432/livento?sslmode=disable"
+	}
+	dbPool, err := database.NewPostgresPool(ctx, dbCfg)
+	if err != nil {
+		logger.Error("Failed to connect to database", "error", err)
+		os.Exit(1)
+	}
+	defer database.Close(dbPool)
+
+	// 2. Initialize Repositories
+	jobRepo := repository.NewPostgresJobRepository(dbPool)
+	aiRequestRepo := repository.NewPostgresAIRequestRepository(dbPool)
+	aiWebhookRepo := repository.NewPostgresAIWebhookRepository(dbPool)
+	aiContextRepo := repository.NewPostgresAIContextRepository(dbPool)
+	aiRuntimeRepo := repository.NewPostgresAIRuntimeControlRepository(dbPool)
+
+	// 3. Initialize External Clients & Notifiers
+	var streamNotifier usecase.StreamServiceNotifier
+	streamServiceURL := os.Getenv("STREAM_SERVICE_URL")
+	if streamServiceURL != "" {
+		streamNotifier = usecase.NewHTTPStreamNotifierWithSecret(streamServiceURL, os.Getenv("STREAM_SERVICE_WEBHOOK_SECRET"), logger)
+	} else {
+		streamNotifier = usecase.NewNoopStreamNotifier(logger)
+	}
+
+	aiRuntime := buildAIRuntime(logger)
+	aiContextBuilder := buildAIContextBuilder(aiContextRepo, logger)
+	budgetGuard := buildBudgetGuard(logger)
+
+	// 4. Initialize Usecases
+	jobUsecase := usecase.NewGenerationJobUsecaseWithOptions(jobRepo, aiRuntime, streamNotifier, logger, usecase.GenerationJobOptions{
+		BudgetGuard:        budgetGuard,
+		SubmissionDisabled: !getEnvBool("AI_RUNTIME_GENERATION_ENABLED", false),
+	})
+	aiWebhookPublisher, closeAIWebhookPublisher := buildAIWebhookPublisher(logger)
+	defer closeAIWebhookPublisher()
+	webhookSecret := firstNonEmptyString(os.Getenv("AI_WEBHOOK_SECRET"), os.Getenv("AI_SIGNATURE_SECRET"))
+	webhookRequireSignature := getEnvBool("AI_WEBHOOK_SIGNATURE_REQUIRED", strings.EqualFold(os.Getenv("APP_ENV"), "production"))
+	webhookTimestampTolerance := config.GetEnvDuration("AI_WEBHOOK_TIMESTAMP_TOLERANCE", 5*time.Minute)
+	webhookReceiver := usecase.NewAIWebhookReceiver(jobUsecase, aiWebhookRepo, aiWebhookPublisher, logger, usecase.AIWebhookReceiverOptions{
+		Secret:             webhookSecret,
+		RequireSignature:   webhookRequireSignature,
+		TimestampTolerance: webhookTimestampTolerance,
+		LockTTL:            config.GetEnvDuration("AI_WEBHOOK_LOCK_TTL", 2*time.Minute),
+		ProcessingTimeout:  config.GetEnvDuration("AI_WEBHOOK_PROCESSING_TIMEOUT", 30*time.Second),
+	})
+	webhookSignatureMiddleware := liventomw.AIHMACSignature(liventomw.AIHMACSignatureOptions{
+		Secret:             webhookSecret,
+		RequireSignature:   webhookRequireSignature,
+		TimestampTolerance: webhookTimestampTolerance,
+		MaxBodyBytes:       int64(config.GetEnvInt("AI_WEBHOOK_MAX_BODY_BYTES", 1<<20)),
+	})
+	liveChatUsecase := usecase.NewLiveChatInputUsecase(aiRuntime, logger, usecase.LiveChatInputOptions{
+		CallbackURL:        resolveAIRuntimeCallbackURL(),
+		DefaultAISessionID: strings.TrimSpace(os.Getenv("AI_RUNTIME_DEFAULT_SESSION_ID")),
+		OutputRequested: domain.LiveChatOutputRequested{
+			Text:  getEnvBool("AI_RUNTIME_CHAT_OUTPUT_TEXT", true),
+			Audio: getEnvBool("AI_RUNTIME_CHAT_OUTPUT_AUDIO", false),
+			Video: getEnvBool("AI_RUNTIME_CHAT_OUTPUT_VIDEO", false),
+		},
+		IdempotencyStore:      aiRequestRepo,
+		AIContextBuilder:      aiContextBuilder,
+		AllowAIWithoutContext: getEnvBool("AI_CONTEXT_ALLOW_AI_WITHOUT_CONTEXT", false),
+		IdempotencyLockTTL:    config.GetEnvDuration("AI_REQUEST_IDEMPOTENCY_LOCK_TTL", 2*time.Minute),
+		MaxMessageLength:      getEnvInt("AI_RUNTIME_CHAT_MAX_MESSAGE_LENGTH", 1000),
+		RequestTimeout:        config.GetEnvDuration("AI_RUNTIME_CHAT_TIMEOUT", 10*time.Second),
+		BudgetGuard:           budgetGuard,
+		AISessionResolver:     aiRuntimeRepo,
+	})
+	runtimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
+	defer closeRuntimeObserver()
+	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
+		Logger:      logger,
+		Observer:    runtimeObserver,
+		BudgetGuard: budgetGuard,
+	})
+	runtimeAvatarUsecase := usecase.NewAIRuntimeAvatarUsecase(aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
+		Logger: logger,
+	})
+	liveAvatarUsecase, ttsVoiceProfileUsecase, ttsVoiceReconciler, closeLiveAvatar := buildLiveAvatar(aiRuntimeRepo, aiRuntimeRepo, logger)
+	defer closeLiveAvatar()
+	if ttsVoiceReconciler != nil {
+		go ttsVoiceReconciler.Run(ctx)
+	}
+	runtimeCatalogPreparer := usecase.NewDefaultRuntimeCatalogPreparer(aiContextRepo, runtimeControlUsecase, usecase.RuntimeCatalogPreparerOptions{
+		MaxProducts:        getEnvInt("AI_RUNTIME_CATALOG_MAX_PRODUCTS", 20),
+		ClaimsPerProduct:   getEnvInt("AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT", 8),
+		VariantsPerProduct: getEnvInt("AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT", 20),
+		CreateRunPlan:      getEnvBool("AI_RUNTIME_AUTO_CREATE_PLAN", true),
+		SessionRepo:        aiRuntimeRepo,
+	})
+
+	// 5. Initialize Delivery (HTTP)
+	jobHandler := aihttp.NewJobHandler(jobUsecase)
+
+	webhookHandler := aihttp.NewAIWebhookHandler(webhookReceiver, logger)
+	runtimeHandler := aihttp.NewAIRuntimeHandler(runtimeControlUsecase, runtimeAvatarUsecase, runtimeCatalogPreparer)
+	liveAvatarHandler := aihttp.NewLiveAvatarHandler(liveAvatarUsecase)
+	ttsVoiceProfileHandler := aihttp.NewTTSVoiceProfileHandler(
+		ttsVoiceProfileUsecase,
+		int64(config.GetEnvInt("LIVEAVATAR_TTS_MAX_REFERENCE_WAV_BYTES", 1<<20)),
+	)
+	runtimeOperatorHandler := aihttp.NewAIRuntimeOperatorHandler(
+		aiRuntime,
+		runtimeControlUsecase,
+		os.Getenv("AI_RUNTIME_OPERATOR_SECRET"),
+		aiRuntimeMediaSecret(),
+	)
+	ttsVoiceReconciliationHandler := aihttp.NewTTSVoiceReconciliationHandler(
+		ttsVoiceReconciler,
+		os.Getenv("AI_RUNTIME_OPERATOR_SECRET"),
+	)
+	chatConsumers := startChatConsumers(ctx, liveChatUsecase, logger)
+	defer closeChatConsumers(chatConsumers, logger)
+	runtimeLifecycleConsumers := startRuntimeLifecycleConsumers(ctx, runtimeControlUsecase, runtimeCatalogPreparer, streamServiceURL, logger)
+	defer closeChatConsumers(runtimeLifecycleConsumers, logger)
+
+	// 6. Setup Router
+	r := chi.NewRouter()
+	r.Use(middleware.RequestID)
+	r.Use(liventomw.TrustedRealIP(strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production")))
+	r.Use(middleware.Logger)
+	r.Use(middleware.Recoverer)
+	r.Use(httpserver.BodyLimit(1 << 20))
+
+	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+	})
+	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := dbPool.Ping(ctx); err != nil {
+			http.Error(w, "database not ready", http.StatusServiceUnavailable)
+			return
+		}
+		if health, err := runtimeControlUsecase.Readiness(ctx); err != nil || !health.OK {
+			http.Error(w, "AI runtime not ready", http.StatusServiceUnavailable)
+			return
+		}
+		if err := consumerGroupsReady(chatConsumers, runtimeLifecycleConsumers); err != nil {
+			http.Error(w, "event consumers not ready", http.StatusServiceUnavailable)
+			return
+		}
+		if ttsVoiceReconciler != nil && !ttsVoiceReconciler.Ready() {
+			http.Error(w, "TTS voice reconciliation not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("READY"))
+	})
+
+	// API Routes
+	r.Route("/api/v1/workspaces/{tenantID}/generation/jobs", func(r chi.Router) {
+		r.Use(liventomw.Auth(config.LoadJWTConfig()))
+		r.Use(liventomw.WorkspaceContext)
+		jobHandler.RegisterRoutes(r)
+	})
+	r.Route("/api/v1/workspaces/{tenantID}/ai-runtime", func(r chi.Router) {
+		r.Use(liventomw.Auth(config.LoadJWTConfig()))
+		r.Use(liventomw.WorkspaceContext)
+		runtimeHandler.RegisterRoutes(r)
+	})
+	r.Route("/api/v1/workspaces/{tenantID}/live-avatar", func(r chi.Router) {
+		r.Use(liventomw.Auth(config.LoadJWTConfig()))
+		r.Use(liventomw.WorkspaceContext)
+		liveAvatarHandler.RegisterRoutes(r)
+		ttsVoiceProfileHandler.RegisterRoutes(r)
+	})
+	r.Route("/internal/v1/ai-runtime", runtimeOperatorHandler.RegisterRoutes)
+	r.Route("/api/v1/operations/ai-runtime", func(r chi.Router) {
+		r.Use(liventomw.Auth(config.LoadJWTConfig()))
+		runtimeops.New(runtimeops.Options{
+			Origin:      os.Getenv("AI_RUNTIME_BASE_URL"),
+			ViewerToken: aiRuntimeViewerToken(),
+			AdminToken:  os.Getenv("AI_RUNTIME_ADMIN_TOKEN"),
+			UserIDs:     strings.Split(os.Getenv("AI_RUNTIME_OPERATOR_USER_IDS"), ","),
+			Production:  strings.EqualFold(os.Getenv("APP_ENV"), "production"),
+			Logger:      logger,
+		}).RegisterRoutes(r)
+	})
+	r.Route("/internal/v1/tts-voice-reconciliation", ttsVoiceReconciliationHandler.RegisterRoutes)
+
+	// Webhook Routes
+	r.Group(func(r chi.Router) {
+		r.Use(webhookSignatureMiddleware)
+		webhookHandler.RegisterRoutes(r)
+	})
+
+	// 7. Start Server
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8006"
+	}
+
+	srv := &http.Server{
+		Addr:              fmt.Sprintf(":%s", port),
+		Handler:           httpserver.InstrumentHandler(r),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      config.GetEnvDuration("AI_CONNECTOR_WRITE_TIMEOUT", 60*time.Second),
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+
+	go func() {
+		logger.Info("Server listening", "port", port)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("Server failed", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	// Graceful shutdown
+	<-ctx.Done()
+
+	logger.Info("Shutting down server...")
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShutdown()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Error("Server forced to shutdown", "error", err)
+		os.Exit(1)
+	}
+}
+
+func buildAIRuntime(logger *slog.Logger) interface {
+	usecase.AIRuntimeClient
+	usecase.LiveInputRuntimeClient
+	usecase.AIRuntimeProviderClient
+} {
+	baseURL := strings.TrimSpace(os.Getenv("AI_RUNTIME_BASE_URL"))
+	if baseURL == "" {
+		if strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") {
+			logger.Error("AI_RUNTIME_BASE_URL is required in production")
+			os.Exit(1)
+		}
+		logger.Warn("AI_RUNTIME_BASE_URL is not configured; using dummy AI runtime")
+		return usecase.NewDummyAIRuntime(logger)
+	}
+	viewerToken := aiRuntimeViewerToken()
+	adminToken := strings.TrimSpace(os.Getenv("AI_RUNTIME_ADMIN_TOKEN"))
+	operatorSecret := strings.TrimSpace(os.Getenv("AI_RUNTIME_OPERATOR_SECRET"))
+	mediaSecret := aiRuntimeMediaSecret()
+	if strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") {
+		if viewerToken == "" {
+			logger.Error("AI_RUNTIME_VIEWER_TOKEN is required in production")
+			os.Exit(1)
+		}
+		if operatorSecret != "" && adminToken == "" {
+			logger.Error("AI_RUNTIME_ADMIN_TOKEN is required when the operator API is enabled")
+			os.Exit(1)
+		}
+		if operatorSecret != "" && (len(operatorSecret) < 32 || strings.Contains(strings.ToLower(operatorSecret), "change-me")) {
+			logger.Error("AI_RUNTIME_OPERATOR_SECRET must be a strong production secret")
+			os.Exit(1)
+		}
+		if mediaSecret == "" || len(mediaSecret) < 32 || strings.Contains(strings.ToLower(mediaSecret), "change-me") {
+			logger.Error("AI_RUNTIME_MEDIA_SECRET must be a strong production secret")
+			os.Exit(1)
+		}
+		if operatorSecret != "" && mediaSecret == operatorSecret {
+			logger.Error("AI_RUNTIME_MEDIA_SECRET must be different from AI_RUNTIME_OPERATOR_SECRET")
+			os.Exit(1)
+		}
+	}
+	return usecase.NewHTTPAIRuntimeClientWithOptions(usecase.AIRuntimeClientOptions{
+		BaseURL:   baseURL,
+		ViewerKey: viewerToken,
+		AdminKey:  adminToken,
+		Timeout:   config.GetEnvDuration("AI_RUNTIME_TIMEOUT", 30*time.Second),
+		Logger:    logger,
+	})
+}
+
+func aiRuntimeMediaSecret() string {
+	mediaSecret := strings.TrimSpace(os.Getenv("AI_RUNTIME_MEDIA_SECRET"))
+	if mediaSecret != "" || strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") {
+		return mediaSecret
+	}
+	return strings.TrimSpace(os.Getenv("AI_RUNTIME_OPERATOR_SECRET"))
+}
+
+func buildAIRuntimeEventBridge(
+	ctx context.Context,
+	repo domain.AIRuntimeSessionRepository,
+	logger *slog.Logger,
+) (usecase.RuntimeSessionObserver, func()) {
+	if !getEnvBool("AI_RUNTIME_EVENT_BRIDGE_ENABLED", true) {
+		logger.Info("AI runtime control event bridge disabled")
+		return usecase.NoopRuntimeSessionObserver{}, func() {}
+	}
+	baseURL := strings.TrimSpace(os.Getenv("AI_RUNTIME_BASE_URL"))
+	if baseURL == "" {
+		logger.Warn("AI runtime control event bridge unavailable without AI_RUNTIME_BASE_URL")
+		return usecase.NoopRuntimeSessionObserver{}, func() {}
+	}
+	producer := eventbus.NewProducer(config.LoadKafkaConfig(), logger)
+	bridge := usecase.NewRuntimeControlEventBridge(ctx, producer, usecase.RuntimeControlEventBridgeOptions{
+		BaseURL:        baseURL,
+		ViewerToken:    aiRuntimeViewerToken(),
+		RetryMin:       config.GetEnvDuration("AI_RUNTIME_WS_RETRY_MIN", time.Second),
+		RetryMax:       config.GetEnvDuration("AI_RUNTIME_WS_RETRY_MAX", 30*time.Second),
+		PublishTimeout: config.GetEnvDuration("AI_RUNTIME_EVENT_PUBLISH_TIMEOUT", 5*time.Second),
+		Logger:         logger,
+	})
+	active, err := repo.ListActiveRuntimeSessions(ctx, getEnvInt("AI_RUNTIME_WS_RESUME_LIMIT", 500))
+	if err != nil {
+		logger.Warn("failed to resume active AI runtime control event bridges", "error", err)
+	} else {
+		bridge.Resume(active)
+	}
+	return bridge, func() {
+		bridge.Close()
+		if err := producer.Close(); err != nil {
+			logger.Warn("failed to close AI runtime event publisher", "error", err)
+		}
+	}
+}
+
+func aiRuntimeViewerToken() string {
+	return firstNonEmptyString(os.Getenv("AI_RUNTIME_VIEWER_TOKEN"), os.Getenv("AI_RUNTIME_API_KEY"))
+}
+
+func buildLiveAvatar(
+	repo domain.LiveAvatarSessionRepository,
+	voiceRepo domain.TTSVoiceProfileRepository,
+	logger *slog.Logger,
+) (domain.LiveAvatarControlUsecase, domain.TTSVoiceProfileUsecase, *usecase.TTSVoiceProfileReconciler, func()) {
+	enabled := getEnvBool("LIVEAVATAR_ENABLED", false)
+	sandboxDefault := getEnvBool(
+		"LIVEAVATAR_SANDBOX_DEFAULT",
+		!strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production"),
+	)
+	apiKey := strings.TrimSpace(os.Getenv("LIVEAVATAR_API_KEY"))
+	llmAPIKey := strings.TrimSpace(os.Getenv("LIVEAVATAR_LLM_API_KEY"))
+	ttsAPIKey := strings.TrimSpace(os.Getenv("LIVEAVATAR_TTS_API_KEY"))
+	ttsProvider := config.GetEnv("LIVEAVATAR_TTS_PROVIDER", "openai-compatible")
+	ttsBaseURL := os.Getenv("LIVEAVATAR_TTS_BASE_URL")
+	pipelineTimeout := config.GetEnvDuration("LIVEAVATAR_PIPELINE_TIMEOUT", 45*time.Second)
+	voiceOperationLease := config.GetEnvDuration("TTS_VOICE_OPERATION_LEASE", pipelineTimeout+30*time.Second)
+	if voiceOperationLease < pipelineTimeout+10*time.Second {
+		voiceOperationLease = pipelineTimeout + 10*time.Second
+	}
+	maxReferenceWAVBytes := int64(config.GetEnvInt("LIVEAVATAR_TTS_MAX_REFERENCE_WAV_BYTES", 1<<20))
+
+	var provider usecase.LiveAvatarProvider
+	if apiKey != "" {
+		client, err := usecase.NewLiveAvatarClient(usecase.LiveAvatarClientOptions{
+			BaseURL: config.GetEnv("LIVEAVATAR_API_BASE_URL", "https://api.liveavatar.com"),
+			APIKey:  apiKey,
+			Timeout: config.GetEnvDuration("LIVEAVATAR_API_TIMEOUT", 20*time.Second),
+		})
+		if err != nil {
+			if enabled {
+				logger.Error("LiveAvatar provider configuration is invalid", "error", err)
+				os.Exit(1)
+			}
+			logger.Warn("LiveAvatar provider is not configured", "error", err)
+		} else {
+			provider = client
+		}
+	}
+
+	pipeline, pipelineErr := usecase.NewOpenAICompatibleLiveAvatarPipeline(usecase.LiveAvatarPipelineOptions{
+		LLMBaseURL: os.Getenv("LIVEAVATAR_LLM_BASE_URL"),
+		LLMAPIKey:  llmAPIKey,
+		LLMModel:   os.Getenv("LIVEAVATAR_LLM_MODEL"),
+		SystemPrompt: config.GetEnv(
+			"LIVEAVATAR_LLM_SYSTEM_PROMPT",
+			"Bạn là KOL AI của Livento. Trả lời tự nhiên, ngắn gọn, trung thực và không bịa thông tin sản phẩm.",
+		),
+		TTSProvider:       ttsProvider,
+		TTSBaseURL:        ttsBaseURL,
+		TTSAPIKey:         ttsAPIKey,
+		TTSModel:          os.Getenv("LIVEAVATAR_TTS_MODEL"),
+		ElevenLabsBaseURL: config.GetEnv("LIVEAVATAR_ELEVENLABS_BASE_URL", "https://api.elevenlabs.io"),
+		ElevenLabsAPIKey:  os.Getenv("LIVEAVATAR_ELEVENLABS_API_KEY"),
+		ElevenLabsVoiceID: os.Getenv("LIVEAVATAR_ELEVENLABS_VOICE_ID"),
+		ElevenLabsModelID: config.GetEnv("LIVEAVATAR_ELEVENLABS_MODEL_ID", "eleven_flash_v2_5"),
+		ElevenLabsSpeed:   config.GetEnvFloat("LIVEAVATAR_ELEVENLABS_SPEED", 1.15),
+		Timeout:           pipelineTimeout,
+		MaxPCMBytes:       int64(config.GetEnvInt("LIVEAVATAR_TTS_MAX_PCM_BYTES", 16<<20)),
+	})
+	if pipelineErr != nil {
+		if enabled {
+			logger.Error("LiveAvatar custom LLM/TTS configuration is invalid", "error", pipelineErr)
+			os.Exit(1)
+		}
+		logger.Warn("LiveAvatar custom LLM/TTS pipeline is not configured", "error", pipelineErr)
+		pipeline = nil
+	}
+	providerConfigured := apiKey != "" && provider != nil
+	if enabled && !providerConfigured {
+		logger.Error("LiveAvatar is enabled but the provider API key is missing or invalid")
+		os.Exit(1)
+	}
+	if enabled && (pipeline == nil || !pipeline.TTSConfigured()) {
+		logger.Warn("LiveAvatar renderer can start, but speech is unavailable until TTS is configured")
+	}
+	if enabled && (pipeline == nil || !pipeline.LLMConfigured()) {
+		logger.Info("LiveAvatar chat is unavailable until the optional LLM is configured")
+	}
+
+	var ttsVoiceClient usecase.TTSVoiceProviderClient
+	if strings.EqualFold(strings.TrimSpace(ttsProvider), domain.TTSVoiceProviderAIRuntimeV1) {
+		client, err := usecase.NewAIRuntimeTTSVoiceClient(usecase.AIRuntimeTTSVoiceClientOptions{
+			BaseURL: ttsBaseURL,
+			APIKey:  ttsAPIKey,
+			Timeout: pipelineTimeout,
+		})
+		if err != nil {
+			if enabled {
+				logger.Error("AI Runtime TTS voice profile configuration is invalid", "error", err)
+				os.Exit(1)
+			}
+			logger.Warn("AI Runtime TTS voice profile management is unavailable", "error", err)
+		} else if client.Configured() {
+			ttsVoiceClient = client
+		}
+	}
+	ttsVoiceProfiles := usecase.NewTTSVoiceProfileUsecase(
+		voiceRepo,
+		ttsVoiceClient,
+		usecase.TTSVoiceProfileOptions{
+			MaxReferenceWAVBytes: maxReferenceWAVBytes,
+			OperationLease:       voiceOperationLease,
+			WorkerID:             config.GetEnv("HOSTNAME", "ai-connector"),
+		},
+	)
+	ttsVoiceReconciler := usecase.NewTTSVoiceProfileReconciler(
+		voiceRepo,
+		ttsVoiceClient,
+		usecase.TTSVoiceProfileReconcilerOptions{
+			WorkerID:    config.GetEnv("HOSTNAME", "ai-connector"),
+			Interval:    config.GetEnvDuration("TTS_VOICE_RECONCILE_INTERVAL", 15*time.Second),
+			Lease:       voiceOperationLease,
+			BatchSize:   config.GetEnvInt("TTS_VOICE_RECONCILE_BATCH_SIZE", 20),
+			MaxAttempts: config.GetEnvInt("TTS_VOICE_RECONCILE_MAX_ATTEMPTS", 12),
+			Logger:      logger,
+		},
+	)
+
+	observer := usecase.RepositoryLiveAvatarTransportObserver{Repo: repo, Logger: logger}
+	manager := usecase.NewLiveAvatarSocketManager(usecase.LiveAvatarSocketManagerOptions{
+		ConnectTimeout:    config.GetEnvDuration("LIVEAVATAR_WS_CONNECT_TIMEOUT", 20*time.Second),
+		KeepAliveInterval: config.GetEnvDuration("LIVEAVATAR_WS_KEEPALIVE_INTERVAL", 2*time.Minute),
+		AllowedHostSuffixes: config.GetEnvSlice(
+			"LIVEAVATAR_ALLOWED_WS_HOST_SUFFIXES",
+			[]string{".liveavatar.com", ".livekit.cloud"},
+			",",
+		),
+		AllowInsecureLocal: getEnvBool("LIVEAVATAR_ALLOW_INSECURE_LOCAL_WS", false) &&
+			!strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production"),
+		Observer: observer,
+		Logger:   logger,
+	})
+	control := usecase.NewLiveAvatarControlUsecase(
+		repo,
+		provider,
+		manager,
+		pipeline,
+		usecase.LiveAvatarControlOptions{
+			Enabled:         enabled,
+			Configured:      providerConfigured,
+			SandboxDefault:  sandboxDefault,
+			SandboxAvatarID: config.GetEnv("LIVEAVATAR_SANDBOX_AVATAR_ID", domain.LiveAvatarSandboxAvatarID),
+			DefaultAvatarID: os.Getenv("LIVEAVATAR_DEFAULT_AVATAR_ID"),
+			MaxTextBytes:    config.GetEnvInt("LIVEAVATAR_MAX_TEXT_BYTES", 5000),
+			Logger:          logger,
+			VoiceProfiles:   voiceRepo,
+		},
+	)
+	logger.Info("LiveAvatar LITE integration initialized",
+		"enabled", enabled,
+		"configured", providerConfigured,
+		"sandbox_default", sandboxDefault,
+		"production_avatar_configured", strings.TrimSpace(os.Getenv("LIVEAVATAR_DEFAULT_AVATAR_ID")) != "",
+	)
+	return control, ttsVoiceProfiles, ttsVoiceReconciler, manager.CloseAll
+}
+
+func buildAIContextBuilder(repo domain.AIContextRepository, logger *slog.Logger) usecase.LiveChatAIContextBuilder {
+	if !getEnvBool("AI_CONTEXT_ENABLED", true) {
+		logger.Info("AI product/viewer context builder disabled")
+		return nil
+	}
+	logger.Info("AI product/viewer context builder enabled")
+	return usecase.NewDefaultLiveChatAIContextBuilder(repo, usecase.AIContextBuilderOptions{
+		MaxProducts:        getEnvInt("AI_CONTEXT_MAX_PRODUCTS", 5),
+		ClaimsPerProduct:   getEnvInt("AI_CONTEXT_CLAIMS_PER_PRODUCT", 6),
+		VariantsPerProduct: getEnvInt("AI_CONTEXT_VARIANTS_PER_PRODUCT", 4),
+		ViewerSignalLimit:  getEnvInt("AI_CONTEXT_VIEWER_SIGNAL_LIMIT", 5),
+		SnapshotTTL:        config.GetEnvDuration("AI_CONTEXT_SNAPSHOT_TTL", 30*24*time.Hour),
+	})
+}
+
+func buildBudgetGuard(logger *slog.Logger) *usecase.BudgetGuard {
+	if !getEnvBool("BUDGET_POLICY_ENABLED", true) {
+		logger.Warn("AI budget policy enforcement disabled")
+		return nil
+	}
+	rates := usecase.BudgetCostRates{
+		BaseRequestMicros:     int64(config.GetEnvInt("BUDGET_ESTIMATE_BASE_REQUEST_MICROS", 500)),
+		TextPerThousandMicros: int64(config.GetEnvInt("BUDGET_ESTIMATE_TEXT_1K_MICROS", 2_000)),
+		AudioPerSecondMicros:  int64(config.GetEnvInt("BUDGET_ESTIMATE_AUDIO_SECOND_MICROS", 20_000)),
+		VideoPerSecondMicros:  int64(config.GetEnvInt("BUDGET_ESTIMATE_VIDEO_SECOND_MICROS", 100_000)),
+		ImagePerItemMicros:    int64(config.GetEnvInt("BUDGET_ESTIMATE_IMAGE_MICROS", 40_000)),
+		FramesPerSecondMicros: int64(config.GetEnvInt("BUDGET_ESTIMATE_FRAMES_SECOND_MICROS", 30_000)),
+	}
+	client := usecase.NewHTTPBudgetPolicyClient(
+		config.GetEnv("USAGE_SERVICE_URL", "http://usage-service:8008"),
+		config.GetEnv("BUDGET_INTERNAL_SECRET", ""),
+		config.GetEnvDuration("BUDGET_SERVICE_TIMEOUT", 3*time.Second),
+	)
+	failOpenDefault := !strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production")
+	failOpen := getEnvBool("BUDGET_FAIL_OPEN", failOpenDefault)
+	logger.Info("AI budget policy enforcement enabled", "fail_open", failOpen)
+	return usecase.NewBudgetGuard(client, usecase.NewBudgetEstimator(rates), failOpen, logger)
+}
+
+func buildAIWebhookPublisher(logger *slog.Logger) (usecase.AIWebhookEventPublisher, func()) {
+	if !getEnvBool("AI_WEBHOOK_EVENT_PUBLISHING_ENABLED", false) {
+		return usecase.NewNoopAIWebhookEventPublisher(logger), func() {}
+	}
+	producer := eventbus.NewProducer(config.LoadKafkaConfig(), logger)
+	return producer, func() {
+		if err := producer.Close(); err != nil {
+			logger.Warn("failed to close AI webhook event publisher", "error", err)
+		}
+	}
+}
+
+func startChatConsumers(ctx context.Context, handler *usecase.LiveChatInputUsecase, logger *slog.Logger) []*eventbus.Consumer {
+	if !getEnvBool("AI_CHAT_CONSUMER_ENABLED", true) {
+		logger.Info("AI chat consumer disabled")
+		return nil
+	}
+
+	kafkaCfg := config.LoadKafkaConfig()
+	kafkaCfg.GroupID = config.GetEnv("AI_CHAT_CONSUMER_GROUP_ID", "ai-connector-chat-runtime")
+	topics := config.GetEnvSlice("AI_CHAT_CONSUMER_TOPICS", []string{domain.TopicChatMessageApproved}, ",")
+	if err := validateAIChatConsumerTopics(config.GetEnv("APP_ENV", "development"), topics); err != nil {
+		logger.Error("invalid AI chat consumer configuration", "error", err)
+		os.Exit(1)
+	}
+	consumerHandler := aiconsumer.NewChatMessageConsumer(handler, logger)
+
+	consumers := make([]*eventbus.Consumer, 0, len(topics))
+	for _, topic := range topics {
+		topic = strings.TrimSpace(topic)
+		if topic == "" {
+			continue
+		}
+		consumer := eventbus.NewConsumer(kafkaCfg, topic, consumerHandler.Handle, logger)
+		consumers = append(consumers, consumer)
+		go func(topic string, consumer *eventbus.Consumer) {
+			if err := consumer.Start(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("AI chat consumer stopped", "topic", topic, "error", err)
+			}
+		}(topic, consumer)
+		logger.Info("AI chat consumer started", "topic", topic, "group_id", kafkaCfg.GroupID)
+	}
+	return consumers
+}
+
+func validateAIChatConsumerTopics(appEnv string, topics []string) error {
+	if !strings.EqualFold(strings.TrimSpace(appEnv), "production") {
+		return nil
+	}
+	for _, topic := range topics {
+		switch strings.TrimSpace(topic) {
+		case domain.TopicChatMessageReceived, domain.TopicChatMessageReceivedAlias:
+			return fmt.Errorf("production AI chat consumer cannot subscribe to unmoderated topic %q", strings.TrimSpace(topic))
+		}
+	}
+	return nil
+}
+
+func closeChatConsumers(consumers []*eventbus.Consumer, logger *slog.Logger) {
+	for _, consumer := range consumers {
+		if err := consumer.Close(); err != nil {
+			logger.Warn("failed to close AI chat consumer", "error", err)
+		}
+	}
+}
+
+func consumerGroupsReady(groups ...[]*eventbus.Consumer) error {
+	for _, consumers := range groups {
+		for _, consumer := range consumers {
+			if consumer == nil {
+				continue
+			}
+			if err := consumer.Ready(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func startRuntimeLifecycleConsumers(
+	ctx context.Context,
+	control domain.AIRuntimeControlUsecase,
+	catalogPreparer usecase.RuntimeCatalogPreparer,
+	streamServiceURL string,
+	logger *slog.Logger,
+) []*eventbus.Consumer {
+	if !getEnvBool("AI_RUNTIME_LIFECYCLE_CONSUMER_ENABLED", true) {
+		logger.Info("AI runtime lifecycle consumer disabled")
+		return nil
+	}
+	if strings.TrimSpace(streamServiceURL) == "" {
+		logger.Warn("AI runtime lifecycle consumer disabled without STREAM_SERVICE_URL")
+		return nil
+	}
+	streamServiceSecret := strings.TrimSpace(os.Getenv("STREAM_SERVICE_WEBHOOK_SECRET"))
+	if streamServiceSecret == "" {
+		logger.Error("AI runtime lifecycle consumer disabled without STREAM_SERVICE_WEBHOOK_SECRET")
+		if strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") {
+			os.Exit(1)
+		}
+		return nil
+	}
+	notifier := usecase.NewHTTPStreamRuntimeNotifier(
+		streamServiceURL,
+		streamServiceSecret,
+		config.GetEnvDuration("STREAM_SERVICE_RUNTIME_TIMEOUT", 10*time.Second),
+	)
+	handler := usecase.NewRuntimeLifecycleConsumer(control, notifier, usecase.RuntimeLifecycleOptions{
+		IsSandbox:       getEnvBool("AI_RUNTIME_SESSION_SANDBOX", !strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production")),
+		CatalogPreparer: catalogPreparer,
+		Logger:          logger,
+	})
+	kafkaCfg := config.LoadKafkaConfig()
+	kafkaCfg.GroupID = config.GetEnv("AI_RUNTIME_LIFECYCLE_CONSUMER_GROUP_ID", "ai-connector-runtime-lifecycle")
+	topics := config.GetEnvSlice("AI_RUNTIME_LIFECYCLE_TOPICS", []string{
+		usecase.TopicStreamPrepareRequested,
+		usecase.TopicStreamStopRequested,
+		usecase.TopicStreamEnded,
+		usecase.TopicStreamCanceled,
+		usecase.TopicStreamFailed,
+	}, ",")
+
+	consumers := make([]*eventbus.Consumer, 0, len(topics))
+	for _, topic := range topics {
+		topic = strings.TrimSpace(topic)
+		if topic == "" {
+			continue
+		}
+		consumer := eventbus.NewConsumer(kafkaCfg, topic, handler.Handle, logger)
+		consumers = append(consumers, consumer)
+		go func(topic string, consumer *eventbus.Consumer) {
+			if err := consumer.Start(ctx); err != nil && ctx.Err() == nil {
+				logger.Error("AI runtime lifecycle consumer stopped", "topic", topic, "error", err)
+			}
+		}(topic, consumer)
+		logger.Info("AI runtime lifecycle consumer started", "topic", topic, "group_id", kafkaCfg.GroupID)
+	}
+	return consumers
+}
+
+func resolveAIRuntimeCallbackURL() string {
+	if value := strings.TrimSpace(os.Getenv("AI_RUNTIME_CALLBACK_URL")); value != "" {
+		return value
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AI_CONNECTOR_PUBLIC_URL")), "/")
+	if baseURL == "" {
+		return ""
+	}
+	return baseURL + "/webhooks/ai/events/"
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func getEnvBool(key string, fallback bool) bool {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
+}
+
+func getEnvInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fallback
+	}
+	return value
+}

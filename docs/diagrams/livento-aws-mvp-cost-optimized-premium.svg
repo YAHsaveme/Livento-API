@@ -1,0 +1,278 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-labelledby="title desc">
+  <title id="title">LIVENTO - Kiến trúc AWS MVP tối ưu chi phí</title>
+  <desc id="desc">Kiến trúc Cloudflare Free, ALB, ECS trên EC2 Spot ARM64, Fargate Spot, EC2 data On-Demand, RDS, S3, Cognito và SSM Parameter Store.</desc>
+
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#152238" flood-opacity="0.10"/>
+    </filter>
+    <marker id="arrow-blue" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#3478F6"/>
+    </marker>
+    <marker id="arrow-green" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#3B9B69"/>
+    </marker>
+    <marker id="arrow-orange" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#D78434"/>
+    </marker>
+    <marker id="arrow-purple" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#8A62D4"/>
+    </marker>
+    <marker id="arrow-gray" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#718096"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #172033; letter-spacing: 0; }
+      .title { font-size: 27px; font-weight: 700; }
+      .subtitle { font-size: 14px; fill: #536174; }
+      .panel-title { font-size: 16px; font-weight: 650; }
+      .panel-meta { font-size: 12px; fill: #697789; }
+      .node-title { font-size: 15px; font-weight: 650; text-anchor: middle; }
+      .node-meta { font-size: 12px; fill: #667486; text-anchor: middle; }
+      .body { font-size: 13px; fill: #354255; }
+      .small { font-size: 11px; fill: #6C7888; }
+      .edge-label { font-size: 11px; font-weight: 600; paint-order: stroke; stroke: #F8FAFC; stroke-width: 5px; stroke-linejoin: round; }
+      .tag { font-size: 11px; font-weight: 650; }
+      .panel { stroke-width: 1.5; }
+      .card { fill: #FFFFFF; stroke: #9AA7B6; stroke-width: 1.2; rx: 8; filter: url(#shadow); }
+      .flow-blue { fill: none; stroke: #3478F6; stroke-width: 2; marker-end: url(#arrow-blue); }
+      .flow-green { fill: none; stroke: #3B9B69; stroke-width: 1.8; marker-end: url(#arrow-green); }
+      .flow-orange { fill: none; stroke: #D78434; stroke-width: 1.7; marker-end: url(#arrow-orange); }
+      .flow-purple { fill: none; stroke: #8A62D4; stroke-width: 1.7; marker-end: url(#arrow-purple); }
+      .flow-gray { fill: none; stroke: #718096; stroke-width: 1.6; stroke-dasharray: 7 6; marker-end: url(#arrow-gray); }
+      .flow-dotted { fill: none; stroke: #718096; stroke-width: 1.4; stroke-dasharray: 3 6; marker-end: url(#arrow-gray); }
+    </style>
+  </defs>
+
+  <rect width="1920" height="1080" fill="#F7F8FA"/>
+
+  <!-- Header -->
+  <text x="40" y="42" class="title">LIVENTO · Kiến trúc AWS MVP tối ưu chi phí</text>
+  <text x="40" y="68" class="subtitle">KOL AI Livestream Commerce Platform · ap-northeast-2 (Seoul) · Public subnet only · No NAT · ARM64 first</text>
+  <g transform="translate(1265 30)">
+    <line x1="0" y1="10" x2="34" y2="10" class="flow-blue"/>
+    <text x="44" y="14" class="small">HTTPS / API</text>
+    <line x1="155" y1="10" x2="189" y2="10" class="flow-green"/>
+    <text x="199" y="14" class="small">Dữ liệu nội bộ</text>
+    <line x1="330" y1="10" x2="364" y2="10" class="flow-orange"/>
+    <text x="374" y="14" class="small">Secret / log</text>
+    <line x1="485" y1="10" x2="519" y2="10" class="flow-gray"/>
+    <text x="529" y="14" class="small">Deploy / egress</text>
+  </g>
+
+  <!-- Main zones -->
+  <rect x="40" y="96" width="340" height="856" rx="8" fill="#F4F8FF" stroke="#8CB4FF" class="panel"/>
+  <rect x="400" y="96" width="1480" height="856" rx="8" fill="#FFFCF5" stroke="#DCA34A" class="panel"/>
+  <rect x="425" y="158" width="1115" height="735" rx="8" fill="#F2FAF4" stroke="#69A77C" class="panel"/>
+  <rect x="1560" y="158" width="295" height="735" rx="8" fill="#FFF7F0" stroke="#DB9C69" class="panel"/>
+
+  <g transform="translate(52 109)">
+    <rect width="128" height="28" rx="5" fill="#E9F1FF" stroke="#8CB4FF"/>
+    <text x="12" y="19" class="panel-title">External / Edge</text>
+  </g>
+  <g transform="translate(416 109)">
+    <rect width="245" height="28" rx="5" fill="#FFF2D8" stroke="#DCA34A"/>
+    <text x="12" y="19" class="panel-title">AWS · ap-northeast-2 (Seoul)</text>
+  </g>
+  <g transform="translate(441 171)">
+    <rect width="472" height="28" rx="5" fill="#E7F5EB" stroke="#69A77C"/>
+    <text x="12" y="19" class="panel-title">VPC 10.0.0.0/16 · 2 public subnet · Không NAT Gateway</text>
+  </g>
+  <g transform="translate(1576 171)">
+    <rect width="245" height="28" rx="5" fill="#FFF0E4" stroke="#DB9C69"/>
+    <text x="12" y="19" class="panel-title">AWS Managed · Regional</text>
+  </g>
+
+  <!-- Subnet zones -->
+  <rect x="455" y="326" width="650" height="330" rx="8" fill="#F3F7FF" stroke="#77A4EE" class="panel"/>
+  <rect x="1125" y="326" width="385" height="330" rx="8" fill="#FFF5FA" stroke="#D58AB0" class="panel"/>
+  <g transform="translate(470 340)">
+    <rect width="330" height="26" rx="5" fill="#E6EEFF" stroke="#77A4EE"/>
+    <text x="12" y="18" class="panel-title">Public subnet A · ap-northeast-2a</text>
+  </g>
+  <g transform="translate(1140 340)">
+    <rect width="330" height="26" rx="5" fill="#FDE9F3" stroke="#D58AB0"/>
+    <text x="12" y="18" class="panel-title">Public subnet B · ap-northeast-2b</text>
+  </g>
+
+  <!-- Connector paths behind nodes -->
+  <path d="M260 210 L330 210 L330 310 L260 310" class="flow-blue"/>
+  <path d="M220 330 L410 330 L410 205 L698 205 L698 208" class="flow-blue"/>
+  <path d="M736 288 L736 380" class="flow-blue"/>
+  <path d="M170 454 L232 454" class="flow-gray"/>
+  <path d="M302 454 L420 454 L420 400 L500 400" class="flow-gray"/>
+  <path d="M605 486 L605 620 L377 620 L377 600 L300 600" class="flow-purple"/>
+
+  <path d="M770 480 L1160 480" class="flow-green"/>
+  <path d="M770 510 L1332 510" class="flow-green"/>
+  <path d="M770 540 L824 540" class="flow-purple"/>
+
+  <path d="M1585 238 L1500 238 L1500 290 L700 290 L700 380" class="flow-purple"/>
+  <path d="M1585 348 L1480 348 L1480 276 L690 276 L690 258" class="flow-orange"/>
+  <path d="M1585 458 L1518 458 L1518 545 L770 545" class="flow-green"/>
+  <path d="M1585 568 L1470 568 L1470 460 L770 460" class="flow-orange"/>
+  <path d="M1585 678 L1450 678 L1450 585 L770 585" class="flow-orange"/>
+  <path d="M1585 678 L1518 678 L1518 620 L1265 620" class="flow-orange"/>
+
+  <!-- Edge labels -->
+  <text x="278" y="201" class="edge-label" fill="#3478F6">HTTPS</text>
+  <text x="270" y="319" class="edge-label" fill="#3478F6">Full (strict) SSL · :443</text>
+  <text x="744" y="315" class="edge-label" fill="#3478F6">/api · health routing</text>
+  <text x="177" y="445" class="edge-label" fill="#718096">push</text>
+  <text x="337" y="444" class="edge-label" fill="#718096">pull by digest</text>
+  <text x="842" y="470" class="edge-label" fill="#3B9B69">6379 · 9092 · 8123 · 9000</text>
+  <text x="922" y="500" class="edge-label" fill="#3B9B69">5432</text>
+  <text x="776" y="532" class="edge-label" fill="#8A62D4">job queue</text>
+  <text x="1478" y="448" class="edge-label" fill="#3B9B69">media / backup</text>
+  <text x="1447" y="558" class="edge-label" fill="#D78434">secrets</text>
+  <text x="1425" y="669" class="edge-label" fill="#D78434">logs / metrics</text>
+  <text x="382" y="608" class="edge-label" fill="#8A62D4">LiveKit · AI · TikTok</text>
+
+  <!-- External / Edge nodes -->
+  <image href="assets/livento-aws/users.png" x="166" y="155" width="88" height="88" preserveAspectRatio="xMidYMid meet"/>
+  <text x="210" y="258" class="node-title">Khách hàng LIVENTO</text>
+  <text x="210" y="278" class="node-meta">Web app · Mobile app</text>
+
+  <image href="assets/livento-aws/cloudflare.png" x="165" y="282" width="90" height="62" preserveAspectRatio="xMidYMid meet"/>
+  <text x="210" y="364" class="node-title">Cloudflare Free</text>
+  <text x="210" y="384" class="node-meta">DNS · Pages · CDN · DDoS</text>
+  <text x="210" y="401" class="node-meta">WAF · Rate limit · 0 FE server</text>
+
+  <image href="assets/livento-aws/github-actions.png" x="86" y="420" width="72" height="72" preserveAspectRatio="xMidYMid meet"/>
+  <text x="122" y="509" class="node-title">GitHub Actions</text>
+  <text x="122" y="528" class="node-meta">OIDC đến AWS</text>
+
+  <image href="assets/livento-aws/docker.png" x="242" y="421" width="78" height="70" preserveAspectRatio="xMidYMid meet"/>
+  <text x="281" y="509" class="node-title">Docker Hub public</text>
+  <text x="281" y="528" class="node-meta">ARM64 · pin digest · scan</text>
+
+  <rect x="64" y="554" width="292" height="94" rx="8" class="card"/>
+  <image href="assets/livento-aws/server.png" x="82" y="573" width="54" height="54" preserveAspectRatio="xMidYMid meet"/>
+  <text x="229" y="582" class="node-title">Dịch vụ ngoài AWS</text>
+  <text x="229" y="606" class="node-meta">LiveKit Cloud · AI Runtime</text>
+  <text x="229" y="625" class="node-meta">TikTok LIVE API · HTTPS/WSS</text>
+
+  <rect x="64" y="700" width="292" height="218" rx="8" fill="#FFF9EC" stroke="#DFB456" filter="url(#shadow)"/>
+  <text x="84" y="729" class="panel-title">Nguyên tắc bảo mật tối thiểu</text>
+  <circle cx="87" cy="758" r="4" fill="#3B9B69"/><text x="100" y="763" class="body">Chỉ ALB public inbound :443</text>
+  <circle cx="87" cy="786" r="4" fill="#3B9B69"/><text x="100" y="791" class="body">EC2 không SSH, dùng SSM</text>
+  <circle cx="87" cy="814" r="4" fill="#3B9B69"/><text x="100" y="819" class="body">RDS PubliclyAccessible=false</text>
+  <circle cx="87" cy="842" r="4" fill="#3B9B69"/><text x="100" y="847" class="body">SG reference, không mở DB CIDR</text>
+  <circle cx="87" cy="870" r="4" fill="#3B9B69"/><text x="100" y="875" class="body">IMDSv2 · EBS/S3 encryption</text>
+  <text x="84" y="900" class="small">Cloudflare CIDR được đồng bộ fail-closed.</text>
+
+  <!-- VPC ingress nodes -->
+  <image href="assets/livento-aws/igw.png" x="497" y="213" width="82" height="82" preserveAspectRatio="xMidYMid meet"/>
+  <text x="538" y="304" class="node-title">Internet Gateway</text>
+  <text x="538" y="321" class="node-meta">Public egress · No NAT</text>
+
+  <image href="assets/livento-aws/alb.png" x="655" y="208" width="86" height="86" preserveAspectRatio="xMidYMid meet"/>
+  <text x="698" y="304" class="node-title">Public ALB :443</text>
+  <text x="698" y="321" class="node-meta">TLS · routing · health</text>
+
+  <!-- Subnet A compute -->
+  <image href="assets/livento-aws/ec2-spot.png" x="482" y="382" width="70" height="70" preserveAspectRatio="xMidYMid meet"/>
+  <text x="517" y="468" class="node-title">EC2 Spot ARM64</text>
+  <text x="517" y="488" class="node-meta">ASG 1 → 2</text>
+  <text x="517" y="505" class="node-meta">m7g · m6g · t4g</text>
+
+  <rect x="575" y="380" width="195" height="230" rx="8" class="card"/>
+  <image href="assets/livento-aws/ecs.png" x="637" y="399" width="72" height="72" preserveAspectRatio="xMidYMid meet"/>
+  <text x="672" y="493" class="node-title">ECS trên EC2 Spot</text>
+  <text x="672" y="515" class="node-meta">11 Go services stateless</text>
+  <text x="672" y="534" class="node-meta">Ports 8001-8011</text>
+  <line x1="598" y1="552" x2="747" y2="552" stroke="#E4E8ED"/>
+  <text x="672" y="575" class="node-meta">Core API · Livestream</text>
+  <text x="672" y="594" class="node-meta">AI · Realtime · Usage</text>
+
+  <rect x="824" y="380" width="250" height="230" rx="8" class="card"/>
+  <image href="assets/livento-aws/fargate.png" x="913" y="399" width="72" height="72" preserveAspectRatio="xMidYMid meet"/>
+  <text x="949" y="493" class="node-title">Fargate Spot · scale-to-zero</text>
+  <text x="949" y="515" class="node-meta">Render · export · backfill</text>
+  <text x="949" y="534" class="node-meta">Job idempotent · retry + DLQ</text>
+  <line x1="849" y1="552" x2="1049" y2="552" stroke="#E4E8ED"/>
+  <text x="949" y="575" class="node-meta">Không chạy SSE, webhook</text>
+  <text x="949" y="594" class="node-meta">hoặc workload stateful</text>
+
+  <!-- Subnet B data -->
+  <rect x="1150" y="380" width="170" height="230" rx="8" class="card"/>
+  <image href="assets/livento-aws/ec2.png" x="1200" y="396" width="68" height="68" preserveAspectRatio="xMidYMid meet"/>
+  <text x="1235" y="486" class="node-title">EC2 On-Demand</text>
+  <text x="1235" y="506" class="node-meta">ARM64 · EBS gp3</text>
+  <image href="assets/livento-aws/kafka.png" x="1172" y="535" width="36" height="36" preserveAspectRatio="xMidYMid meet"/>
+  <image href="assets/livento-aws/clickhouse.png" x="1217" y="535" width="36" height="36" preserveAspectRatio="xMidYMid meet"/>
+  <image href="assets/livento-aws/redis.png" x="1262" y="535" width="36" height="36" preserveAspectRatio="xMidYMid meet"/>
+  <text x="1235" y="593" class="node-meta">Kafka · ClickHouse · Redis</text>
+
+  <rect x="1332" y="380" width="153" height="230" rx="8" class="card"/>
+  <image href="assets/livento-aws/rds.png" x="1373" y="401" width="72" height="72" preserveAspectRatio="xMidYMid meet"/>
+  <text x="1408" y="493" class="node-title">RDS PostgreSQL</text>
+  <text x="1408" y="515" class="node-meta">Single-AZ · t4g.small</text>
+  <text x="1408" y="534" class="node-meta">20-50 GiB gp3</text>
+  <line x1="1350" y1="552" x2="1467" y2="552" stroke="#E4E8ED"/>
+  <text x="1408" y="575" class="node-meta">Private address</text>
+  <text x="1408" y="594" class="node-meta">Backup 7 ngày</text>
+
+  <!-- Security group band -->
+  <rect x="455" y="680" width="1055" height="175" rx="8" fill="#FFFAE9" stroke="#DFB847" filter="url(#shadow)"/>
+  <text x="480" y="710" class="panel-title">Security Groups · ingress tối thiểu, egress có chủ đích</text>
+  <line x1="480" y1="727" x2="1485" y2="727" stroke="#E6CF8A"/>
+  <g transform="translate(480 750)">
+    <rect width="300" height="78" rx="7" fill="#FFFFFF" stroke="#E1C56E"/>
+    <text x="16" y="25" class="body" font-weight="650">sg-alb</text>
+    <text x="16" y="47" class="small">IN 443 chỉ từ Cloudflare CIDR</text>
+    <text x="16" y="65" class="small">OUT 8001-8011 đến sg-app</text>
+  </g>
+  <g transform="translate(800 750)">
+    <rect width="320" height="78" rx="7" fill="#FFFFFF" stroke="#E1C56E"/>
+    <text x="16" y="25" class="body" font-weight="650">sg-app</text>
+    <text x="16" y="47" class="small">IN chỉ từ sg-alb · Không port 22</text>
+    <text x="16" y="65" class="small">OUT DB/data + HTTPS Internet</text>
+  </g>
+  <g transform="translate(1140 750)">
+    <rect width="345" height="78" rx="7" fill="#FFFFFF" stroke="#E1C56E"/>
+    <text x="16" y="25" class="body" font-weight="650">sg-data · sg-rds</text>
+    <text x="16" y="47" class="small">IN 6379/9092/8123/9000 từ sg-app</text>
+    <text x="16" y="65" class="small">RDS 5432 chỉ từ sg-app</text>
+  </g>
+
+  <!-- AWS managed nodes -->
+  <image href="assets/livento-aws/cognito.png" x="1592" y="208" width="70" height="70" preserveAspectRatio="xMidYMid meet"/>
+  <text x="1740" y="229" class="node-title">Amazon Cognito</text>
+  <text x="1740" y="250" class="node-meta">MFA · OIDC · JWT</text>
+  <text x="1740" y="268" class="node-meta">Identity, không thay RBAC tenant</text>
+
+  <image href="assets/livento-aws/acm.png" x="1592" y="318" width="70" height="70" preserveAspectRatio="xMidYMid meet"/>
+  <text x="1740" y="339" class="node-title">ACM Certificate</text>
+  <text x="1740" y="360" class="node-meta">TLS api.livento.me</text>
+  <text x="1740" y="378" class="node-meta">Public non-exportable</text>
+
+  <image href="assets/livento-aws/s3.png" x="1592" y="428" width="70" height="70" preserveAspectRatio="xMidYMid meet"/>
+  <text x="1740" y="449" class="node-title">Amazon S3</text>
+  <text x="1740" y="470" class="node-meta">Media · artifact · backup</text>
+  <text x="1740" y="488" class="node-meta">Block Public Access</text>
+
+  <image href="assets/livento-aws/ssm.png" x="1592" y="538" width="70" height="70" preserveAspectRatio="xMidYMid meet"/>
+  <text x="1740" y="559" class="node-title">SSM Parameter Store</text>
+  <text x="1740" y="580" class="node-meta">Standard · SecureString</text>
+  <text x="1740" y="598" class="node-meta">Path riêng từng service</text>
+
+  <image href="assets/livento-aws/cloudwatch.png" x="1592" y="648" width="70" height="70" preserveAspectRatio="xMidYMid meet"/>
+  <text x="1740" y="669" class="node-title">Amazon CloudWatch</text>
+  <text x="1740" y="690" class="node-meta">Log · metric · alarm</text>
+  <text x="1740" y="708" class="node-meta">Spot · DB · budget alerts</text>
+
+  <rect x="1584" y="756" width="247" height="104" rx="8" fill="#FFFFFF" stroke="#DDB184"/>
+  <text x="1707" y="785" class="node-title">Chi phí baseline</text>
+  <text x="1707" y="809" class="node-meta">2 EC2 + 1 RDS · 0 FE server</text>
+  <text x="1707" y="830" class="node-meta">130-295 USD/tháng</text>
+  <text x="1707" y="849" class="node-meta">Chưa gồm AI · LiveKit · egress</text>
+
+  <!-- Footer -->
+  <text x="40" y="1001" class="panel-meta">LIVENTO Architecture Decision 0003 · MVP cost-optimized · 2026-07-11</text>
+  <text x="1880" y="1001" text-anchor="end" class="panel-meta">Frontend: Vercel · Backend: ECS · Database: RDS PostgreSQL</text>
+  <line x1="40" y1="1020" x2="1880" y2="1020" stroke="#D7DCE3"/>
+  <text x="40" y="1048" class="small">Không mở SSH · Không NAT Gateway · Không Nginx production · Không đặt dữ liệu bền vững trên Spot</text>
+  <text x="1880" y="1048" text-anchor="end" class="small">Nguồn chỉnh sửa: livento-aws-mvp-cost-optimized-premium.svg</text>
+</svg>

@@ -1,0 +1,37 @@
+misconfigurations:
+  - id: AWS-0053
+    paths:
+      - modules/aws-mvp-foundation/edge.tf
+    expired_at: 2026-11-24
+    statement: >-
+      The production ALB is intentionally internet-facing because Cloudflare must
+      reach it. Inbound traffic remains restricted to the official Cloudflare
+      IPv4 and IPv6 ranges and the origin requires a shared-secret header.
+
+  - id: AWS-0104
+    paths:
+      - modules/aws-mvp-foundation/network.tf
+    expired_at: 2026-11-24
+    statement: >-
+      Application tasks need outbound HTTPS for AWS control-plane APIs and
+      approved social, LiveKit, and AI providers. This cost-optimized stage does
+      not yet operate an egress proxy; inbound access remains deny-by-default.
+
+  - id: AWS-0164
+    paths:
+      - modules/aws-mvp-foundation/network.tf
+    expired_at: 2026-11-24
+    statement: >-
+      The staged MVP deliberately uses public subnets and public IPv4 addresses
+      for egress without a NAT gateway. Security groups expose no task or data
+      node ingress from the internet. Reassess private subnets and controlled
+      egress before the expiry date.
+
+  - id: AWS-0132
+    paths:
+      - modules/aws-mvp-foundation/storage.tf
+    expired_at: 2026-11-24
+    statement: >-
+      This finding applies only to the S3 server-access-log destination. AWS S3
+      server access logging requires SSE-S3 for the destination bucket and does
+      not support default SSE-KMS encryption for delivered log objects.

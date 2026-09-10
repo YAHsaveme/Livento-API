@@ -1,0 +1,58 @@
+aws_region            = "ap-northeast-2"
+deployment_environment = "staging"
+
+# Staging has its own public trust boundary and must never reuse production
+# hostnames, browser origins or certificate.
+public_api_url  = "https://api-staging.livento.me"
+public_web_url  = "https://staging.livento.me"
+frontend_origins = [
+  "https://staging.livento.me",
+]
+studio_layout_url = "https://staging.livento.me/studio-layout.html"
+
+certificate_arn                     = "arn:aws:acm:ap-northeast-2:123456789012:certificate/replace-with-staging-certificate"
+livekit_url                         = "wss://replace-with-staging.livekit.cloud"
+ai_runtime_base_url                 = "https://replace-with-staging-ai-runtime.example"
+database_final_snapshot_identifier = "livento-staging-postgres-final-replace-date"
+
+# Use a non-overlapping network range even when staging and production are in
+# different AWS accounts. This keeps future peering and incident tooling safe.
+vpc_cidr = "10.52.0.0/16"
+public_subnet_cidrs = [
+  "10.52.0.0/20",
+  "10.52.16.0/20",
+]
+database_subnet_cidrs = [
+  "10.52.128.0/24",
+  "10.52.129.0/24",
+]
+
+app_capacity = {
+  min     = 1
+  desired = 1
+  max     = 2
+}
+database_multi_az    = false
+log_retention_days   = 14
+monthly_budget_usd   = 150
+budget_alert_email   = "livento495@gmail.com"
+incident_alert_email = "livento495@gmail.com"
+
+# Keep credentials and verification tokens out of tfvars. Supply protected
+# values through TF_VAR_* only after staging DNS/provider prerequisites exist.
+enable_livekit_recording_role = false
+livekit_egress_principal_arn   = ""
+
+# The foundation itself has AWS cost. These switches keep the data node and
+# application services disabled for the first reviewed plan.
+enable_data_node                 = false
+external_data_plane_acknowledged = false
+deploy_services                  = false
+image_refs                       = {}
+
+broadcast_rtmp_allowed_host_suffixes = []
+
+tags = {
+  Owner      = "platform-team"
+  CostCenter = "livento-staging"
+}

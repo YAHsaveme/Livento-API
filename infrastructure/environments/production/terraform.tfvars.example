@@ -1,0 +1,49 @@
+aws_region = "ap-northeast-2"
+deployment_environment = "production"
+
+public_api_url  = "https://api.livento.me"
+public_web_url  = "https://livento.me"
+frontend_origins = [
+  "https://livento.me",
+  "https://www.livento.me",
+]
+studio_layout_url = "https://livento.me/studio-layout.html"
+
+certificate_arn                    = "arn:aws:acm:ap-northeast-2:123456789012:certificate/replace-me"
+livekit_url                        = "wss://replace-me.livekit.cloud"
+ai_runtime_base_url                = "https://ai-runtime.internal.example"
+database_final_snapshot_identifier = "livento-production-postgres-final-20260824"
+
+# Obtain the AWS principal ARN and external ID from LiveKit before enabling
+# services. Keep the external ID out of this file and provide it with the
+# protected TF_VAR_livekit_egress_external_id environment variable.
+enable_livekit_recording_role = false
+livekit_egress_principal_arn   = ""
+
+budget_alert_email   = "livento495@gmail.com"
+incident_alert_email = "livento495@gmail.com"
+
+# Tune these only from load-test and production baselines for the selected RDS
+# instance class and application pool limits.
+database_connection_alarm_threshold   = 150
+database_freeable_memory_alarm_bytes  = 268435456
+
+# Keep the value out of this file. Set the same 43-128 character base64url
+# secret in a Cloudflare Request Header Transform Rule and the protected
+# TF_VAR_cloudflare_origin_verify_token environment variable.
+
+# Foundation is created first. Enable services only after readiness checks pass
+# and image_refs contains all 13 immutable references from the CD release manifest.
+enable_data_node                = false
+external_data_plane_acknowledged = false
+deploy_services                 = false
+image_refs                      = {}
+
+# Keep empty until provider-issued ingest hostnames have been reviewed. Do not
+# add schemes, paths or wildcards.
+broadcast_rtmp_allowed_host_suffixes = []
+
+tags = {
+  Owner      = "platform-team"
+  CostCenter = "livento-production"
+}

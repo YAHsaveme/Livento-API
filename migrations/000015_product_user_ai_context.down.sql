@@ -1,0 +1,10 @@
+DROP TABLE IF EXISTS ai_context_snapshot_products;
+DROP TABLE IF EXISTS ai_context_snapshots;
+DROP TABLE IF EXISTS viewer_product_signals;
+DROP TABLE IF EXISTS viewer_profiles;
+DROP TABLE IF EXISTS stream_session_products;
+DROP TABLE IF EXISTS product_media_assets;
+DROP TABLE IF EXISTS product_claims;
+DROP TABLE IF EXISTS product_inventory_snapshots;
+DROP TABLE IF EXISTS product_variants;
+DROP TABLE IF EXISTS product_catalog_items;

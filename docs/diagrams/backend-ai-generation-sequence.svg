@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" role="img" aria-labelledby="title desc">
+  <title id="title">Backend AI generation sequence</title>
+  <desc id="desc">Sequence diagram for frontend submitting script, backend calling AI Runtime and receiving artifact webhooks.</desc>
+  <defs>
+    <style>
+      .bg{fill:#ffffff}.title{font:700 24px Arial,sans-serif;fill:#0f172a}.actor{fill:#eff6ff;stroke:#2563eb;stroke-width:2;rx:10}.ai{fill:#f0fdf4;stroke:#16a34a}.store{fill:#fff7ed;stroke:#ea580c}.t{font:14px Arial,sans-serif;fill:#334155}.h{font:700 15px Arial,sans-serif;fill:#0f172a}.small{font:12px Arial,sans-serif;fill:#475569}.life{stroke:#cbd5e1;stroke-width:2;stroke-dasharray:6 6}.msg{stroke:#334155;stroke-width:2;fill:none;marker-end:url(#arrow)}.ret{stroke:#64748b;stroke-width:2;fill:none;stroke-dasharray:7 5;marker-end:url(#arrow)}.note{fill:#f8fafc;stroke:#cbd5e1;stroke-width:1.5;rx:8}
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#334155"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="1280" height="860"/>
+  <text x="44" y="48" class="title">Script-to-Media Generation Sequence</text>
+  <text x="44" y="76" class="t">Frontend submits customer script to Backend. Backend creates a job, grants upload URLs, calls AI Runtime, then receives signed artifact events.</text>
+
+  <rect x="64" y="112" width="140" height="48" class="actor"/>
+  <text x="112" y="142" class="h">FE</text>
+  <rect x="282" y="112" width="180" height="48" class="actor"/>
+  <text x="332" y="142" class="h">Backend API</text>
+  <rect x="538" y="112" width="180" height="48" class="actor"/>
+  <text x="582" y="142" class="h">Storage</text>
+  <rect x="790" y="112" width="190" height="48" class="actor ai"/>
+  <text x="838" y="142" class="h">AI Runtime</text>
+  <rect x="1052" y="112" width="170" height="48" class="actor"/>
+  <text x="1088" y="142" class="h">SSE Feed</text>
+
+  <line x1="134" y1="160" x2="134" y2="816" class="life"/>
+  <line x1="372" y1="160" x2="372" y2="816" class="life"/>
+  <line x1="628" y1="160" x2="628" y2="816" class="life"/>
+  <line x1="885" y1="160" x2="885" y2="816" class="life"/>
+  <line x1="1137" y1="160" x2="1137" y2="816" class="life"/>
+
+  <path d="M134 210 H372" class="msg"/>
+  <text x="170" y="198" class="t">POST /scripts or /generation-jobs</text>
+  <text x="170" y="226" class="small">script, persona, voice_id, avatar_id, output options</text>
+
+  <rect x="298" y="246" width="148" height="68" class="note"/>
+  <text x="314" y="270" class="small">Validate tenant</text>
+  <text x="314" y="290" class="small">RBAC, quota, config</text>
+
+  <path d="M372 344 H628" class="msg"/>
+  <text x="408" y="332" class="t">Generate signed upload URLs</text>
+  <path d="M628 382 H372" class="ret"/>
+  <text x="432" y="372" class="t">audio/video/frames upload targets</text>
+
+  <path d="M372 430 H885" class="msg"/>
+  <text x="430" y="416" class="t">POST /v1/generation/jobs</text>
+  <text x="430" y="446" class="small">request_id, idempotency_key, tenant_id, script, config, upload_targets, callback_url</text>
+  <path d="M885 486 H372" class="ret"/>
+  <text x="584" y="474" class="t">accepted + ai_job_id</text>
+  <path d="M372 530 H134" class="ret"/>
+  <text x="178" y="518" class="t">job_id + processing</text>
+
+  <path d="M885 582 H628" class="msg"/>
+  <text x="676" y="570" class="t">PUT artifacts using signed URLs</text>
+  <text x="676" y="598" class="small">frames, audio, final video, thumbnail</text>
+
+  <path d="M885 650 H372" class="msg"/>
+  <text x="516" y="638" class="t">POST callback_url: ai.artifact.ready</text>
+  <text x="516" y="666" class="small">HMAC headers, event_id, artifact metadata</text>
+  <path d="M372 704 H1137" class="msg"/>
+  <text x="614" y="692" class="t">Publish progress/artifact event</text>
+  <path d="M1137 742 H134" class="ret"/>
+  <text x="486" y="730" class="t">FE receives artifact URLs/progress</text>
+
+  <path d="M885 794 H372" class="msg"/>
+  <text x="530" y="782" class="t">ai.generation.completed + usage</text>
+</svg>

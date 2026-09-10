@@ -1,0 +1,53 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 192
+    spike_limit_mib: 64
+  attributes/privacy:
+    actions:
+      - key: http.request.header.authorization
+        action: delete
+      - key: http.request.header.cookie
+        action: delete
+      - key: enduser.id
+        action: delete
+      - key: user.id
+        action: delete
+      - key: user.email
+        action: delete
+      - key: tenant.id
+        action: delete
+      - key: tenant_id
+        action: delete
+      - key: workspace.id
+        action: delete
+      - key: db.statement
+        action: delete
+  batch:
+    send_batch_size: 512
+    timeout: 5s
+
+exporters:
+  awsxray:
+    region: ${env:AWS_REGION}
+    index_all_attributes: false
+
+service:
+  pipelines:
+    traces:
+      receivers:
+        - otlp
+      processors:
+        - memory_limiter
+        - attributes/privacy
+        - batch
+      exporters:
+        - awsxray

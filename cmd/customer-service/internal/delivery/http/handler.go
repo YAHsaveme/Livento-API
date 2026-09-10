@@ -1,0 +1,224 @@
+package httpdelivery
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/httprate"
+	"github.com/livento/livento/cmd/customer-service/internal/domain"
+	"github.com/livento/livento/cmd/customer-service/internal/usecase"
+	"github.com/livento/livento/pkg/config"
+	"github.com/livento/livento/pkg/middleware"
+	"github.com/livento/livento/pkg/response"
+)
+
+type Handler struct {
+	usecase        *usecase.CustomerUsecase
+	jwt            config.JWTConfig
+	internalSecret string
+}
+
+func NewHandler(customerUsecase *usecase.CustomerUsecase, jwt config.JWTConfig, internalSecret ...string) *Handler {
+	secret := ""
+	if len(internalSecret) > 0 {
+		secret = strings.TrimSpace(internalSecret[0])
+	}
+	return &Handler{usecase: customerUsecase, jwt: jwt, internalSecret: secret}
+}
+
+func (h *Handler) RegisterRoutes(router chi.Router) {
+	router.Route("/api/v1/customer", func(router chi.Router) {
+		router.Get("/plans", h.ListPlans)
+		router.Get("/plans/catalog", h.GetPlanCatalog)
+		router.With(httprate.LimitByIP(5, 10*time.Minute)).Post("/inquiries", h.CreateInquiry)
+		router.With(httprate.LimitByIP(12, time.Minute)).Post("/support/conversations", h.StartConversation)
+		router.With(httprate.LimitByIP(20, time.Minute)).Post("/support/conversations/{conversationID}/messages", h.ReplyConversation)
+		router.With(httprate.LimitByIP(120, time.Minute)).Post("/payments/momo/ipn", h.MoMoIPN)
+	})
+
+	router.Route("/api/v1/workspaces/{tenantID}/billing", func(router chi.Router) {
+		router.Use(middleware.Auth(h.jwt))
+		router.Use(middleware.WorkspaceContext)
+		router.Post("/checkout", h.CreateCheckout)
+		router.Get("/orders/{orderID}", h.GetPaymentOrder)
+		router.Get("/subscription", h.GetSubscription)
+		router.Get("/entitlements", h.GetSubscription)
+	})
+
+	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
+}
+
+func (h *Handler) ConsumeEntitlement(w http.ResponseWriter, r *http.Request) {
+	var input usecase.ConsumeEntitlementInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Entitlement request is invalid")
+		return
+	}
+	result, err := h.usecase.ConsumeEntitlement(r.Context(), input)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, result)
+}
+
+func (h *Handler) requireInternal(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		provided := strings.TrimSpace(r.Header.Get("X-Livento-Internal-Secret"))
+		if h.internalSecret == "" ||
+			subtle.ConstantTimeCompare([]byte(provided), []byte(h.internalSecret)) != 1 {
+			response.Error(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "Internal authentication failed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
+	plans, err := h.usecase.ListPlans(r.Context())
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, plans)
+}
+
+func (h *Handler) GetPlanCatalog(w http.ResponseWriter, r *http.Request) {
+	catalog, err := h.usecase.GetPlanCatalog(r.Context())
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, catalog)
+}
+
+func (h *Handler) CreateInquiry(w http.ResponseWriter, r *http.Request) {
+	var input usecase.InquiryInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Dữ liệu liên hệ không hợp lệ")
+		return
+	}
+	inquiry, err := h.usecase.CreateInquiry(r.Context(), nil, input)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusAccepted, inquiry)
+}
+
+func (h *Handler) StartConversation(w http.ResponseWriter, r *http.Request) {
+	var input usecase.ConversationInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Tin nhắn không hợp lệ")
+		return
+	}
+	session, err := h.usecase.StartConversation(r.Context(), nil, input)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusCreated, session)
+}
+
+func (h *Handler) ReplyConversation(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Message string `json:"message"`
+	}
+	if err := decodeJSON(w, r, &input); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Tin nhắn không hợp lệ")
+		return
+	}
+	session, err := h.usecase.ReplyConversation(
+		r.Context(), chi.URLParam(r, "conversationID"),
+		strings.TrimSpace(r.Header.Get("X-Support-Token")), input.Message,
+	)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, session)
+}
+
+func (h *Handler) CreateCheckout(w http.ResponseWriter, r *http.Request) {
+	var input usecase.CheckoutInput
+	if err := decodeJSON(w, r, &input); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Yêu cầu thanh toán không hợp lệ")
+		return
+	}
+	session, err := h.usecase.CreateCheckout(
+		r.Context(), chi.URLParam(r, "tenantID"), middleware.GetUserID(r.Context()),
+		r.Header.Get("Idempotency-Key"), input,
+	)
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusCreated, session)
+}
+
+func (h *Handler) GetPaymentOrder(w http.ResponseWriter, r *http.Request) {
+	order, err := h.usecase.GetPaymentOrder(r.Context(), chi.URLParam(r, "tenantID"), middleware.GetUserID(r.Context()), chi.URLParam(r, "orderID"))
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, order)
+}
+
+func (h *Handler) GetSubscription(w http.ResponseWriter, r *http.Request) {
+	subscription, err := h.usecase.GetSubscription(r.Context(), chi.URLParam(r, "tenantID"), middleware.GetUserID(r.Context()))
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, subscription)
+}
+
+func (h *Handler) MoMoIPN(w http.ResponseWriter, r *http.Request) {
+	payload, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil {
+		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Invalid callback")
+		return
+	}
+	if _, err := h.usecase.HandleMoMoCallback(r.Context(), payload); err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, domain.ErrInvalidInput):
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Dữ liệu chưa hợp lệ")
+	case errors.Is(err, domain.ErrForbidden):
+		response.Error(w, r, http.StatusForbidden, "FORBIDDEN", "Bạn không có quyền truy cập dữ liệu này")
+	case errors.Is(err, domain.ErrNotFound):
+		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Không tìm thấy dữ liệu")
+	case errors.Is(err, domain.ErrProviderDisabled):
+		response.Error(w, r, http.StatusServiceUnavailable, "PAYMENT_NOT_CONFIGURED", "Kênh thanh toán chưa được cấu hình")
+	case errors.Is(err, domain.ErrInvalidSignature):
+		response.Error(w, r, http.StatusUnauthorized, "INVALID_SIGNATURE", "Invalid callback signature")
+	default:
+		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Hệ thống chưa thể hoàn tất yêu cầu")
+	}
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("request body must contain one JSON object")
+	}
+	return nil
+}

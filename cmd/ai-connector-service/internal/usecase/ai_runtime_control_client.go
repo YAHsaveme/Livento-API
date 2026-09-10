@@ -1,0 +1,400 @@
+package usecase
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+)
+
+type AIRuntimeProviderClient interface {
+	Health(ctx context.Context) (domain.AIRuntimeHealth, error)
+	Readiness(ctx context.Context) (domain.AIRuntimeHealth, error)
+	StartRuntimeSession(ctx context.Context, avatarID string, isSandbox bool) (AIRuntimeProviderSessionStart, error)
+	Say(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeSayRequest) (domain.AIRuntimeSayResponse, error)
+	Interrupt(ctx context.Context, runtimeSessionID string) error
+	Stop(ctx context.Context, runtimeSessionID string) error
+	Attach(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeAttachRequest) (map[string]any, error)
+	Events(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeEventsRequest) (domain.AIRuntimeEventsResponse, error)
+	ApplyConfig(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeRuntimeConfig) (domain.AIRuntimeConfigResponse, error)
+	BindScriptSet(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeScriptSetBindingRequest) (map[string]any, error)
+	CreatePlan(ctx context.Context, runtimeSessionID string, req domain.AIRuntimePlanRequest) (domain.AIRuntimePlanResponse, error)
+	MintMediaToken(ctx context.Context, runtimeSessionID string) (domain.AIRuntimeMediaToken, error)
+	CreateAvatar(ctx context.Context, req AIRuntimeProviderAvatarRequest) (AIRuntimeProviderAvatar, error)
+	ListAvatars(ctx context.Context) ([]AIRuntimeProviderAvatar, error)
+	GetAvatar(ctx context.Context, runtimeAvatarID string) (AIRuntimeProviderAvatar, error)
+	UpdateAvatar(ctx context.Context, runtimeAvatarID string, req AIRuntimeProviderAvatarUpdate) (AIRuntimeProviderAvatar, error)
+	DeleteAvatar(ctx context.Context, runtimeAvatarID string) error
+	RegenerateAvatarIdle(ctx context.Context, runtimeAvatarID string) (map[string]any, error)
+	EngineStatus(ctx context.Context) (map[string]any, error)
+	SwapLLM(ctx context.Context, req map[string]any) (map[string]any, error)
+	SwapTTS(ctx context.Context, req map[string]any) (map[string]any, error)
+	ApplyTTSPreset(ctx context.Context, presetID string) (map[string]any, error)
+	AdminConfig(ctx context.Context) (map[string]any, error)
+	AdminHealth(ctx context.Context) (domain.AIRuntimeHealth, error)
+}
+
+type AIRuntimeProviderSessionStart struct {
+	SessionID          string `json:"session_id"`
+	LiveKitURL         string `json:"livekit_url"`
+	LiveKitClientToken string `json:"livekit_client_token"`
+	Mode               string `json:"mode"`
+}
+
+type AIRuntimeProviderAvatarRequest struct {
+	Scope       string `json:"scope"`
+	RefPhotoURL string `json:"ref_photo_url,omitempty"`
+	Voice       string `json:"voice,omitempty"`
+}
+
+type AIRuntimeProviderAvatarUpdate struct {
+	Scope       *string `json:"scope,omitempty"`
+	RefPhotoURL *string `json:"ref_photo_url,omitempty"`
+	Voice       *string `json:"voice,omitempty"`
+}
+
+type AIRuntimeProviderAvatar struct {
+	AvatarID    string `json:"avatar_id"`
+	Scope       string `json:"scope"`
+	RefPhotoURL string `json:"ref_photo_url,omitempty"`
+	Voice       string `json:"voice,omitempty"`
+	Status      string `json:"status"`
+}
+
+type AIRuntimeHTTPError struct {
+	StatusCode int
+	Detail     string
+}
+
+func (e *AIRuntimeHTTPError) Error() string {
+	if e == nil {
+		return "AI runtime request failed"
+	}
+	if e.Detail == "" {
+		return fmt.Sprintf("AI runtime returned HTTP %d", e.StatusCode)
+	}
+	return fmt.Sprintf("AI runtime returned HTTP %d: %s", e.StatusCode, e.Detail)
+}
+
+func (e *AIRuntimeHTTPError) Is(target error) bool {
+	return target == domain.ErrAIRuntimeUnavailable && e != nil && e.StatusCode >= 500
+}
+
+func newAIRuntimeHTTPError(statusCode int, body []byte) error {
+	detail := ""
+	var payload struct {
+		Detail any `json:"detail"`
+	}
+	if json.Unmarshal(body, &payload) == nil && payload.Detail != nil {
+		switch value := payload.Detail.(type) {
+		case string:
+			detail = value
+		default:
+			if encoded, err := json.Marshal(value); err == nil {
+				detail = string(encoded)
+			}
+		}
+	}
+	if detail == "" {
+		detail = strings.TrimSpace(string(body))
+	}
+	if len(detail) > 512 {
+		detail = detail[:512]
+	}
+	return &AIRuntimeHTTPError{StatusCode: statusCode, Detail: detail}
+}
+
+func (c *HTTPAIRuntimeClient) Health(ctx context.Context) (domain.AIRuntimeHealth, error) {
+	var response domain.AIRuntimeHealth
+	err := c.doJSON(ctx, http.MethodGet, "/health/live", nil, &response, runtimeAuthNone, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) Readiness(ctx context.Context) (domain.AIRuntimeHealth, error) {
+	var response domain.AIRuntimeHealth
+	err := c.doJSON(ctx, http.MethodGet, "/health/ready", nil, &response, runtimeAuthNone, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) StartRuntimeSession(ctx context.Context, avatarID string, isSandbox bool) (AIRuntimeProviderSessionStart, error) {
+	var response AIRuntimeProviderSessionStart
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", map[string]any{
+		"avatar_id":  emptyStringAsNil(avatarID),
+		"is_sandbox": isSandbox,
+	}, &response, runtimeAuthViewer, "", "")
+	if err != nil {
+		return AIRuntimeProviderSessionStart{}, err
+	}
+	if strings.TrimSpace(response.SessionID) == "" {
+		return AIRuntimeProviderSessionStart{}, fmt.Errorf("AI runtime start response missing session_id")
+	}
+	return response, nil
+}
+
+func (c *HTTPAIRuntimeClient) Say(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeSayRequest) (domain.AIRuntimeSayResponse, error) {
+	var response domain.AIRuntimeSayResponse
+	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/say", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) Interrupt(ctx context.Context, runtimeSessionID string) error {
+	var response map[string]any
+	return c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/interrupt", nil, &response, runtimeAuthViewer, "", "")
+}
+
+func (c *HTTPAIRuntimeClient) Stop(ctx context.Context, runtimeSessionID string) error {
+	var response map[string]any
+	return c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/stop", nil, &response, runtimeAuthViewer, "", "")
+}
+
+func (c *HTTPAIRuntimeClient) Attach(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeAttachRequest) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/attach", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) Events(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeEventsRequest) (domain.AIRuntimeEventsResponse, error) {
+	var response domain.AIRuntimeEventsResponse
+	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/events", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) ApplyConfig(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeRuntimeConfig) (domain.AIRuntimeConfigResponse, error) {
+	var response domain.AIRuntimeConfigResponse
+	err := c.doJSON(ctx, http.MethodPatch, runtimeSessionPath(runtimeSessionID)+"/config", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) BindScriptSet(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeScriptSetBindingRequest) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPut, runtimeSessionPath(runtimeSessionID)+"/script-set", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) CreatePlan(ctx context.Context, runtimeSessionID string, req domain.AIRuntimePlanRequest) (domain.AIRuntimePlanResponse, error) {
+	var response domain.AIRuntimePlanResponse
+	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/plan/create", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) MintMediaToken(ctx context.Context, runtimeSessionID string) (domain.AIRuntimeMediaToken, error) {
+	var response domain.AIRuntimeMediaToken
+	path := "/api/v1/media/livekit/room/" + url.PathEscape(strings.TrimSpace(runtimeSessionID))
+	err := c.doJSON(ctx, http.MethodPost, path, nil, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) CreateAvatar(ctx context.Context, req AIRuntimeProviderAvatarRequest) (AIRuntimeProviderAvatar, error) {
+	var response AIRuntimeProviderAvatar
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/avatars", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) ListAvatars(ctx context.Context) ([]AIRuntimeProviderAvatar, error) {
+	var response struct {
+		Avatars []AIRuntimeProviderAvatar `json:"avatars"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/avatars", nil, &response, runtimeAuthViewer, "", "")
+	return response.Avatars, err
+}
+
+func (c *HTTPAIRuntimeClient) GetAvatar(ctx context.Context, runtimeAvatarID string) (AIRuntimeProviderAvatar, error) {
+	var response AIRuntimeProviderAvatar
+	err := c.doJSON(ctx, http.MethodGet, runtimeAvatarPath(runtimeAvatarID), nil, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) UpdateAvatar(ctx context.Context, runtimeAvatarID string, req AIRuntimeProviderAvatarUpdate) (AIRuntimeProviderAvatar, error) {
+	var response AIRuntimeProviderAvatar
+	err := c.doJSON(ctx, http.MethodPut, runtimeAvatarPath(runtimeAvatarID), req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) DeleteAvatar(ctx context.Context, runtimeAvatarID string) error {
+	var response map[string]any
+	return c.doJSON(ctx, http.MethodDelete, runtimeAvatarPath(runtimeAvatarID), nil, &response, runtimeAuthViewer, "", "")
+}
+
+func (c *HTTPAIRuntimeClient) RegenerateAvatarIdle(ctx context.Context, runtimeAvatarID string) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, runtimeAvatarPath(runtimeAvatarID)+"/idle/regenerate", nil, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) EngineStatus(ctx context.Context) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/engines", nil, &response, runtimeAuthAdmin, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) SwapLLM(ctx context.Context, req map[string]any) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/engines/llm", req, &response, runtimeAuthAdmin, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) SwapTTS(ctx context.Context, req map[string]any) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/engines/tts", req, &response, runtimeAuthAdmin, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) ApplyTTSPreset(ctx context.Context, presetID string) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/engines/tts/preset", map[string]string{
+		"preset_id": presetID,
+	}, &response, runtimeAuthAdmin, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) AdminConfig(ctx context.Context) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/admin/config", nil, &response, runtimeAuthAdmin, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) AdminHealth(ctx context.Context) (domain.AIRuntimeHealth, error) {
+	var response domain.AIRuntimeHealth
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/admin/health", nil, &response, runtimeAuthAdmin, "", "")
+	return response, err
+}
+
+func runtimeSessionPath(runtimeSessionID string) string {
+	return "/api/v1/sessions/" + url.PathEscape(strings.TrimSpace(runtimeSessionID))
+}
+
+func runtimeAvatarPath(runtimeAvatarID string) string {
+	return "/api/v1/avatars/" + url.PathEscape(strings.TrimSpace(runtimeAvatarID))
+}
+
+func emptyStringAsNil(value string) any {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	return strings.TrimSpace(value)
+}
+
+// DummyAIRuntime implements the full provider contract for local Livento
+// development. Production refuses to boot without a real runtime URL.
+func (d *DummyAIRuntime) Health(context.Context) (domain.AIRuntimeHealth, error) {
+	return domain.AIRuntimeHealth{OK: true, Status: "dummy", RenderBackend: "dummy"}, nil
+}
+
+func (d *DummyAIRuntime) Readiness(context.Context) (domain.AIRuntimeHealth, error) {
+	return domain.AIRuntimeHealth{OK: true, Status: "ready", RenderBackend: "dummy"}, nil
+}
+
+func (d *DummyAIRuntime) StartRuntimeSession(context.Context, string, bool) (AIRuntimeProviderSessionStart, error) {
+	sessionID := "dummy-session-" + uuid.NewString()
+	return AIRuntimeProviderSessionStart{
+		SessionID:  sessionID,
+		LiveKitURL: "ws://localhost:7880",
+		Mode:       "DUMMY",
+	}, nil
+}
+
+func (d *DummyAIRuntime) Say(_ context.Context, _ string, req domain.AIRuntimeSayRequest) (domain.AIRuntimeSayResponse, error) {
+	return domain.AIRuntimeSayResponse{OK: true, Reply: req.Text}, nil
+}
+
+func (d *DummyAIRuntime) Interrupt(context.Context, string) error { return nil }
+func (d *DummyAIRuntime) Stop(context.Context, string) error      { return nil }
+
+func (d *DummyAIRuntime) Attach(context.Context, string, domain.AIRuntimeAttachRequest) (map[string]any, error) {
+	return map[string]any{"ok": true}, nil
+}
+
+func (d *DummyAIRuntime) Events(_ context.Context, _ string, req domain.AIRuntimeEventsRequest) (domain.AIRuntimeEventsResponse, error) {
+	outcomes := make([]domain.AIRuntimeEventOutcome, 0, len(req.Events))
+	for _, event := range req.Events {
+		outcomes = append(outcomes, domain.AIRuntimeEventOutcome{EventID: event.EventID, Status: "accepted", CommentID: uuid.NewString()})
+	}
+	return domain.AIRuntimeEventsResponse{Events: outcomes, Accepted: len(outcomes)}, nil
+}
+
+func (d *DummyAIRuntime) ApplyConfig(context.Context, string, domain.AIRuntimeRuntimeConfig) (domain.AIRuntimeConfigResponse, error) {
+	return domain.AIRuntimeConfigResponse{OK: true, ConfigRevision: 1}, nil
+}
+
+func (d *DummyAIRuntime) BindScriptSet(_ context.Context, _ string, req domain.AIRuntimeScriptSetBindingRequest) (map[string]any, error) {
+	return map[string]any{"ok": true, "script_set_id": req.ScriptSetID}, nil
+}
+
+func (d *DummyAIRuntime) CreatePlan(_ context.Context, sessionID string, _ domain.AIRuntimePlanRequest) (domain.AIRuntimePlanResponse, error) {
+	return domain.AIRuntimePlanResponse{OK: true, SessionID: sessionID}, nil
+}
+
+func (d *DummyAIRuntime) MintMediaToken(_ context.Context, sessionID string) (domain.AIRuntimeMediaToken, error) {
+	return domain.AIRuntimeMediaToken{
+		LiveKitURL: "ws://localhost:7880",
+		Room:       sessionID,
+	}, nil
+}
+
+func (d *DummyAIRuntime) CreateAvatar(_ context.Context, req AIRuntimeProviderAvatarRequest) (AIRuntimeProviderAvatar, error) {
+	return AIRuntimeProviderAvatar{
+		AvatarID:    "dummy-avatar-" + uuid.NewString(),
+		Scope:       req.Scope,
+		RefPhotoURL: req.RefPhotoURL,
+		Voice:       req.Voice,
+		Status:      "ready",
+	}, nil
+}
+
+func (d *DummyAIRuntime) ListAvatars(context.Context) ([]AIRuntimeProviderAvatar, error) {
+	return []AIRuntimeProviderAvatar{}, nil
+}
+
+func (d *DummyAIRuntime) GetAvatar(context.Context, string) (AIRuntimeProviderAvatar, error) {
+	return AIRuntimeProviderAvatar{}, domain.ErrAIRuntimeAvatarNotFound
+}
+
+func (d *DummyAIRuntime) UpdateAvatar(_ context.Context, runtimeAvatarID string, req AIRuntimeProviderAvatarUpdate) (AIRuntimeProviderAvatar, error) {
+	avatar := AIRuntimeProviderAvatar{AvatarID: runtimeAvatarID, Status: "ready"}
+	if req.Scope != nil {
+		avatar.Scope = *req.Scope
+	}
+	if req.RefPhotoURL != nil {
+		avatar.RefPhotoURL = *req.RefPhotoURL
+	}
+	if req.Voice != nil {
+		avatar.Voice = *req.Voice
+	}
+	return avatar, nil
+}
+
+func (d *DummyAIRuntime) DeleteAvatar(context.Context, string) error { return nil }
+
+func (d *DummyAIRuntime) RegenerateAvatarIdle(_ context.Context, runtimeAvatarID string) (map[string]any, error) {
+	return map[string]any{"ok": true, "avatar_id": runtimeAvatarID, "status": "ready", "frames": 75}, nil
+}
+
+func (d *DummyAIRuntime) EngineStatus(context.Context) (map[string]any, error) {
+	return map[string]any{"mode": "dummy"}, nil
+}
+
+func (d *DummyAIRuntime) SwapLLM(context.Context, map[string]any) (map[string]any, error) {
+	return nil, errors.New("dummy runtime cannot swap LLM")
+}
+
+func (d *DummyAIRuntime) SwapTTS(context.Context, map[string]any) (map[string]any, error) {
+	return nil, errors.New("dummy runtime cannot swap TTS")
+}
+
+func (d *DummyAIRuntime) ApplyTTSPreset(context.Context, string) (map[string]any, error) {
+	return nil, errors.New("dummy runtime cannot apply TTS preset")
+}
+
+func (d *DummyAIRuntime) AdminConfig(context.Context) (map[string]any, error) {
+	return map[string]any{"app_env": "development", "render_backend": "dummy"}, nil
+}
+
+func (d *DummyAIRuntime) AdminHealth(ctx context.Context) (domain.AIRuntimeHealth, error) {
+	return d.Readiness(ctx)
+}

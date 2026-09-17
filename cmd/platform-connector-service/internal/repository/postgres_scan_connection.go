@@ -9,6 +9,7 @@ import (
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func scanConnection(row scannable) (*domain.PlatformConnection, error) {
@@ -47,6 +48,7 @@ func (r *postgresPlatformRepo) scanConnectionTokens(row scannable) (*domain.Stor
 	var accessCiphertext, refreshCiphertext []byte
 	var credentialKeyID, accessToken, refreshToken sql.NullString
 	var accessExpires, refreshExpires sql.NullTime
+	var metadataJSON []byte
 
 	err := row.Scan(
 		&tokens.ConnectionID,
@@ -61,6 +63,9 @@ func (r *postgresPlatformRepo) scanConnectionTokens(row scannable) (*domain.Stor
 		&accessExpires,
 		&refreshExpires,
 		&tokens.Status,
+		&metadataJSON,
+		&tokens.Revision,
+		&tokens.ShopGrantID,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -69,6 +74,22 @@ func (r *postgresPlatformRepo) scanConnectionTokens(row scannable) (*domain.Stor
 		return nil, err
 	}
 
+	metadata, err := unmarshalJSON(metadataJSON)
+	if err != nil {
+		return nil, err
+	}
+	var scopes []string
+	if items, ok := metadata["scopes"].([]any); ok {
+		for _, value := range items {
+			if scope, ok := value.(string); ok {
+				scopes = append(scopes, splitConnectionScopes(scope)...)
+			}
+		}
+	} else if raw, ok := metadata["scope"].(string); ok {
+		scopes = splitConnectionScopes(raw)
+	}
+	tokens.Scope = strings.Join(scopes, " ")
+	tokens.ShopSellerOpenID, _ = metadata["seller_open_id"].(string)
 	if len(accessCiphertext) > 0 {
 		if r.keyring == nil {
 			return nil, domain.ErrCredentialEncryption
@@ -169,6 +190,9 @@ func scanTradeOrder(row scannable) (*domain.TradeOrder, error) {
 		&order.UpdatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrOrderNotFound
+		}
 		return nil, err
 	}
 
@@ -229,4 +253,17 @@ func timePtr(value sql.NullTime) *time.Time {
 	}
 	t := value.Time.UTC()
 	return &t
+}
+
+func splitConnectionScopes(value string) []string {
+	fields := strings.FieldsFunc(value, func(char rune) bool { return char == ',' || unicode.IsSpace(char) })
+	scopes := make([]string, 0, len(fields))
+	seen := map[string]bool{}
+	for _, scope := range fields {
+		if !seen[scope] {
+			scopes = append(scopes, scope)
+			seen[scope] = true
+		}
+	}
+	return scopes
 }

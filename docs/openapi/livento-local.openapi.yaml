@@ -1564,6 +1564,592 @@ paths:
           description: Không có quyền truy cập workspace
         "404":
           description: Nền tảng chưa được hỗ trợ
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/readiness":
+    {
+      "servers":
+        [
+          {
+            "url": "http://localhost:8005",
+            "description": "Platform connector service direct route",
+          },
+        ],
+      "get":
+        {
+          "tags": ["Platform Connector"],
+          "summary": "Kiểm tra quyền TikTok của tài khoản được chọn",
+          "description": "Read-only. Missing or inactive connections never inherit scopes from app defaults.",
+          "security": [{ "bearerAuth": [] }],
+          "parameters":
+            [
+              { "$ref": "#/components/parameters/TenantID" },
+              {
+                "name": "connection_id",
+                "in": "query",
+                "schema": { "type": "string", "format": "uuid" },
+              },
+            ],
+          "responses":
+            {
+              "200":
+                {
+                  "description": "Success",
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "allOf":
+                                [
+                                  {
+                                    "$ref": "#/components/schemas/APIEnvelope",
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties":
+                                      {
+                                        "data":
+                                          {
+                                            "$ref": "#/components/schemas/TikTokReadiness",
+                                          },
+                                      },
+                                  },
+                                ],
+                            },
+                        },
+                    },
+                },
+              "400":
+                { "description": "Invalid input or current creator choices" },
+              "401":
+                { "description": "Authentication or provider token expired" },
+              "403": { "description": "Insufficient workspace role" },
+              "404":
+                {
+                  "description": "Connection does not belong to this tenant and TikTok",
+                },
+              "503":
+                {
+                  "description": "TikTok application or credential protection is not configured",
+                },
+            },
+        },
+    }
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/connections/{connectionID}/profile":
+    {
+      "servers":
+        [
+          {
+            "url": "http://localhost:8005",
+            "description": "Platform connector service direct route",
+          },
+        ],
+      "get":
+        {
+          "tags": ["Platform Connector"],
+          "summary": "Đọc hồ sơ tài khoản TikTok",
+          "description": "Tenant member access. Only TikTok connections accepted; credentials remain server-side.",
+          "security": [{ "bearerAuth": [] }],
+          "parameters":
+            [
+              { "$ref": "#/components/parameters/TenantID" },
+              {
+                "name": "connectionID",
+                "in": "path",
+                "required": true,
+                "schema": { "type": "string", "format": "uuid" },
+              },
+            ],
+          "responses":
+            {
+              "200":
+                {
+                  "description": "Success",
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "allOf":
+                                [
+                                  {
+                                    "$ref": "#/components/schemas/APIEnvelope",
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties":
+                                      {
+                                        "data":
+                                          {
+                                            "$ref": "#/components/schemas/TikTokProfile",
+                                          },
+                                      },
+                                  },
+                                ],
+                            },
+                        },
+                    },
+                },
+              "400":
+                { "description": "Invalid input or current creator choices" },
+              "401":
+                { "description": "Authentication or provider token expired" },
+              "403": { "description": "Insufficient workspace role" },
+              "404":
+                {
+                  "description": "Connection does not belong to this tenant and TikTok",
+                },
+              "503":
+                {
+                  "description": "TikTok application or credential protection is not configured",
+                },
+            },
+        },
+    }
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/connections/{connectionID}/videos":
+    {"servers": [{"url": "http://localhost:8005"}], "get": {"tags": ["Platform Connector"], "summary": "Danh sách video công khai của tài khoản TikTok", "description": "Uses TikTok Display API with the current user grant video.list; 20 items per page. Cursor and counters are decimal strings to preserve precision. Read on demand; not a publication ledger or analytics time series.", "security": [{"bearerAuth": []}], "parameters": [{"name": "tenantID", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "connectionID", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "cursor", "in": "query", "schema": {"type": "string", "pattern": "^[0-9]+$"}}], "responses": {"200": {"description": "Video data authorized for the selected account. No token or raw embed HTML is returned.", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/APIEnvelope"}, {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/TikTokVideoPage"}}}]}}}}, "400": {"description": "Invalid cursor or 1-20 video IDs required"}, "401": {"description": "Login or platform authorization required"}, "403": {"description": "Workspace access denied or TIKTOK_VIDEO_LIST_SCOPE_REQUIRED"}, "429": {"description": "TIKTOK_RATE_LIMITED"}, "502": {"description": "TIKTOK_DISPLAY_UNAVAILABLE"}}}}
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/connections/{connectionID}/videos/query":
+    {"servers": [{"url": "http://localhost:8005"}], "post": {"tags": ["Platform Connector"], "summary": "Làm mới thông tin các video đã chọn", "description": "Read-only operation available to workspace members. TikTok verifies videos belong to the authorized account. Omitted videos may no longer be available.", "security": [{"bearerAuth": []}], "parameters": [{"name": "tenantID", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "connectionID", "in": "path", "required": true, "schema": {"type": "string"}}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["video_ids"], "properties": {"video_ids": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "pattern": "^[0-9]{1,30}$"}}}}}}}, "responses": {"200": {"description": "Video data authorized for the selected account. No token or raw embed HTML is returned.", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/APIEnvelope"}, {"type": "object", "properties": {"data": {"$ref": "#/components/schemas/TikTokVideoPage"}}}]}}}}, "400": {"description": "Invalid cursor or 1-20 video IDs required"}, "401": {"description": "Login or platform authorization required"}, "403": {"description": "Workspace access denied or TIKTOK_VIDEO_LIST_SCOPE_REQUIRED"}, "429": {"description": "TIKTOK_RATE_LIMITED"}, "502": {"description": "TIKTOK_DISPLAY_UNAVAILABLE"}}}}
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/connections/{connectionID}/creator-info":
+    {
+      "servers":
+        [
+          {
+            "url": "http://localhost:8005",
+            "description": "Platform connector service direct route",
+          },
+        ],
+      "get":
+        {
+          "tags": ["Platform Connector"],
+          "summary": "Đọc quyền đăng hiện tại của nhà sáng tạo",
+          "description": "Read immediately before rendering the posting form. Provider may reject posting due to creator caps.",
+          "security": [{ "bearerAuth": [] }],
+          "parameters":
+            [
+              { "$ref": "#/components/parameters/TenantID" },
+              {
+                "name": "connectionID",
+                "in": "path",
+                "required": true,
+                "schema": { "type": "string", "format": "uuid" },
+              },
+            ],
+          "responses":
+            {
+              "200":
+                {
+                  "description": "Success",
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "allOf":
+                                [
+                                  {
+                                    "$ref": "#/components/schemas/APIEnvelope",
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties":
+                                      {
+                                        "data":
+                                          {
+                                            "$ref": "#/components/schemas/TikTokCreatorInfo",
+                                          },
+                                      },
+                                  },
+                                ],
+                            },
+                        },
+                    },
+                },
+              "400":
+                { "description": "Invalid input or current creator choices" },
+              "401":
+                { "description": "Authentication or provider token expired" },
+              "403": { "description": "Insufficient workspace role" },
+              "404":
+                {
+                  "description": "Connection does not belong to this tenant and TikTok",
+                },
+              "503":
+                {
+                  "description": "TikTok application or credential protection is not configured",
+                },
+            },
+        },
+    }
+  /api/v1/workspaces/{tenantID}/platforms/tiktok/connections/{connectionID}/posts:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    get:
+      tags: [Platform Connector]
+      summary: Lịch sử xuất bản TikTok theo tài khoản
+      description: Workspace members can read saved history, including disconnected accounts. Returns up to 50 newest items and a cursor. Does not contact TikTok or expose source/upload URLs, request hashes or credentials. SUBMITTING older than two minutes is displayed as OUTCOME_UNKNOWN; it is never automatically resubmitted.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TenantID'
+        - name: connectionID
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: cursor
+          in: query
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Saved publication history
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/APIEnvelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [items]
+                        properties:
+                          items:
+                            type: array
+                            items: {$ref: '#/components/schemas/TikTokPublication'}
+                          next_cursor: {type: string, format: uuid}
+        '400': {description: Invalid cursor}
+        '403': {description: Workspace access denied}
+        '404': {description: Account not found in this workspace}
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/connections/{connectionID}/posts/video/direct":
+    {
+      "servers":
+        [
+          {
+            "url": "http://localhost:8005",
+            "description": "Platform connector service direct route",
+          },
+        ],
+      "post":
+        {
+          "tags": ["Platform Connector"],
+          "summary": "Khởi tạo đăng video TikTok",
+          "description": "Owner/admin only. Requeries creator info before creation; rejects disallowed privacy, interactions and branded SELF_ONLY content. Missing interaction choices default to disabled. Requires explicit client-side preview and consent. Provider creation is not automatically retried after an ambiguous failure. Persists a command before provider init. Supply a stable UUID request_id for retries; the same account/key/body reuses the saved receipt and never repeats an uncertain send. Legacy clients receive a server-generated request_id.",
+          "security": [{ "bearerAuth": [] }],
+          "parameters":
+            [
+              { "$ref": "#/components/parameters/TenantID" },
+              {
+                "name": "connectionID",
+                "in": "path",
+                "required": true,
+                "schema": { "type": "string", "format": "uuid" },
+              },
+            ],
+          "responses":
+            {
+              "202":
+                {
+                  "description": "Success",
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "allOf":
+                                [
+                                  {
+                                    "$ref": "#/components/schemas/APIEnvelope",
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties":
+                                      {
+                                        "data":
+                                          {
+                                            "$ref": "#/components/schemas/TikTokDirectVideoPostResult",
+                                          },
+                                      },
+                                  },
+                                ],
+                            },
+                        },
+                    },
+                },
+              "400":
+                { "description": "Invalid input or current creator choices" },
+              "401":
+                { "description": "Authentication or provider token expired" },
+              "403": { "description": "Insufficient workspace role" },
+              "404":
+                {
+                  "description": "Connection does not belong to this tenant and TikTok",
+                },
+              "409": { "description": "PUBLICATION_CONFLICT for a changed body; PUBLICATION_OUTCOME_UNKNOWN for a pending or ambiguous send. Inspect history instead of creating a new request." },
+              "503":
+                {
+                  "description": "TikTok application or credential protection is not configured",
+                },
+            },
+          "requestBody":
+            {
+              "required": true,
+              "content":
+                {
+                  "application/json":
+                    {
+                      "schema":
+                        {
+                          "$ref": "#/components/schemas/TikTokDirectVideoPostRequest",
+                        },
+                    },
+                },
+            },
+        },
+    }
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/connections/{connectionID}/posts/status":
+    {
+      "servers":
+        [
+          {
+            "url": "http://localhost:8005",
+            "description": "Platform connector service direct route",
+          },
+        ],
+      "post":
+        {
+          "tags": ["Platform Connector"],
+          "summary": "Đọc trạng thái xử lý video TikTok",
+          "description": "Owner/admin only. PUBLISH_COMPLETE does not alone prove public visibility. Use exact returned publish_id.",
+          "security": [{ "bearerAuth": [] }],
+          "parameters":
+            [
+              { "$ref": "#/components/parameters/TenantID" },
+              {
+                "name": "connectionID",
+                "in": "path",
+                "required": true,
+                "schema": { "type": "string", "format": "uuid" },
+              },
+            ],
+          "responses":
+            {
+              "200":
+                {
+                  "description": "Success",
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "allOf":
+                                [
+                                  {
+                                    "$ref": "#/components/schemas/APIEnvelope",
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties":
+                                      {
+                                        "data":
+                                          {
+                                            "$ref": "#/components/schemas/TikTokPostStatus",
+                                          },
+                                      },
+                                  },
+                                ],
+                            },
+                        },
+                    },
+                },
+              "400":
+                { "description": "Invalid input or current creator choices" },
+              "401":
+                { "description": "Authentication or provider token expired" },
+              "403": { "description": "Insufficient workspace role" },
+              "404":
+                {
+                  "description": "Connection does not belong to this tenant and TikTok",
+                },
+              "503":
+                {
+                  "description": "TikTok application or credential protection is not configured",
+                },
+            },
+          "requestBody":
+            {
+              "required": true,
+              "content":
+                {
+                  "application/json":
+                    {
+                      "schema":
+                        {
+                          "$ref": "#/components/schemas/TikTokPostStatusRequest",
+                        },
+                    },
+                },
+            },
+        },
+    }
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/oauth/authorize":
+    {
+      "servers":
+        [
+          {
+            "url": "http://localhost:8005",
+            "description": "Platform connector service direct route",
+          },
+        ],
+      "post":
+        {
+          "tags": ["Platform Connector"],
+          "summary": "Bắt đầu cấp quyền TikTok",
+          "description": "Owner/admin only. Signed expiring state bound to tenant, actor and redirect. Posting scope is requested only when user opts into publishing.",
+          "security": [{ "bearerAuth": [] }],
+          "parameters": [{ "$ref": "#/components/parameters/TenantID" }],
+          "responses":
+            {
+              "200":
+                {
+                  "description": "Success",
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "allOf":
+                                [
+                                  {
+                                    "$ref": "#/components/schemas/APIEnvelope",
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties":
+                                      {
+                                        "data":
+                                          {
+                                            "$ref": "#/components/schemas/TikTokAuthorizationURL",
+                                          },
+                                      },
+                                  },
+                                ],
+                            },
+                        },
+                    },
+                },
+              "400":
+                { "description": "Invalid input or current creator choices" },
+              "401":
+                { "description": "Authentication or provider token expired" },
+              "403": { "description": "Insufficient workspace role" },
+              "404":
+                {
+                  "description": "Connection does not belong to this tenant and TikTok",
+                },
+              "503":
+                {
+                  "description": "TikTok application or credential protection is not configured",
+                },
+            },
+          "requestBody":
+            {
+              "required": true,
+              "content":
+                {
+                  "application/json":
+                    {
+                      "schema":
+                        {
+                          "$ref": "#/components/schemas/TikTokAuthorizeRequest",
+                        },
+                    },
+                },
+            },
+        },
+    }
+  "/api/v1/workspaces/{tenantID}/platforms/tiktok/oauth/token":
+    {
+      "servers":
+        [
+          {
+            "url": "http://localhost:8005",
+            "description": "Platform connector service direct route",
+          },
+        ],
+      "post":
+        {
+          "tags": ["Platform Connector"],
+          "summary": "Hoàn tất cấp quyền TikTok",
+          "description": "Owner/admin only. Validates signed state and atomically consumes its PostgreSQL digest before provider exchange. Missing, expired or replayed requests fail closed; OAUTH_STATE_UNAVAILABLE requires a new authorization request.",
+          "security": [{ "bearerAuth": [] }],
+          "parameters": [{ "$ref": "#/components/parameters/TenantID" }],
+          "responses":
+            {
+              "200":
+                {
+                  "description": "Success",
+                  "content":
+                    {
+                      "application/json":
+                        {
+                          "schema":
+                            {
+                              "allOf":
+                                [
+                                  {
+                                    "$ref": "#/components/schemas/APIEnvelope",
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties":
+                                      {
+                                        "data":
+                                          {
+                                            "$ref": "#/components/schemas/TikTokExchangeResult",
+                                          },
+                                      },
+                                  },
+                                ],
+                            },
+                        },
+                    },
+                },
+              "400":
+                { "description": "Invalid input or OAUTH_STATE_UNAVAILABLE; start authorization again" },
+              "401":
+                { "description": "Authentication or provider token expired" },
+              "403": { "description": "Insufficient workspace role" },
+              "404":
+                {
+                  "description": "Connection does not belong to this tenant and TikTok",
+                },
+              "503":
+                {
+                  "description": "TikTok application or credential protection is not configured",
+                },
+            },
+          "requestBody":
+            {
+              "required": true,
+              "content":
+                {
+                  "application/json":
+                    {
+                      "schema":
+                        {
+                          "$ref": "#/components/schemas/TikTokExchangeRequest",
+                        },
+                    },
+                },
+            },
+        },
+    }
   /api/v1/workspaces/{tenantID}/platforms/{platform}/oauth/authorize:
     servers:
       - url: http://localhost:8005
@@ -1599,7 +2185,7 @@ paths:
     post:
       tags: [Platform Connector]
       summary: Hoàn tất kết nối tài khoản nền tảng
-      description: Validates the tenant-, actor-, provider- and redirect-bound state, exchanges the one-time code server-side and encrypts all provider tokens before storage.
+      description: Validates the tenant-, actor-, provider- and redirect-bound state, atomically consumes its PostgreSQL digest before provider exchange and encrypts all provider tokens before storage. A consumed request is never retried after provider failure; start a new authorization. TikTok Shop requires a confirmed seller identity (user_type 0), seller open_id and valid token expiration timestamps.
       security:
         - bearerAuth: []
       parameters:
@@ -1618,6 +2204,9 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/APIPlatformOAuthExchangeResponse"
+        "400":
+          description: Invalid state or OAUTH_STATE_UNAVAILABLE; start authorization again
+        "409": { description: PLATFORM_AUTHORIZATION_REQUIRED; authorize with the shop seller account from Studio }
         "502":
           description: Upstream provider rejected or failed the request
   /api/v1/workspaces/{tenantID}/platforms/{platform}/connections:
@@ -1664,7 +2253,7 @@ paths:
     post:
       tags: [Platform Connector]
       summary: Làm mới token của kết nối nền tảng
-      description: Owner/admin only. Rotated access and refresh tokens replace the previous ciphertext atomically. Providers without refresh tokens require reauthorization.
+      description: Owner/admin only. Refresh calls are serialized per workspace/account using a PostgreSQL transaction lock. Rotated tokens and granted scopes replace the previous encrypted credentials atomically; concurrent revocation or reconnection rejects stale results. Providers without refresh capability require reauthorization. TikTok Shop validates the returned seller open_id and user_type before committing; explicit empty grants clear old permissions.
       security:
         - bearerAuth: []
       parameters:
@@ -1681,6 +2270,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/APIPlatformConnectionResponse"
+        "409": { description: PLATFORM_AUTHORIZATION_REQUIRED; reconnect the account from Studio }
         "502": { description: Provider rejected refresh; reconnect the account }
   /api/v1/workspaces/{tenantID}/platforms/broadcast-destinations:
     servers:
@@ -2442,6 +3032,305 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/StreamTransitionRequest" }
   schemas:
+    TikTokVideo: {"type": "object", "required": ["id", "title", "video_description", "create_time", "duration", "height", "width"], "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "video_description": {"type": "string"}, "cover_image_url": {"type": "string"}, "share_url": {"type": "string"}, "create_time": {"type": "integer", "format": "int64", "minimum": 0}, "duration": {"type": "integer", "format": "int64", "minimum": 0}, "height": {"type": "integer", "format": "int64", "minimum": 0}, "width": {"type": "integer", "format": "int64", "minimum": 0}, "view_count": {"type": "string", "pattern": "^[0-9]+$", "description": "Provider count; omitted when unavailable. Never interpret an omitted count as zero."}, "like_count": {"type": "string", "pattern": "^[0-9]+$", "description": "Provider count; omitted when unavailable. Never interpret an omitted count as zero."}, "comment_count": {"type": "string", "pattern": "^[0-9]+$", "description": "Provider count; omitted when unavailable. Never interpret an omitted count as zero."}, "share_count": {"type": "string", "pattern": "^[0-9]+$", "description": "Provider count; omitted when unavailable. Never interpret an omitted count as zero."}, "is_aigc": {"type": "boolean"}}}
+    TikTokVideoPage: {"type": "object", "required": ["videos", "has_more"], "properties": {"videos": {"type": "array", "items": {"$ref": "#/components/schemas/TikTokVideo"}}, "cursor": {"type": "string", "description": "UTC millisecond pagination cursor; returned only when more pages exist."}, "has_more": {"type": "boolean"}}}
+    TikTokReadiness:
+      {
+        "type": "object",
+        "properties":
+          {
+            "platform": { "type": "string", "enum": ["tiktok"] },
+            "can_connect_account": { "type": "boolean" },
+            "can_read_public_videos": {"type":"boolean","description":"Configured active account with granted video.list scope."},
+            "can_publish_direct_post":
+              {
+                "type": "boolean",
+                "description": "Configured OAuth and an active selected TikTok connection with a granted video.publish scope. Not proof of TikTok app audit or LIVE entitlement.",
+              },
+            "can_publish_live_rtmp": { "type": "boolean" },
+            "oauth":
+              {
+                "type": "object",
+                "properties":
+                  {
+                    "configured": { "type": "boolean" },
+                    "redirect_uri_configured": { "type": "boolean" },
+                    "state_protection": { "type": "boolean" },
+                    "scopes":
+                      { "type": "array", "items": { "type": "string" } },
+                    "missing_config":
+                      { "type": "array", "items": { "type": "string" } },
+                  },
+                "required":
+                  ["configured", "redirect_uri_configured", "state_protection"],
+              },
+            "live":
+              {
+                "type": "object",
+                "properties":
+                  {
+                    "public_create_live_api_available": { "type": "boolean" },
+                    "manual_rtmp_required": { "type": "boolean" },
+                    "rtmp_publishing_enabled": { "type": "boolean" },
+                    "embed_domain": { "type": "string" },
+                    "embed_domain_approved": { "type": "boolean" },
+                    "supported_modes":
+                      { "type": "array", "items": { "type": "string" } },
+                    "notes": { "type": "array", "items": { "type": "string" } },
+                  },
+              },
+            "content_posting":
+              {
+                "type": "object",
+                "properties":
+                  {
+                    "enabled_by_scope": { "type": "boolean" },
+                    "required_scopes":
+                      { "type": "array", "items": { "type": "string" } },
+                    "granted_scopes":
+                      { "type": "array", "items": { "type": "string" } },
+                  },
+                "required": ["enabled_by_scope", "required_scopes"],
+              },
+            "webhook_activity": { "$ref": "#/components/schemas/TikTokWebhookActivity" },
+            "required_actions":
+              { "type": "array", "items": { "type": "string" } },
+          },
+        "required":
+          [
+            "platform",
+            "can_connect_account",
+            "can_publish_direct_post",
+            "can_publish_live_rtmp",
+            "oauth",
+            "live",
+            "content_posting",
+          ],
+      }
+    TikTokWebhookActivity:
+      type: object
+      description: Stored signed TikTok notifications owned by the selected tenant and connection; counts include all retained records. Missing activity means no selected verified connection. Processing is not proof of a business projection or LIVE entitlement.
+      required: [received_count, pending_count, processing_count, failed_count]
+      properties:
+        received_count: {type: integer, format: int64, minimum: 0}
+        pending_count: {type: integer, format: int64, minimum: 0}
+        processing_count: {type: integer, format: int64, minimum: 0}
+        failed_count: {type: integer, format: int64, minimum: 0}
+        last_received_at: {type: string, format: date-time}
+        last_processed_at: {type: string, format: date-time}
+    TikTokCreatorInfo:
+      {
+        "type": "object",
+        "properties":
+          {
+            "creator_avatar_url": { "type": "string" },
+            "creator_username": { "type": "string" },
+            "creator_nickname": { "type": "string" },
+            "privacy_level_options":
+              { "type": "array", "items": { "type": "string" } },
+            "comment_disabled": { "type": "boolean" },
+            "duet_disabled": { "type": "boolean" },
+            "stitch_disabled": { "type": "boolean" },
+            "max_video_post_duration_sec":
+              { "type": "integer", "format": "int32" },
+          },
+        "required":
+          [
+            "creator_avatar_url",
+            "creator_username",
+            "creator_nickname",
+            "privacy_level_options",
+            "comment_disabled",
+            "duet_disabled",
+            "stitch_disabled",
+            "max_video_post_duration_sec",
+          ],
+      }
+    TikTokProfile:
+      {
+        "type": "object",
+        "properties":
+          {
+            "connection_id": { "type": "string" },
+            "open_id": { "type": "string" },
+            "union_id": { "type": "string" },
+            "display_name": { "type": "string" },
+            "avatar_url": { "type": "string" },
+          },
+        "required": ["connection_id", "open_id", "display_name"],
+      }
+    TikTokPostInfo:
+      {
+        "type": "object",
+        "properties":
+          {
+            "title":
+              {
+                "type": "string",
+                "description": "At most 2200 UTF-16 code units. Editable by the creator.",
+              },
+            "privacy_level":
+              {
+                "type": "string",
+                "description": "Must be explicitly selected from current creator_info privacy_level_options.",
+              },
+            "disable_comment": { "type": "boolean" },
+            "disable_duet": { "type": "boolean" },
+            "disable_stitch": { "type": "boolean" },
+            "video_cover_timestamp_ms":
+              { "type": "integer", "format": "int32", "minimum": 0 },
+            "brand_content_toggle": { "type": "boolean" },
+            "brand_organic_toggle": { "type": "boolean" },
+            "is_aigc": { "type": "boolean" },
+          },
+        "required": ["privacy_level"],
+      }
+    TikTokVideoSource:
+      {
+        "type": "object",
+        "properties":
+          {
+            "source":
+              { "type": "string", "enum": ["PULL_FROM_URL", "FILE_UPLOAD"] },
+            "video_url":
+              {
+                "type": "string",
+                "format": "uri",
+                "description": "PULL_FROM_URL requires a TikTok-verified URL prefix or domain owned by the application.",
+              },
+            "video_size": { "type": "integer", "format": "int64" },
+            "chunk_size": { "type": "integer", "format": "int64" },
+            "total_chunk_count": { "type": "integer", "format": "int64" },
+          },
+        "required": ["source"],
+      }
+    TikTokPublication:
+      type: object
+      required: [id, request_id, connection_id, caption, privacy_level, source, status, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        request_id: {type: string, format: uuid}
+        connection_id: {type: string, format: uuid}
+        caption: {type: string}
+        privacy_level: {type: string}
+        source: {type: string, enum: [PULL_FROM_URL, FILE_UPLOAD]}
+        status:
+          type: string
+          enum: [SUBMITTING, OUTCOME_UNKNOWN, PROCESSING_UPLOAD, PROCESSING_DOWNLOAD, SEND_TO_USER_INBOX, PUBLISH_COMPLETE, FAILED]
+        publish_id: {type: string}
+        fail_reason: {type: string}
+        publicaly_available_post_id:
+          type: array
+          items: {type: string}
+        uploaded_bytes: {type: integer, format: int64, minimum: 0}
+        downloaded_bytes: {type: integer, format: int64, minimum: 0}
+        last_status_checked_at: {type: string, format: date-time, description: "Latest accepted status observation; absent until a successful poll."}
+        automatic_check_expired: {type: boolean, description: "Known receipt still unresolved after the local 72-hour automatic check window. Does not mean publishing failed; webhooks and manual checks continue."}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+    TikTokDirectVideoPostRequest:
+      {
+        "type": "object",
+        "properties":
+          {
+            "request_id": { "type": "string", "format": "uuid", "description": "Stable client-generated key. Reuse only with the identical request body." },
+            "post_info": { "$ref": "#/components/schemas/TikTokPostInfo" },
+            "source_info": { "$ref": "#/components/schemas/TikTokVideoSource" },
+          },
+        "required": ["post_info", "source_info"],
+      }
+    TikTokDirectVideoPostResult:
+      {
+        "type": "object",
+        "properties":
+          {
+            "request_id": { "type": "string", "format": "uuid" },
+            "publish_id": { "type": "string" },
+            "upload_url":
+              {
+                "type": "string",
+                "format": "uri",
+                "description": "Sensitive temporary upload target returned for FILE_UPLOAD only. Do not log or persist in browser storage.",
+              },
+          },
+        "required": ["publish_id"],
+      }
+    TikTokPostStatusRequest:
+      {
+        "type": "object",
+        "properties": { "publish_id": { "type": "string", "minLength": 1 } },
+        "required": ["publish_id"],
+      }
+    TikTokPostStatus:
+      {
+        "type": "object",
+        "properties":
+          {
+            "status": { "type": "string" },
+            "fail_reason": { "type": "string" },
+            "publicaly_available_post_id":
+              {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[0-9]+$" },
+                "description": "Provider spelling retained. Decimal IDs are strings to avoid JavaScript precision loss.",
+              },
+            "uploaded_bytes": { "type": "integer", "format": "int64" },
+            "downloaded_bytes": { "type": "integer", "format": "int64" },
+          },
+        "required": ["status"],
+      }
+    TikTokAuthorizeRequest:
+      {
+        "type": "object",
+        "properties":
+          {
+            "redirect_uri": { "type": "string" },
+            "scopes": { "type": "array", "items": { "type": "string" } },
+            "state_nonce": { "type": "string", "deprecated": true, "description": "Accepted for compatibility; ignored. The server always generates a fresh nonce." },
+            "disable_auto_auth": { "type": "boolean" },
+          },
+      }
+    TikTokAuthorizationURL:
+      {
+        "type": "object",
+        "properties":
+          {
+            "authorization_url": { "type": "string" },
+            "state": { "type": "string" },
+            "redirect_uri": { "type": "string" },
+            "scopes": { "type": "array", "items": { "type": "string" } },
+            "expires_at": { "type": "string", "format": "date-time" },
+          },
+        "required":
+          [
+            "authorization_url",
+            "state",
+            "redirect_uri",
+            "scopes",
+            "expires_at",
+          ],
+      }
+    TikTokExchangeRequest:
+      {
+        "type": "object",
+        "properties":
+          {
+            "code": { "type": "string", "minLength": 1 },
+            "state": { "type": "string", "minLength": 1 },
+            "redirect_uri": { "type": "string" },
+          },
+        "required": ["code", "state"],
+      }
+    TikTokExchangeResult:
+      {
+        "type": "object",
+        "properties":
+          {
+            "connection": { "$ref": "#/components/schemas/PlatformConnection" },
+            "profile": { "$ref": "#/components/schemas/TikTokProfile" },
+          },
+        "required": ["connection", "profile"],
+      }
     # BEGIN GENERATED runtime-operations schemas
     AIRuntimeOperationsExecution:
       type: object

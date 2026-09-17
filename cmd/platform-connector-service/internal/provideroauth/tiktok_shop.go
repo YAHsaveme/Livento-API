@@ -2,11 +2,9 @@ package provideroauth
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/livento/livento/pkg/tiktokshop"
 	"io"
 	"net/http"
 	"net/url"
@@ -42,6 +40,11 @@ func NewTikTokShopProvider(config TikTokShopConfig) Provider {
 	if config.HTTPClient == nil {
 		config.HTTPClient = &http.Client{Timeout: 15 * time.Second}
 	}
+	// Credentials live in auth query strings and the resource token header.
+	// A redirect must never forward them to a different endpoint.
+	client := *config.HTTPClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	config.HTTPClient = &client
 	return &tikTokShopProvider{config: config}
 }
 
@@ -108,7 +111,7 @@ func (p *tikTokShopProvider) Exchange(ctx context.Context, code, _ string) ([]Ac
 		return nil, fmt.Errorf("%w: create TikTok Shop token request", ErrProvider)
 	}
 	var payload struct {
-		Code    int    `json:"code"`
+		Code    *int   `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
 			AccessToken          string   `json:"access_token"`
@@ -116,6 +119,7 @@ func (p *tikTokShopProvider) Exchange(ctx context.Context, code, _ string) ([]Ac
 			AccessTokenExpireIn  int64    `json:"access_token_expire_in"`
 			RefreshTokenExpireIn int64    `json:"refresh_token_expire_in"`
 			OpenID               string   `json:"open_id"`
+			UserType             *int     `json:"user_type"`
 			SellerName           string   `json:"seller_name"`
 			GrantedScopes        []string `json:"granted_scopes"`
 			GrantedPermissions   []string `json:"granted_permissions"`
@@ -124,32 +128,46 @@ func (p *tikTokShopProvider) Exchange(ctx context.Context, code, _ string) ([]Ac
 	if err := p.doJSON(request, &payload); err != nil {
 		return nil, err
 	}
-	if payload.Code != 0 || strings.TrimSpace(payload.Data.AccessToken) == "" {
-		return nil, fmt.Errorf("%w: TikTok Shop token exchange rejected (%d)", ErrProvider, payload.Code)
+	if payload.Code == nil || *payload.Code != 0 || strings.TrimSpace(payload.Data.AccessToken) == "" {
+		return nil, fmt.Errorf("%w: TikTok Shop token exchange rejected", ErrProvider)
+	}
+	if payload.Data.UserType == nil || *payload.Data.UserType != 0 || strings.TrimSpace(payload.Data.OpenID) == "" {
+		return nil, fmt.Errorf("%w: %w", ErrProvider, ErrSellerAuthorizationRequired)
+	}
+	if strings.TrimSpace(payload.Data.RefreshToken) == "" || payload.Data.AccessTokenExpireIn <= time.Now().Unix() || payload.Data.RefreshTokenExpireIn <= time.Now().Unix() {
+		return nil, fmt.Errorf("%w: invalid TikTok Shop token lifetime", ErrProvider)
 	}
 	scopes := normalizeScopes(append(payload.Data.GrantedScopes, payload.Data.GrantedPermissions...))
 	token := TokenSet{
-		AccessToken: payload.Data.AccessToken, RefreshToken: payload.Data.RefreshToken, Scopes: scopes,
-		AccessExpiresAt:  epochOrDuration(payload.Data.AccessTokenExpireIn),
-		RefreshExpiresAt: epochOrDuration(payload.Data.RefreshTokenExpireIn),
+		ShopSellerOpenID: strings.TrimSpace(payload.Data.OpenID),
+		AccessToken:      payload.Data.AccessToken, RefreshToken: payload.Data.RefreshToken, Scopes: scopes,
+		AccessExpiresAt:  time.Unix(payload.Data.AccessTokenExpireIn, 0).UTC(),
+		RefreshExpiresAt: time.Unix(payload.Data.RefreshTokenExpireIn, 0).UTC(),
 	}
 	shops, err := p.authorizedShops(ctx, token)
 	if err != nil {
 		return nil, err
 	}
 	if len(shops) == 0 {
+		if strings.TrimSpace(payload.Data.OpenID) == "" {
+			return nil, fmt.Errorf("%w: TikTok Shop returned no authorized shop or seller identity", ErrProvider)
+		}
 		return []Account{{
-			ExternalAccountID: firstNonEmpty(payload.Data.OpenID, "seller"),
+			ExternalAccountID: strings.TrimSpace(payload.Data.OpenID),
 			Name:              firstNonEmpty(payload.Data.SellerName, payload.Data.OpenID, "TikTok Shop"), Token: token,
-			Metadata: map[string]any{"account_type": "tiktok_shop_seller", "authorization_pending_shop_sync": true},
+			Metadata: map[string]any{"account_type": "tiktok_shop_seller", "authorization_pending_shop_sync": true, "seller_open_id": token.ShopSellerOpenID, "seller_user_type": 0},
 		}}, nil
 	}
 	accounts := make([]Account, 0, len(shops))
 	for _, shop := range shops {
+		if strings.TrimSpace(shop.ID) == "" || strings.TrimSpace(shop.Cipher) == "" {
+			return nil, fmt.Errorf("%w: authorized TikTok Shop is missing its id or cipher", ErrProvider)
+		}
 		accounts = append(accounts, Account{
 			ExternalAccountID: shop.ID, Name: firstNonEmpty(shop.Name, shop.Code, shop.ID), Token: token,
 			Metadata: map[string]any{
 				"account_type": "tiktok_shop", "shop_code": shop.Code,
+				"shop_cipher": shop.Cipher, "seller_open_id": token.ShopSellerOpenID, "seller_user_type": 0,
 				"region": shop.Region, "seller_type": shop.SellerType,
 			},
 		})
@@ -160,6 +178,9 @@ func (p *tikTokShopProvider) Exchange(ctx context.Context, code, _ string) ([]Ac
 func (p *tikTokShopProvider) Refresh(ctx context.Context, current TokenSet) (TokenSet, error) {
 	if !p.Configured() {
 		return TokenSet{}, ErrNotConfigured
+	}
+	if strings.TrimSpace(current.ShopSellerOpenID) == "" {
+		return TokenSet{}, ErrSellerAuthorizationRequired
 	}
 	if strings.TrimSpace(current.RefreshToken) == "" {
 		return TokenSet{}, fmt.Errorf("%w: TikTok Shop refresh token missing", ErrProvider)
@@ -179,8 +200,10 @@ func (p *tikTokShopProvider) Refresh(ctx context.Context, current TokenSet) (Tok
 		return TokenSet{}, fmt.Errorf("%w: create TikTok Shop refresh request", ErrProvider)
 	}
 	var payload struct {
-		Code int `json:"code"`
+		Code *int `json:"code"`
 		Data struct {
+			OpenID               string   `json:"open_id"`
+			UserType             *int     `json:"user_type"`
 			AccessToken          string   `json:"access_token"`
 			RefreshToken         string   `json:"refresh_token"`
 			AccessTokenExpireIn  int64    `json:"access_token_expire_in"`
@@ -192,18 +215,26 @@ func (p *tikTokShopProvider) Refresh(ctx context.Context, current TokenSet) (Tok
 	if err := p.doJSON(request, &payload); err != nil {
 		return TokenSet{}, err
 	}
-	if payload.Code != 0 || strings.TrimSpace(payload.Data.AccessToken) == "" {
-		return TokenSet{}, fmt.Errorf("%w: TikTok Shop token refresh rejected (%d)", ErrProvider, payload.Code)
+	if payload.Code == nil || *payload.Code != 0 || strings.TrimSpace(payload.Data.AccessToken) == "" {
+		return TokenSet{}, fmt.Errorf("%w: TikTok Shop token refresh rejected", ErrProvider)
+	}
+	if payload.Data.UserType == nil || *payload.Data.UserType != 0 || strings.TrimSpace(payload.Data.OpenID) != current.ShopSellerOpenID {
+		return TokenSet{}, ErrSellerAuthorizationRequired
+	}
+	if strings.TrimSpace(payload.Data.RefreshToken) == "" || payload.Data.AccessTokenExpireIn <= time.Now().Unix() || payload.Data.RefreshTokenExpireIn <= time.Now().Unix() {
+		return TokenSet{}, ErrSellerAuthorizationRequired
 	}
 	refreshed := current
 	refreshed.AccessToken = payload.Data.AccessToken
 	if payload.Data.RefreshToken != "" {
 		refreshed.RefreshToken = payload.Data.RefreshToken
 	}
-	refreshed.AccessExpiresAt = epochOrDuration(payload.Data.AccessTokenExpireIn)
-	refreshed.RefreshExpiresAt = epochOrDuration(payload.Data.RefreshTokenExpireIn)
-	if scopes := normalizeScopes(append(payload.Data.GrantedScopes, payload.Data.GrantedPermissions...)); len(scopes) > 0 {
-		refreshed.Scopes = scopes
+	refreshed.AccessExpiresAt = time.Unix(payload.Data.AccessTokenExpireIn, 0).UTC()
+	refreshed.RefreshExpiresAt = time.Unix(payload.Data.RefreshTokenExpireIn, 0).UTC()
+	if payload.Data.GrantedScopes != nil || payload.Data.GrantedPermissions != nil {
+		// Omitted fields in older response contracts preserve the prior grant;
+		// an explicitly empty list must clear it, not keep stale permissions.
+		refreshed.Scopes = append([]string{}, normalizeScopes(append(payload.Data.GrantedScopes, payload.Data.GrantedPermissions...))...)
 	}
 	return refreshed, nil
 }
@@ -226,7 +257,7 @@ func (p *tikTokShopProvider) authorizedShops(ctx context.Context, token TokenSet
 	query.Set("app_key", p.config.AppKey)
 	query.Set("timestamp", strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	endpoint.RawQuery = query.Encode()
-	query.Set("sign", signTikTokShopRequest(endpoint.Path, query, nil, p.config.AppSecret))
+	query.Set("sign", tiktokshop.SignRequest(endpoint.Path, query, nil, p.config.AppSecret))
 	endpoint.RawQuery = query.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
@@ -235,7 +266,7 @@ func (p *tikTokShopProvider) authorizedShops(ctx context.Context, token TokenSet
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("x-tts-access-token", token.AccessToken)
 	var payload struct {
-		Code    int    `json:"code"`
+		Code    *int   `json:"code"`
 		Message string `json:"message"`
 		Data    struct {
 			Shops []tikTokShop `json:"shops"`
@@ -244,8 +275,8 @@ func (p *tikTokShopProvider) authorizedShops(ctx context.Context, token TokenSet
 	if err := p.doJSON(request, &payload); err != nil {
 		return nil, err
 	}
-	if payload.Code != 0 {
-		return nil, fmt.Errorf("%w: TikTok Shop API rejected request (%d)", ErrProvider, payload.Code)
+	if payload.Code == nil || *payload.Code != 0 {
+		return nil, fmt.Errorf("%w: TikTok Shop API rejected request", ErrProvider)
 	}
 	return payload.Data.Shops, nil
 }
@@ -267,40 +298,4 @@ func (p *tikTokShopProvider) doJSON(request *http.Request, target any) error {
 		return fmt.Errorf("%w: invalid TikTok Shop response", ErrProvider)
 	}
 	return nil
-}
-
-func signTikTokShopRequest(path string, query url.Values, body []byte, secret string) string {
-	keys := make([]string, 0, len(query))
-	for key := range query {
-		if key != "sign" && key != "access_token" {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	var input strings.Builder
-	input.WriteString(path)
-	for _, key := range keys {
-		input.WriteString(key)
-		input.WriteString(query.Get(key))
-	}
-	input.Write(body)
-	message := secret + input.String() + secret
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(message))
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func epochOrDuration(value int64) time.Time {
-	if value <= 0 {
-		return time.Time{}
-	}
-	// TikTok Shop currently returns epoch seconds. Accept a short duration as a
-	// compatibility guard for sandbox implementations without trusting huge TTLs.
-	if value < 10_000_000_000 && value > time.Now().UTC().Unix() {
-		return time.Unix(value, 0).UTC()
-	}
-	if value > 0 && value < 366*24*60*60 {
-		return time.Now().UTC().Add(time.Duration(value) * time.Second)
-	}
-	return time.Unix(value, 0).UTC()
 }

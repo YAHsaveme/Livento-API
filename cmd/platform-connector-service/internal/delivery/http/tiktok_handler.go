@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
@@ -38,6 +39,9 @@ func (h *TikTokHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/connections/{connectionID}", h.GetConnection)
 		r.Get("/connections/{connectionID}/profile", h.GetConnectionProfile)
 		r.Get("/connections/{connectionID}/creator-info", h.QueryCreatorInfo)
+		r.Get("/connections/{connectionID}/posts", h.ListPublications)
+		r.Get("/connections/{connectionID}/videos", h.ListVideos)
+		r.Post("/connections/{connectionID}/videos/query", h.QueryVideos)
 		r.With(middleware.RequireRole("owner", "admin")).Post("/connections/{connectionID}/posts/video/direct", h.InitDirectVideoPost)
 		r.With(middleware.RequireRole("owner", "admin")).Post("/connections/{connectionID}/posts/status", h.FetchPostStatus)
 		r.With(middleware.RequireRole("owner", "admin")).Post("/connections/{connectionID}/refresh", h.RefreshConnection)
@@ -303,6 +307,7 @@ func (h *TikTokHandler) InitDirectVideoPost(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	req.ActorID = middleware.GetUserID(r.Context())
 	result, err := h.usecase.InitDirectVideoPost(r.Context(), tenantID, chi.URLParam(r, "connectionID"), req)
 	if err != nil {
 		h.handleError(w, r, err)
@@ -426,20 +431,47 @@ func tenantOperator(r *http.Request, tenantID string) bool {
 	}
 }
 
+func (h *TikTokHandler) ListPublications(w http.ResponseWriter, r *http.Request) {
+	tenant, _, ok := h.identity(w, r)
+	if !ok {
+		return
+	}
+	page, err := h.usecase.ListPublications(r.Context(), tenant, chi.URLParam(r, "connectionID"), strings.TrimSpace(r.URL.Query().Get("cursor")))
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, page)
+}
+
 func (h *TikTokHandler) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, domain.ErrTikTokVideoListScope):
+		response.Error(w, r, http.StatusForbidden, "TIKTOK_VIDEO_LIST_SCOPE_REQUIRED", "Cần cấp quyền xem video công khai cho tài khoản TikTok này.")
+	case errors.Is(err, domain.ErrTikTokDisplayRateLimited):
+		response.Error(w, r, http.StatusTooManyRequests, "TIKTOK_RATE_LIMITED", "TikTok đang giới hạn lượt đọc. Hãy thử lại sau.")
+	case errors.Is(err, domain.ErrTikTokDisplayUnavailable):
+		response.Error(w, r, http.StatusBadGateway, "TIKTOK_DISPLAY_UNAVAILABLE", "Chưa đọc được video từ TikTok. Hãy thử lại sau.")
+	case errors.Is(err, domain.ErrPublicationNotFound):
+		response.Error(w, r, http.StatusNotFound, "PUBLICATION_NOT_FOUND", "Không tìm thấy yêu cầu xuất bản trong tài khoản này.")
+	case errors.Is(err, domain.ErrPublicationConflict):
+		response.Error(w, r, http.StatusConflict, "PUBLICATION_CONFLICT", "Mã yêu cầu đã được dùng cho nội dung khác. Hãy kiểm tra lịch sử xuất bản.")
+	case errors.Is(err, domain.ErrPublicationOutcomeUnknown):
+		response.Error(w, r, http.StatusConflict, "PUBLICATION_OUTCOME_UNKNOWN", "Yêu cầu đang xử lý hoặc chưa xác định kết quả. Hãy kiểm tra lịch sử trước khi gửi lại.")
+	case errors.Is(err, domain.ErrOAuthStateUnavailable):
+		response.Error(w, r, http.StatusBadRequest, "OAUTH_STATE_UNAVAILABLE", "Yêu cầu kết nối đã hết hạn hoặc đã được sử dụng. Hãy bắt đầu lại từ Studio.")
 	case errors.Is(err, domain.ErrConnectionNotFound), errors.Is(err, domain.ErrOrderNotFound):
 		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, domain.ErrValidation):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
-	case errors.Is(err, domain.ErrTokenExpired):
-		response.Error(w, r, http.StatusUnauthorized, "TOKEN_EXPIRED", err.Error())
+	case errors.Is(err, domain.ErrTokenExpired), errors.Is(err, domain.ErrPlatformAuthorizationRequired):
+		response.Error(w, r, http.StatusUnauthorized, "TOKEN_EXPIRED", "Quyền kết nối TikTok đã hết hiệu lực. Hãy kết nối lại tài khoản từ Studio.")
 	case errors.Is(err, domain.ErrTikTokNotConfigured):
 		response.Error(w, r, http.StatusServiceUnavailable, "TIKTOK_NOT_CONFIGURED", err.Error())
 	case errors.Is(err, domain.ErrCredentialEncryption):
 		response.Error(w, r, http.StatusServiceUnavailable, "CREDENTIAL_ENCRYPTION_NOT_CONFIGURED", err.Error())
 	default:
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
+		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Không thể hoàn tất yêu cầu TikTok. Hãy bắt đầu lại từ Studio.")
 	}
 }
 

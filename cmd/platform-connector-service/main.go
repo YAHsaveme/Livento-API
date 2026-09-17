@@ -144,7 +144,7 @@ func main() {
 
 	producer := eventbus.NewProducer(config.LoadKafkaConfig(), logger)
 	defer producer.Close()
-	workerErrCh := make(chan error, 4)
+	workerErrCh := make(chan error, 6)
 
 	commentInboxRepository := repository.NewPostgresCommentInboxRepository(dbPool)
 	liveCommentBindingRepository := repository.NewPostgresLiveCommentBindingRepository(dbPool)
@@ -344,6 +344,43 @@ func main() {
 	)
 	webhookHandler := httpdelivery.NewPlatformWebhookHandler(webhookUsecase)
 
+	var tikTokWebhookRecovery *usecase.TikTokWebhookRecovery
+	var tikTokWebhookRecoveryDone chan struct{}
+	if config.GetEnvBool("TIKTOK_WEBHOOK_RECOVERY_ENABLED", true) {
+		defaults := usecase.DefaultTikTokWebhookRecoveryOptions()
+		tikTokWebhookRecovery, err = usecase.NewTikTokWebhookRecovery(platformRepo, logger, usecase.TikTokWebhookRecoveryOptions{
+			PollInterval: config.GetEnvDuration("TIKTOK_WEBHOOK_RECOVERY_POLL_INTERVAL", defaults.PollInterval),
+			BatchSize:    config.GetEnvInt("TIKTOK_WEBHOOK_RECOVERY_BATCH_SIZE", defaults.BatchSize),
+			MaxAttempts:  config.GetEnvInt("TIKTOK_WEBHOOK_RECOVERY_MAX_ATTEMPTS", defaults.MaxAttempts),
+		}, nil)
+		if err != nil {
+			logger.Error("invalid TikTok webhook recovery configuration", "error_kind", "webhook_recovery_configuration")
+			os.Exit(1)
+		}
+		tikTokWebhookRecoveryDone = make(chan struct{})
+		go func() {
+			defer close(tikTokWebhookRecoveryDone)
+			if err := tikTokWebhookRecovery.Run(rootCtx); err != nil {
+				workerErrCh <- fmt.Errorf("TikTok webhook recovery: %w", err)
+			}
+		}()
+		logger.Info("TikTok durable webhook recovery enabled")
+	}
+
+	var tikTokPublicationReconciler *usecase.TikTokPublicationReconciler
+	var tikTokPublicationReconcilerDone chan struct{}
+	if tiktokClient != nil && config.GetEnvBool("TIKTOK_PUBLICATION_RECONCILIATION_ENABLED", true) {
+		tikTokPublicationReconciler = usecase.NewTikTokPublicationReconciler(platformRepo, tiktokUsecase, logger)
+		tikTokPublicationReconcilerDone = make(chan struct{})
+		go func() {
+			defer close(tikTokPublicationReconcilerDone)
+			if err := tikTokPublicationReconciler.Run(rootCtx); err != nil {
+				workerErrCh <- fmt.Errorf("TikTok publication reconciliation: %w", err)
+			}
+		}()
+		logger.Info("TikTok publication reconciliation enabled")
+	}
+
 	twitchEventSubEnabled := config.GetEnvBool("TWITCH_EVENTSUB_MANAGER_ENABLED", false)
 	var twitchEventSubManager *usecase.TwitchEventSubManager
 	var twitchEventSubDone chan struct{}
@@ -428,6 +465,14 @@ func main() {
 		defer cancel()
 		if err := dbPool.Ping(ctx); err != nil {
 			http.Error(w, "database not ready", http.StatusServiceUnavailable)
+			return
+		}
+		if tikTokPublicationReconciler != nil && !tikTokPublicationReconciler.Ready() {
+			http.Error(w, "TikTok publication reconciliation not ready", http.StatusServiceUnavailable)
+			return
+		}
+		if tikTokWebhookRecovery != nil && !tikTokWebhookRecovery.Ready() {
+			http.Error(w, "TikTok webhook recovery not ready", http.StatusServiceUnavailable)
 			return
 		}
 		if commentDispatcher != nil && !commentDispatcher.Ready() {
@@ -544,6 +589,21 @@ func main() {
 		}
 	}
 
+	if tikTokWebhookRecoveryDone != nil {
+		select {
+		case <-tikTokWebhookRecoveryDone:
+		case <-shutdownCtx.Done():
+			logger.Error("TikTok webhook recovery shutdown timed out")
+		}
+	}
+
+	if tikTokPublicationReconcilerDone != nil {
+		select {
+		case <-tikTokPublicationReconcilerDone:
+		case <-shutdownCtx.Done():
+			logger.Error("TikTok publication reconciliation shutdown timed out")
+		}
+	}
 	logger.Info("platform-connector-service stopped")
 	if runtimeErr != nil {
 		os.Exit(1)

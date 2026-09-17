@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,7 +63,6 @@ func NewTikTokUsecaseWithOptions(repo domain.PlatformRepository, client *tiktok.
 }
 
 func (u *tiktokUsecase) BuildAuthorizationURL(ctx context.Context, tenantID, actorID string, req domain.AuthorizationURLRequest) (*domain.AuthorizationURLResponse, error) {
-	_ = ctx
 	if u.client == nil {
 		return nil, domain.ErrTikTokNotConfigured
 	}
@@ -87,7 +87,7 @@ func (u *tiktokUsecase) BuildAuthorizationURL(ctx context.Context, tenantID, act
 	if len(scopes) == 0 {
 		scopes = tiktok.NormalizeScopes(u.client.DefaultScopes)
 	}
-	state, expiresAt, err := u.state.issue(tenantID, actorID, redirectURI, scopes, req.StateNonce)
+	state, expiresAt, err := u.state.issue(tenantID, actorID, redirectURI, scopes, "")
 	if err != nil {
 		return nil, err
 	}
@@ -99,6 +99,12 @@ func (u *tiktokUsecase) BuildAuthorizationURL(ctx context.Context, tenantID, act
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", domain.ErrValidation, err)
+	}
+	if u.repo == nil {
+		return nil, domain.ErrTikTokNotConfigured
+	}
+	if err := u.repo.RegisterOAuthState(ctx, domain.PlatformTikTok, tenantID, actorID, state, expiresAt); err != nil {
+		return nil, err
 	}
 	return &domain.AuthorizationURLResponse{
 		AuthorizationURL: authURL,
@@ -129,15 +135,19 @@ func (u *tiktokUsecase) ExchangeCode(ctx context.Context, tenantID, actorID stri
 	if redirectURI == "" {
 		return nil, fmt.Errorf("%w: redirect_uri is required", domain.ErrValidation)
 	}
-	if u.state.enabled() {
-		if strings.TrimSpace(req.State) == "" {
-			return nil, fmt.Errorf("%w: state is required", domain.ErrValidation)
-		}
-		if _, err := u.state.verify(req.State, tenantID, actorID, redirectURI); err != nil {
-			return nil, err
-		}
+	if _, err := u.state.verify(req.State, tenantID, actorID, redirectURI); err != nil {
+		return nil, err
 	}
 
+	if !u.options.CredentialEncryptionConfigured {
+		return nil, domain.ErrCredentialEncryption
+	}
+	if u.repo == nil {
+		return nil, domain.ErrTikTokNotConfigured
+	}
+	if err := u.repo.ConsumeOAuthState(ctx, domain.PlatformTikTok, tenantID, actorID, req.State, u.clock.Now()); err != nil {
+		return nil, err
+	}
 	tokenResp, err := u.client.FetchAccessTokenWithRedirectURI(ctx, code, redirectURI)
 	if err != nil {
 		return nil, err
@@ -152,12 +162,13 @@ func (u *tiktokUsecase) ExchangeCode(ctx context.Context, tenantID, actorID stri
 	}
 
 	metadata := map[string]any{
-		"scope":        stored.Scope,
-		"scopes":       parseScopeList(stored.Scope),
-		"union_id":     userInfo.UnionID,
-		"avatar_url":   userInfo.AvatarURL,
-		"username":     userInfo.Username,
-		"connected_by": actorID,
+		"scope":                         stored.Scope,
+		"scopes":                        parseScopeList(stored.Scope),
+		"union_id":                      userInfo.UnionID,
+		"avatar_url":                    userInfo.AvatarURL,
+		"username":                      userInfo.Username,
+		"connected_by":                  actorID,
+		"authorization_granted_at_unix": now.Unix(),
 	}
 
 	connTokens := &domain.StoredConnectionTokens{
@@ -199,10 +210,17 @@ func (u *tiktokUsecase) GetReadiness(ctx context.Context, tenantID, connectionID
 		scopes = tiktok.NormalizeScopes(u.client.DefaultScopes)
 	}
 	grantedScopes := []string(nil)
+	connectionActive := false
+	var webhookActivity *domain.TikTokWebhookActivity
 	if connID := strings.TrimSpace(connectionID); connID != "" && u.repo != nil {
 		conn, err := u.repo.GetConnection(ctx, strings.TrimSpace(tenantID), connID)
-		if err == nil && conn.Metadata != nil {
+		if err == nil && conn != nil && conn.Platform == domain.PlatformTikTok && conn.TenantID == strings.TrimSpace(tenantID) && conn.ID == connID {
 			grantedScopes = scopesFromMetadata(conn.Metadata)
+			connectionActive = conn.Status == domain.ConnectionStatusActive
+			webhookActivity, err = u.repo.GetTikTokWebhookActivity(ctx, conn.TenantID, conn.ID)
+			if err != nil {
+				return nil, fmt.Errorf("read TikTok webhook activity: %w", err)
+			}
 		}
 	}
 
@@ -227,7 +245,7 @@ func (u *tiktokUsecase) GetReadiness(ctx context.Context, tenantID, connectionID
 
 	oauthConfigured := u.client != nil && len(missing) == 0
 	contentScopes := []string{"video.publish"}
-	hasContentScope := hasAnyScope(scopes, contentScopes) || hasAnyScope(grantedScopes, contentScopes)
+	hasContentScope := hasAnyScope(grantedScopes, contentScopes)
 	canConnect := u.client != nil && strings.TrimSpace(u.client.ClientKey) != "" &&
 		strings.TrimSpace(u.client.ClientSecret) != "" && redirectConfigured && stateProtection &&
 		u.options.CredentialEncryptionConfigured
@@ -247,7 +265,8 @@ func (u *tiktokUsecase) GetReadiness(ctx context.Context, tenantID, connectionID
 	return &domain.TikTokReadinessResponse{
 		Platform:             domain.PlatformTikTok,
 		CanConnectAccount:    canConnect,
-		CanPublishDirectPost: hasContentScope && canConnect,
+		CanPublishDirectPost: hasContentScope && canConnect && connectionActive,
+		CanReadPublicVideos:  hasAnyScope(grantedScopes, []string{"video.list"}) && canConnect && connectionActive,
 		CanPublishLiveRTMP:   u.options.LiveRTMPEnabled && canConnect,
 		OAuth: domain.TikTokOAuthReadiness{
 			Configured:            oauthConfigured,
@@ -278,6 +297,7 @@ func (u *tiktokUsecase) GetReadiness(ctx context.Context, tenantID, connectionID
 			RequiredScopes: contentScopes,
 			GrantedScopes:  grantedScopes,
 		},
+		WebhookActivity: webhookActivity,
 		RequiredActions: requiredActions,
 	}, nil
 }
@@ -351,64 +371,6 @@ func (u *tiktokUsecase) QueryCreatorInfo(ctx context.Context, tenantID, connecti
 	}, nil
 }
 
-func (u *tiktokUsecase) InitDirectVideoPost(ctx context.Context, tenantID, connectionID string, req domain.TikTokDirectVideoPostRequest) (*domain.TikTokDirectVideoPostResponse, error) {
-	if u.client == nil {
-		return nil, domain.ErrTikTokNotConfigured
-	}
-	tokens, err := u.ensureValidAccessToken(ctx, tenantID, connectionID)
-	if err != nil {
-		return nil, err
-	}
-	result, err := u.client.InitDirectVideoPost(ctx, tokens.AccessToken, tiktok.DirectVideoPostRequest{
-		PostInfo: tiktok.DirectPostInfo{
-			Title:                 req.PostInfo.Title,
-			PrivacyLevel:          req.PostInfo.PrivacyLevel,
-			DisableDuet:           req.PostInfo.DisableDuet,
-			DisableComment:        req.PostInfo.DisableComment,
-			DisableStitch:         req.PostInfo.DisableStitch,
-			VideoCoverTimestampMS: req.PostInfo.VideoCoverTimestampMS,
-			BrandContentToggle:    req.PostInfo.BrandContentToggle,
-			BrandOrganicToggle:    req.PostInfo.BrandOrganicToggle,
-			IsAIGC:                req.PostInfo.IsAIGC,
-		},
-		SourceInfo: tiktok.VideoSourceInfo{
-			Source:          req.SourceInfo.Source,
-			VideoURL:        req.SourceInfo.VideoURL,
-			VideoSize:       req.SourceInfo.VideoSize,
-			ChunkSize:       req.SourceInfo.ChunkSize,
-			TotalChunkCount: req.SourceInfo.TotalChunkCount,
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &domain.TikTokDirectVideoPostResponse{
-		PublishID: result.PublishID,
-		UploadURL: result.UploadURL,
-	}, nil
-}
-
-func (u *tiktokUsecase) FetchPostStatus(ctx context.Context, tenantID, connectionID string, req domain.TikTokPostStatusRequest) (*domain.TikTokPostStatusResponse, error) {
-	if u.client == nil {
-		return nil, domain.ErrTikTokNotConfigured
-	}
-	tokens, err := u.ensureValidAccessToken(ctx, tenantID, connectionID)
-	if err != nil {
-		return nil, err
-	}
-	status, err := u.client.FetchPostStatus(ctx, tokens.AccessToken, req.PublishID)
-	if err != nil {
-		return nil, err
-	}
-	return &domain.TikTokPostStatusResponse{
-		Status:                  status.Status,
-		FailReason:              status.FailReason,
-		PubliclyAvailablePostID: status.PubliclyAvailablePostID,
-		UploadedBytes:           status.UploadedBytes,
-		DownloadedBytes:         status.DownloadedBytes,
-	}, nil
-}
-
 func (u *tiktokUsecase) RefreshConnection(ctx context.Context, tenantID, connectionID string) (*domain.PlatformConnection, error) {
 	if u.client == nil {
 		return nil, domain.ErrTikTokNotConfigured
@@ -431,6 +393,9 @@ func (u *tiktokUsecase) RevokeConnection(ctx context.Context, tenantID, connecti
 	if err != nil {
 		return err
 	}
+	if !isTikTokConnection(tokens, tenantID, connectionID) {
+		return domain.ErrConnectionNotFound
+	}
 	if tokens.AccessToken != "" {
 		if err := u.client.RevokeAccess(ctx, tokens.AccessToken); err != nil {
 			u.logger.Warn("TikTok revoke failed", "connection_id", connectionID, "error", err)
@@ -444,7 +409,14 @@ func (u *tiktokUsecase) ListConnections(ctx context.Context, tenantID string) ([
 }
 
 func (u *tiktokUsecase) GetConnection(ctx context.Context, tenantID, connectionID string) (*domain.PlatformConnection, error) {
-	return u.repo.GetConnection(ctx, tenantID, connectionID)
+	connection, err := u.repo.GetConnection(ctx, tenantID, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	if connection == nil || connection.Platform != domain.PlatformTikTok || connection.TenantID != tenantID || connection.ID != connectionID {
+		return nil, domain.ErrConnectionNotFound
+	}
+	return connection, nil
 }
 
 func (u *tiktokUsecase) GetConnectionProfile(ctx context.Context, tenantID, connectionID string) (*domain.ConnectionProfile, error) {
@@ -476,7 +448,7 @@ func (u *tiktokUsecase) GetOrderStatus(ctx context.Context, tenantID, internalOr
 	if err != nil {
 		return nil, err
 	}
-	if order.TenantID != "" && order.TenantID != tenantID {
+	if order == nil || tenantID == "" || order.TenantID != tenantID {
 		return nil, domain.ErrOrderNotFound
 	}
 
@@ -516,34 +488,55 @@ func (u *tiktokUsecase) ensureValidAccessToken(ctx context.Context, tenantID, co
 	if err != nil {
 		return nil, err
 	}
+	if !isTikTokConnection(tokens, tenantID, connectionID) {
+		return nil, domain.ErrConnectionNotFound
+	}
 	if tokens.Status == domain.ConnectionStatusDisconnected {
 		return nil, domain.ErrTokenExpired
 	}
-
-	now := u.clock.Now()
-	if now.Add(10 * time.Minute).Before(tokens.AccessExpiresAt) {
+	if tokens.Status == domain.ConnectionStatusActive && tokens.AccessToken != "" && u.clock.Now().Add(10*time.Minute).Before(tokens.AccessExpiresAt) {
 		return tokens, nil
 	}
-	if now.After(tokens.RefreshExpiresAt) {
-		_ = u.repo.UpdateConnectionTokens(ctx, connectionID, tokens, domain.ConnectionStatusExpired)
-		return nil, domain.ErrTokenExpired
-	}
-
-	tokenResp, err := u.client.RefreshAccessToken(ctx, tokens.RefreshToken)
+	tokens, err = u.repo.WithConnectionTokenRefresh(ctx, tenantID, connectionID, func(refreshCtx context.Context, current *domain.StoredConnectionTokens) (bool, error) {
+		if !isTikTokConnection(current, tenantID, connectionID) {
+			return false, domain.ErrConnectionNotFound
+		}
+		if current.Status == domain.ConnectionStatusDisconnected {
+			return false, domain.ErrTokenExpired
+		}
+		now := u.clock.Now()
+		if current.Status == domain.ConnectionStatusActive && current.AccessToken != "" && now.Add(10*time.Minute).Before(current.AccessExpiresAt) {
+			return false, nil
+		}
+		if current.RefreshToken == "" || !now.Before(current.RefreshExpiresAt) {
+			current.Status = domain.ConnectionStatusExpired
+			return true, nil
+		}
+		if u.client == nil {
+			return false, domain.ErrTikTokNotConfigured
+		}
+		response, err := u.client.RefreshAccessToken(refreshCtx, current.RefreshToken)
+		if err != nil {
+			return false, fmt.Errorf("refresh TikTok token: %w", err)
+		}
+		refreshed := tiktok.TokenFromResponse(response, now)
+		if strings.TrimSpace(refreshed.AccessToken) == "" || !refreshed.AccessExpiresAt.After(now) || (refreshed.OpenID != "" && refreshed.OpenID != current.ExternalAccountID) {
+			return false, domain.ErrPlatformAuthorizationRequired
+		}
+		current.AccessToken, current.AccessExpiresAt = refreshed.AccessToken, refreshed.AccessExpiresAt
+		// Persist the granted scope set, including an empty set; never retain revoked permissions.
+		current.Scope = refreshed.Scope
+		if refreshed.RefreshToken != "" {
+			current.RefreshToken, current.RefreshExpiresAt = refreshed.RefreshToken, refreshed.RefreshExpiresAt
+		}
+		current.Status = domain.ConnectionStatusActive
+		return true, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("refresh TikTok token: %w", err)
-	}
-
-	refreshed := tiktok.TokenFromResponse(tokenResp, now)
-	tokens.AccessToken = refreshed.AccessToken
-	tokens.AccessExpiresAt = refreshed.AccessExpiresAt
-	if refreshed.RefreshToken != "" {
-		tokens.RefreshToken = refreshed.RefreshToken
-		tokens.RefreshExpiresAt = refreshed.RefreshExpiresAt
-	}
-
-	if err := u.repo.UpdateConnectionTokens(ctx, connectionID, tokens, domain.ConnectionStatusActive); err != nil {
 		return nil, err
+	}
+	if tokens.Status != domain.ConnectionStatusActive {
+		return nil, domain.ErrTokenExpired
 	}
 	return tokens, nil
 }
@@ -610,4 +603,16 @@ func redactStreamKey(rawURL string) string {
 		return rawURL
 	}
 	return rawURL[:lastSlash+1] + "****"
+}
+
+func isTikTokConnection(tokens *domain.StoredConnectionTokens, tenantID, connectionID string) bool {
+	return tokens != nil && tenantID != "" && connectionID != "" && tokens.Platform == domain.PlatformTikTok && tokens.TenantID == tenantID && tokens.ConnectionID == connectionID
+}
+
+func tiktokPostIDs(ids []int64) []string {
+	result := make([]string, len(ids))
+	for i, id := range ids {
+		result[i] = strconv.FormatInt(id, 10)
+	}
+	return result
 }

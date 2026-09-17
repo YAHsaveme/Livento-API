@@ -291,6 +291,10 @@ type fakeWebhookState struct {
 	attempt    int
 }
 
+func (r *fakePlatformRepo) SaveTikTokShopAuthorization(context.Context, []domain.AuthorizedShopConnection) ([]domain.PlatformConnection, error) {
+	return nil, domain.ErrValidation
+}
+
 func (r *fakePlatformRepo) UpsertConnection(ctx context.Context, conn *domain.StoredConnectionTokens, accountName string, metadata map[string]any) (*domain.PlatformConnection, error) {
 	return nil, domain.ErrConnectionNotFound
 }
@@ -421,4 +425,89 @@ func (r *fakePlatformRepo) UpdateTradeOrderStatus(ctx context.Context, platform,
 
 func (r *fakePlatformRepo) UpdateTradeOrderByInternalID(ctx context.Context, platform, internalOrderID, status string, tradeOrderID string, fulfilledAt *time.Time, metadata map[string]any) (*domain.TradeOrder, error) {
 	return nil, domain.ErrOrderNotFound
+}
+
+func (r *fakePlatformRepo) ClaimNextTikTokWebhook(context.Context, time.Time, time.Time, int) (*domain.WebhookReplayClaim, error) {
+	return nil, nil
+}
+func (r *fakePlatformRepo) BindWebhookEventOwner(context.Context, domain.WebhookEventClaim, domain.WebhookEventOwnership) error {
+	return nil
+}
+func (r *fakePlatformRepo) UpdateTikTokTradeOrder(context.Context, *domain.TradeOrder, string, *time.Time, map[string]any) (*domain.TradeOrder, error) {
+	return nil, domain.ErrOrderNotFound
+}
+
+func (r *fakePlatformRepo) RevokeTikTokAuthorization(ctx context.Context, openID string, _ time.Time) error {
+	tokens, err := r.GetConnectionTokensByOpenID(ctx, domain.PlatformTikTok, openID)
+	if errors.Is(err, domain.ErrConnectionNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return r.MarkConnectionDisconnected(ctx, tokens.TenantID, tokens.ConnectionID)
+}
+
+func (r *fakePlatformRepo) GetTikTokWebhookActivity(context.Context, string, string) (*domain.TikTokWebhookActivity, error) {
+	return &domain.TikTokWebhookActivity{}, nil
+}
+
+func (r *fakePlatformRepo) RegisterOAuthState(context.Context, string, string, string, string, time.Time) error {
+	return domain.ErrOAuthStateUnavailable
+}
+func (r *fakePlatformRepo) ConsumeOAuthState(context.Context, string, string, string, string, time.Time) error {
+	return domain.ErrOAuthStateUnavailable
+}
+
+func (r *fakePlatformRepo) WithConnectionTokenRefresh(ctx context.Context, tenantID, connectionID string, refresh domain.ConnectionTokenRefresh) (*domain.StoredConnectionTokens, error) {
+	tokens, err := r.GetConnectionTokens(ctx, tenantID, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := refresh(ctx, tokens)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		if err := r.UpdateConnectionTokens(ctx, connectionID, tokens, tokens.Status); err != nil {
+			return nil, err
+		}
+	}
+	return tokens, nil
+}
+
+func (r *fakePlatformRepo) GetTikTokPublicationRequest(context.Context, string, string, string) (*domain.TikTokPublication, error) {
+	return nil, domain.ErrPublicationNotFound
+}
+func (r *fakePlatformRepo) ReserveTikTokPublication(context.Context, *domain.TikTokPublication) (bool, error) {
+	return false, domain.ErrValidation
+}
+func (r *fakePlatformRepo) FinishTikTokPublication(context.Context, string, string, string, string, string, string) error {
+	return domain.ErrPublicationNotFound
+}
+func (r *fakePlatformRepo) GetTikTokPublicationByPublishID(context.Context, string, string, string) (*domain.TikTokPublication, error) {
+	return nil, domain.ErrPublicationNotFound
+}
+func (r *fakePlatformRepo) ListTikTokPublications(context.Context, string, string, string) (*domain.TikTokPublicationPage, error) {
+	return &domain.TikTokPublicationPage{Items: []*domain.TikTokPublication{}}, nil
+}
+func (r *fakePlatformRepo) UpdateTikTokPublicationStatus(context.Context, string, string, string, domain.TikTokPostStatusResponse, time.Time) error {
+	return domain.ErrPublicationNotFound
+}
+
+func (r *fakePlatformRepo) GetTikTokPublicationByAccountPublishID(context.Context, string, string) (*domain.TikTokPublication, error) {
+	return nil, domain.ErrPublicationNotFound
+}
+func (r *fakePlatformRepo) ApplyTikTokPublicationWebhook(context.Context, domain.TikTokPublicationWebhook) error {
+	return domain.ErrPublicationNotFound
+}
+
+func (r *fakePlatformRepo) ClaimTikTokPublicationCheck(context.Context) (*domain.TikTokPublicationCheck, error) {
+	return nil, nil
+}
+func (r *fakePlatformRepo) FinishTikTokPublicationCheck(context.Context, domain.TikTokPublicationCheck, time.Duration) error {
+	return nil
+}
+func (r *fakePlatformRepo) AcquireTikTokStatusRead(context.Context, string) (bool, error) {
+	return true, nil
 }

@@ -152,7 +152,7 @@ func (r *postgresPlatformRepo) MarkWebhookEventFailed(
 		SET processing_status = $3,
 			processing_claim_token = NULL,
 			processing_lease_until = NULL,
-			next_attempt_at = $4,
+			next_attempt_at = $4::timestamptz + make_interval(secs => LEAST(3600, 5 * power(2, LEAST(processing_attempts - 1, 10)))::double precision),
 			last_processing_error = $5,
 			processed_at = NULL,
 			updated_at = $4

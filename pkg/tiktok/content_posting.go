@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -151,11 +152,18 @@ func (c *Client) postJSON(ctx context.Context, path, accessToken string, payload
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("TikTok content posting returned HTTP %d", resp.StatusCode)
+	}
+
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("decode response: %w", err)
 	}
 	return nil
 }
+
+// ValidateDirectVideoPost validates media transport before a durable send is reserved.
+func ValidateDirectVideoPost(req DirectVideoPostRequest) error { return validateDirectVideoPost(req) }
 
 func validateDirectVideoPost(req DirectVideoPostRequest) error {
 	if strings.TrimSpace(req.PostInfo.PrivacyLevel) == "" {
@@ -164,8 +172,9 @@ func validateDirectVideoPost(req DirectVideoPostRequest) error {
 	source := strings.TrimSpace(req.SourceInfo.Source)
 	switch source {
 	case SourcePullFromURL:
-		if strings.TrimSpace(req.SourceInfo.VideoURL) == "" {
-			return fmt.Errorf("video_url is required for PULL_FROM_URL")
+		parsed, err := url.Parse(req.SourceInfo.VideoURL)
+		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
+			return fmt.Errorf("video_url must be an HTTPS URL without credentials or fragment")
 		}
 	case SourceFileUpload:
 		if req.SourceInfo.VideoSize <= 0 || req.SourceInfo.ChunkSize <= 0 || req.SourceInfo.TotalChunkCount <= 0 {

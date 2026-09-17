@@ -15,6 +15,8 @@
 
 ## architecture
 
+- [Kế hoạch tích hợp TikTok và đa nền tảng](architecture/tiktok-platform-integration-plan.vi.md)
+
 - [Danh mục hợp đồng AI](architecture/ai-operation-inventory.md)
 - [Ma trận tích hợp AI Runtime](architecture/ai-runtime-capability-matrix.md)
 - [Livento và AI Livestream Runtime](architecture/ai-runtime-integration.md)
@@ -38,6 +40,10 @@
 - [LIVENTO TikTok App Review Submission Kit](tiktok-app-review-submission-kit.md)
 
 ## runbooks
+
+- [TikTok webhook recovery](runbooks/tiktok-webhook-recovery.md)
+- [TikTok publication ledger](runbooks/tiktok-publication-ledger.md)
+- [TikTok Display API](runbooks/tiktok-display-api.md)
 
 - [AI Product And Viewer Context](runbooks/ai-product-user-context.md)
 - [AI Runtime Integration Runbook](runbooks/ai-runtime-integration.md)
@@ -63,6 +69,7 @@
 - [Vận hành AI qua Livento](runbooks/runtime-operations.md)
 - [LIVENTO Studio Production E2E Gate](runbooks/studio-production-e2e.md)
 - [TikTok Integration Runbook](runbooks/tiktok-livestream-integration.md)
+- [TikTok Shop seller authorization](runbooks/tiktok-shop-authorization.md)
 - [First-party Web Traffic Analytics](runbooks/web-traffic-analytics.md)
 - [Quản trị người dùng và quyền workspace](runbooks/workspace-access.md)
 - [Vận hành YouTube Live Comments](runbooks/youtube-live-comments.md)

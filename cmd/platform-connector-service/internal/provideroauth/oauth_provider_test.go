@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/livento/livento/pkg/tiktokshop"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -79,7 +80,7 @@ func TestTikTokShopSignatureMatchesDocumentedInputOrder(t *testing.T) {
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(message))
 	want := hex.EncodeToString(mac.Sum(nil))
-	if got := signTikTokShopRequest("/authorization/202309/shops", query, nil, secret); got != want {
+	if got := tiktokshop.SignRequest("/authorization/202309/shops", query, nil, secret); got != want {
 		t.Fatalf("signature = %q, want %q", got, want)
 	}
 }

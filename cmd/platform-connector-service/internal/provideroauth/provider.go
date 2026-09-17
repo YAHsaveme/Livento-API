@@ -7,12 +7,14 @@ import (
 )
 
 var (
-	ErrNotConfigured = errors.New("OAuth provider is not configured")
-	ErrProvider      = errors.New("OAuth provider request failed")
-	ErrNoAccounts    = errors.New("OAuth provider returned no eligible accounts")
+	ErrNotConfigured               = errors.New("OAuth provider is not configured")
+	ErrProvider                    = errors.New("OAuth provider request failed")
+	ErrSellerAuthorizationRequired = errors.New("TikTok Shop seller authorization must be renewed")
+	ErrNoAccounts                  = errors.New("OAuth provider returned no eligible accounts")
 )
 
 type TokenSet struct {
+	ShopSellerOpenID string
 	AccessToken      string
 	RefreshToken     string
 	AccessExpiresAt  time.Time

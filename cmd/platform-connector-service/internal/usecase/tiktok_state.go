@@ -80,7 +80,7 @@ func (s oauthStateSigner) issue(tenantID, actorID, redirectURI string, scopes []
 
 func (s oauthStateSigner) verify(rawState, tenantID, actorID, redirectURI string) (*oauthStatePayload, error) {
 	if !s.enabled() {
-		return nil, nil
+		return nil, domain.ErrTikTokNotConfigured
 	}
 	parts := strings.Split(rawState, ".")
 	if len(parts) != 2 {

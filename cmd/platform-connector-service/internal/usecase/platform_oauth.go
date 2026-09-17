@@ -96,7 +96,7 @@ func LoadPlatformOAuthProviders() []provideroauth.Provider {
 	}
 }
 
-func (s *PlatformOAuthService) BuildAuthorizationURL(_ context.Context, tenantID, actorID, platform, redirectURI string) (*domain.PlatformAuthorizationURLResponse, error) {
+func (s *PlatformOAuthService) BuildAuthorizationURL(ctx context.Context, tenantID, actorID, platform, redirectURI string) (*domain.PlatformAuthorizationURLResponse, error) {
 	tenantID, actorID = strings.TrimSpace(tenantID), strings.TrimSpace(actorID)
 	platform = normalizeCatalogPlatform(platform)
 	redirectURI = strings.TrimSpace(redirectURI)
@@ -120,6 +120,12 @@ func (s *PlatformOAuthService) BuildAuthorizationURL(_ context.Context, tenantID
 	authorizationURL, err := provider.AuthorizationURL(state, redirectURI)
 	if err != nil {
 		return nil, mapProviderError(err)
+	}
+	if s.repository == nil {
+		return nil, domain.ErrPlatformOAuthNotConfigured
+	}
+	if err := s.repository.RegisterOAuthState(ctx, platform, tenantID, actorID, state, expiresAt); err != nil {
+		return nil, err
 	}
 	return &domain.PlatformAuthorizationURLResponse{
 		Platform: platform, AuthorizationURL: authorizationURL, State: state, RedirectURI: redirectURI,
@@ -147,13 +153,23 @@ func (s *PlatformOAuthService) ExchangeCode(ctx context.Context, tenantID, actor
 	if err := s.state.verify(state, platform, tenantID, actorID, redirectURI); err != nil {
 		return nil, err
 	}
+	if s.repository == nil {
+		return nil, domain.ErrPlatformOAuthNotConfigured
+	}
+	if err := s.repository.ConsumeOAuthState(ctx, platform, tenantID, actorID, state, s.clock.Now()); err != nil {
+		return nil, err
+	}
 	accounts, err := provider.Exchange(ctx, code, redirectURI)
 	if err != nil {
 		return nil, mapProviderError(err)
 	}
 	connections := make([]domain.PlatformConnection, 0, len(accounts))
+	shopAccounts := make([]domain.AuthorizedShopConnection, 0, len(accounts))
 	for _, account := range accounts {
 		if strings.TrimSpace(account.ExternalAccountID) == "" || strings.TrimSpace(account.Token.AccessToken) == "" {
+			if platform == domain.PlatformTikTokShop {
+				return nil, domain.ErrValidation
+			}
 			continue
 		}
 		metadata := cloneMetadata(account.Metadata)
@@ -161,9 +177,11 @@ func (s *PlatformOAuthService) ExchangeCode(ctx context.Context, tenantID, actor
 		metadata["avatar_url"] = account.AvatarURL
 		metadata["scopes"] = append([]string(nil), account.Token.Scopes...)
 		metadata["authorization_method"] = "oauth"
+		metadata["authorization_granted_at_unix"] = s.clock.Now().Unix()
 		stored := &domain.StoredConnectionTokens{
 			TenantID: tenantID, Platform: platform, ExternalAccountID: account.ExternalAccountID,
-			AccessToken: account.Token.AccessToken, RefreshToken: account.Token.RefreshToken,
+			ShopSellerOpenID: account.Token.ShopSellerOpenID,
+			AccessToken:      account.Token.AccessToken, RefreshToken: account.Token.RefreshToken,
 			AccessExpiresAt: account.Token.AccessExpiresAt, RefreshExpiresAt: account.Token.RefreshExpiresAt,
 			Scope: strings.Join(account.Token.Scopes, " "), Status: domain.ConnectionStatusActive,
 		}
@@ -177,11 +195,21 @@ func (s *PlatformOAuthService) ExchangeCode(ctx context.Context, tenantID, actor
 				}
 			}
 		}
+		if platform == domain.PlatformTikTokShop {
+			shopAccounts = append(shopAccounts, domain.AuthorizedShopConnection{Tokens: *stored, Name: firstNonEmptyString(account.Name, account.ExternalAccountID), Metadata: metadata})
+			continue
+		}
 		connection, err := s.repository.UpsertConnection(ctx, stored, firstNonEmptyString(account.Name, account.ExternalAccountID), metadata)
 		if err != nil {
 			return nil, fmt.Errorf("store %s connection: %w", platform, err)
 		}
 		connections = append(connections, *connection)
+	}
+	if platform == domain.PlatformTikTokShop {
+		connections, err = s.repository.SaveTikTokShopAuthorization(ctx, shopAccounts)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(connections) == 0 {
 		return nil, fmt.Errorf("%w: no eligible account was returned", domain.ErrValidation)
@@ -212,96 +240,21 @@ func (s *PlatformOAuthService) Disconnect(ctx context.Context, tenantID, platfor
 func (s *PlatformOAuthService) RefreshConnection(ctx context.Context, tenantID, platform, connectionID string) (*domain.PlatformConnection, error) {
 	tenantID, connectionID = strings.TrimSpace(tenantID), strings.TrimSpace(connectionID)
 	platform = normalizeCatalogPlatform(platform)
-	provider, ok := s.providers[platform]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", domain.ErrPlatformOAuthUnavailable, platform)
-	}
-	if !s.options.CredentialEncryptionConfigured {
-		return nil, domain.ErrCredentialEncryption
-	}
-	connection, err := s.repository.GetConnection(ctx, tenantID, connectionID)
-	if err != nil {
-		return nil, err
-	}
-	if connection.Platform != platform {
-		return nil, domain.ErrConnectionNotFound
-	}
-	stored, err := s.repository.GetConnectionTokens(ctx, tenantID, connectionID)
-	if err != nil {
-		return nil, err
-	}
-	refreshed, err := provider.Refresh(ctx, provideroauth.TokenSet{
-		AccessToken: stored.AccessToken, RefreshToken: stored.RefreshToken,
-		AccessExpiresAt: stored.AccessExpiresAt, RefreshExpiresAt: stored.RefreshExpiresAt,
-		Scopes: strings.Fields(stored.Scope),
-	})
-	if err != nil {
-		return nil, mapProviderError(err)
-	}
-	stored.AccessToken = refreshed.AccessToken
-	stored.RefreshToken = refreshed.RefreshToken
-	stored.AccessExpiresAt = refreshed.AccessExpiresAt
-	stored.RefreshExpiresAt = refreshed.RefreshExpiresAt
-	stored.Scope = strings.Join(refreshed.Scopes, " ")
-	if err := s.repository.UpdateConnectionTokens(ctx, connectionID, stored, domain.ConnectionStatusActive); err != nil {
+	if _, err := s.refreshConnectionTokens(ctx, tenantID, platform, connectionID, 0, true); err != nil {
 		return nil, err
 	}
 	return s.repository.GetConnection(ctx, tenantID, connectionID)
 }
 
-// EnsureAccessToken returns a backend-only provider capability and refreshes it
-// before expiry when possible. Callers must never expose the returned token to
-// browsers, logs, events, or AI providers.
-func (s *PlatformOAuthService) EnsureAccessToken(
-	ctx context.Context,
-	tenantID,
-	platform,
-	connectionID string,
-	refreshBefore time.Duration,
-) (string, error) {
+// EnsureAccessToken returns a backend-only capability. Never expose it to browsers, logs or AI providers.
+func (s *PlatformOAuthService) EnsureAccessToken(ctx context.Context, tenantID, platform, connectionID string, refreshBefore time.Duration) (string, error) {
 	tenantID, connectionID = strings.TrimSpace(tenantID), strings.TrimSpace(connectionID)
 	platform = normalizeCatalogPlatform(platform)
-	connection, err := s.repository.GetConnection(ctx, tenantID, connectionID)
+	tokens, err := s.refreshConnectionTokens(ctx, tenantID, platform, connectionID, refreshBefore, false)
 	if err != nil {
 		return "", err
 	}
-	if connection.Platform != platform || connection.Status != domain.ConnectionStatusActive {
-		return "", domain.ErrPlatformAuthorizationRequired
-	}
-	tokens, err := s.repository.GetConnectionTokens(ctx, tenantID, connectionID)
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(tokens.AccessToken) == "" {
-		return "", domain.ErrPlatformAuthorizationRequired
-	}
-	if refreshBefore < 0 {
-		refreshBefore = 0
-	}
-	if tokens.AccessExpiresAt.IsZero() || tokens.AccessExpiresAt.After(s.clock.Now().UTC().Add(refreshBefore)) {
-		return tokens.AccessToken, nil
-	}
-	provider, ok := s.providers[platform]
-	if !ok || !provider.Configured() || !s.options.CredentialEncryptionConfigured || strings.TrimSpace(tokens.RefreshToken) == "" {
-		return "", domain.ErrPlatformAuthorizationRequired
-	}
-	refreshed, err := provider.Refresh(ctx, provideroauth.TokenSet{
-		AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken,
-		AccessExpiresAt: tokens.AccessExpiresAt, RefreshExpiresAt: tokens.RefreshExpiresAt,
-		Scopes: strings.Fields(tokens.Scope),
-	})
-	if err != nil || strings.TrimSpace(refreshed.AccessToken) == "" {
-		return "", domain.ErrPlatformAuthorizationRequired
-	}
-	tokens.AccessToken = refreshed.AccessToken
-	tokens.RefreshToken = refreshed.RefreshToken
-	tokens.AccessExpiresAt = refreshed.AccessExpiresAt
-	tokens.RefreshExpiresAt = refreshed.RefreshExpiresAt
-	tokens.Scope = strings.Join(refreshed.Scopes, " ")
-	if err := s.repository.UpdateConnectionTokens(ctx, connectionID, tokens, domain.ConnectionStatusActive); err != nil {
-		return "", err
-	}
-	return refreshed.AccessToken, nil
+	return tokens.AccessToken, nil
 }
 
 func (s *PlatformOAuthService) validateRedirectURI(raw string) error {
@@ -346,6 +299,8 @@ func normalizeOrigins(values []string) []string {
 
 func mapProviderError(err error) error {
 	switch {
+	case errors.Is(err, provideroauth.ErrSellerAuthorizationRequired):
+		return domain.ErrPlatformAuthorizationRequired
 	case errors.Is(err, provideroauth.ErrNotConfigured):
 		return domain.ErrPlatformOAuthNotConfigured
 	case errors.Is(err, provideroauth.ErrNoAccounts):

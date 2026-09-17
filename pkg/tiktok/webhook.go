@@ -11,7 +11,12 @@ import (
 )
 
 const (
-	EventAuthorizationRemoved = "authorization.removed"
+	EventAuthorizationRemoved                 = "authorization.removed"
+	EventPostPublishComplete                  = "post.publish.complete"
+	EventPostPublishFailed                    = "post.publish.failed"
+	EventPostPublishInboxDelivered            = "post.publish.inbox_delivered"
+	EventPostPublishPubliclyAvailable         = "post.publish.publicly_available"
+	EventPostPublishNoLongerPubliclyAvailable = "post.publish.no_longer_publicaly_available"
 
 	EventOrderRedeemSuccess   = "minis.trade_order.redeem.success"
 	EventOrderRefundSuccess   = "minis.trade_order.redeem.refund_success"

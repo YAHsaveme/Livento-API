@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
@@ -30,6 +31,9 @@ func (r *postgresPlatformRepo) UpsertConnection(ctx context.Context, tokens *dom
 	platform := strings.ToLower(strings.TrimSpace(tokens.Platform))
 	if platform == "" {
 		platform = domain.PlatformTikTok
+	}
+	if platform == domain.PlatformTikTokShop {
+		return nil, domain.ErrValidation
 	}
 	accessCiphertext, refreshCiphertext, keyID, err := r.encryptTokens(tokens.TenantID, platform, tokens.ExternalAccountID, tokens.AccessToken, tokens.RefreshToken)
 	if err != nil {
@@ -128,11 +132,15 @@ func (r *postgresPlatformRepo) GetConnectionTokens(ctx context.Context, tenantID
 		SELECT id, tenant_id, platform, external_account_id,
 			access_token_ciphertext, refresh_token_ciphertext, credential_key_id,
 			access_token, refresh_token,
-			token_expires_at, refresh_expires_at, status
+			token_expires_at, refresh_expires_at, status, metadata, xmin::text, COALESCE(tiktok_shop_seller_id,'')
 		FROM platform_connections
 		WHERE tenant_id = $1 AND id = $2`
 
-	return r.scanConnectionTokens(r.db.QueryRow(ctx, query, tenantID, connectionID))
+	tokens, err := r.scanConnectionTokens(r.db.QueryRow(ctx, query, tenantID, connectionID))
+	if err != nil {
+		return nil, err
+	}
+	return r.resolveShopGrant(ctx, r.db, tokens)
 }
 
 func (r *postgresPlatformRepo) GetConnectionTokensByOpenID(ctx context.Context, platform, openID string) (*domain.StoredConnectionTokens, error) {
@@ -140,7 +148,7 @@ func (r *postgresPlatformRepo) GetConnectionTokensByOpenID(ctx context.Context, 
 		SELECT id, tenant_id, platform, external_account_id,
 			access_token_ciphertext, refresh_token_ciphertext, credential_key_id,
 			access_token, refresh_token,
-			token_expires_at, refresh_expires_at, status
+			token_expires_at, refresh_expires_at, status, metadata, xmin::text, COALESCE(tiktok_shop_seller_id,'')
 		FROM platform_connections
 		WHERE platform = $1 AND external_account_id = $2 AND status = $3
 		ORDER BY updated_at DESC
@@ -167,76 +175,62 @@ func (r *postgresPlatformRepo) GetConnectionTokensByOpenID(ctx context.Context, 
 	case 0:
 		return nil, domain.ErrConnectionNotFound
 	case 1:
-		return matches[0], nil
+		rows.Close()
+		return r.resolveShopGrant(ctx, r.db, matches[0])
 	default:
 		return nil, domain.ErrConnectionAmbiguous
 	}
 }
 
 func (r *postgresPlatformRepo) UpdateConnectionTokens(ctx context.Context, connectionID string, tokens *domain.StoredConnectionTokens, status string) error {
-	accessCiphertext, refreshCiphertext, keyID, err := r.encryptTokens(
-		tokens.TenantID,
-		tokens.Platform,
-		tokens.ExternalAccountID,
-		tokens.AccessToken,
-		tokens.RefreshToken,
-	)
-	if err != nil {
-		return err
+	if tokens != nil && tokens.Platform == domain.PlatformTikTokShop {
+		return domain.ErrValidation
 	}
-	query := `
-		UPDATE platform_connections
-		SET access_token = NULL,
-			refresh_token = NULL,
-			access_token_ciphertext = $2,
-			refresh_token_ciphertext = $3,
-			credential_key_id = $4,
-			credential_version = 1,
-			token_expires_at = $5,
-			refresh_expires_at = $6,
-			status = $7,
-			updated_at = $8
-		WHERE id = $1`
+	return r.updateConnectionTokens(ctx, r.db, connectionID, tokens, status)
+}
 
-	tag, err := r.db.Exec(ctx, query,
-		connectionID,
-		accessCiphertext,
-		refreshCiphertext,
-		nullableString(keyID),
-		nullableTimeValue(tokens.AccessExpiresAt),
-		nullableTimeValue(tokens.RefreshExpiresAt),
-		status,
-		time.Now().UTC(),
-	)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
+func (r *postgresPlatformRepo) updateConnectionTokens(ctx context.Context, queryer connectionTokenQueryer, connectionID string, tokens *domain.StoredConnectionTokens, status string) error {
+	if tokens == nil || tokens.ConnectionID != connectionID || tokens.TenantID == "" || tokens.Platform == "" || tokens.ExternalAccountID == "" || tokens.Revision == "" {
 		return domain.ErrConnectionNotFound
 	}
+	accessCiphertext, refreshCiphertext, keyID, err := r.encryptTokens(tokens.TenantID, tokens.Platform, tokens.ExternalAccountID, tokens.AccessToken, tokens.RefreshToken)
+	if err != nil {
+		return err
+	}
+	scopes := splitConnectionScopes(tokens.Scope)
+	scopesJSON, err := json.Marshal(scopes)
+	if err != nil {
+		return err
+	}
+	// PostgreSQL xmin is an opaque row version here. An OAuth reconnection,
+	// revocation or competing refresh invalidates this snapshot atomically.
+	err = queryer.QueryRow(ctx, `
+  UPDATE platform_connections
+  SET access_token = NULL, refresh_token = NULL,
+      access_token_ciphertext = $2, refresh_token_ciphertext = $3,
+      credential_key_id = $4, credential_version = 1,
+      token_expires_at = $5, refresh_expires_at = $6, status = $7, updated_at = $8,
+      metadata = metadata || jsonb_build_object('scopes', $13::jsonb, 'scope', $14::text)
+  WHERE id = $1 AND tenant_id = $9 AND platform = $10 AND external_account_id = $11
+    AND xmin::text = $12 AND status <> 'disconnected'
+  RETURNING xmin::text`,
+		connectionID, accessCiphertext, refreshCiphertext, nullableString(keyID),
+		nullableTimeValue(tokens.AccessExpiresAt), nullableTimeValue(tokens.RefreshExpiresAt),
+		status, time.Now().UTC(), tokens.TenantID, tokens.Platform, tokens.ExternalAccountID,
+		tokens.Revision, scopesJSON, strings.Join(scopes, ","),
+	).Scan(&tokens.Revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrConnectionNotFound
+	}
+	if err != nil {
+		return err
+	}
+	tokens.Status, tokens.Scope = status, strings.Join(scopes, " ")
 	return nil
 }
 
 func (r *postgresPlatformRepo) MarkConnectionDisconnected(ctx context.Context, tenantID, connectionID string) error {
-	query := `
-		UPDATE platform_connections
-		SET status = $3,
-			access_token = NULL,
-			refresh_token = NULL,
-			access_token_ciphertext = NULL,
-			refresh_token_ciphertext = NULL,
-			credential_key_id = NULL,
-			updated_at = $4
-		WHERE tenant_id = $1 AND id = $2`
-
-	tag, err := r.db.Exec(ctx, query, tenantID, connectionID, domain.ConnectionStatusDisconnected, time.Now().UTC())
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return domain.ErrConnectionNotFound
-	}
-	return nil
+	return r.disconnectConnection(ctx, tenantID, connectionID)
 }
 
 func (r *postgresPlatformRepo) ListConnections(ctx context.Context, tenantID, platform string) ([]*domain.PlatformConnection, error) {

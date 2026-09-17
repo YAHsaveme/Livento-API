@@ -63,35 +63,24 @@ func (p webhookProcessor) processTikTok(ctx context.Context, payload tiktok.Webh
 		},
 	}
 	return p.processDurableWebhook(ctx, event, func(actionCtx context.Context) error {
-		switch payload.Event {
-		case tiktok.EventAuthorizationRemoved:
-			return p.handleTikTokAuthorizationRemoved(actionCtx, payload)
-		case tiktok.EventOrderRedeemSuccess:
-			content, err := tiktok.ParseOrderRedeemContent(payload.Content)
-			if err != nil {
-				return err
-			}
-			return p.handleTikTokOrderRedeemSuccess(actionCtx, payload, content)
-		case tiktok.EventOrderRefundSuccess:
-			content, err := tiktok.ParseOrderRedeemContent(payload.Content)
-			if err != nil {
-				return err
-			}
-			return p.handleTikTokOrderRefundSuccess(actionCtx, content)
-		case tiktok.EventOrderRefundTraceback:
-			content, err := tiktok.ParseOrderRedeemContent(payload.Content)
-			if err != nil {
-				return err
-			}
-			return p.handleTikTokOrderRefundTraceback(actionCtx, content)
-		case tiktok.EventOrderRefundFail:
-			p.logger.Warn("TikTok refund webhook reported failure", "event", payload.Event)
-			return nil
-		default:
-			p.logger.Info("unhandled TikTok webhook event", "event", payload.Event)
-			return nil
-		}
+		return p.applyTikTokWebhook(actionCtx, payload)
 	})
+}
+
+func (p webhookProcessor) applyTikTokWebhook(ctx context.Context, payload tiktok.WebhookPayload) error {
+	switch payload.Event {
+	case tiktok.EventAuthorizationRemoved:
+		return p.handleTikTokAuthorizationRemoved(ctx, payload)
+	case tiktok.EventPostPublishComplete, tiktok.EventPostPublishFailed, tiktok.EventPostPublishInboxDelivered, tiktok.EventPostPublishPubliclyAvailable, tiktok.EventPostPublishNoLongerPubliclyAvailable:
+		return p.applyTikTokPublicationWebhook(ctx, payload)
+	case tiktok.EventOrderRedeemSuccess, tiktok.EventOrderRefundSuccess, tiktok.EventOrderRefundTraceback:
+		return p.applyTikTokOrderWebhook(ctx, payload)
+	case tiktok.EventOrderRefundFail:
+		p.logger.Warn("TikTok refund webhook reported failure", "event", payload.Event)
+	default:
+		p.logger.Info("unhandled TikTok webhook event retained without a projection", "event", payload.Event)
+	}
+	return nil
 }
 
 func (p webhookProcessor) processFacebook(ctx context.Context, payload *platformwebhooks.FacebookPayload, rawMap map[string]any, rawBody []byte) error {
@@ -204,7 +193,23 @@ func (p webhookProcessor) processDurableWebhook(
 	event domain.WebhookEventRecord,
 	action func(context.Context) error,
 ) error {
-	if externalAccountID := strings.TrimSpace(event.UserOpenID); externalAccountID != "" && strings.TrimSpace(event.TenantID) == "" {
+	if isTikTokPublicationEvent(event) {
+		publication, err := p.resolveTikTokPublicationOwner(ctx, tikTokPayloadFromEvent(event))
+		if err == nil {
+			event.TenantID, event.PlatformConnectionID = publication.TenantID, publication.ConnectionID
+		} else if !errors.Is(err, domain.ErrPublicationNotFound) && !errors.Is(err, domain.ErrValidation) {
+			return err
+		}
+	} else if isTikTokOrderEvent(event) {
+		// Minis sends an empty user_openid in documented callbacks. Resolve the
+		// tenant from the prepayment mapping, never from a creator's OAuth account.
+		order, err := p.resolveTikTokWebhookOrder(ctx, tikTokPayloadFromEvent(event))
+		if err == nil {
+			event.TenantID, event.PlatformConnectionID = order.TenantID, order.ConnectionID
+		} else if !errors.Is(err, domain.ErrOrderNotFound) && !errors.Is(err, domain.ErrValidation) {
+			return err
+		}
+	} else if externalAccountID := strings.TrimSpace(event.UserOpenID); externalAccountID != "" && strings.TrimSpace(event.TenantID) == "" {
 		owner, err := p.repo.ResolveWebhookEventOwnership(ctx, event.Platform, externalAccountID)
 		switch {
 		case err == nil && owner != nil:
@@ -232,7 +237,13 @@ func (p webhookProcessor) processDurableWebhook(
 		return errors.New("webhook repository returned an empty processing claim")
 	}
 
-	if err := action(ctx); err != nil {
+	return p.completeWebhookClaim(ctx, event, *claim, action)
+}
+
+func (p webhookProcessor) completeWebhookClaim(ctx context.Context, event domain.WebhookEventRecord, claim domain.WebhookEventClaim, action func(context.Context) error) error {
+	actionCtx, cancelAction := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelAction()
+	if err := action(actionCtx); err != nil {
 		stateCtx, cancelState := context.WithTimeout(context.WithoutCancel(ctx), webhookProcessingStateTimeout)
 		markErr := p.repo.MarkWebhookEventFailed(stateCtx, claim.EventID, claim.ClaimToken, err.Error(), p.clock.Now())
 		cancelState()
@@ -243,7 +254,7 @@ func (p webhookProcessor) processDurableWebhook(
 	}
 
 	stateCtx, cancelState := context.WithTimeout(context.WithoutCancel(ctx), webhookProcessingStateTimeout)
-	err = p.repo.MarkWebhookEventProcessed(stateCtx, claim.EventID, claim.ClaimToken, p.clock.Now())
+	err := p.repo.MarkWebhookEventProcessed(stateCtx, claim.EventID, claim.ClaimToken, p.clock.Now())
 	cancelState()
 	if err != nil {
 		return fmt.Errorf("mark webhook processed: %w", err)
@@ -288,101 +299,13 @@ func twitchChatRequest(
 }
 
 func (p webhookProcessor) handleTikTokAuthorizationRemoved(ctx context.Context, payload tiktok.WebhookPayload) error {
-	tokens, err := p.repo.GetConnectionTokensByOpenID(ctx, domain.PlatformTikTok, payload.UserOpenID)
-	if errors.Is(err, domain.ErrConnectionNotFound) {
-		p.logger.Warn("TikTok authorization removed for an unknown account")
-		return nil
+	if strings.TrimSpace(payload.UserOpenID) == "" || payload.CreateTime <= 0 {
+		return fmt.Errorf("%w: TikTok authorization removal identity or time is missing", domain.ErrValidation)
 	}
-	if err != nil {
-		return err
-	}
-
-	if err := p.repo.MarkConnectionDisconnected(ctx, tokens.TenantID, tokens.ConnectionID); err != nil {
-		return err
-	}
-	p.logger.Info("TikTok connection disconnected from webhook",
-		"connection_id", tokens.ConnectionID,
-		"tenant_id", tokens.TenantID,
-	)
-	return nil
-}
-
-func (p webhookProcessor) handleTikTokOrderRedeemSuccess(ctx context.Context, payload tiktok.WebhookPayload, content *tiktok.OrderRedeemContent) error {
-	now := p.clock.Now()
-	metadata := map[string]any{
-		"fulfilled_via": "webhook",
-		"is_sandbox":    content.IsSandbox,
-		"user_open_id":  payload.UserOpenID,
-	}
-
-	if content.TradeOrderID != "" {
-		if _, err := p.repo.UpdateTradeOrderStatus(ctx, domain.PlatformTikTok, content.TradeOrderID, domain.OrderStatusSuccess, &now, metadata); err == nil {
-			p.logTikTokOrderFulfilled(content)
-			return nil
-		} else if !errors.Is(err, domain.ErrOrderNotFound) {
-			return err
-		}
-	}
-
-	if _, err := p.repo.UpdateTradeOrderByInternalID(ctx, domain.PlatformTikTok, content.OrderID, domain.OrderStatusSuccess, content.TradeOrderID, &now, metadata); err == nil {
-		p.logTikTokOrderFulfilled(content)
-		return nil
-	} else if !errors.Is(err, domain.ErrOrderNotFound) {
-		return err
-	}
-
-	newOrder := &domain.TradeOrder{
-		Platform:        domain.PlatformTikTok,
-		InternalOrderID: content.OrderID,
-		TradeOrderID:    content.TradeOrderID,
-		Status:          domain.OrderStatusSuccess,
-		IsSandbox:       content.IsSandbox,
-		FulfilledAt:     &now,
-		Metadata:        metadata,
-	}
-	if conn, connErr := p.repo.GetConnectionTokensByOpenID(ctx, domain.PlatformTikTok, payload.UserOpenID); connErr == nil {
-		newOrder.TenantID = conn.TenantID
-		newOrder.ConnectionID = conn.ConnectionID
-	}
-
-	if err := p.repo.CreateTradeOrder(ctx, newOrder); err != nil {
-		return err
-	}
-
-	p.logTikTokOrderFulfilled(content)
-	return nil
-}
-
-func (p webhookProcessor) handleTikTokOrderRefundSuccess(ctx context.Context, content *tiktok.OrderRedeemContent) error {
-	now := p.clock.Now()
-	_, err := p.repo.UpdateTradeOrderStatus(ctx, domain.PlatformTikTok, content.TradeOrderID, domain.OrderStatusRefunded, &now, map[string]any{
-		"refund_amount": content.RefundAmount,
-	})
-	if errors.Is(err, domain.ErrOrderNotFound) {
-		p.logger.Warn("refund success webhook for unknown TikTok order", "trade_order_id", content.TradeOrderID)
-		return nil
-	}
-	return err
-}
-
-func (p webhookProcessor) handleTikTokOrderRefundTraceback(ctx context.Context, content *tiktok.OrderRedeemContent) error {
-	now := p.clock.Now()
-	_, err := p.repo.UpdateTradeOrderStatus(ctx, domain.PlatformTikTok, content.TradeOrderID, domain.OrderStatusPartialRefund, &now, map[string]any{
-		"refund_amount": content.RefundAmount,
-	})
-	if errors.Is(err, domain.ErrOrderNotFound) {
-		p.logger.Warn("refund traceback webhook for unknown TikTok order", "trade_order_id", content.TradeOrderID)
-		return nil
-	}
-	return err
-}
-
-func (p webhookProcessor) logTikTokOrderFulfilled(content *tiktok.OrderRedeemContent) {
-	p.logger.Info("TikTok order fulfilled",
-		"trade_order_id", content.TradeOrderID,
-		"internal_order_id", content.OrderID,
-		"sandbox", content.IsSandbox,
-	)
+	// Revocation concerns this app/user authorization, including connections in
+	// several workspaces. No token decryption is needed to remove credentials.
+	// The repository compares the event time atomically with the latest grant.
+	return p.repo.RevokeTikTokAuthorization(ctx, payload.UserOpenID, time.Unix(payload.CreateTime, 0))
 }
 
 func (p webhookProcessor) tiktokDedupeKey(payload tiktok.WebhookPayload) string {

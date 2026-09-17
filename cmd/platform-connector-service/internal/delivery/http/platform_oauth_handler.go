@@ -132,10 +132,14 @@ func (h *PlatformOAuthHandler) identity(w http.ResponseWriter, r *http.Request) 
 
 func (h *PlatformOAuthHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, domain.ErrOAuthStateUnavailable):
+		response.Error(w, r, http.StatusBadRequest, "OAUTH_STATE_UNAVAILABLE", "Yêu cầu kết nối đã hết hạn hoặc đã được sử dụng. Hãy bắt đầu lại từ Studio.")
 	case errors.Is(err, domain.ErrValidation):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 	case errors.Is(err, domain.ErrConnectionNotFound):
 		response.Error(w, r, http.StatusNotFound, "CONNECTION_NOT_FOUND", "Không tìm thấy kết nối nền tảng")
+	case errors.Is(err, domain.ErrPlatformAuthorizationRequired):
+		response.Error(w, r, http.StatusConflict, "PLATFORM_AUTHORIZATION_REQUIRED", "Quyền kết nối đã hết hiệu lực. Hãy kết nối lại tài khoản từ Studio.")
 	case errors.Is(err, domain.ErrPlatformOAuthUnavailable):
 		response.Error(w, r, http.StatusNotImplemented, "OAUTH_ADAPTER_UNAVAILABLE", "Nền tảng này chưa hỗ trợ kết nối tài khoản tự động")
 	case errors.Is(err, domain.ErrPlatformOAuthNotConfigured):

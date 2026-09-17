@@ -46,6 +46,7 @@ var (
 	ErrConnectionNotFound            = errors.New("platform connection not found")
 	ErrOrderNotFound                 = errors.New("platform trade order not found")
 	ErrValidation                    = errors.New("validation error")
+	ErrOAuthStateUnavailable         = errors.New("OAuth request expired, already used or unavailable; start a new connection")
 	ErrTokenExpired                  = errors.New("TikTok token expired, user must re-login")
 	ErrTikTokNotConfigured           = errors.New("TikTok OAuth is not configured")
 	ErrWebhookDuplicate              = errors.New("webhook event already processed")
@@ -141,12 +142,23 @@ type PlatformExchangeCodeResponse struct {
 type TikTokReadinessResponse struct {
 	Platform             string                     `json:"platform"`
 	CanConnectAccount    bool                       `json:"can_connect_account"`
+	CanReadPublicVideos  bool                       `json:"can_read_public_videos"`
 	CanPublishDirectPost bool                       `json:"can_publish_direct_post"`
 	CanPublishLiveRTMP   bool                       `json:"can_publish_live_rtmp"`
 	OAuth                TikTokOAuthReadiness       `json:"oauth"`
 	Live                 TikTokLiveReadiness        `json:"live"`
 	ContentPosting       TikTokContentPostReadiness `json:"content_posting"`
+	WebhookActivity      *TikTokWebhookActivity     `json:"webhook_activity,omitempty"`
 	RequiredActions      []string                   `json:"required_actions,omitempty"`
+}
+
+type TikTokWebhookActivity struct {
+	ReceivedCount   int64      `json:"received_count"`
+	PendingCount    int64      `json:"pending_count"`
+	ProcessingCount int64      `json:"processing_count"`
+	FailedCount     int64      `json:"failed_count"`
+	LastReceivedAt  *time.Time `json:"last_received_at,omitempty"`
+	LastProcessedAt *time.Time `json:"last_processed_at,omitempty"`
 }
 
 type TikTokOAuthReadiness struct {
@@ -232,11 +244,14 @@ type TikTokVideoSourceInfo struct {
 }
 
 type TikTokDirectVideoPostRequest struct {
+	RequestID  string                `json:"request_id,omitempty"`
+	ActorID    string                `json:"-"`
 	PostInfo   TikTokPostInfo        `json:"post_info"`
 	SourceInfo TikTokVideoSourceInfo `json:"source_info"`
 }
 
 type TikTokDirectVideoPostResponse struct {
+	RequestID string `json:"request_id"`
 	PublishID string `json:"publish_id"`
 	UploadURL string `json:"upload_url,omitempty"`
 }
@@ -246,11 +261,11 @@ type TikTokPostStatusRequest struct {
 }
 
 type TikTokPostStatusResponse struct {
-	Status                  string  `json:"status"`
-	FailReason              string  `json:"fail_reason,omitempty"`
-	PubliclyAvailablePostID []int64 `json:"publicaly_available_post_id,omitempty"`
-	UploadedBytes           int64   `json:"uploaded_bytes,omitempty"`
-	DownloadedBytes         int64   `json:"downloaded_bytes,omitempty"`
+	Status                  string   `json:"status"`
+	FailReason              string   `json:"fail_reason,omitempty"`
+	PubliclyAvailablePostID []string `json:"publicaly_available_post_id,omitempty"`
+	UploadedBytes           int64    `json:"uploaded_bytes,omitempty"`
+	DownloadedBytes         int64    `json:"downloaded_bytes,omitempty"`
 }
 
 type OrderStatusResponse struct {
@@ -278,6 +293,11 @@ type WebhookEventClaim struct {
 	Attempt    int
 }
 
+type WebhookReplayClaim struct {
+	Event WebhookEventRecord
+	Claim WebhookEventClaim
+}
+
 type WebhookEventOwnership struct {
 	TenantID             string
 	PlatformConnectionID string
@@ -292,6 +312,9 @@ type WebhookChallengeRequest struct {
 }
 
 type StoredConnectionTokens struct {
+	ShopGrantID       string
+	ShopGrantRevision string
+	ShopSellerOpenID  string
 	ConnectionID      string
 	TenantID          string
 	Platform          string
@@ -302,23 +325,39 @@ type StoredConnectionTokens struct {
 	RefreshExpiresAt  time.Time
 	Scope             string
 	Status            string
+	Revision          string
 }
 
+// ConnectionTokenRefresh runs once while this connection's refresh lock is held.
+// Return changed=true to encrypt and persist the modified tokens. Errors roll back.
+// It must use the supplied context and must not call the repository recursively.
+type ConnectionTokenRefresh func(context.Context, *StoredConnectionTokens) (changed bool, err error)
+
 type PlatformRepository interface {
+	TikTokPublicationRepository
+	SaveTikTokShopAuthorization(ctx context.Context, accounts []AuthorizedShopConnection) ([]PlatformConnection, error)
+	WithConnectionTokenRefresh(ctx context.Context, tenantID, connectionID string, refresh ConnectionTokenRefresh) (*StoredConnectionTokens, error)
+	RegisterOAuthState(ctx context.Context, platform, tenantID, actorID, state string, expiresAt time.Time) error
+	ConsumeOAuthState(ctx context.Context, platform, tenantID, actorID, state string, now time.Time) error
 	UpsertConnection(ctx context.Context, conn *StoredConnectionTokens, accountName string, metadata map[string]any) (*PlatformConnection, error)
 	GetConnection(ctx context.Context, tenantID, connectionID string) (*PlatformConnection, error)
 	GetConnectionByExternalAccount(ctx context.Context, tenantID, platform, externalAccountID string) (*PlatformConnection, error)
 	GetConnectionTokens(ctx context.Context, tenantID, connectionID string) (*StoredConnectionTokens, error)
 	GetConnectionTokensByOpenID(ctx context.Context, platform, openID string) (*StoredConnectionTokens, error)
 	UpdateConnectionTokens(ctx context.Context, connectionID string, tokens *StoredConnectionTokens, status string) error
+	RevokeTikTokAuthorization(ctx context.Context, openID string, removedAt time.Time) error
 	MarkConnectionDisconnected(ctx context.Context, tenantID, connectionID string) error
 	ListConnections(ctx context.Context, tenantID, platform string) ([]*PlatformConnection, error)
 
+	GetTikTokWebhookActivity(ctx context.Context, tenantID, connectionID string) (*TikTokWebhookActivity, error)
 	ResolveWebhookEventOwnership(ctx context.Context, platform, externalAccountID string) (*WebhookEventOwnership, error)
 	ClaimWebhookEvent(ctx context.Context, event WebhookEventRecord, now, leaseUntil time.Time) (*WebhookEventClaim, error)
+	ClaimNextTikTokWebhook(ctx context.Context, now, leaseUntil time.Time, maxAttempts int) (*WebhookReplayClaim, error)
+	BindWebhookEventOwner(ctx context.Context, claim WebhookEventClaim, owner WebhookEventOwnership) error
 	MarkWebhookEventProcessed(ctx context.Context, eventID, claimToken string, processedAt time.Time) error
 	MarkWebhookEventFailed(ctx context.Context, eventID, claimToken, reason string, failedAt time.Time) error
 
+	UpdateTikTokTradeOrder(ctx context.Context, order *TradeOrder, status string, fulfilledAt *time.Time, metadata map[string]any) (*TradeOrder, error)
 	CreateTradeOrder(ctx context.Context, order *TradeOrder) error
 	GetTradeOrderByInternalID(ctx context.Context, platform, internalOrderID string) (*TradeOrder, error)
 	GetTradeOrderByTradeOrderID(ctx context.Context, platform, tradeOrderID string) (*TradeOrder, error)
@@ -327,6 +366,9 @@ type PlatformRepository interface {
 }
 
 type TikTokUsecase interface {
+	ListVideos(context.Context, string, string, string) (*TikTokVideoPage, error)
+	QueryVideos(context.Context, string, string, TikTokVideoQuery) (*TikTokVideoPage, error)
+	ListPublications(ctx context.Context, tenantID, connectionID, cursor string) (*TikTokPublicationPage, error)
 	BuildAuthorizationURL(ctx context.Context, tenantID, actorID string, req AuthorizationURLRequest) (*AuthorizationURLResponse, error)
 	ExchangeCode(ctx context.Context, tenantID, actorID string, req ExchangeCodeRequest) (*ExchangeCodeResponse, error)
 	GetReadiness(ctx context.Context, tenantID, connectionID string) (*TikTokReadinessResponse, error)

@@ -1,0 +1,24 @@
+--- a/mirofish/SKILL.md
++++ b/mirofish/SKILL.md
+@@ -27,4 +27,4 @@
+ 
+ Carry source/run identifiers and timestamps with simulation results. Keep generated scenarios and measured production analytics distinct in the API, database and UI. Provide intelligible pending, cancelled and failed states when implementing a job flow. Validate an end-to-end scenario before claiming a working integration.
+ 
+-For Livento, implement any approved adapter only in Livento-API and Livento-Web; never edit ai-livestream-commerce-vn. Preserve TikTok integration priority. Consider content rehearsal only when it helps the current task; do not add a simulation service merely to use this skill.
++For Livento, implement any approved adapter only in Livento-API and Livento-Web; never edit ai-livestream-commerce-vn or livento-product-spec. Follow the current task priority; the September 2026 Livento review focuses on Facebook. Scheduled reviews remain read-only and must not install or enable skills, plugins, hooks or runtimes. Consider content rehearsal only when it helps the current task; do not add a simulation service merely to use this skill.
+--- a/mirofish/references/upstream.md
++++ b/mirofish/references/upstream.md
+@@ -1,6 +1,6 @@
+ # Verified upstream snapshot
+ 
+-- Reviewed: 2026-09-14.
++- Reviewed: 2026-09-21; upstream commit and full tree unchanged.
+ - Repository: https://github.com/666ghj/MiroFish
+ - Commit: 39d849138ef254f6c737ab4c4705e5545dbe31d4, committed 2026-09-03.
+ - Recursive GitHub tree returned truncated=false and zero files named SKILL.md (case-insensitive). This local wrapper is not a copied upstream skill.
+@@ -20,3 +20,5 @@
+ - [API blueprints](https://github.com/666ghj/MiroFish/blob/39d849138ef254f6c737ab4c4705e5545dbe31d4/backend/app/api/__init__.py)
+ 
+ Refresh source claims when upstream changes. Preserve the distinction between this manually reviewed local skill and any future official upstream skill.
++
++Local Python 3.14 does not meet the upstream Python <3.13 requirement. Do not run the application or send project data to LLM/Zep Cloud in the read-only Livento review. Preserve simulation versus observed customer data in every proposed contract.

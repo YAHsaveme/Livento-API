@@ -23,7 +23,7 @@ Các bất biến production:
 |---|---|---|---|
 | TikTok | Login Kit, Content Posting; quyền LIVE phụ thuộc TikTok/creator | OAuth TikTok đã triển khai | RTMP/RTMPS chính thức lưu trong Destination Vault sau khi được cấp quyền |
 | YouTube | Live Streaming API: broadcast/stream/chat | OAuth và live-control adapter đang `implementation_pending` | Destination Vault dùng ingest URL/key chính thức; API control chỉ bật sau Google verification |
-| Facebook | Meta App Review và quyền Live Video tương ứng | Adapter đang `implementation_pending` | Destination Vault sau App Review và quyền tài khoản |
+| Facebook | Meta App Review và quyền Live Video tương ứng | Page OAuth và polling comments đã có; LiveVideo create/end còn `implementation_pending`; webhook mới lưu receipt | Destination Vault sau App Review/quyền tài khoản, RTMPS và exact LiveVideo binding; xem [kế hoạch Facebook](../architecture/facebook-platform-integration-plan.vi.md) |
 | Instagram | Meta App Review hoặc Live Producer theo tài khoản | Adapter đang `implementation_pending` | Destination Vault khi tài khoản đủ điều kiện |
 | Twitch | Helix, EventSub, chat, RTMP | Adapter đang `implementation_pending` | Destination Vault; không giả lập EventSub/OAuth |
 | Shopee/Lazada | Partner API theo thị trường/hợp đồng | `requires_partner_approval` | Chỉ bật sau partner approval và credentials thật |

@@ -69,7 +69,8 @@ func LoadPlatformOAuthProviders() []provideroauth.Provider {
 			AuthorizationURL: "https://www.facebook.com/dialog/oauth",
 			TokenURL:         facebookBase + "/oauth/access_token",
 			ProfileURL:       facebookBase + "/me/accounts?fields=id,name,access_token,category,tasks,picture",
-			Scopes:           []string{"pages_manage_metadata", "pages_manage_posts", "pages_read_engagement", "pages_show_list"},
+			Scopes:           []string{"pages_manage_metadata", "pages_manage_posts", "pages_read_engagement", "pages_read_user_content", "pages_show_list"},
+			AuthParameters:   map[string]string{"auth_type": "rerequest"},
 		}),
 		provideroauth.NewTwitchProvider(provideroauth.OAuthProviderConfig{
 			Platform: domain.PlatformTwitch,

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-09-23T05:58:57.805190+00:00",
+  "mode": "read_only_no_install_no_runtime_no_upload",
+  "local_manifests": [
+    {
+      "manifest": "ecc-installation.json",
+      "files_checked": 584,
+      "mismatches": [],
+      "skill_count": 292,
+      "status": "match"
+    },
+    {
+      "manifest": "livento-extra-skill-installation.json",
+      "files_checked": 20,
+      "mismatches": [],
+      "skill_count": 5,
+      "status": "match"
+    },
+    {
+      "manifest": "autoskills-installation.json",
+      "files_checked": 169,
+      "mismatches": [],
+      "skill_count": 9,
+      "status": "match"
+    },
+    {
+      "manifest": "livento-reviewed-skill-installation.json",
+      "files_checked": 61,
+      "mismatches": [],
+      "skill_count": 5,
+      "status": "match"
+    },
+    {
+      "manifest": "livento-expanded-skill-installation.json",
+      "files_checked": 3986,
+      "mismatches": [],
+      "skill_count": 381,
+      "status": "match"
+    }
+  ],
+  "comparison_basis": "installation_and_source_inventory_baselines"
+}

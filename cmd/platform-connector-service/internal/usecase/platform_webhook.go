@@ -140,11 +140,11 @@ func (u *platformWebhookUsecase) receiveFacebook(ctx context.Context, headers ma
 		return fmt.Errorf("%w: %v", domain.ErrWebhookSignatureInvalid, err)
 	}
 
-	payload, rawMap, err := platformwebhooks.ParseFacebookPayload(rawBody)
+	_, rawMap, err := platformwebhooks.ParseFacebookPayload(rawBody)
 	if err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrValidation, err)
 	}
-	return processor.processFacebook(ctx, payload, rawMap, rawBody)
+	return processor.processFacebook(ctx, rawMap)
 }
 
 func (u *platformWebhookUsecase) receiveYouTube(ctx context.Context, headers map[string][]string, rawBody []byte, processor webhookProcessor) error {

@@ -1,0 +1,18 @@
+{
+  "checked_at": "2026-09-23T05:58:58.034487+00:00",
+  "kind": "local_wrapper_not_official_upstream_skill",
+  "repository": "https://github.com/666ghj/MiroFish",
+  "upstream_commit": "39d849138ef254f6c737ab4c4705e5545dbe31d4",
+  "runtime_executed": false,
+  "private_data_uploaded": false,
+  "changes": [
+    "Facebook priority",
+    "Both protected repositories remain read-only",
+    "Python 3.14 incompatibility and isolated 3.12 distinction",
+    "Weekly review remains read-only; simulation is not observed customer data"
+  ],
+  "files": {
+    "references/upstream.md": "da89313d252444cc60bc4ea136666a0295b46e5a43145e5797f2f17570d9b101",
+    "SKILL.md": "323c70e73c186bd9ff24d71a1c8237c95e865c4171e56b063b24e66bca4c7ebb"
+  }
+}

@@ -1,0 +1,1263 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-09-21T04:20:50.026280+00:00",
+  "mode": "read_only_no_install_no_runtime_no_upload",
+  "local_manifests": [
+    {
+      "manifest": "ecc-installation.json",
+      "files_checked": 292,
+      "mismatches": [],
+      "skill_count": 292,
+      "status": "match"
+    },
+    {
+      "manifest": "livento-extra-skill-installation.json",
+      "files_checked": 20,
+      "mismatches": [],
+      "skill_count": 5,
+      "status": "match"
+    },
+    {
+      "manifest": "autoskills-installation.json",
+      "files_checked": 169,
+      "mismatches": [],
+      "skill_count": 9,
+      "status": "match"
+    }
+  ],
+  "repositories": [
+    {
+      "repository": "https://github.com/affaan-m/ECC",
+      "baseline_commit": "8321021c54d670126ce3b2969d5deb880b4b0c2a",
+      "head_commit": "2b6e839771e53096d8451a213d40dc64ec8acac0",
+      "committed_at": "2026-09-20T19:37:57Z",
+      "tree_complete": true,
+      "blob_count": 3734,
+      "skill_file_count": 903,
+      "canonical_skill_count": 292,
+      "status": "changed",
+      "changed_files": [
+        {
+          "path": ".agents/plugins/marketplace.json",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/agent-introspection-debugging/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/agent-sort/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/api-design/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/article-writing/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/backend-patterns/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/benchmark-methodology/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/brand-discovery/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/brand-voice/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/bun-runtime/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/coding-standards/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/competitive-platform-analysis/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/competitive-report-structure/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/content-engine/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/crosspost/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/deep-research/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/dmux-workflows/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/documentation-lookup/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/e2e-testing/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/eval-harness/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/everything-claude-code/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/exa-search/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/fal-ai-media/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/frontend-patterns/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/frontend-slides/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/investor-materials/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/investor-outreach/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/market-research/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/mcp-server-patterns/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/mle-workflow/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/nextjs-turbopack/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/plan-canvas/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/product-capability/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/security-review/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/strategic-compact/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/tdd-workflow/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/unified-memory/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/verification-loop/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/video-editing/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".agents/skills/x-api/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": ".claude-plugin/marketplace.json",
+          "status": "modified"
+        },
+        {
+          "path": ".claude-plugin/plugin.json",
+          "status": "modified"
+        },
+        {
+          "path": ".codex-plugin/plugin.json",
+          "status": "modified"
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "status": "modified"
+        },
+        {
+          "path": ".github/workflows/reusable-test.yml",
+          "status": "modified"
+        },
+        {
+          "path": ".github/workflows/taste-skills.yml",
+          "status": "modified"
+        },
+        {
+          "path": ".opencode/index.ts",
+          "status": "modified"
+        },
+        {
+          "path": ".opencode/package-lock.json",
+          "status": "modified"
+        },
+        {
+          "path": ".opencode/package.json",
+          "status": "modified"
+        },
+        {
+          "path": ".opencode/plugins/ecc-hooks.ts",
+          "status": "modified"
+        },
+        {
+          "path": ".opencode/plugins/index.ts",
+          "status": "modified"
+        },
+        {
+          "path": ".opencode/tools/changed-files.ts",
+          "status": "modified"
+        },
+        {
+          "path": ".opencode/tools/index.ts",
+          "status": "modified"
+        },
+        {
+          "path": ".opencode/tsconfig.json",
+          "status": "modified"
+        },
+        {
+          "path": ".pi/extensions/index.ts",
+          "status": "modified"
+        },
+        {
+          "path": ".pr/security-evidence-3171.md",
+          "status": "added"
+        },
+        {
+          "path": "AGENTS.md",
+          "status": "modified"
+        },
+        {
+          "path": "CHANGELOG.md",
+          "status": "modified"
+        },
+        {
+          "path": "README.md",
+          "status": "modified"
+        },
+        {
+          "path": "README.zh-CN.md",
+          "status": "modified"
+        },
+        {
+          "path": "SPONSORS.md",
+          "status": "modified"
+        },
+        {
+          "path": "VERSION",
+          "status": "modified"
+        },
+        {
+          "path": "agent.yaml",
+          "status": "modified"
+        },
+        {
+          "path": "assets/images/sponsors/serpapi-logo-dark-mode.svg",
+          "status": "added"
+        },
+        {
+          "path": "assets/images/sponsors/serpapi-logo-light-mode.svg",
+          "status": "added"
+        },
+        {
+          "path": "assets/star-history-dark.svg",
+          "status": "removed"
+        },
+        {
+          "path": "assets/star-history-light.svg",
+          "status": "removed"
+        },
+        {
+          "path": "docs/ITO-DESK.md",
+          "status": "added"
+        },
+        {
+          "path": "docs/LANE-RULES.md",
+          "status": "added"
+        },
+        {
+          "path": "docs/SELECTIVE-INSTALL-ARCHITECTURE.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/de-DE/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/es/AGENTS.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/es/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/es/rules/common/agents.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/ja-JP/AGENTS.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/ja-JP/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/ja-JP/rules/common/agents.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/pt-BR/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/tr/AGENTS.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/tr/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/tr/rules/common/agents.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/tr/the-shortform-guide.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/uk-UA/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/ur/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/zh-CN/AGENTS.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/zh-CN/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/zh-CN/rules/common/agents.md",
+          "status": "modified"
+        },
+        {
+          "path": "docs/zh-CN/the-shortform-guide.md",
+          "status": "modified"
+        },
+        {
+          "path": "ecc2/Cargo.lock",
+          "status": "modified"
+        },
+        {
+          "path": "ecc2/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "ecc2/src/session/output.rs",
+          "status": "modified"
+        },
+        {
+          "path": "ecc2/src/session/store.rs",
+          "status": "modified"
+        },
+        {
+          "path": "ecc2/src/tui/dashboard.rs",
+          "status": "modified"
+        },
+        {
+          "path": "hooks/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "hooks/hooks.json",
+          "status": "modified"
+        },
+        {
+          "path": "hooks/hooks.metadata.json",
+          "status": "modified"
+        },
+        {
+          "path": "install.ps1",
+          "status": "modified"
+        },
+        {
+          "path": "install.sh",
+          "status": "modified"
+        },
+        {
+          "path": "manifests/install-assets/claude-project-scripts-package.json",
+          "status": "added"
+        },
+        {
+          "path": "package-lock.json",
+          "status": "modified"
+        },
+        {
+          "path": "package.json",
+          "status": "modified"
+        },
+        {
+          "path": "plugins/ecc/.codex-plugin/plugin.json",
+          "status": "modified"
+        },
+        {
+          "path": "pyproject.toml",
+          "status": "modified"
+        },
+        {
+          "path": "rules/common/agents.md",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/ci/check-hooks-schema-keys.js",
+          "status": "added"
+        },
+        {
+          "path": "scripts/claw.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/codex-git-hooks/pre-commit",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/codex-git-hooks/pre-push",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/codex/install-global-git-hooks.sh",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/control-pane.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/cost-tracker.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/ecc-metrics-bridge.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/gateguard-fact-force.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/gateguard-heredoc.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/hook-input.js",
+          "status": "added"
+        },
+        {
+          "path": "scripts/hooks/lifecycle-hook-bootstrap.js",
+          "status": "added"
+        },
+        {
+          "path": "scripts/hooks/mcp-health-check.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/plugin-hook-bootstrap.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/posttooluse-dispatcher.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/pre-bash-dispatcher.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/run-with-flags-shell.sh",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/run-with-flags.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/session-end.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/session-start-bootstrap.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/hooks/session-start.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/install-apply.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/codex-legacy-sync.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/control-pane/control-plane-view-ui.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/control-pane/proximity-viz.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/install-lifecycle.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/install-targets/claude-home.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/install-targets/claude-project.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/install-targets/codex-home.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/install-targets/helpers.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/install/apply.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/install/codex-user-config.js",
+          "status": "added"
+        },
+        {
+          "path": "scripts/lib/install/excluded-paths-reconciliation.js",
+          "status": "added"
+        },
+        {
+          "path": "scripts/lib/install/ownership-guard.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/platform-launch.js",
+          "status": "added"
+        },
+        {
+          "path": "scripts/lib/resolve-ecc-root.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/lib/session-cost-snapshot.js",
+          "status": "added"
+        },
+        {
+          "path": "scripts/lib/utils.js",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/memory-mcp.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/orchestrate-codex-worker.sh",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/plan-canvas.js",
+          "status": "modified"
+        },
+        {
+          "path": "skills/continuous-learning-v2/hooks/observe.sh",
+          "status": "modified"
+        },
+        {
+          "path": "skills/cost-tracking/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": "skills/gateguard/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": "skills/security-review/SKILL.md",
+          "status": "modified"
+        },
+        {
+          "path": "src/llm/providers/ollama.py",
+          "status": "modified"
+        },
+        {
+          "path": "src/llm/tools/executor.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/ci/validators.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/bash-hook-dispatcher.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/config-protection.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/cost-tracker.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/ecc-metrics-bridge.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/gateguard-fact-force.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/hook-flags.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/hook-input.test.js",
+          "status": "added"
+        },
+        {
+          "path": "tests/hooks/hooks.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/mcp-health-check.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/observe-entrypoint-security.test.js",
+          "status": "added"
+        },
+        {
+          "path": "tests/hooks/plugin-hook-bootstrap.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/posttooluse-dispatcher.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/run-with-flags-no-output.test.js",
+          "status": "added"
+        },
+        {
+          "path": "tests/hooks/run-with-flags-truncation.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/hooks/stop-hooks-stdout.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/lib/control-plane-view-ui.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/lib/dry-run.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/lib/install-codex-config-preservation.test.js",
+          "status": "added"
+        },
+        {
+          "path": "tests/lib/platform-launch.test.js",
+          "status": "added"
+        },
+        {
+          "path": "tests/lib/proximity-viz-a11y.test.js",
+          "status": "added"
+        },
+        {
+          "path": "tests/lib/resolve-ecc-root.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/lib/session-cost-snapshot.test.js",
+          "status": "added"
+        },
+        {
+          "path": "tests/lib/utils.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/opencode-plugin-hooks.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/pi/pi-extension-adapter.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/scripts/build-opencode.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/scripts/codex-hooks.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/scripts/install-apply.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/scripts/install-guided.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/scripts/install-readme-clarity.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/scripts/memory-mcp.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/scripts/npm-publish-surface.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/scripts/uninstall.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "tests/test_executor.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/test_provider_tools.py",
+          "status": "modified"
+        },
+        {
+          "path": "the-shortform-guide.md",
+          "status": "modified"
+        }
+      ],
+      "compare_url": "https://github.com/affaan-m/ECC/compare/8321021c54d670126ce3b2969d5deb880b4b0c2a...2b6e839771e53096d8451a213d40dc64ec8acac0"
+    },
+    {
+      "repository": "https://github.com/Kritt-ai/open-kritt",
+      "baseline_commit": "980f58af2c7f3da4acb359482f5c9f79523f28ee",
+      "head_commit": "43e1d19a00ce50bd93253d1c6c3a48cfffbcc4c3",
+      "committed_at": "2026-09-15T18:07:54Z",
+      "tree_complete": true,
+      "blob_count": 423,
+      "skill_file_count": 0,
+      "canonical_skill_count": 0,
+      "status": "changed",
+      "changed_files": [
+        {
+          "path": ".env.example",
+          "status": "modified"
+        },
+        {
+          "path": "README.md",
+          "status": "modified"
+        },
+        {
+          "path": "backend/package-lock.json",
+          "status": "modified"
+        },
+        {
+          "path": "backend/package.json",
+          "status": "modified"
+        },
+        {
+          "path": "backend/prisma/schema.prisma",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/app.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/lib/accountActivity.js",
+          "status": "added"
+        },
+        {
+          "path": "backend/src/lib/accountLogins.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/lib/accounts.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/lib/claudeCredentials.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/lib/constants.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/lib/deepseek.js",
+          "status": "added"
+        },
+        {
+          "path": "backend/src/lib/modelProviders.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/lib/providerCredentials.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/lib/repo.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/lib/resourceDiagnostics.js",
+          "status": "added"
+        },
+        {
+          "path": "backend/src/lib/runtimeSettings.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/routes/accounts.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/src/routes/generations.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/test/accountActivity.test.js",
+          "status": "added"
+        },
+        {
+          "path": "backend/test/deepseek.test.js",
+          "status": "added"
+        },
+        {
+          "path": "backend/test/migrationSafety.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/test/modelCatalog.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/test/modelProviders.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/test/providerCredentials.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/test/requestBodyLimit.test.js",
+          "status": "added"
+        },
+        {
+          "path": "backend/test/resourceDiagnostics.test.js",
+          "status": "added"
+        },
+        {
+          "path": "backend/test/runtimeSettings.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/test/scanPresentation.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "backend/test/validation.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "database/init/033_generations_deepseek_codex.sql",
+          "status": "added"
+        },
+        {
+          "path": "docker-compose.yml",
+          "status": "modified"
+        },
+        {
+          "path": "docs-site/ai-provider-setup/deepseek.mdx",
+          "status": "added"
+        },
+        {
+          "path": "docs-site/ai-provider-setup/overview.mdx",
+          "status": "modified"
+        },
+        {
+          "path": "docs-site/docs.json",
+          "status": "modified"
+        },
+        {
+          "path": "docs-site/getting-started/settings.mdx",
+          "status": "modified"
+        },
+        {
+          "path": "docs-site/images/codex-fast-mode.png",
+          "status": "added"
+        },
+        {
+          "path": "docs-site/scan-results/errors-and-re-runs.mdx",
+          "status": "modified"
+        },
+        {
+          "path": "docs-site/scans/create.mdx",
+          "status": "modified"
+        },
+        {
+          "path": "docs-site/scans/model-and-harness.mdx",
+          "status": "modified"
+        },
+        {
+          "path": "docs/account-activity.md",
+          "status": "added"
+        },
+        {
+          "path": "engine/Dockerfile",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/account_activity.py",
+          "status": "added"
+        },
+        {
+          "path": "engine/open_kritt_engine/config.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/db.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/deepseek_models.json",
+          "status": "added"
+        },
+        {
+          "path": "engine/open_kritt_engine/generation.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/harnesses.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/model_catalog.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/post_processing.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/provider_credentials.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/resource_diagnostics.py",
+          "status": "added"
+        },
+        {
+          "path": "engine/open_kritt_engine/runtime_config.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/worker.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/open_kritt_engine/workspace.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/tests/test_account_activity.py",
+          "status": "added"
+        },
+        {
+          "path": "engine/tests/test_engine.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/tests/test_generation.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/tests/test_model_catalog.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/tests/test_provider_credentials.py",
+          "status": "modified"
+        },
+        {
+          "path": "engine/tests/test_resource_diagnostics.py",
+          "status": "added"
+        },
+        {
+          "path": "engine/tests/test_runtime_repository_regressions.py",
+          "status": "modified"
+        },
+        {
+          "path": "executor-view/Dockerfile",
+          "status": "modified"
+        },
+        {
+          "path": "executor-view/server.py",
+          "status": "modified"
+        },
+        {
+          "path": "executor-view/test_account_activity.py",
+          "status": "added"
+        },
+        {
+          "path": "frontend/package-lock.json",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/package.json",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/api/client.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/api/client.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/components/DeepSeekApiCheck.jsx",
+          "status": "added"
+        },
+        {
+          "path": "frontend/src/components/ModelConfiguration.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/components/ModelConfiguration.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/components/ProviderVisibility.jsx",
+          "status": "added"
+        },
+        {
+          "path": "frontend/src/components/ResourceNotice.jsx",
+          "status": "added"
+        },
+        {
+          "path": "frontend/src/components/ResourceNotice.test.jsx",
+          "status": "added"
+        },
+        {
+          "path": "frontend/src/lib/format.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/lib/modelProviders.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/lib/modelProviders.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/lib/providerVisibility.js",
+          "status": "added"
+        },
+        {
+          "path": "frontend/src/lib/providerVisibility.test.js",
+          "status": "added"
+        },
+        {
+          "path": "frontend/src/lib/runtimeSettings.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/lib/runtimeSettings.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/lib/scanExtras.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/lib/scanExtras.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/pages/Accounts.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/pages/Accounts.test.js",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/pages/AiGeneration.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/pages/CreateScan.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/pages/ScanDetail.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/pages/Scans.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/pages/Settings.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "frontend/src/pages/Settings.test.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/kritt-headless-lib.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/kritt-lib.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/kritt-ui.test.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/kritt.test.mjs",
+          "status": "modified"
+        }
+      ],
+      "compare_url": "https://github.com/Kritt-ai/open-kritt/compare/980f58af2c7f3da4acb359482f5c9f79523f28ee...43e1d19a00ce50bd93253d1c6c3a48cfffbcc4c3"
+    },
+    {
+      "repository": "https://github.com/midudev/autoskills",
+      "baseline_commit": "0ec725320d2137253ab2e68e7ba8a072148e741a",
+      "head_commit": "0ec725320d2137253ab2e68e7ba8a072148e741a",
+      "committed_at": "2026-07-17T12:03:34Z",
+      "tree_complete": true,
+      "blob_count": 4610,
+      "skill_file_count": 219,
+      "canonical_skill_count": 0,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/Toolsai/auto-skill",
+      "baseline_commit": "f4e042cb17185722383164863f86fcb277e79f93",
+      "head_commit": "f4e042cb17185722383164863f86fcb277e79f93",
+      "committed_at": "2026-08-17T07:46:00Z",
+      "tree_complete": true,
+      "blob_count": 14,
+      "skill_file_count": 1,
+      "canonical_skill_count": 0,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/MaTriXy/auto-skill",
+      "baseline_commit": "71d13154782ff4023e885e5c75c27e0a77036090",
+      "head_commit": "71d13154782ff4023e885e5c75c27e0a77036090",
+      "committed_at": "2026-06-07T14:11:20Z",
+      "tree_complete": true,
+      "blob_count": 135,
+      "skill_file_count": 3,
+      "canonical_skill_count": 3,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/ECNU-ICALK/AutoSkill",
+      "baseline_commit": "94c47ca488d4ba4117d20272e66d49b9877e68cf",
+      "head_commit": "94c47ca488d4ba4117d20272e66d49b9877e68cf",
+      "committed_at": "2026-05-10T07:40:17Z",
+      "tree_complete": true,
+      "blob_count": 10048,
+      "skill_file_count": 5593,
+      "canonical_skill_count": 1,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/666ghj/MiroFish",
+      "baseline_commit": "39d849138ef254f6c737ab4c4705e5545dbe31d4",
+      "head_commit": "39d849138ef254f6c737ab4c4705e5545dbe31d4",
+      "committed_at": "2026-09-03T04:58:18Z",
+      "tree_complete": true,
+      "blob_count": 128,
+      "skill_file_count": 0,
+      "canonical_skill_count": 0,
+      "status": "unchanged",
+      "changed_files": []
+    }
+  ],
+  "npm_autoskills": {
+    "status": "verified",
+    "url": "https://registry.npmjs.org/autoskills/latest",
+    "version": "0.3.6",
+    "engines": {
+      "node": ">=22.6.0"
+    },
+    "license": "CC-BY-NC-4.0"
+  }
+}

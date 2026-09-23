@@ -3615,9 +3615,34 @@ components:
         status: { type: string, enum: [active, disconnected, expired] }
         token_expires_at: { type: string, format: date-time }
         refresh_expires_at: { type: string, format: date-time }
-        metadata: { type: object, additionalProperties: true }
+        metadata:
+          type: object
+          additionalProperties: true
+          properties:
+            scopes:
+              type: array
+              description: For Facebook, granted User permissions observed at OAuth exchange; never inferred from requested scopes. Does not prove Page-specific eligibility or current authorization.
+              items: { type: string }
+            tasks:
+              type: array
+              description: Page tasks returned by Facebook when the account was discovered.
+              items: { type: string }
+            facebook_authorization:
+              $ref: "#/components/schemas/FacebookAuthorizationEvidence"
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    FacebookAuthorizationEvidence:
+      type: object
+      description: Snapshot captured at connection time. Older connections may omit this field and must be treated as unverified. Contains no token and does not attest App Review, eligibility or every granular Page grant.
+      required: [source, checked_at, permissions]
+      properties:
+        source: { type: string, enum: [graph_user_permissions] }
+        checked_at: { type: string, format: date-time }
+        permissions:
+          type: object
+          additionalProperties:
+            type: string
+            enum: [granted, declined, expired]
     PlatformOAuthExchangeResponse:
       type: object
       required: [platform, connections]

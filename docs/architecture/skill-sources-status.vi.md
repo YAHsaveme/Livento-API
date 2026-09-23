@@ -1,5 +1,9 @@
 # Nguồn skill và trạng thái cài đặt — 12/09/2026
 
+Kết quả bổ sung **21/09/2026**: đã cài 5 skill tĩnh, cập nhật 3 SKILL.md ECC, kiểm tra 542 hash file sau cài. [Danh mục 32 repository và quyết định](skill-source-review-2026-09-21.vi.md) ghi commit, phạm vi cập nhật, backup, runtime chưa cài và ranh giới automation. Các bản ghi cũ bên dưới được giữ nguyên cho provenance.
+
+Cập nhật rà soát **21/09**: ECC và open-kritt có commit mới; năm repository còn lại trong danh sách cũ giữ nguyên, gồm MiroFish. Kiểm tra 481 file trong ba manifest đều khớp trước đợt cập nhật tiếp theo. Xem [hồ sơ 21/09](source-review-2026-09-21.vi.md) và [bằng chứng JSON](source-reviews/2026-09-21/skill-sources.json). Các dòng “đã cài” bên dưới là lịch sử cài đặt, không phải bản mới nhất của mọi upstream. Lịch hằng tuần hiện ưu tiên Facebook, chỉ đọc và đề xuất với thư viện skill.
+
 Cập nhật rà soát 14/09: sáu head nguồn dưới đây và npm autoskills 0.3.6 vẫn trùng baseline. Đã thêm skill cục bộ `mirofish` và nguồn kiểm tra định kỳ; xem [hồ sơ nguồn 14/09](source-review-2026-09-14.vi.md). MiroFish upstream không chứa SKILL.md; skill cục bộ không phải runtime hay gói skill chính chủ.
 
 Phạm vi là thư viện công cụ của Codex; không đưa framework tự học vào runtime Livento và không chỉnh sửa ai-livestream-commerce-vn.

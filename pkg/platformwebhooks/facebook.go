@@ -1,6 +1,7 @@
 package platformwebhooks
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -37,7 +38,9 @@ func ParseFacebookPayload(raw []byte) (*FacebookPayload, map[string]any, error) 
 	}
 
 	var rawMap map[string]any
-	if err := json.Unmarshal(raw, &rawMap); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&rawMap); err != nil {
 		return nil, nil, fmt.Errorf("parse Facebook webhook payload map: %w", err)
 	}
 

@@ -1,0 +1,9 @@
+{
+  "checked_at": "2026-09-21",
+  "mode": "read_only_proposal_not_applied",
+  "upstream_commit": "39d849138ef254f6c737ab4c4705e5545dbe31d4",
+  "local_files": {
+    "SKILL.md": "669147c451e37ac805541fc4c288c8ae4c20963c857790ea24fc77a0c7382057",
+    "references/upstream.md": "a0a348239169aeb719225e1bdbfd7f70b8359b4875e863efaf249ebaf30e550f"
+  }
+}

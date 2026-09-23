@@ -1,6 +1,22 @@
 # Vận hành Facebook Live Comments
 
-Ngày cập nhật: 2026-08-27
+Ngày cập nhật: 2026-09-22
+
+Kế hoạch và backlog hiện tại: [Facebook](../architecture/facebook-platform-integration-plan.vi.md).
+Collector bên dưới dùng polling Graph; webhook receiver hiện lưu receipt nhưng chưa
+project Page events vào comment pipeline. Không đánh đồng hai cơ chế hoặc dùng
+webhook Instagram làm hợp đồng Facebook. Nguồn đã đọc ngày 21/09 nằm trong
+[hồ sơ nguồn](../architecture/source-review-2026-09-21.vi.md).
+
+Receiver đã tách từng entry/change/messaging/standby thành receipt riêng để xác
+định tenant theo từng Page; không lưu toàn bộ batch dưới owner của Page đầu tiên.
+Giới hạn local là 2 MiB/request và 1.000 updates/batch. Validate toàn batch trước
+khi ghi; DB lỗi giữa batch trả lỗi để Meta retry, receipt đã xử lý được bỏ qua.
+Dedupe canonical JSON độc lập với thứ tự key, thứ tự change và cách gom batch,
+nhưng vẫn chứa event time/content; không hứa dedupe mọi biến thể upstream.
+Receipt `processed` hiện chỉ có nghĩa đã giữ durable, chưa có projection sang AI.
+Các receipt cũ trước thay đổi không tự được migrate/replay hay coi là đã project.
+Xem [chuẩn bị App/Page](facebook-app-page-setup.vi.md) cho callback và canary.
 
 ## Mục tiêu
 
@@ -85,4 +101,5 @@ Bình luận → KOL AI” trước khi cho phép KOL tự trả lời.
 - [Meta Facebook API workspace](https://www.postman.com/meta/facebook/overview)
 - [Meta App Review](https://developers.facebook.com/docs/app-review/)
 - [Meta Graph API Webhooks](https://developers.facebook.com/docs/graph-api/webhooks/)
-- [Meta Instagram webhook fields, gồm Live comments](https://www.postman.com/meta/instagram/request/23987686-db99ce99-bf76-475c-8b76-718576c11cae)
+- [Facebook Live comments/reactions: polling và SSE](https://developers.facebook.com/documentation/live-video-api/interact-with-viewers)
+- [Webhooks for Pages: feed, permissions và subscribed_apps](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/webhooks-for-pages)

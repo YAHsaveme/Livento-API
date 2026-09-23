@@ -1,0 +1,36 @@
+{
+  "data_origin": "planning_assumptions",
+  "is_benchmark": false,
+  "unit": "recipient-channel deliveries after fanout; decimal GB/TB",
+  "assumptions": {
+    "deliveries_per_day": 200000000,
+    "peak_per_minute": 500000,
+    "bytes_per_delivery": 2000,
+    "retention_days": 90,
+    "replicas": 3,
+    "attempts_per_delivery": 1.05,
+    "target_utilization": 0.7,
+    "outage_minutes": 10,
+    "mean_latency_ms": 250,
+    "burst_deliveries": 10000000
+  },
+  "average_deliveries_per_second": 2314.814814814815,
+  "peak_deliveries_per_second": 8333.333333333334,
+  "planned_attempts_per_second": 12500.000000000004,
+  "raw_payload_gb_per_day": 400.0,
+  "raw_retained_payload_tb": 36.0,
+  "replicated_payload_tb_before_overhead": 108.0,
+  "outage_backlog_deliveries": 5000000.000000001,
+  "drain_minutes_at_peak_with_retry_factor": 23.333333333333318,
+  "burst_minutes_at_peak_with_no_other_traffic": 20.0,
+  "mean_inflight_requests_at_planned_capacity": 3125.000000000001,
+  "excluded": [
+    "indexes",
+    "WAL",
+    "queue metadata",
+    "backup",
+    "attempt/receipt payloads",
+    "cost",
+    "provider quota validation"
+  ]
+}

@@ -1,0 +1,2087 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-09-21T14:53:22.065818+00:00",
+  "mode": "read_only_no_install_no_runtime_no_upload",
+  "local_manifests": [
+    {
+      "manifest": "ecc-installation.json",
+      "files_checked": 292,
+      "mismatches": [],
+      "skill_count": 292,
+      "status": "match"
+    },
+    {
+      "manifest": "livento-extra-skill-installation.json",
+      "files_checked": 20,
+      "mismatches": [],
+      "skill_count": 5,
+      "status": "match"
+    },
+    {
+      "manifest": "autoskills-installation.json",
+      "files_checked": 169,
+      "mismatches": [],
+      "skill_count": 9,
+      "status": "match"
+    },
+    {
+      "manifest": "livento-reviewed-skill-installation.json",
+      "files_checked": 61,
+      "mismatches": [],
+      "skill_count": 5,
+      "status": "match"
+    }
+  ],
+  "comparison_basis": "prior_verified_review_heads",
+  "repositories": [
+    {
+      "repository": "https://github.com/affaan-m/ECC",
+      "baseline_commit": "2b6e839771e53096d8451a213d40dc64ec8acac0",
+      "head_commit": "2b6e839771e53096d8451a213d40dc64ec8acac0",
+      "committed_at": "2026-09-20T19:37:57Z",
+      "tree_complete": true,
+      "blob_count": 3734,
+      "skill_file_count": 903,
+      "canonical_skill_count": 292,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/Kritt-ai/open-kritt",
+      "baseline_commit": "43e1d19a00ce50bd93253d1c6c3a48cfffbcc4c3",
+      "head_commit": "43e1d19a00ce50bd93253d1c6c3a48cfffbcc4c3",
+      "committed_at": "2026-09-15T18:07:54Z",
+      "tree_complete": true,
+      "blob_count": 423,
+      "skill_file_count": 0,
+      "canonical_skill_count": 0,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/midudev/autoskills",
+      "baseline_commit": "0ec725320d2137253ab2e68e7ba8a072148e741a",
+      "head_commit": "0ec725320d2137253ab2e68e7ba8a072148e741a",
+      "committed_at": "2026-07-17T12:03:34Z",
+      "tree_complete": true,
+      "blob_count": 4610,
+      "skill_file_count": 219,
+      "canonical_skill_count": 0,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/Toolsai/auto-skill",
+      "baseline_commit": "f4e042cb17185722383164863f86fcb277e79f93",
+      "head_commit": "f4e042cb17185722383164863f86fcb277e79f93",
+      "committed_at": "2026-08-17T07:46:00Z",
+      "tree_complete": true,
+      "blob_count": 14,
+      "skill_file_count": 1,
+      "canonical_skill_count": 0,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/MaTriXy/auto-skill",
+      "baseline_commit": "71d13154782ff4023e885e5c75c27e0a77036090",
+      "head_commit": "71d13154782ff4023e885e5c75c27e0a77036090",
+      "committed_at": "2026-06-07T14:11:20Z",
+      "tree_complete": true,
+      "blob_count": 135,
+      "skill_file_count": 3,
+      "canonical_skill_count": 3,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/ECNU-ICALK/AutoSkill",
+      "baseline_commit": "94c47ca488d4ba4117d20272e66d49b9877e68cf",
+      "head_commit": "94c47ca488d4ba4117d20272e66d49b9877e68cf",
+      "committed_at": "2026-05-10T07:40:17Z",
+      "tree_complete": true,
+      "blob_count": 10048,
+      "skill_file_count": 5593,
+      "canonical_skill_count": 1,
+      "status": "unchanged",
+      "changed_files": []
+    },
+    {
+      "repository": "https://github.com/666ghj/MiroFish",
+      "baseline_commit": "39d849138ef254f6c737ab4c4705e5545dbe31d4",
+      "head_commit": "39d849138ef254f6c737ab4c4705e5545dbe31d4",
+      "committed_at": "2026-09-03T04:58:18Z",
+      "tree_complete": true,
+      "blob_count": 128,
+      "skill_file_count": 0,
+      "canonical_skill_count": 0,
+      "status": "unchanged",
+      "changed_files": []
+    }
+  ],
+  "additional_repositories": [
+    {
+      "repository": "https://github.com/Tencent/WeKnora",
+      "baseline_commit": "cc82e75cb5ca5ac0fc66386917810519054870f2",
+      "head_commit": "4640a1ea0cf73fe84c56da7b48ea6a44514a0fd7",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "internal/models/parity/rerank_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/models/rerank/lkeap_reranker.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/models/rerank/sdk_clients_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/models/rerank/volcengine_reranker.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/models/rerank/wire_test.go",
+          "status": "added"
+        },
+        {
+          "path": "internal/models/vendors/openai/vendor.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/models/vendors/siliconflow/models.json",
+          "status": "modified"
+        },
+        {
+          "path": "internal/models/vendors/volcengine/vendor.go",
+          "status": "modified"
+        },
+        {
+          "path": "website-docs/03-features/06-models.md",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 4,
+      "compare_url": "https://github.com/Tencent/WeKnora/compare/cc82e75cb5ca5ac0fc66386917810519054870f2...4640a1ea0cf73fe84c56da7b48ea6a44514a0fd7"
+    },
+    {
+      "repository": "https://github.com/alibaba/open-code-review",
+      "baseline_commit": "e0805839eb3b8e33d0282c2a98188680a8fcd890",
+      "head_commit": "01cf7ff8b94c5087205eaf47a6e67f94dabb2a32",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "ASSURANCE_CASE.md",
+          "status": "modified"
+        },
+        {
+          "path": "cmd/opencodereview/provider_cmd.go",
+          "status": "modified"
+        },
+        {
+          "path": "cmd/opencodereview/provider_cmd_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/agent/preview_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/config/allowlist/allowed_ext_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/config/allowlist/default_exclude_patterns.json",
+          "status": "modified"
+        },
+        {
+          "path": "internal/config/allowlist/supported_file_types.json",
+          "status": "modified"
+        },
+        {
+          "path": "internal/config/rules/rule_docs/fsharp.md",
+          "status": "added"
+        },
+        {
+          "path": "internal/config/rules/system_rules.json",
+          "status": "modified"
+        },
+        {
+          "path": "internal/config/rules/system_rules_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/diff/git_cquoted_test.go",
+          "status": "added"
+        },
+        {
+          "path": "internal/viewer/compare_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/export.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/export_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/server_extra_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/server_startserver_test.go",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/static/pager.js",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/static/repos.js",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/static/session.js",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/static/style.css",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/templates/compare.html",
+          "status": "modified"
+        },
+        {
+          "path": "internal/viewer/templates/session.html",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/en/architecture.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/en/review-rules.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/en/viewer.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ja/architecture.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ja/review-rules.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ja/viewer.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ko/architecture.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ko/review-rules.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ko/viewer.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ru/architecture.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ru/review-rules.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/ru/viewer.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/zh/architecture.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/zh/review-rules.md",
+          "status": "modified"
+        },
+        {
+          "path": "pages/src/content/docs/zh/viewer.md",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 4,
+      "compare_url": "https://github.com/alibaba/open-code-review/compare/e0805839eb3b8e33d0282c2a98188680a8fcd890...01cf7ff8b94c5087205eaf47a6e67f94dabb2a32"
+    },
+    {
+      "repository": "https://github.com/ayghri/i-have-adhd",
+      "baseline_commit": "839872f9d1cd634fed642b4589ce7226199cc15f",
+      "head_commit": "839872f9d1cd634fed642b4589ce7226199cc15f",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/stablyai/orca",
+      "baseline_commit": "23207bfde262000695ce1a431a6d1614bcab19e4",
+      "head_commit": "4aaa6c7fb48513e1e1e037eb648f0ab81826aeb3",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "config/scripts/macos-computer-helper-owner-loss-processes.test.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-clipboard-image-resize-render.test.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-frame-budget-sweep.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-html-preview-render.test.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-preview-artifact-fixture.mjs",
+          "status": "added"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-preview-asset-server.mjs",
+          "status": "added"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-preview-csp-reports.mjs",
+          "status": "added"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-preview-frame-diagnosis.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-preview-frame-readiness.mjs",
+          "status": "added"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-preview-image-evidence.mjs",
+          "status": "added"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-preview-request-log.mjs",
+          "status": "added"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-render-harness.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-render.test.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-session-dictation-capture.test.mjs",
+          "status": "added"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-session-terminal-closure.test.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/mobile-web-app-source-control-render.test.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/node-pty-job-ownership.cjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/rebuild-native-deps-node-pty.test.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/rebuild-native-deps-test-fixtures.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "config/scripts/rebuild-native-deps.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "docs/assets/readme-downloads.svg",
+          "status": "modified"
+        },
+        {
+          "path": "docs/reference/windows-msys-job-breakaway.md",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/.gitignore",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/[...page].tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/agent-history/[worktreeId].tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/agent-history/[worktreeId].web.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/files/[worktreeId].tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/files/[worktreeId].web.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/history/[worktreeId].tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/index.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/pr/[worktreeId].tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/source-control/[worktreeId].tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/source-control/[worktreeId].web.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/[hostId]/tasks.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/app/h/_layout.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/modules/orca-mobile-web-shell/android/src/main/java/expo/modules/orcamobilewebshell/MobileWebShellCsp.kt",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/modules/orca-mobile-web-shell/android/src/main/java/expo/modules/orcamobilewebshell/MobileWebShellResponseHeaders.kt",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/modules/orca-mobile-web-shell/android/src/test/java/expo/modules/orcamobilewebshell/MobileWebShellCspTest.kt",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/modules/orca-mobile-web-shell/android/src/test/java/expo/modules/orcamobilewebshell/MobileWebShellResponseHeadersTest.kt",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/modules/orca-mobile-web-shell/ios/MobileWebShellCsp.swift",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/modules/orca-mobile-web-shell/ios/MobileWebShellResponseHeaders.swift",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/modules/orca-mobile-web-shell/tests/MobileWebShellChecks.swift",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/package.json",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/packages/expo-two-way-audio/src/ExpoTwoWayAudioModule.web.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/scripts/build-rich-markdown-editor-script.mjs",
+          "status": "added"
+        },
+        {
+          "path": "mobile/scripts/build-terminal-document-script.mjs",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/components/MobileHtmlPreview.web.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-document-body.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-document-suffix.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-document.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-html.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-html.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-keyboard-inset-script.test.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-keyboard-inset-script.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-keyboard-inset.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-keyboard-inset.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-script-primary.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-script-secondary.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-editor-script.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-keyboard-dismiss-script.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/mobile-rich-markdown-selection-script.ts",
+          "status": "removed"
+        },
+        {
+          "path": "mobile/src/components/pr-sidebar/PRCommentCard.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/create-rich-markdown-editor-document.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/document-host-seams.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/document-lifecycle.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/document-markup.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/document-scope.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/document-style.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/editor-commands.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/editor-content.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/editor-content.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/editor-listeners.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/editor-selection.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/editor-selection.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/editor-surface.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/host-bridge.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/html-block-markdown.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/html-inline-markdown.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/html-list-markdown.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/keyboard-dismiss.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/keyboard-inset.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/markdown-escaping.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/markdown-inline-render.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/markdown-list-parse.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/markdown-list-render.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/markdown-round-trip.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/markdown-table-rows.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/markdown-to-html.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/native-document-bundle.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/native-document-entry.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/rich-markdown-document-parse-time.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/rich-markdown/rich-markdown-host-seams.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/components/use-mobile-rich-markdown-editor-controller.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/hooks/mobile-dictation-audio-chunk.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/hooks/mobile-dictation-foreground-keep-awake.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/hooks/mobile-dictation-keep-awake.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/hooks/mobile-dictation-keep-awake.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/hooks/mobile-dictation-stop-tail.test.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/hooks/use-mobile-dictation-source.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/hooks/use-mobile-dictation.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/MobileWebShellScreen.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/PageRouteUnavailableScreen.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge-host-errors.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge-host-init.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge/bridge-audio-verbs.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge/bridge-audio-verbs.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge/bridge-caps.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge/bridge-native-verbs.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge/bridge-native-verbs.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge/bridge-port-pair-test-harness.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge/use-native-verbs.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/bridge/use-native-verbs.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/catch-all-page-route-states.test.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/catch-all-page-route.test.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/catch-all-page-route.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/catch-all-page-route.web.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/mobile-web-shell-agent-history-route.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/mobile-web-shell-files-route.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/mobile-web-shell-flag-census.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/mobile-web-shell-host-list-route.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/mobile-web-shell-router-seam-census.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/page-route-policy.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/mobile-web-shell/shell-screen-route-census.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/navigation/route-param-reader.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/dictation-capture-bridge-budget.test.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/dictation-capture-compile-fence.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/dictation-capture-contract.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/dictation-capture.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/dictation-capture.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/dictation-capture.web.test.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/dictation-capture.web.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/native-audio-device.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/native-audio.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/native-wakelock.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/native-wakelock.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/platform/use-native-device-verbs.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/platform/use-native-device-verbs.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/rpc-params-contract-type-only-boundary.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/session/mobile-clipboard-image-resize.web.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/session/mobile-dictation-mic-control.web.test.tsx",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/source-control/mobile-source-control-screen-state.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/terminal/document/document-parse-time-effects.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/terminal/document/native-document-bundle.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/test-support/census-source-files.ts",
+          "status": "modified"
+        },
+        {
+          "path": "mobile/src/test-support/webview-document-bundle-digest.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/src/test-support/webview-document-census.ts",
+          "status": "added"
+        },
+        {
+          "path": "mobile/web-entry/web-overrides.json",
+          "status": "modified"
+        },
+        {
+          "path": "src/renderer/src/components/terminal-pane/remote-runtime-pty-transport-host-absence-evidence.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "src/renderer/src/components/terminal-pane/remote-runtime-pty-transport-split-leaf-activation.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/renderer/src/components/terminal-pane/remote-runtime-pty-transport.ts",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 8,
+      "compare_url": "https://github.com/stablyai/orca/compare/23207bfde262000695ce1a431a6d1614bcab19e4...4aaa6c7fb48513e1e1e037eb648f0ab81826aeb3"
+    },
+    {
+      "repository": "https://github.com/addyosmani/agent-skills",
+      "baseline_commit": "dc27a9c2e13721158157632de61b4106c6c2a2a1",
+      "head_commit": "dc27a9c2e13721158157632de61b4106c6c2a2a1",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/Tencent/BrowserSkill",
+      "baseline_commit": "5f48564bbcea92511bd011fe31859840fd6489b7",
+      "head_commit": "c1e505273526946b86008e1299ebedec375bb35b",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "packages/dsh-plugin-browserskill/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "packages/dsh-plugin-browserskill/src/index.ts",
+          "status": "modified"
+        },
+        {
+          "path": "packages/dsh-plugin-browserskill/src/runner.ts",
+          "status": "modified"
+        },
+        {
+          "path": "packages/dsh-plugin-browserskill/tests/runner-exit.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "packages/dsh-plugin-browserskill/tests/runner.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "packages/dsh-plugin-browserskill/tests/tools.test.ts",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 3,
+      "compare_url": "https://github.com/Tencent/BrowserSkill/compare/5f48564bbcea92511bd011fe31859840fd6489b7...c1e505273526946b86008e1299ebedec375bb35b"
+    },
+    {
+      "repository": "https://github.com/danieldev23/frida-ssl-bypass",
+      "baseline_commit": "37eb3e8cf63dd667a7e87c25288996dbd7c96f29",
+      "head_commit": "37eb3e8cf63dd667a7e87c25288996dbd7c96f29",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/yashab-cyber/HackGpt",
+      "baseline_commit": "484344e3a5b40c06c7b58e7567500c23aecc87cc",
+      "head_commit": "484344e3a5b40c06c7b58e7567500c23aecc87cc",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/nexu-io/open-design",
+      "baseline_commit": "894d55466b4ab4bec328a037a405e09d01b793e7",
+      "head_commit": "f2e649efb2bebf86e2d047b1d5ff7a404fbda5d1",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "apps/daemon/src/cli.ts",
+          "status": "modified"
+        },
+        {
+          "path": "apps/daemon/src/server.ts",
+          "status": "modified"
+        },
+        {
+          "path": "apps/daemon/tests/first-visible-output-mark.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "apps/daemon/tests/media-cli-help.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "apps/daemon/tests/od-next-automatic-simple-server.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/src/providers/daemon.ts",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/src/runtime/blocked-strategy-result.ts",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/components/ProjectView.artifact-recovery-host-message.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/components/ProjectView.artifact-recovery-lifetime.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/components/ProjectView.artifact-recovery-verdict.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/components/ProjectView.blocked-history-hydration.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/components/ProjectView.home-artifact-recovery-release-order.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/components/ProjectView.terminal-artifact-late-manual-save.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/components/ProjectView.terminal-artifact-manual-receipt.test.tsx",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/providers/sse.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "apps/web/tests/providers/strategy-blocked-verdict.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "e2e/lib/fake-agents.ts",
+          "status": "modified"
+        },
+        {
+          "path": "e2e/tests/packaged/codex-fixture.test.ts",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 537,
+      "compare_url": "https://github.com/nexu-io/open-design/compare/894d55466b4ab4bec328a037a405e09d01b793e7...f2e649efb2bebf86e2d047b1d5ff7a404fbda5d1"
+    },
+    {
+      "repository": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+      "baseline_commit": "0d2b646cb6f48d8478f41417b2e8a5a30fd59175",
+      "head_commit": "dcc40ff5133ef78276117db0cc34e7b83cc8aeba",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "README.md",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 13,
+      "compare_url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill/compare/0d2b646cb6f48d8478f41417b2e8a5a30fd59175...dcc40ff5133ef78276117db0cc34e7b83cc8aeba"
+    },
+    {
+      "repository": "https://github.com/calesthio/OpenMontage",
+      "baseline_commit": "08e2151fa02de28a5d6a312b3d575692bf147ad7",
+      "head_commit": "08e2151fa02de28a5d6a312b3d575692bf147ad7",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/Nutlope/hallmark",
+      "baseline_commit": "13ac0ec7e148655948100b6396439e481361d690",
+      "head_commit": "13ac0ec7e148655948100b6396439e481361d690",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/robert-mcdermott/ai-knowledge-graph",
+      "baseline_commit": "4709a0530f1a02f210101cec79746c824e8e41da",
+      "head_commit": "4709a0530f1a02f210101cec79746c824e8e41da",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/google-labs-code/design.md",
+      "baseline_commit": "9bf8eae67128b6cc55ad9bf86665767deb4c11cd",
+      "head_commit": "9bf8eae67128b6cc55ad9bf86665767deb4c11cd",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/0xranx/OpenContext",
+      "baseline_commit": "0649e7134346f6f5038a9b29cc5c824ae6a54f3f",
+      "head_commit": "0649e7134346f6f5038a9b29cc5c824ae6a54f3f",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/Shad0w-ops/H.I.V.E",
+      "baseline_commit": "f8a4cb443e2cde0fa6ab2d87d822e7c85f45f856",
+      "head_commit": "f8a4cb443e2cde0fa6ab2d87d822e7c85f45f856",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/open-webui/open-webui",
+      "baseline_commit": "0a7c15832fb30b1903753e83f81dc7d27e5b0944",
+      "head_commit": "0a7c15832fb30b1903753e83f81dc7d27e5b0944",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/THU-MAIC/OpenMAIC",
+      "baseline_commit": "ec20ba345f47911981eaf59b9e83aa91097a8a37",
+      "head_commit": "df16d7e322495ea6f18ee5c54851925ef90effcc",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "app/api/export-video/render/route.ts",
+          "status": "modified"
+        },
+        {
+          "path": "lib/document/extractors/local-media.ts",
+          "status": "modified"
+        },
+        {
+          "path": "lib/export/use-export-pptx.ts",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/ar-SA.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/de-DE.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/en-US.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/es-MX.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/fr-FR.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/ja-JP.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/ko-KR.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/pt-BR.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/ru-RU.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/vi-VN.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/zh-CN.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/i18n/locales/zh-TW.json",
+          "status": "modified"
+        },
+        {
+          "path": "lib/server/api-response.ts",
+          "status": "modified"
+        },
+        {
+          "path": "lib/server/material-extraction/extract.ts",
+          "status": "modified"
+        },
+        {
+          "path": "lib/store/video-render.ts",
+          "status": "modified"
+        },
+        {
+          "path": "lib/utils/element.ts",
+          "status": "modified"
+        },
+        {
+          "path": "packages/@openmaic/editor/package.json",
+          "status": "modified"
+        },
+        {
+          "path": "packages/@openmaic/editor/src/react/core/geometry.ts",
+          "status": "modified"
+        },
+        {
+          "path": "packages/@openmaic/editor/test/react/core/geometry.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "packages/@openmaic/renderer/package.json",
+          "status": "modified"
+        },
+        {
+          "path": "packages/@openmaic/renderer/src/utils/element.ts",
+          "status": "modified"
+        },
+        {
+          "path": "packages/@openmaic/renderer/test/utils/element.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "tests/agent-runtime/material-extraction.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "tests/api/export-video-render.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "tests/document/local-media-extractor.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "tests/export/pptx-line-bounds.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "tests/i18n/video-render-errors.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "tests/store/video-render.test.ts",
+          "status": "added"
+        },
+        {
+          "path": "tests/video-export/video-render-cache.test.ts",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 26,
+      "compare_url": "https://github.com/THU-MAIC/OpenMAIC/compare/ec20ba345f47911981eaf59b9e83aa91097a8a37...df16d7e322495ea6f18ee5c54851925ef90effcc"
+    },
+    {
+      "repository": "https://github.com/miuuyy/codex-chatgpt-web",
+      "baseline_commit": "eaf4f09ae92d4dc4429fa597b0861663138f08f8",
+      "head_commit": "eaf4f09ae92d4dc4429fa597b0861663138f08f8",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/AhmadIbrahiim/Website-downloader",
+      "baseline_commit": "130ad63d7163c19df64322556ca9c260eef353be",
+      "head_commit": "130ad63d7163c19df64322556ca9c260eef353be",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/drawdb-io/drawdb",
+      "baseline_commit": "1e6349ec98698ed841fdcbb15f594f5578212f5a",
+      "head_commit": "9f405eac0c38f9d3a73d42c67d9ec947657fd01d",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "src/components/EditorCanvas/Canvas.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "src/components/EditorCanvas/Relationship.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "src/components/EditorCanvas/ResizeHandles.jsx",
+          "status": "added"
+        },
+        {
+          "path": "src/components/EditorCanvas/Table.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "src/components/EditorCanvas/View.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "src/components/EditorHeader/ControlPanel.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "src/components/EditorHeader/Modal/Modal.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "src/components/EditorHeader/Modal/SetTableWidth.jsx",
+          "status": "removed"
+        },
+        {
+          "path": "src/components/Thumbnail.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "src/context/SettingsContext.jsx",
+          "status": "modified"
+        },
+        {
+          "path": "src/data/constants.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/data/schemas.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ar.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/as.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/bg.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/bn.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/cz.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/da.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/de.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/el.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/en.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/es.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/fa.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/fi.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/fr.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/gu.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/he.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/hi.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/hu.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/hy.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/id.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/it.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/jp.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ka.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ko.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ml.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/mn.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/mr.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ms.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ne.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/nl.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/no.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/od.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/pa-pk.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/pa.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/pl.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/pt-br.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ro.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ru.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/sd.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/sv-se.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/sw.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/te.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/th.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/tl.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/tm.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/tr.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ug.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/uk.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/ur.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/vi.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/zh-tw.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/i18n/locales/zh.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/utils/autoArrange.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/utils/calcPath.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/utils/dbml/reconcile.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/utils/modalData.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/utils/utils.js",
+          "status": "modified"
+        },
+        {
+          "path": "src/utils/views.js",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 0,
+      "compare_url": "https://github.com/drawdb-io/drawdb/compare/1e6349ec98698ed841fdcbb15f594f5578212f5a...9f405eac0c38f9d3a73d42c67d9ec947657fd01d"
+    },
+    {
+      "repository": "https://github.com/viettranx/3dviz-pro-max",
+      "baseline_commit": "d077e0e68915c25be8e71d74684d3144fd1c2aca",
+      "head_commit": "d077e0e68915c25be8e71d74684d3144fd1c2aca",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/huytranvan2010/AI-auto-generate-video",
+      "baseline_commit": "66507ab98c8ed81bcfdbc1cc31cc634d068bc127",
+      "head_commit": "66507ab98c8ed81bcfdbc1cc31cc634d068bc127",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "baseline_commit": "61780c7498a447771127d1fd3b2454fc4ae4ba28",
+      "head_commit": "5068584894c8f508e98bb6ea87ac752e112a74c2",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": ".npmrc",
+          "status": "modified"
+        },
+        {
+          "path": "package-lock.json",
+          "status": "modified"
+        },
+        {
+          "path": "package.json",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/generate-cli.ts",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/generate-docs.ts",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/profile/inspector.ts",
+          "status": "modified"
+        },
+        {
+          "path": "scripts/profile/profile_mcp.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/McpPage.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/ToolHandler.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/devtools/DevToolsCommentBridge.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/index.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/third_party/index.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/tools/ToolDefinition.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/tools/comments.ts",
+          "status": "modified"
+        },
+        {
+          "path": "src/types.ts",
+          "status": "modified"
+        },
+        {
+          "path": "tests/devtools/DevToolsCommentBridge.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "tests/index.test.ts",
+          "status": "modified"
+        },
+        {
+          "path": "tests/third_party_notices.test.js.snapshot",
+          "status": "modified"
+        },
+        {
+          "path": "tests/tools/comments.test.ts",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 7,
+      "compare_url": "https://github.com/ChromeDevTools/chrome-devtools-mcp/compare/61780c7498a447771127d1fd3b2454fc4ae4ba28...5068584894c8f508e98bb6ea87ac752e112a74c2"
+    },
+    {
+      "repository": "https://github.com/tt-a1i/archify",
+      "baseline_commit": "5289f6867f048a7450ec5718f58459613a84cf41",
+      "head_commit": "5289f6867f048a7450ec5718f58459613a84cf41",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/h4ckf0r0day/obscura",
+      "baseline_commit": "1a3169da276d7720732c7b20535474942917fb83",
+      "head_commit": "1a3169da276d7720732c7b20535474942917fb83",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/mattpocock/skills",
+      "baseline_commit": "c55ee46073ed923f86ce59a5eb3b6d895095d1b7",
+      "head_commit": "c55ee46073ed923f86ce59a5eb3b6d895095d1b7",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/VersusControl/devops-ai-guidelines",
+      "baseline_commit": "ddbffea6ed96f4cee577405c40854846d6c24f17",
+      "head_commit": "ddbffea6ed96f4cee577405c40854846d6c24f17",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    },
+    {
+      "repository": "https://github.com/github/spec-kit",
+      "baseline_commit": "d4229c071c7ea3885b43e8a7739847300f618f13",
+      "head_commit": "730dcf53d04b4958e7013c7c448de11e9c8fa4a7",
+      "status": "changed",
+      "tree_complete": true,
+      "changed_files": [
+        {
+          "path": "AGENTS.md",
+          "status": "modified"
+        },
+        {
+          "path": "bundles/assess/README.md",
+          "status": "added"
+        },
+        {
+          "path": "bundles/assess/bundle.yml",
+          "status": "added"
+        },
+        {
+          "path": "bundles/bugfix/README.md",
+          "status": "added"
+        },
+        {
+          "path": "bundles/bugfix/bundle.yml",
+          "status": "added"
+        },
+        {
+          "path": "bundles/catalog.json",
+          "status": "added"
+        },
+        {
+          "path": "design/cli.md",
+          "status": "added"
+        },
+        {
+          "path": "docs/reference/bundles.md",
+          "status": "modified"
+        },
+        {
+          "path": "pyproject.toml",
+          "status": "modified"
+        },
+        {
+          "path": "src/specify_cli/authentication/http.py",
+          "status": "modified"
+        },
+        {
+          "path": "src/specify_cli/bundler/services/adapters.py",
+          "status": "modified"
+        },
+        {
+          "path": "src/specify_cli/bundler/services/primitives.py",
+          "status": "modified"
+        },
+        {
+          "path": "src/specify_cli/commands/bundle/__init__.py",
+          "status": "modified"
+        },
+        {
+          "path": "src/specify_cli/extensions/__init__.py",
+          "status": "modified"
+        },
+        {
+          "path": "src/specify_cli/extensions/_command_update_artifacts.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/_command_update_discovery.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/_command_update_transaction.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/_commands.py",
+          "status": "modified"
+        },
+        {
+          "path": "src/specify_cli/extensions/catalog/__init__.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/catalog/_helpers.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/catalog/command_add.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/catalog/command_list.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/catalog/command_remove.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_add.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_disable.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_enable.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_info.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_list.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_remove.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_search.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_set_priority.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/extensions/command_update.py",
+          "status": "added"
+        },
+        {
+          "path": "src/specify_cli/workflows/engine.py",
+          "status": "modified"
+        },
+        {
+          "path": "src/specify_cli/workflows/overlays/merge.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/contract/test_bundle_cli.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/contract/test_catalog_schema.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/contract/test_firstparty_bundle_catalog_consistency.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/contract/test_wheel_bundled_workflows.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/integration/test_bundler_offline.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/integrations/test_cli.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/integrations/test_events.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/specify_cli/__init__.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/__init__.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/_helpers.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/catalog/__init__.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/catalog/test_command_add.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/catalog/test_command_list.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/catalog/test_command_remove.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/conftest.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_add.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_add_path_traversal.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_disable.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_enable.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_info.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_list.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_remove.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_search.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_set_priority.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_update.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_update_artifacts.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_update_discovery.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/specify_cli/extensions/test_command_update_transaction.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/test_extension_add_path_traversal.py",
+          "status": "removed"
+        },
+        {
+          "path": "tests/test_extension_content_staleness.py",
+          "status": "removed"
+        },
+        {
+          "path": "tests/test_extension_update_hardening.py",
+          "status": "removed"
+        },
+        {
+          "path": "tests/test_extensions.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/test_workflows.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/unit/test_bundler_adapters.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/unit/test_bundler_primitives.py",
+          "status": "modified"
+        },
+        {
+          "path": "tests/workflows/test_bundled_bugfix_assess_workflows.py",
+          "status": "added"
+        },
+        {
+          "path": "tests/workflows/test_overlay_merge.py",
+          "status": "modified"
+        },
+        {
+          "path": "workflows/README.md",
+          "status": "modified"
+        },
+        {
+          "path": "workflows/assess/workflow.yml",
+          "status": "added"
+        },
+        {
+          "path": "workflows/bugfix/workflow.yml",
+          "status": "added"
+        },
+        {
+          "path": "workflows/catalog.json",
+          "status": "modified"
+        }
+      ],
+      "skill_file_count": 2,
+      "compare_url": "https://github.com/github/spec-kit/compare/d4229c071c7ea3885b43e8a7739847300f618f13...730dcf53d04b4958e7013c7c448de11e9c8fa4a7"
+    },
+    {
+      "repository": "https://github.com/cporter202/agentic-ai-apis",
+      "baseline_commit": "e9b867873a8017ee0e64ebe518ee9ef1fa3706f1",
+      "head_commit": "e9b867873a8017ee0e64ebe518ee9ef1fa3706f1",
+      "status": "unchanged",
+      "changed_files": [],
+      "tree_complete": true,
+      "tree_evidence": "previous_complete_tree_at_identical_commit"
+    }
+  ],
+  "npm_autoskills": {
+    "status": "verified",
+    "url": "https://registry.npmjs.org/autoskills/latest",
+    "version": "0.3.6",
+    "engines": {
+      "node": ">=22.6.0"
+    },
+    "license": "CC-BY-NC-4.0"
+  }
+}

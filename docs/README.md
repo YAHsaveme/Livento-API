@@ -15,6 +15,12 @@
 
 ## architecture
 
+- [Kế hoạch tích hợp Facebook — ưu tiên hiện tại](architecture/facebook-platform-integration-plan.vi.md)
+- [Lộ trình thực thi và tiêu chí nghiệm thu Facebook](architecture/facebook-delivery-roadmap.vi.md)
+- [Skill và CLI local đã cài, kiểm chứng 22/09/2026](architecture/local-toolchain-2026-09-22.vi.md)
+- [Hồ sơ nguồn Facebook và upstream ngày 21/09/2026](architecture/source-review-2026-09-21.vi.md)
+- [Nguồn skill bổ sung và kết quả cập nhật 21/09/2026](architecture/skill-source-review-2026-09-21.vi.md)
+- [Notification Platform: hợp đồng, capacity và backlog](architecture/notification-platform-plan.vi.md)
 - [Kế hoạch tích hợp TikTok và đa nền tảng](architecture/tiktok-platform-integration-plan.vi.md)
 
 - [Danh mục hợp đồng AI](architecture/ai-operation-inventory.md)
@@ -59,6 +65,7 @@
 - [Production setup: contact, AI support and payments](runbooks/customer-commerce-setup.md)
 - [Cập nhật dependency và GitHub Actions an toàn](runbooks/dependency-and-action-updates.md)
 - [Vận hành Facebook Live Comments](runbooks/facebook-live-comments.md)
+- [Chuẩn bị Meta App và Page thử nghiệm](runbooks/facebook-app-page-setup.vi.md)
 - [Livento free-preview deployment runbook](runbooks/free-preview-deployment.md)
 - [LiveAvatar LITE + Sandbox Runbook](runbooks/liveavatar-lite-integration.md)
 - [Livestream incident playbook](runbooks/livestream-incident-playbook.md)

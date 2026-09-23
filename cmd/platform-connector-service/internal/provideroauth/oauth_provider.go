@@ -51,6 +51,14 @@ func NewTwitchProvider(config OAuthProviderConfig) Provider {
 }
 
 func NewFacebookProvider(config OAuthProviderConfig) Provider {
+	// Do not let credential-bearing token/profile requests follow redirects,
+	// including redirects to another Meta subdomain. Keep injected clients intact.
+	client := http.Client{Timeout: 15 * time.Second}
+	if config.HTTPClient != nil {
+		client = *config.HTTPClient
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	config.HTTPClient = &client
 	return newOAuthProvider(config, discoverFacebookPages)
 }
 
@@ -174,7 +182,7 @@ func (p *oauthProvider) Exchange(ctx context.Context, code, redirectURI string) 
 		token = longLived
 	}
 	scopes := normalizeScopes(strings.FieldsFunc(token.Scope, func(r rune) bool { return r == ' ' || r == ',' }))
-	if len(scopes) == 0 {
+	if len(scopes) == 0 && p.config.Platform != "facebook" {
 		scopes = p.Scopes()
 	}
 	set := TokenSet{
@@ -254,9 +262,12 @@ func (p *oauthProvider) doJSON(request *http.Request, target any) error {
 		return fmt.Errorf("%w: provider is unavailable", ErrProvider)
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxProviderResponseBytes))
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxProviderResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("%w: read provider response", ErrProvider)
+	}
+	if len(body) > maxProviderResponseBytes {
+		return fmt.Errorf("%w: provider response exceeds size limit", ErrProvider)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("%w: provider returned HTTP %d", ErrProvider, response.StatusCode)
@@ -328,56 +339,6 @@ func discoverTwitchUser(ctx context.Context, provider *oauthProvider, token Toke
 		AvatarURL: item.ProfileImageURL, Token: token,
 		Metadata: map[string]any{"account_type": "twitch_channel", "login": item.Login},
 	}}, nil
-}
-
-func discoverFacebookPages(ctx context.Context, provider *oauthProvider, token TokenSet) ([]Account, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, provider.config.ProfileURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: create Facebook Pages request", ErrProvider)
-	}
-	request.Header.Set("Authorization", "Bearer "+token.AccessToken)
-	var payload struct {
-		Data []struct {
-			ID          string `json:"id"`
-			Name        string `json:"name"`
-			AccessToken string `json:"access_token"`
-			Category    string `json:"category"`
-			Picture     struct {
-				Data struct {
-					URL string `json:"url"`
-				} `json:"data"`
-			} `json:"picture"`
-			Tasks []string `json:"tasks"`
-		} `json:"data"`
-		Error *struct {
-			Message string `json:"message"`
-			Code    int    `json:"code"`
-		} `json:"error"`
-	}
-	if err := provider.doJSON(request, &payload); err != nil {
-		return nil, err
-	}
-	if payload.Error != nil {
-		return nil, fmt.Errorf("%w: Facebook error %d", ErrProvider, payload.Error.Code)
-	}
-	accounts := make([]Account, 0, len(payload.Data))
-	for _, item := range payload.Data {
-		if strings.TrimSpace(item.ID) == "" || strings.TrimSpace(item.AccessToken) == "" {
-			continue
-		}
-		pageToken := token
-		pageToken.AccessToken = item.AccessToken
-		pageToken.RefreshToken = ""
-		accounts = append(accounts, Account{
-			ExternalAccountID: item.ID, Name: firstNonEmpty(item.Name, item.ID), AvatarURL: item.Picture.Data.URL,
-			Token:    pageToken,
-			Metadata: map[string]any{"account_type": "facebook_page", "category": item.Category, "tasks": item.Tasks},
-		})
-	}
-	if len(accounts) == 0 {
-		return nil, ErrNoAccounts
-	}
-	return accounts, nil
 }
 
 func normalizeScopes(scopes []string) []string {

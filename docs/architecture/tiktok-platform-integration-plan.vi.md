@@ -1,5 +1,7 @@
 # Kế hoạch tích hợp TikTok và đa nền tảng cho Livento
 
+Ưu tiên hiện hành từ 21/09/2026 đã chuyển sang [kế hoạch Facebook](facebook-platform-integration-plan.vi.md) theo yêu cầu người dùng. Tài liệu này được giữ làm lịch sử và tham chiếu đa nền tảng; không dùng để mở rộng scope TikTok trong đợt Facebook.
+
 ## Mục tiêu và phạm vi
 
 Livento phải giúp doanh nghiệp kết nối tài khoản được ủy quyền, chuẩn bị nội dung với KOL AI, phát tới kênh đủ điều kiện, tiếp nhận tương tác, đồng bộ nghiệp vụ bán hàng và xem kết quả có nguồn dữ liệu rõ ràng. Mỗi năng lực backend cần có giao diện theo vai trò hoặc trạng thái tự động hóa mà khách hàng có thể kiểm tra. Chỉ có adapter hoặc dòng trong catalog chưa đủ chứng minh một tích hợp hoạt động.

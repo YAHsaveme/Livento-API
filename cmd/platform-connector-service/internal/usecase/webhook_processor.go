@@ -83,23 +83,6 @@ func (p webhookProcessor) applyTikTokWebhook(ctx context.Context, payload tiktok
 	return nil
 }
 
-func (p webhookProcessor) processFacebook(ctx context.Context, payload *platformwebhooks.FacebookPayload, rawMap map[string]any, rawBody []byte) error {
-	eventType := platformwebhooks.FacebookEventType(payload)
-	externalAccountID := platformwebhooks.FacebookExternalAccountID(payload)
-
-	event := domain.WebhookEventRecord{
-		Platform:   domain.PlatformFacebook,
-		DedupeKey:  stableWebhookDedupeKey(domain.PlatformFacebook, eventType, rawBody),
-		EventType:  eventType,
-		UserOpenID: externalAccountID,
-		Payload:    rawMap,
-	}
-	return p.processDurableWebhook(ctx, event, func(context.Context) error {
-		p.logger.Info("Facebook webhook accepted", "event", eventType)
-		return nil
-	})
-}
-
 func (p webhookProcessor) processYouTube(ctx context.Context, feed *platformwebhooks.YouTubeFeed, rawBody []byte) error {
 	eventType := platformwebhooks.YouTubeEventType(feed)
 	externalAccountID := platformwebhooks.YouTubeExternalAccountID(feed)

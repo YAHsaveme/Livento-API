@@ -257,6 +257,7 @@ func facebookCommentEligible(comment facebookapi.LiveVideoComment, boundAt *time
 
 func facebookChatRequest(binding *domain.LiveCommentBinding, comment facebookapi.LiveVideoComment, fallbackPublishedAt time.Time) domain.ChatMessageRequest {
 	publishedAt := comment.CreatedTime
+	sourceTimestampGenerated := publishedAt.IsZero()
 	if publishedAt.IsZero() {
 		publishedAt = fallbackPublishedAt.UTC()
 	}
@@ -276,8 +277,9 @@ func facebookChatRequest(binding *domain.LiveCommentBinding, comment facebookapi
 		UserName:             comment.AuthorName,
 		Timestamp:            publishedAt.Format(time.RFC3339Nano),
 		Metadata: map[string]any{
-			"source":                 "facebook_graph_api",
-			"facebook_live_video_id": binding.ExternalLiveID,
+			"source":                     "facebook_graph_api",
+			"facebook_live_video_id":     binding.ExternalLiveID,
+			"source_timestamp_generated": sourceTimestampGenerated,
 		},
 	}
 }

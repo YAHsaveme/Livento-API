@@ -322,17 +322,28 @@ func (r *postgresCommentInboxRepository) MarkPublishFailed(
 	return nil
 }
 
+func commentMetadataString(metadata map[string]any, keys ...string) string {
+	for _, key := range keys {
+		if value, ok := metadata[key].(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
 func bindCommentToSession(ctx context.Context, tx pgx.Tx, message domain.NormalizedChatMessage) (domain.NormalizedChatMessage, error) {
 	var sessionPlatform, sessionAccountID string
 	var sessionConnectionID sql.NullString
+	var sessionExternalID sql.NullString
 	err := tx.QueryRow(ctx, `
-		SELECT platform, platform_account_id, platform_connection_id
+		SELECT platform, platform_account_id, platform_connection_id, external_session_id
 		FROM stream_sessions
 		WHERE tenant_id = $1 AND id = $2
 		FOR KEY SHARE`, message.TenantID, message.SessionID).Scan(
 		&sessionPlatform,
 		&sessionAccountID,
 		&sessionConnectionID,
+		&sessionExternalID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.NormalizedChatMessage{}, domain.ErrCommentSessionNotFound
@@ -360,6 +371,16 @@ func bindCommentToSession(ctx context.Context, tx pgx.Tx, message domain.Normali
 		return domain.NormalizedChatMessage{}, domain.ErrCommentBindingMismatch
 	}
 	message.PlatformAccountID = sessionAccountID
+	if message.Metadata == nil {
+		message.Metadata = map[string]any{}
+	}
+	requestedExternalID := strings.TrimSpace(commentMetadataString(message.Metadata, "external_session_id", "facebook_live_video_id"))
+	if requestedExternalID != "" && requestedExternalID != strings.TrimSpace(sessionExternalID.String) {
+		return domain.NormalizedChatMessage{}, domain.ErrCommentBindingMismatch
+	}
+	if requestedExternalID != "" {
+		message.Metadata["external_session_id"] = requestedExternalID
+	}
 
 	requestedConnectionID := strings.TrimSpace(message.PlatformConnectionID)
 	if sessionConnectionID.Valid && requestedConnectionID != "" && requestedConnectionID != sessionConnectionID.String {

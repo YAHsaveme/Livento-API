@@ -33,14 +33,17 @@ var (
 // provider session is created. It prevents callers from substituting another
 // tenant's host or immutable host configuration.
 type AIRuntimeStreamBinding struct {
-	TenantID        string
-	StreamSessionID string
-	AIHostID        string
-	AIHostConfigID  string
-	StreamStatus    string
-	ScheduledStart  time.Time
-	ScheduledEnd    *time.Time
-	Cast            []AIRuntimeCastMember
+	TenantID           string
+	StreamSessionID    string
+	Platform           string
+	ConnectedAccountID string
+	ExternalSessionID  string
+	AIHostID           string
+	AIHostConfigID     string
+	StreamStatus       string
+	ScheduledStart     time.Time
+	ScheduledEnd       *time.Time
+	Cast               []AIRuntimeCastMember
 }
 
 type AIRuntimeCastMember struct {
@@ -202,13 +205,20 @@ type AIRuntimeChatResponse struct {
 // Livento adapters normalize every social platform into this shape before the
 // provider boundary so the AI Runtime never needs platform-specific routes.
 type AIRuntimePlatformEvent struct {
-	EventID        string                    `json:"event_id"`
-	Platform       string                    `json:"platform"`
-	SourceStreamID string                    `json:"source_stream_id"`
-	OccurredAt     float64                   `json:"occurred_at"`
-	Type           string                    `json:"type"`
-	Viewer         *AIRuntimeViewerReference `json:"viewer,omitempty"`
-	Payload        AIRuntimeEventPayload     `json:"payload"`
+	EventID            string                    `json:"event_id"`
+	ContractVersion    string                    `json:"contract_version,omitempty"`
+	TenantID           string                    `json:"tenant_id,omitempty"`
+	BusinessSessionID  string                    `json:"business_session_id,omitempty"`
+	ConnectedAccountID string                    `json:"connected_account_id,omitempty"`
+	ExternalSessionID  string                    `json:"external_session_id,omitempty"`
+	SourceMessageID    string                    `json:"source_message_id,omitempty"`
+	ModerationRef      string                    `json:"moderation_ref,omitempty"`
+	Platform           string                    `json:"platform"`
+	SourceStreamID     string                    `json:"source_stream_id"`
+	OccurredAt         float64                   `json:"occurred_at"`
+	Type               string                    `json:"type"`
+	Viewer             *AIRuntimeViewerReference `json:"viewer,omitempty"`
+	Payload            AIRuntimeEventPayload     `json:"payload"`
 }
 
 type AIRuntimeViewerReference struct {
@@ -247,9 +257,19 @@ type AIRuntimeIngestRequest struct {
 }
 
 type AIRuntimeAttachRequest struct {
-	Products      []AIRuntimeProduct      `json:"products"`
-	ShopProfile   *AIRuntimeShopProfile   `json:"shop_profile,omitempty"`
-	RuntimeConfig *AIRuntimeRuntimeConfig `json:"runtime_config,omitempty"`
+	Products             []AIRuntimeProduct             `json:"products"`
+	PlatformEventBinding *AIRuntimePlatformEventBinding `json:"platform_event_binding,omitempty"`
+	ShopProfile          *AIRuntimeShopProfile          `json:"shop_profile,omitempty"`
+	RuntimeConfig        *AIRuntimeRuntimeConfig        `json:"runtime_config,omitempty"`
+}
+
+type AIRuntimePlatformEventBinding struct {
+	ContractVersion    string `json:"contract_version"`
+	TenantID           string `json:"tenant_id"`
+	BusinessSessionID  string `json:"business_session_id"`
+	Platform           string `json:"platform"`
+	ConnectedAccountID string `json:"connected_account_id"`
+	ExternalSessionID  string `json:"external_session_id"`
 }
 
 type AIRuntimeShopProfile struct {

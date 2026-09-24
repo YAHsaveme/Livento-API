@@ -11,7 +11,7 @@ import (
 
 const (
 	maxRuntimeSayLength          = 2000
-	maxRuntimeChatLength         = 500
+	maxRuntimeChatLength         = 1000
 	maxRuntimeChatAuthorLength   = 128
 	maxRuntimeProducts           = 100
 	maxRuntimeCommentBatch       = 100

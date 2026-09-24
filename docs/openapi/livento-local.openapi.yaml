@@ -523,9 +523,19 @@ paths:
                       event_id: { type: string, maxLength: 128 }
                       platform: { type: string, maxLength: 32 }
                       source_stream_id: { type: string, maxLength: 256 }
+                      contract_version: { type: string, enum: [p0.v1] }
+                      tenant_id: { type: string, maxLength: 128 }
+                      business_session_id: { type: string, maxLength: 128 }
+                      connected_account_id: { type: string, maxLength: 256 }
+                      external_session_id: { type: string, maxLength: 256 }
+                      source_message_id: { type: string, maxLength: 128 }
+                      moderation_ref: { type: string, maxLength: 256 }
                       occurred_at: { type: number }
                       type: { type: string, enum: [viewer.comment, viewer.join, viewer.follow, viewer.like] }
-                      payload: { type: object }
+                      payload:
+                        type: object
+                        properties:
+                          text: { type: string, minLength: 1, maxLength: 1000 }
       responses:
         "200": { description: "Per-event accepted, duplicate or rejected outcome" }
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{sessionID}/config:

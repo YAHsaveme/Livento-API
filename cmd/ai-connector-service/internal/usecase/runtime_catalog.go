@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/big"
 	"sort"
@@ -91,9 +92,24 @@ func (p *DefaultRuntimeCatalogPreparer) PrepareWithReport(
 	for _, product := range products {
 		runtimeProducts = append(runtimeProducts, mapRuntimeProduct(product))
 	}
-	if _, err := p.control.Attach(ctx, tenantID, streamSessionID, domain.AIRuntimeAttachRequest{
-		Products: runtimeProducts,
-	}); err != nil {
+	attach := domain.AIRuntimeAttachRequest{Products: runtimeProducts}
+	if p.sessions != nil {
+		binding, err := p.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+		if err != nil && !errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
+			return nil, fmt.Errorf("load platform event binding: %w", err)
+		}
+		if binding != nil && strings.TrimSpace(binding.Platform) != "" &&
+			strings.TrimSpace(binding.ConnectedAccountID) != "" && strings.TrimSpace(binding.ExternalSessionID) != "" {
+			attach.PlatformEventBinding = &domain.AIRuntimePlatformEventBinding{
+				ContractVersion: "p0.v1", TenantID: tenantID,
+				BusinessSessionID:  streamSessionID,
+				Platform:           strings.ToLower(strings.TrimSpace(binding.Platform)),
+				ConnectedAccountID: binding.ConnectedAccountID,
+				ExternalSessionID:  binding.ExternalSessionID,
+			}
+		}
+	}
+	if _, err := p.control.Attach(ctx, tenantID, streamSessionID, attach); err != nil {
 		return nil, fmt.Errorf("attach approved products to AI runtime: %w", err)
 	}
 	if p.opts.CreateRunPlan {

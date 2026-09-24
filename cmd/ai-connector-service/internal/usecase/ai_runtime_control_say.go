@@ -93,9 +93,11 @@ func (u *aiRuntimeControlUsecase) Events(ctx context.Context, tenantID, streamSe
 		seen[event.EventID] = struct{}{}
 		switch event.Type {
 		case "viewer.comment":
-			event.Payload.Text = strings.TrimSpace(event.Payload.Text)
-			if !runtimeStringLengthBetween(event.Payload.Text, 1, maxRuntimeChatLength) {
+			if strings.TrimSpace(event.Payload.Text) == "" || !utf8.ValidString(event.Payload.Text) || !runtimeStringLengthBetween(event.Payload.Text, 1, maxRuntimeChatLength) {
 				return nil, fmt.Errorf("%w: comment text must contain 1-%d characters", domain.ErrValidation, maxRuntimeChatLength)
+			}
+			if event.ContractVersion == "p0.v1" && (event.TenantID == "" || event.BusinessSessionID == "" || event.ConnectedAccountID == "" || event.ExternalSessionID == "" || event.SourceMessageID == "" || event.ModerationRef == "" || event.Viewer == nil || event.Viewer.ViewerID == "") {
+				return nil, fmt.Errorf("%w: p0.v1 event provenance is incomplete", domain.ErrValidation)
 			}
 		case "viewer.join", "viewer.follow", "viewer.like":
 		default:
@@ -105,6 +107,17 @@ func (u *aiRuntimeControlUsecase) Events(ctx context.Context, tenantID, streamSe
 	session, err := u.activeSession(ctx, tenantID, streamSessionID)
 	if err != nil {
 		return nil, err
+	}
+	for _, event := range req.Events {
+		if event.ContractVersion != "p0.v1" {
+			continue
+		}
+		binding, err := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+		if err != nil || binding == nil || event.TenantID != tenantID || event.BusinessSessionID != streamSessionID ||
+			event.SourceStreamID != streamSessionID || !strings.EqualFold(event.Platform, binding.Platform) ||
+			event.ConnectedAccountID != binding.ConnectedAccountID || event.ExternalSessionID != binding.ExternalSessionID {
+			return nil, fmt.Errorf("%w: p0.v1 event binding mismatch", domain.ErrValidation)
+		}
 	}
 	response, err := u.runtime().Events(ctx, session.RuntimeSessionID, req)
 	if err != nil {

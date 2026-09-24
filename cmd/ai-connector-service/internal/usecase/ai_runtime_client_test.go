@@ -39,6 +39,9 @@ func TestHTTPAIRuntimeClientSubmitLiveInput(t *testing.T) {
 
 	client := NewHTTPAIRuntimeClient(server.URL, "secret-token", time.Second, nil)
 	resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", domain.LiveChatInputRequest{
+		ContractVersion: "p0.v1", BusinessSessionID: "stream-1",
+		ConnectedAccountID: "page-1", ExternalSessionID: "live-1",
+		SourceMessageID: "message-1", ModerationRef: "queue-1",
 		RequestID:      "req-chat-1",
 		IdempotencyKey: "idem-1",
 		TenantID:       "tenant-1",
@@ -47,6 +50,7 @@ func TestHTTPAIRuntimeClientSubmitLiveInput(t *testing.T) {
 			Type:     domain.LiveChatInputType,
 			Platform: "tiktok",
 			Message:  "Hello",
+			UserID:   "viewer-1", ReceivedAt: time.Date(2026, 9, 24, 2, 0, 0, 0, time.UTC),
 		},
 		OutputRequested: domain.LiveChatOutputRequested{Text: true},
 	})
@@ -67,6 +71,10 @@ func TestHTTPAIRuntimeClientSubmitLiveInput(t *testing.T) {
 	}
 	if len(gotReq.Events) != 1 || gotReq.Events[0].Payload.Text != "Hello" || gotReq.Events[0].Type != "viewer.comment" {
 		t.Fatalf("request = %#v", gotReq)
+	}
+	got := gotReq.Events[0]
+	if got.ContractVersion != "p0.v1" || got.TenantID != "tenant-1" || got.BusinessSessionID != "stream-1" || got.ConnectedAccountID != "page-1" || got.ExternalSessionID != "live-1" || got.SourceMessageID != "message-1" || got.ModerationRef != "queue-1" || got.Viewer.ViewerID != "viewer-1" || got.OccurredAt != float64(time.Date(2026, 9, 24, 2, 0, 0, 0, time.UTC).Unix()) {
+		t.Fatalf("serialized P0 event provenance = %#v", got)
 	}
 }
 

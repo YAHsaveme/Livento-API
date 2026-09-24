@@ -1,6 +1,7 @@
 package httpdelivery
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -17,6 +18,16 @@ import (
 )
 
 const ingestionHandlerTestSecret = "ingestion-handler-test-secret"
+
+func TestChatIngressRejectsMalformedUTF8BeforeJSONDecode(t *testing.T) {
+	body := append([]byte(`{"message":"`), 0xff)
+	body = append(body, []byte(`"}`)...)
+	request := httptest.NewRequest(http.MethodPost, "/chat/messages", bytes.NewReader(body))
+	var dst domain.ChatMessageRequest
+	if err := decodeIngestionJSON(httptest.NewRecorder(), request, &dst); err == nil {
+		t.Fatal("malformed UTF-8 was accepted")
+	}
+}
 
 type ingestionUsecaseStub struct {
 	chatCalled  bool

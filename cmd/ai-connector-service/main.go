@@ -120,10 +120,10 @@ func main() {
 		AIContextBuilder:      aiContextBuilder,
 		AllowAIWithoutContext: getEnvBool("AI_CONTEXT_ALLOW_AI_WITHOUT_CONTEXT", false),
 		IdempotencyLockTTL:    config.GetEnvDuration("AI_REQUEST_IDEMPOTENCY_LOCK_TTL", 2*time.Minute),
-		MaxMessageLength:      getEnvInt("AI_RUNTIME_CHAT_MAX_MESSAGE_LENGTH", 1000),
 		RequestTimeout:        config.GetEnvDuration("AI_RUNTIME_CHAT_TIMEOUT", 10*time.Second),
 		BudgetGuard:           budgetGuard,
 		AISessionResolver:     aiRuntimeRepo,
+		StreamBindingResolver: aiRuntimeRepo,
 	})
 	runtimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
 	defer closeRuntimeObserver()

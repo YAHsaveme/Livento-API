@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +60,7 @@ func NewPostgresAIRuntimeControlRepository(db *pgxpool.Pool) *postgresAIRuntimeC
 func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeStreamBinding, error) {
 	var binding domain.AIRuntimeStreamBinding
 	var primaryConfigStatus string
+	var connectedAccountID, externalSessionID sql.NullString
 	err := r.db.QueryRow(ctx, `
 		SELECT
 			s.tenant_id,
@@ -68,7 +70,10 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 			s.status,
 			c.status,
 			s.scheduled_start_at,
-			s.scheduled_end_at
+			s.scheduled_end_at,
+			s.platform,
+			s.platform_account_id,
+			s.external_session_id
 		FROM stream_sessions s
 		JOIN ai_hosts h
 		  ON h.id = s.ai_host_id
@@ -88,7 +93,16 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 		&primaryConfigStatus,
 		&binding.ScheduledStart,
 		&binding.ScheduledEnd,
+		&binding.Platform,
+		&connectedAccountID,
+		&externalSessionID,
 	)
+	if connectedAccountID.Valid {
+		binding.ConnectedAccountID = connectedAccountID.String
+	}
+	if externalSessionID.Valid {
+		binding.ExternalSessionID = externalSessionID.String
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrAIRuntimeSessionNotFound
 	}

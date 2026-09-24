@@ -1,0 +1,42 @@
+# Historical full-history baseline: each fingerprint below is an independently
+# reviewed generic-api-key finding in the source-review documentation artifact
+# docs/architecture/source-reviews/2026-09-22/installed-skills.json at commit
+# 315a7bf6ff1ace03f01daaec811fe1e116657560. Each is a documentation/example
+# false positive, not a recognized provider credential. The matched text is
+# deliberately not recorded here. New findings, including any generic-api-key
+# occurrence outside these exact fingerprints, remain blocking.
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:10591
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:10760
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:10834
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:2590
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:2604
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:2682
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:2853
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:6965
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:6966
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7049
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7050
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7051
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7054
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7055
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7058
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7059
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7061
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7063
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7064
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7066
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7466
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:7958
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8024
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8422
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8567
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8568
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8580
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8582
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8583
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8584
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:8736
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:9070
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:9514
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:9530
+315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:9569

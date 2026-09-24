@@ -186,8 +186,8 @@ func TestLiveChatInputUsecaseHandleChatEventCallsRuntime(t *testing.T) {
 	if req.Input.Type != domain.LiveChatInputType || req.Input.Platform != "tiktok" || req.Input.PlatformMessageID != "msg-1" {
 		t.Fatalf("input identity = %#v", req.Input)
 	}
-	if req.Input.Message != "Gia bao nhieu vay?" {
-		t.Fatalf("message = %q, want normalized text", req.Input.Message)
+	if req.Input.Message != "  Gia bao nhieu vay?  " {
+		t.Fatalf("message = %q, want exact source text", req.Input.Message)
 	}
 	if !req.OutputRequested.Text || !req.OutputRequested.Audio || req.OutputRequested.Video {
 		t.Fatalf("output = %#v, want text+audio only", req.OutputRequested)

@@ -83,6 +83,28 @@ func TestRuntimeCatalogPrepareWithReportAttachesApprovedProductsAndReturnsPlan(t
 	}
 }
 
+func TestRuntimeCatalogPreparesP0EventBindingFromLiventoSession(t *testing.T) {
+	repo := &fakeAIContextRepository{products: []domain.AIProductContext{{ID: "product-1", Name: "Product"}}}
+	control := &runtimeCatalogControlStub{}
+	sessions := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "business-1", Platform: "Facebook",
+			ConnectedAccountID: "page-1", ExternalSessionID: "live-1",
+		},
+		session: &domain.AIRuntimeSession{TenantID: "tenant-1", StreamSessionID: "business-1", Metadata: map[string]any{}},
+	}
+	preparer := NewDefaultRuntimeCatalogPreparer(repo, control, RuntimeCatalogPreparerOptions{SessionRepo: sessions})
+	if _, err := preparer.PrepareWithReport(context.Background(), "tenant-1", "business-1"); err != nil {
+		t.Fatal(err)
+	}
+	binding := control.attached.PlatformEventBinding
+	if binding == nil || binding.ContractVersion != "p0.v1" || binding.TenantID != "tenant-1" ||
+		binding.BusinessSessionID != "business-1" || binding.Platform != "facebook" ||
+		binding.ConnectedAccountID != "page-1" || binding.ExternalSessionID != "live-1" {
+		t.Fatalf("prepared binding = %#v", binding)
+	}
+}
+
 func TestRuntimeCatalogPrepareWithReportPersistsEmptyApprovedCatalog(t *testing.T) {
 	repo := &fakeAIContextRepository{}
 	sessionRepo := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{

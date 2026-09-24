@@ -572,6 +572,13 @@ components:
               event_id: { type: string, minLength: 1, maxLength: 128 }
               platform: { type: string, minLength: 1, maxLength: 32 }
               source_stream_id: { type: string, minLength: 1, maxLength: 256 }
+              contract_version: { type: string, enum: [p0.v1], description: "When selected, all P0 provenance and a prepared session binding are required." }
+              tenant_id: { type: string, maxLength: 128 }
+              business_session_id: { type: string, maxLength: 128 }
+              connected_account_id: { type: string, maxLength: 256 }
+              external_session_id: { type: string, maxLength: 256 }
+              source_message_id: { type: string, maxLength: 128 }
+              moderation_ref: { type: string, maxLength: 256 }
               occurred_at: { type: number }
               type: { type: string, enum: [viewer.comment, viewer.join, viewer.follow, viewer.like] }
               viewer:
@@ -584,7 +591,7 @@ components:
               payload:
                 type: object
                 properties:
-                  text: { type: string, minLength: 1, maxLength: 500 }
+                  text: { type: string, minLength: 1, maxLength: 1000, description: "Unicode code points; exact text is preserved." }
                   count: { type: integer, minimum: 1, maximum: 100000 }
     RuntimeConfigRequest:
       type: object
@@ -610,7 +617,7 @@ components:
         text:
           type: string
           minLength: 1
-          maxLength: 500
+          maxLength: 1000
         author:
           type: string
           default: viewer
@@ -643,7 +650,7 @@ components:
         text:
           type: string
           minLength: 1
-          maxLength: 500
+          maxLength: 1000
         t:
           type: number
           format: double
@@ -658,6 +665,16 @@ components:
           maxItems: 100
           items:
             $ref: "#/components/schemas/RuntimeProduct"
+        platform_event_binding:
+          type: object
+          required: [contract_version, tenant_id, business_session_id, platform, connected_account_id, external_session_id]
+          properties:
+            contract_version: { type: string, enum: [p0.v1] }
+            tenant_id: { type: string, minLength: 1 }
+            business_session_id: { type: string, minLength: 1 }
+            platform: { type: string, minLength: 1 }
+            connected_account_id: { type: string, minLength: 1 }
+            external_session_id: { type: string, minLength: 1 }
     PlanRequest:
       type: object
       additionalProperties: false

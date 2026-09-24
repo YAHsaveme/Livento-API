@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/eventbus"
@@ -23,12 +24,16 @@ type LiveChatInputOptions struct {
 	AIContextBuilder      LiveChatAIContextBuilder
 	AllowAIWithoutContext bool
 	IdempotencyLockTTL    time.Duration
-	MaxMessageLength      int
 	RequestTimeout        time.Duration
 	RetryBackoffs         []time.Duration
 	Clock                 func() time.Time
 	BudgetGuard           *BudgetGuard
 	AISessionResolver     AISessionResolver
+	StreamBindingResolver StreamBindingResolver
+}
+
+type StreamBindingResolver interface {
+	GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeStreamBinding, error)
 }
 
 type AISessionResolver interface {
@@ -47,9 +52,6 @@ func NewLiveChatInputUsecase(runtime LiveInputRuntimeClient, logger *slog.Logger
 	}
 	if opts.OutputRequested == (domain.LiveChatOutputRequested{}) {
 		opts.OutputRequested = domain.LiveChatOutputRequested{Text: true}
-	}
-	if opts.MaxMessageLength <= 0 {
-		opts.MaxMessageLength = 1000
 	}
 	if opts.RequestTimeout <= 0 {
 		opts.RequestTimeout = 10 * time.Second
@@ -87,13 +89,34 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 			EventID: event.EventID,
 		}, fmt.Errorf("%w: decode chat message: %v", domain.ErrLiveChatInputSkipped, err)
 	}
+	sourceTimeMissing := message.ReceivedAt.IsZero()
 	message = normalizeChatMessage(event, message, u.opts.Clock())
 
 	if shouldSkipModeratedMessage(message.Metadata) {
 		return skippedResult(event, message, "moderation_blocked"), nil
 	}
-	if message.TenantID == "" || message.SessionID == "" || message.Message == "" {
+	if message.TenantID == "" || message.SessionID == "" || strings.TrimSpace(message.Message) == "" {
 		return skippedResult(event, message, "missing_required_fields"), nil
+	}
+	if !utf8.ValidString(message.Message) || utf8.RuneCountInString(message.Message) > 1000 {
+		return skippedResult(event, message, "comment_text_too_long_or_invalid_utf8"), nil
+	}
+	var binding *domain.AIRuntimeStreamBinding
+	if u.opts.StreamBindingResolver != nil {
+		binding, err = u.opts.StreamBindingResolver.GetStreamBinding(ctx, message.TenantID, message.SessionID)
+		if err != nil {
+			return skippedResult(event, message, "stream_binding_unavailable"), err
+		}
+	}
+	if binding != nil && binding.Platform != "" && binding.ConnectedAccountID != "" && binding.ExternalSessionID != "" {
+		if sourceTimeMissing || metadataBool(message.Metadata, "source_timestamp_generated", "source_message_id_generated") || message.PlatformMessageID == "" || message.UserID == "" ||
+			!strings.EqualFold(message.Platform, binding.Platform) ||
+			metadataString(message.Metadata, "platform_account_id") != binding.ConnectedAccountID ||
+			metadataString(message.Metadata, "external_session_id") != binding.ExternalSessionID ||
+			metadataString(message.Metadata, "moderation.status") != "approved" ||
+			metadataString(message.Metadata, "moderation.queue_item_id") == "" {
+			return skippedResult(event, message, "p0_provenance_missing_or_mismatched"), nil
+		}
 	}
 
 	aiSessionID, err := u.resolveAISessionID(ctx, message)
@@ -134,6 +157,14 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 	}
 
 	request := u.buildRuntimeRequest(event, message, requestID, idempotencyKey, aiContext)
+	if binding != nil && binding.Platform != "" && binding.ConnectedAccountID != "" && binding.ExternalSessionID != "" {
+		request.ContractVersion = "p0.v1"
+		request.BusinessSessionID = binding.StreamSessionID
+		request.ConnectedAccountID = binding.ConnectedAccountID
+		request.ExternalSessionID = binding.ExternalSessionID
+		request.SourceMessageID = message.PlatformMessageID
+		request.ModerationRef = metadataString(message.Metadata, "moderation.queue_item_id")
+	}
 	request, _, err = u.opts.BudgetGuard.EvaluateLiveChat(ctx, request)
 	if err != nil {
 		if errors.Is(err, domain.ErrBudgetLocked) {
@@ -345,7 +376,7 @@ func (u *LiveChatInputUsecase) buildRuntimeRequest(
 			MessageID:         firstNonEmpty(message.MessageID, message.PlatformMessageID),
 			UserID:            message.UserID,
 			UserName:          message.UserName,
-			Message:           truncateString(message.Message, u.opts.MaxMessageLength),
+			Message:           message.Message,
 			Language:          message.Language,
 			ReceivedAt:        message.ReceivedAt,
 			Metadata:          cloneMap(message.Metadata),
@@ -416,8 +447,10 @@ func normalizeChatMessage(event eventbus.Event, message domain.NormalizedChatMes
 	message.TenantID = firstNonEmpty(message.TenantID, event.TenantID)
 	message.SessionID = firstNonEmpty(message.SessionID, message.StreamID, event.SessionID)
 	message.StreamID = firstNonEmpty(message.StreamID, message.SessionID)
-	message.Message = normalizeText(firstNonEmpty(message.NormalizedText, message.Message))
-	message.NormalizedText = message.Message
+	if message.Message == "" {
+		message.Message = message.NormalizedText
+	}
+	message.NormalizedText = normalizeText(message.Message)
 	message.Platform = strings.ToLower(firstNonEmpty(message.Platform, message.Source, "unknown"))
 	message.Source = firstNonEmpty(message.Source, message.Platform)
 	message.PlatformMessageID = firstNonEmpty(message.PlatformMessageID, message.MessageID)
@@ -660,17 +693,6 @@ func cloneMap(in map[string]any) map[string]any {
 		out[key] = value
 	}
 	return out
-}
-
-func truncateString(value string, maxLength int) string {
-	if maxLength <= 0 {
-		return value
-	}
-	runes := []rune(value)
-	if len(runes) <= maxLength {
-		return value
-	}
-	return string(runes[:maxLength])
 }
 
 func firstNonEmpty(values ...string) string {

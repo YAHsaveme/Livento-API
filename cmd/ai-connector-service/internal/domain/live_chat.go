@@ -58,16 +58,22 @@ type LiveChatOutputRequested struct {
 }
 
 type LiveChatInputRequest struct {
-	RequestID       string                  `json:"request_id"`
-	IdempotencyKey  string                  `json:"idempotency_key"`
-	TenantID        string                  `json:"tenant_id"`
-	TraceID         string                  `json:"trace_id,omitempty"`
-	CallbackURL     string                  `json:"callback_url,omitempty"`
-	StreamID        string                  `json:"stream_id"`
-	Input           LiveChatInput           `json:"input"`
-	OutputRequested LiveChatOutputRequested `json:"output_requested"`
-	Context         *AIContextEnvelope      `json:"context,omitempty"`
-	Metadata        map[string]any          `json:"metadata,omitempty"`
+	ContractVersion    string                  `json:"contract_version,omitempty"`
+	BusinessSessionID  string                  `json:"business_session_id,omitempty"`
+	ConnectedAccountID string                  `json:"connected_account_id,omitempty"`
+	ExternalSessionID  string                  `json:"external_session_id,omitempty"`
+	SourceMessageID    string                  `json:"source_message_id,omitempty"`
+	ModerationRef      string                  `json:"moderation_ref,omitempty"`
+	RequestID          string                  `json:"request_id"`
+	IdempotencyKey     string                  `json:"idempotency_key"`
+	TenantID           string                  `json:"tenant_id"`
+	TraceID            string                  `json:"trace_id,omitempty"`
+	CallbackURL        string                  `json:"callback_url,omitempty"`
+	StreamID           string                  `json:"stream_id"`
+	Input              LiveChatInput           `json:"input"`
+	OutputRequested    LiveChatOutputRequested `json:"output_requested"`
+	Context            *AIContextEnvelope      `json:"context,omitempty"`
+	Metadata           map[string]any          `json:"metadata,omitempty"`
 }
 
 type LiveChatInputResponse struct {

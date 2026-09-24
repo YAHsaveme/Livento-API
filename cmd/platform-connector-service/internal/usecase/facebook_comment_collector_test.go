@@ -113,6 +113,16 @@ func TestFacebookCollectorEndsBindingWhenCanonicalSessionIsGone(t *testing.T) {
 	}
 }
 
+func TestFacebookCommentMissingSourceTimeIsMarkedForP0Rejection(t *testing.T) {
+	now := time.Date(2026, time.September, 24, 2, 0, 0, 0, time.UTC)
+	req := facebookChatRequest(facebookBinding(now), facebookapi.LiveVideoComment{
+		ID: "comment-1", AuthorID: "viewer-1", Message: "hello",
+	}, now)
+	if req.Metadata["source_timestamp_generated"] != true || req.Timestamp != now.Format(time.RFC3339Nano) {
+		t.Fatalf("fallback source timestamp must be marked: %#v", req)
+	}
+}
+
 func testFacebookCollector(
 	repository domain.LiveCommentBindingRepository,
 	api FacebookLiveAPI,

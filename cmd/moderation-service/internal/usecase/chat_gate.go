@@ -333,7 +333,9 @@ func normalizeAndValidateChatEnvelope(event eventbus.Event, message *domain.Norm
 	message.SessionID = strings.TrimSpace(firstNonEmpty(message.SessionID, message.StreamID))
 	message.StreamID = strings.TrimSpace(firstNonEmpty(message.StreamID, message.SessionID))
 	message.Platform = strings.ToLower(strings.TrimSpace(firstNonEmpty(message.Platform, domain.PlatformAPI)))
-	message.Message = strings.TrimSpace(firstNonEmpty(message.Message, message.NormalizedText))
+	if message.Message == "" {
+		message.Message = message.NormalizedText
+	}
 	message.NormalizedText = strings.TrimSpace(firstNonEmpty(message.NormalizedText, message.Message))
 	message.IdempotencyKey = strings.TrimSpace(firstNonEmpty(message.IdempotencyKey, event.EventID, message.EventID, message.PlatformMessageID, message.MessageID))
 	message.PlatformMessageID = strings.TrimSpace(firstNonEmpty(message.PlatformMessageID, message.MessageID))

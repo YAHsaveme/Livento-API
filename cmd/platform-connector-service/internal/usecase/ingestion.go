@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
@@ -244,7 +245,10 @@ func (u *IngestionUsecase) normalizeChat(req domain.ChatMessageRequest) (domain.
 	tenantID := strings.TrimSpace(req.TenantID)
 	sessionID := firstNonEmpty(req.SessionID, req.StreamID)
 	platform := strings.ToLower(firstNonEmpty(req.Platform, "api"))
-	message := normalizeText(firstNonEmpty(req.Message, req.Text))
+	message := req.Message
+	if message == "" {
+		message = req.Text
+	}
 
 	if tenantID == "" {
 		return domain.NormalizedChatMessage{}, &ValidationError{Message: "tenant_id is required"}
@@ -252,12 +256,25 @@ func (u *IngestionUsecase) normalizeChat(req domain.ChatMessageRequest) (domain.
 	if sessionID == "" {
 		return domain.NormalizedChatMessage{}, &ValidationError{Message: "session_id or stream_id is required"}
 	}
-	if message == "" {
+	if strings.TrimSpace(message) == "" {
 		return domain.NormalizedChatMessage{}, &ValidationError{Message: "message or text is required"}
+	}
+	if !utf8.ValidString(message) || utf8.RuneCountInString(message) > 1000 {
+		return domain.NormalizedChatMessage{}, &ValidationError{Message: "comment text must be valid UTF-8 and contain at most 1000 Unicode code points"}
 	}
 
 	receivedAt := u.parseTimestamp(req.Timestamp)
+	metadata := make(map[string]any, len(req.Metadata)+2)
+	for key, value := range req.Metadata {
+		metadata[key] = value
+	}
+	if _, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(req.Timestamp)); err != nil {
+		metadata["source_timestamp_generated"] = true
+	}
 	platformMessageID := firstNonEmpty(req.PlatformMessageID, req.MessageID, req.EventID, req.IdempotencyKey)
+	if firstNonEmpty(req.PlatformMessageID, req.MessageID, req.EventID) == "" {
+		metadata["source_message_id_generated"] = true
+	}
 	if platformMessageID == "" {
 		platformMessageID = "msg_" + shortHash(tenantID, sessionID, platform, req.UserID, message, receivedAt.Format(time.RFC3339Nano))
 	}
@@ -284,10 +301,10 @@ func (u *IngestionUsecase) normalizeChat(req domain.ChatMessageRequest) (domain.
 		UserID:               strings.TrimSpace(req.UserID),
 		UserName:             strings.TrimSpace(req.UserName),
 		Message:              message,
-		NormalizedText:       message,
+		NormalizedText:       normalizeText(message),
 		Language:             strings.TrimSpace(req.Language),
 		ReceivedAt:           receivedAt,
-		Metadata:             req.Metadata,
+		Metadata:             metadata,
 	}, nil
 }
 

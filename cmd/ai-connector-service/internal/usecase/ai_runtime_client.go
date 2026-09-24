@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -81,23 +82,36 @@ func (c *HTTPAIRuntimeClient) SubmitGenerationRequest(ctx context.Context, req A
 }
 
 func (c *HTTPAIRuntimeClient) SubmitLiveInput(ctx context.Context, aiSessionID string, req domain.LiveChatInputRequest) (domain.LiveChatInputResponse, error) {
+	if strings.TrimSpace(req.Input.Message) == "" || !utf8.ValidString(req.Input.Message) || utf8.RuneCountInString(req.Input.Message) > 1000 {
+		return domain.LiveChatInputResponse{}, fmt.Errorf("%w: comment text must contain 1-1000 Unicode code points", domain.ErrValidation)
+	}
+	if req.ContractVersion == "p0.v1" && (req.TenantID == "" || req.BusinessSessionID == "" || req.ConnectedAccountID == "" || req.ExternalSessionID == "" || req.SourceMessageID == "" || req.ModerationRef == "" || req.Input.UserID == "" || req.Input.ReceivedAt.IsZero()) {
+		return domain.LiveChatInputResponse{}, fmt.Errorf("%w: p0.v1 provenance is incomplete", domain.ErrValidation)
+	}
 	aiSessionID = strings.TrimSpace(aiSessionID)
 	if aiSessionID == "" {
 		return domain.LiveChatInputResponse{}, fmt.Errorf("ai_session_id is required")
 	}
 	path := "/api/v1/sessions/" + url.PathEscape(aiSessionID) + "/events"
-	timestamp := float64(time.Now().UTC().UnixMilli()) / 1000
+	timestamp := float64(0)
 	if !req.Input.ReceivedAt.IsZero() {
-		timestamp = float64(req.Input.ReceivedAt.UnixMilli()) / 1000
+		timestamp = float64(req.Input.ReceivedAt.UnixNano()) / 1e9
 	}
 	eventID := firstNonEmpty(req.Input.PlatformMessageID, req.Input.MessageID, req.IdempotencyKey, req.RequestID)
 	viewerID := firstNonEmpty(req.Input.UserID, req.Input.UserName, "anonymous")
 	payload := domain.AIRuntimeEventsRequest{Events: []domain.AIRuntimePlatformEvent{{
-		EventID:        eventID,
-		Platform:       firstNonEmpty(req.Input.Platform, "unknown"),
-		SourceStreamID: firstNonEmpty(req.StreamID, aiSessionID),
-		OccurredAt:     timestamp,
-		Type:           "viewer.comment",
+		EventID:            eventID,
+		ContractVersion:    req.ContractVersion,
+		TenantID:           req.TenantID,
+		BusinessSessionID:  req.BusinessSessionID,
+		ConnectedAccountID: req.ConnectedAccountID,
+		ExternalSessionID:  req.ExternalSessionID,
+		SourceMessageID:    req.SourceMessageID,
+		ModerationRef:      req.ModerationRef,
+		Platform:           firstNonEmpty(req.Input.Platform, "unknown"),
+		SourceStreamID:     firstNonEmpty(req.StreamID, aiSessionID),
+		OccurredAt:         timestamp,
+		Type:               "viewer.comment",
 		Viewer: &domain.AIRuntimeViewerReference{
 			ViewerID:    viewerID,
 			DisplayName: req.Input.UserName,

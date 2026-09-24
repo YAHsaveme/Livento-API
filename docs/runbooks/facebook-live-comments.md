@@ -16,7 +16,7 @@ Dedupe canonical JSON độc lập với thứ tự key, thứ tự change và c
 nhưng vẫn chứa event time/content; không hứa dedupe mọi biến thể upstream.
 Receipt `processed` hiện chỉ có nghĩa đã giữ durable, chưa có projection sang AI.
 Các receipt cũ trước thay đổi không tự được migrate/replay hay coi là đã project.
-Xem [chuẩn bị App/Page](facebook-app-page-setup.vi.md) cho callback và canary.
+Xem [chuẩn bị App/Page](facebook-app-page-setup-vi.md) cho callback và canary.
 
 ## Mục tiêu
 

@@ -65,7 +65,7 @@
 - [Production setup: contact, AI support and payments](runbooks/customer-commerce-setup.md)
 - [Cập nhật dependency và GitHub Actions an toàn](runbooks/dependency-and-action-updates.md)
 - [Vận hành Facebook Live Comments](runbooks/facebook-live-comments.md)
-- [Chuẩn bị Meta App và Page thử nghiệm](runbooks/facebook-app-page-setup.vi.md)
+- [Chuẩn bị Meta App và Page thử nghiệm](runbooks/facebook-app-page-setup-vi.md)
 - [Livento free-preview deployment runbook](runbooks/free-preview-deployment.md)
 - [LiveAvatar LITE + Sandbox Runbook](runbooks/liveavatar-lite-integration.md)
 - [Livestream incident playbook](runbooks/livestream-incident-playbook.md)

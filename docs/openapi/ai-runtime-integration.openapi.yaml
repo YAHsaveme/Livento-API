@@ -93,6 +93,44 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "503":
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/execution:
+    get:
+      tags: [AI Runtime Sessions]
+      operationId: getAIRuntimeExecution
+      summary: Read execution-scoped phase, evidence sequence and available capabilities
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/execution/commands:
+    post:
+      tags: [AI Runtime Sessions]
+      operationId: requestAIRuntimeCommand
+      summary: Request a generation-scoped command and read its applied or rejected outcome
+      description: HTTP 200 is a receipt; only outcome.status=applied confirms execution.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [command_id, command, requested_at]
+              properties:
+                command_id: { type: string, minLength: 1 }
+                command: { type: string, enum: [hold, resume, interrupt, end, emergency_end] }
+                requested_at: { type: string, format: date-time }
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/say:
     post:
       tags: [AI Runtime Sessions]
@@ -542,6 +580,10 @@ components:
         is_sandbox:
           type: boolean
           default: true
+        execution_contract:
+          type: string
+          enum: [p0.execution.v1]
+          description: Optional P0 contract selection; incompatible runtimes fail closed.
     SayRequest:
       type: object
       additionalProperties: false
@@ -879,6 +921,14 @@ components:
           type: string
         tts_load_error:
           type: string
+        capabilities:
+          type: object
+          required: [version, available]
+          properties:
+            version: { type: string }
+            available:
+              type: array
+              items: { type: string }
     MediaToken:
       type: object
       required: [livekit_url, token, room]

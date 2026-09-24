@@ -2,8 +2,11 @@ package usecase
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 	"log/slog"
 	"strings"
 	"time"
@@ -119,6 +122,25 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	if len(idempotencyKey) > 512 {
 		return nil, fmt.Errorf("%w: Idempotency-Key exceeds 512 characters", domain.ErrValidation)
 	}
+	p0Execution := req.ExecutionContract != ""
+	if p0Execution {
+		if req.ExecutionContract != executioncontract.Version {
+			return nil, fmt.Errorf("%w: unsupported execution contract", domain.ErrAIRuntimeInvalidTransition)
+		}
+		readiness, err := u.runtime().Readiness(ctx)
+		if err != nil {
+			return nil, err
+		}
+		capabilities := executioncontract.Capabilities{Version: readiness.Capabilities.Version, Available: readiness.Capabilities.Available}
+		if !readiness.OK || !capabilities.Supports("comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1") {
+			return nil, fmt.Errorf("%w: incompatible runtime capabilities", domain.ErrAIRuntimeUnavailable)
+		}
+		if _, ok := u.runtime().(interface {
+			StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity) (AIRuntimeProviderSessionStart, error)
+		}); !ok {
+			return nil, fmt.Errorf("%w: execution identity transport unavailable", domain.ErrAIRuntimeUnavailable)
+		}
+	}
 
 	binding, err := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
 	if err != nil {
@@ -150,6 +172,10 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	requestHash, err := hashRuntimeStartRequest(streamSessionID, isSandbox, memberSpecs)
 	if err != nil {
 		return nil, err
+	}
+	if p0Execution {
+		digest := sha256.Sum256([]byte(requestHash + ":" + executioncontract.Version))
+		requestHash = hex.EncodeToString(digest[:])
 	}
 	primarySpec := memberSpecs[0]
 	for _, spec := range memberSpecs {
@@ -193,6 +219,9 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	if !claim.Acquired {
 		switch claim.Session.Status {
 		case domain.AIRuntimeSessionStatusActive:
+			if p0Execution && claim.Session.Metadata["execution_contract"] != executioncontract.Version {
+				return nil, domain.ErrAIRuntimeIdempotency
+			}
 			sources, mediaErr := u.mintMediaSourcesForSession(ctx, claim.Session)
 			if mediaErr != nil {
 				return nil, mediaErr
@@ -208,6 +237,9 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		case domain.AIRuntimeSessionStatusStarting, domain.AIRuntimeSessionStatusStopping:
 			return nil, domain.ErrAIRuntimeOperationPending
 		case domain.AIRuntimeSessionStatusFailed:
+			if p0Execution {
+				return nil, domain.ErrAIRuntimeInvalidTransition
+			}
 			if _, markErr := u.sessions.MarkRuntimeSessionStatus(
 				ctx,
 				tenantID,
@@ -247,7 +279,18 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			avatarID = spec.Avatar.RuntimeAvatarID
 			mappingID = spec.Avatar.ID
 		}
-		started, startErr := u.runtime().StartRuntimeSession(ctx, avatarID, isSandbox)
+		var started AIRuntimeProviderSessionStart
+		var startErr error
+		if p0Execution {
+			starter := u.runtime().(interface {
+				StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity) (AIRuntimeProviderSessionStart, error)
+			})
+			started, startErr = starter.StartRuntimeExecution(ctx, avatarID, isSandbox, executioncontract.Identity{
+				TenantID: tenantID, BusinessSessionID: streamSessionID, Generation: record.ID,
+			})
+		} else {
+			started, startErr = u.runtime().StartRuntimeSession(ctx, avatarID, isSandbox)
+		}
 		if startErr != nil {
 			u.compensateRuntimeMembers(startedMembers, streamSessionID)
 			u.markStartFailed(ctx, tenantID, streamSessionID, startErr)
@@ -291,8 +334,13 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		RuntimeSessionID: primaryMember.RuntimeSessionID,
 		Mode:             primaryMember.Mode,
 		LiveKitURL:       primaryMember.LiveKitURL,
-		MetadataPatch:    map[string]any{"runtime_members": startedMembers},
-		StartedAt:        now,
+		MetadataPatch: map[string]any{"runtime_members": startedMembers, "execution_contract": req.ExecutionContract, "execution_generation": func() string {
+			if p0Execution {
+				return record.ID
+			}
+			return ""
+		}()},
+		StartedAt: now,
 	})
 	if err != nil {
 		u.compensateRuntimeMembers(startedMembers, streamSessionID)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 type AIRuntimeProviderClient interface {
@@ -38,6 +39,11 @@ type AIRuntimeProviderClient interface {
 	ApplyTTSPreset(ctx context.Context, presetID string) (map[string]any, error)
 	AdminConfig(ctx context.Context) (map[string]any, error)
 	AdminHealth(ctx context.Context) (domain.AIRuntimeHealth, error)
+}
+
+type RuntimeExecutionClient interface {
+	GetExecution(ctx context.Context, runtimeSessionID string) (executioncontract.State, executioncontract.Capabilities, error)
+	RequestExecutionCommand(ctx context.Context, runtimeSessionID string, req executioncontract.CommandRequest) (executioncontract.CommandOutcome, bool, error)
 }
 
 type AIRuntimeProviderSessionStart struct {
@@ -135,6 +141,43 @@ func (c *HTTPAIRuntimeClient) StartRuntimeSession(ctx context.Context, avatarID 
 		return AIRuntimeProviderSessionStart{}, fmt.Errorf("AI runtime start response missing session_id")
 	}
 	return response, nil
+}
+
+// StartRuntimeExecution sends the Livento-owned identity before runtime work
+// begins. A legacy runtime cannot silently accept a P0 start.
+func (c *HTTPAIRuntimeClient) StartRuntimeExecution(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity) (AIRuntimeProviderSessionStart, error) {
+	var response AIRuntimeProviderSessionStart
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", map[string]any{
+		"avatar_id": emptyStringAsNil(avatarID), "is_sandbox": isSandbox,
+		"execution_contract": executioncontract.Version,
+		"tenant_id":          identity.TenantID, "business_session_id": identity.BusinessSessionID,
+		"generation": identity.Generation,
+	}, &response, runtimeAuthViewer, "", "")
+	if err != nil {
+		return AIRuntimeProviderSessionStart{}, err
+	}
+	if strings.TrimSpace(response.SessionID) == "" {
+		return AIRuntimeProviderSessionStart{}, fmt.Errorf("AI runtime start response missing session_id")
+	}
+	return response, nil
+}
+
+func (c *HTTPAIRuntimeClient) GetExecution(ctx context.Context, runtimeSessionID string) (executioncontract.State, executioncontract.Capabilities, error) {
+	var response struct {
+		State        executioncontract.State        `json:"state"`
+		Capabilities executioncontract.Capabilities `json:"capabilities"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, runtimeSessionPath(runtimeSessionID)+"/execution", nil, &response, runtimeAuthViewer, "", "")
+	return response.State, response.Capabilities, err
+}
+
+func (c *HTTPAIRuntimeClient) RequestExecutionCommand(ctx context.Context, runtimeSessionID string, req executioncontract.CommandRequest) (executioncontract.CommandOutcome, bool, error) {
+	var response struct {
+		Outcome  executioncontract.CommandOutcome `json:"outcome"`
+		Replayed bool                             `json:"replayed"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/execution/commands", req, &response, runtimeAuthViewer, "", "")
+	return response.Outcome, response.Replayed, err
 }
 
 func (c *HTTPAIRuntimeClient) Say(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeSayRequest) (domain.AIRuntimeSayResponse, error) {

@@ -40,6 +40,8 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)
+		r.Get("/execution", h.GetExecution)
+		r.With(requireAIRuntimeOperator).Post("/execution/commands", h.RequestExecutionCommand)
 		r.With(requireAIRuntimeOperator).Post("/start", h.StartSession)
 		r.With(requireAIRuntimeOperator).Post("/say", h.Say)
 		r.With(requireAIRuntimeOperator).Post("/interrupt", h.Interrupt)

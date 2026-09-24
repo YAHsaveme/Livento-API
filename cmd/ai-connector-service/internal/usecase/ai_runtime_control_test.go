@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 type memoryRuntimeControlRepo struct {
@@ -172,6 +173,62 @@ type trackingRuntimeProvider struct {
 	mediaMints int
 	failAt     int
 	stopped    []string
+}
+
+type p0RuntimeProvider struct {
+	*trackingRuntimeProvider
+	capabilities domain.AIRuntimeCapabilities
+	identity     executioncontract.Identity
+	state        executioncontract.State
+}
+
+func (p *p0RuntimeProvider) Readiness(context.Context) (domain.AIRuntimeHealth, error) {
+	return domain.AIRuntimeHealth{OK: true, Capabilities: p.capabilities}, nil
+}
+
+func (p *p0RuntimeProvider) StartRuntimeExecution(ctx context.Context, avatarID string, sandbox bool, identity executioncontract.Identity) (AIRuntimeProviderSessionStart, error) {
+	p.identity = identity
+	return p.trackingRuntimeProvider.StartRuntimeSession(ctx, avatarID, sandbox)
+}
+
+func (p *p0RuntimeProvider) GetExecution(context.Context, string) (executioncontract.State, executioncontract.Capabilities, error) {
+	return p.state, executioncontract.Capabilities{Version: executioncontract.Version}, nil
+}
+
+func (p *p0RuntimeProvider) RequestExecutionCommand(context.Context, string, executioncontract.CommandRequest) (executioncontract.CommandOutcome, bool, error) {
+	return executioncontract.CommandOutcome{}, false, nil
+}
+
+func TestP0StartCapabilityGateAndGeneration(t *testing.T) {
+	repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+		TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+	}}
+	provider := &p0RuntimeProvider{trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+	req := domain.StartAIRuntimeSessionRequest{ExecutionContract: executioncontract.Version}
+	if _, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", req); !errors.Is(err, domain.ErrAIRuntimeUnavailable) {
+		t.Fatalf("missing capability must fail closed: %v", err)
+	}
+	if repo.session != nil || provider.starts != 0 {
+		t.Fatal("incompatible runtime started")
+	}
+	provider.capabilities = domain.AIRuntimeCapabilities{Version: executioncontract.Version, Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1"}}
+	started, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if provider.identity.Generation != started.Session.ID || provider.identity.BusinessSessionID != "stream-1" || started.Session.Metadata["execution_generation"] != started.Session.ID {
+		t.Fatalf("execution identity mismatch: %+v", provider.identity)
+	}
+	provider.state = executioncontract.State{Identity: executioncontract.Identity{
+		TenantID: "tenant-1", BusinessSessionID: "stream-1", RuntimeSessionID: started.Session.RuntimeSessionID, Generation: "old",
+	}, Phase: executioncontract.Preparing}
+	if _, _, err := control.(*aiRuntimeControlUsecase).GetExecution(context.Background(), "tenant-1", "stream-1"); !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) {
+		t.Fatalf("stale generation read accepted: %v", err)
+	}
+	if _, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{}); !errors.Is(err, domain.ErrAIRuntimeIdempotency) {
+		t.Fatalf("legacy/P0 idempotency collision: %v", err)
+	}
 }
 
 func (p *trackingRuntimeProvider) StartRuntimeSession(context.Context, string, bool) (AIRuntimeProviderSessionStart, error) {

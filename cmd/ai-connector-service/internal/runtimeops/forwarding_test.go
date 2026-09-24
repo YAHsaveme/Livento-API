@@ -20,6 +20,11 @@ func TestEveryReviewedOperationUsesItsMethodRouteAndCredential(t *testing.T) {
 		t.Fatal("AI contract changed; review all capability mappings before updating this expected count")
 	}
 	for _, op := range catalog.Operations {
+		if strings.Contains(op.Path, "/execution") {
+			t.Fatal("execution control escaped the tenant-scoped facade")
+		}
+	}
+	for _, op := range catalog.Operations {
 		t.Run(op.ID, func(t *testing.T) {
 			parameters, query := map[string]string{}, map[string]string{}
 			for _, parameter := range op.Parameters {

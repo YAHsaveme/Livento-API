@@ -61,6 +61,12 @@ func loadCatalog() (Catalog, error) {
 	}
 	catalog := Catalog{Schemas: document.Components.Schemas}
 	for path, methods := range document.Paths {
+		// Execution evidence and commands cross the Livento-owned session and
+		// generation fence. They must use the dedicated tenant-scoped facade,
+		// never the generic operator proxy that accepts arbitrary path IDs.
+		if strings.Contains(path, "/execution") {
+			continue
+		}
 		for method, definition := range methods {
 			if definition.OperationID == "" {
 				continue

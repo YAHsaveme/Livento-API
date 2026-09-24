@@ -168,8 +168,9 @@ type AIRuntimeComment struct {
 }
 
 type StartAIRuntimeSessionRequest struct {
-	AvatarID  string `json:"avatar_id,omitempty"`
-	IsSandbox *bool  `json:"is_sandbox,omitempty"`
+	AvatarID          string `json:"avatar_id,omitempty"`
+	IsSandbox         *bool  `json:"is_sandbox,omitempty"`
+	ExecutionContract string `json:"execution_contract,omitempty"`
 }
 
 type StartAIRuntimeSessionResponse struct {
@@ -382,16 +383,22 @@ type UpdateAIRuntimeAvatarRequest struct {
 }
 
 type AIRuntimeHealth struct {
-	OK              bool   `json:"ok"`
-	Status          string `json:"status,omitempty"`
-	RenderBackend   string `json:"render_backend,omitempty"`
-	StoreBackend    string `json:"store_backend,omitempty"`
-	APIKeyLoaded    *bool  `json:"api_key_loaded,omitempty"`
-	DirectorEnabled *bool  `json:"director_enabled,omitempty"`
-	LLMEngine       string `json:"llm_engine,omitempty"`
-	TTSEngine       string `json:"tts_engine,omitempty"`
-	LLMLoadError    string `json:"llm_load_error,omitempty"`
-	TTSLoadError    string `json:"tts_load_error,omitempty"`
+	OK              bool                  `json:"ok"`
+	Status          string                `json:"status,omitempty"`
+	RenderBackend   string                `json:"render_backend,omitempty"`
+	StoreBackend    string                `json:"store_backend,omitempty"`
+	APIKeyLoaded    *bool                 `json:"api_key_loaded,omitempty"`
+	DirectorEnabled *bool                 `json:"director_enabled,omitempty"`
+	LLMEngine       string                `json:"llm_engine,omitempty"`
+	TTSEngine       string                `json:"tts_engine,omitempty"`
+	LLMLoadError    string                `json:"llm_load_error,omitempty"`
+	TTSLoadError    string                `json:"tts_load_error,omitempty"`
+	Capabilities    AIRuntimeCapabilities `json:"capabilities,omitempty"`
+}
+
+type AIRuntimeCapabilities struct {
+	Version   string   `json:"version"`
+	Available []string `json:"available"`
 }
 
 type AIRuntimeControlUsecase interface {

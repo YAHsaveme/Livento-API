@@ -23,12 +23,25 @@ type runtimeReadyRequest struct {
 	StreamSessionID string `json:"stream_session_id"`
 	AISessionID     string `json:"ai_session_id"`
 	LiveKitURL      string `json:"livekit_url,omitempty"`
+	Generation      string `json:"generation,omitempty"`
 }
 
 type runtimeFailedRequest struct {
 	TenantID        string `json:"tenant_id"`
 	StreamSessionID string `json:"stream_session_id"`
 	Reason          string `json:"reason"`
+	Generation      string `json:"generation,omitempty"`
+}
+
+// A P0 stream must have a backend-recorded generation before any runtime
+// callback can advance its business lifecycle. Legacy sessions keep their
+// existing callback behavior until they are explicitly migrated.
+func validRuntimeGeneration(metadata map[string]any, generation string) bool {
+	if metadata["p0_execution_contract"] != "p0.execution.v1" {
+		return true
+	}
+	current, _ := metadata["execution_generation"].(string)
+	return current != "" && current == strings.TrimSpace(generation)
 }
 
 func NewInternalAIRuntimeHandler(streams domain.StreamUsecase, secret string, logger *slog.Logger) *InternalAIRuntimeHandler {
@@ -58,6 +71,15 @@ func (h *InternalAIRuntimeHandler) MarkReady(w http.ResponseWriter, r *http.Requ
 	}
 	if strings.TrimSpace(req.TenantID) == "" || strings.TrimSpace(req.StreamSessionID) == "" || strings.TrimSpace(req.AISessionID) == "" {
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id, stream_session_id and ai_session_id are required")
+		return
+	}
+	current, err := h.streams.GetSession(r.Context(), req.TenantID, req.StreamSessionID)
+	if err != nil {
+		h.writeTransitionError(w, r, err)
+		return
+	}
+	if !validRuntimeGeneration(current.Metadata, req.Generation) {
+		response.Error(w, r, http.StatusConflict, "STALE_GENERATION", "runtime generation does not match current execution")
 		return
 	}
 	session, err := h.streams.MarkReady(r.Context(), req.TenantID, req.StreamSessionID, "ai-connector-service", domain.TransitionRequest{
@@ -92,6 +114,15 @@ func (h *InternalAIRuntimeHandler) MarkFailed(w http.ResponseWriter, r *http.Req
 	}
 	if strings.TrimSpace(req.TenantID) == "" || strings.TrimSpace(req.StreamSessionID) == "" {
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id and stream_session_id are required")
+		return
+	}
+	current, err := h.streams.GetSession(r.Context(), req.TenantID, req.StreamSessionID)
+	if err != nil {
+		h.writeTransitionError(w, r, err)
+		return
+	}
+	if !validRuntimeGeneration(current.Metadata, req.Generation) {
+		response.Error(w, r, http.StatusConflict, "STALE_GENERATION", "runtime generation does not match current execution")
 		return
 	}
 	session, err := h.streams.FailSession(r.Context(), req.TenantID, req.StreamSessionID, "ai-connector-service", domain.FailSessionRequest{

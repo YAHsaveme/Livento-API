@@ -33,12 +33,14 @@ type StreamRuntimeReadyNotification struct {
 	StreamSessionID string `json:"stream_session_id"`
 	AISessionID     string `json:"ai_session_id"`
 	LiveKitURL      string `json:"livekit_url,omitempty"`
+	Generation      string `json:"generation,omitempty"`
 }
 
 type StreamRuntimeFailedNotification struct {
 	TenantID        string `json:"tenant_id"`
 	StreamSessionID string `json:"stream_session_id"`
 	Reason          string `json:"reason"`
+	Generation      string `json:"generation,omitempty"`
 }
 
 type RuntimeLifecycleOptions struct {
@@ -122,6 +124,7 @@ func (c *RuntimeLifecycleConsumer) handlePrepare(ctx context.Context, event even
 			TenantID:        event.TenantID,
 			StreamSessionID: event.SessionID,
 			Reason:          sanitizeRuntimeError(err),
+			Generation:      executionGeneration(started.Session),
 		})
 		cancel()
 		return errors.Join(fmt.Errorf("prepare AI runtime catalog: %w", err), notifyErr)
@@ -131,7 +134,16 @@ func (c *RuntimeLifecycleConsumer) handlePrepare(ctx context.Context, event even
 		StreamSessionID: event.SessionID,
 		AISessionID:     started.Session.RuntimeSessionID,
 		LiveKitURL:      started.Session.LiveKitURL,
+		Generation:      executionGeneration(started.Session),
 	})
+}
+
+func executionGeneration(session *domain.AIRuntimeSession) string {
+	if session == nil {
+		return ""
+	}
+	generation, _ := session.Metadata["execution_generation"].(string)
+	return generation
 }
 
 func (c *RuntimeLifecycleConsumer) prepareCatalog(ctx context.Context, event eventbus.Event) error {

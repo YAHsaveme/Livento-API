@@ -152,8 +152,16 @@ func (u *aiRuntimeControlUsecase) ApplyConfig(ctx context.Context, tenantID, str
 
 func (u *aiRuntimeControlUsecase) BindScriptSet(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeScriptSetBindingRequest) (map[string]any, error) {
 	req.ScriptSetID = strings.TrimSpace(req.ScriptSetID)
+	req.TenantID = strings.TrimSpace(req.TenantID)
+	req.BusinessSessionID = strings.TrimSpace(req.BusinessSessionID)
 	if req.ScriptSetID == "" || utf8.RuneCountInString(req.ScriptSetID) > 128 {
 		return nil, fmt.Errorf("%w: script_set_id must contain 1-128 characters", domain.ErrValidation)
+	}
+	if req.TenantID != "" && req.TenantID != tenantID {
+		return nil, fmt.Errorf("%w: script set tenant scope mismatch", domain.ErrAIRuntimeInvalidTransition)
+	}
+	if req.BusinessSessionID != "" && req.BusinessSessionID != streamSessionID {
+		return nil, fmt.Errorf("%w: script set business session scope mismatch", domain.ErrAIRuntimeInvalidTransition)
 	}
 	session, err := u.activeSession(ctx, tenantID, streamSessionID)
 	if err != nil {

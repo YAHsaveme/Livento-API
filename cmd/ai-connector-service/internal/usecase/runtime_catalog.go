@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 )
@@ -73,6 +74,9 @@ func (p *DefaultRuntimeCatalogPreparer) PrepareWithReport(
 	if p == nil || p.contextRepo == nil || p.control == nil {
 		return &RuntimeCatalogPreparation{}, nil
 	}
+	if err := p.rejectRawCatalogForP0Session(ctx, tenantID, streamSessionID); err != nil {
+		return nil, err
+	}
 	products, err := p.contextRepo.ListProductsForAIContext(ctx, domain.AIProductContextQuery{
 		TenantID:           tenantID,
 		SessionID:          streamSessionID,
@@ -124,6 +128,38 @@ func (p *DefaultRuntimeCatalogPreparer) PrepareWithReport(
 	return p.persistPreparation(ctx, tenantID, streamSessionID, report)
 }
 
+// rejectRawCatalogForP0Session keeps raw catalog preparation available only to
+// sessions positively classified as legacy by Livento's persisted stream
+// session state. The classification deliberately does not inspect request or
+// runtime-session metadata: callers can omit or downgrade those optional
+// markers. Unknown server state fails closed before raw facts are attached,
+// planned, or persisted.
+func (p *DefaultRuntimeCatalogPreparer) rejectRawCatalogForP0Session(
+	ctx context.Context,
+	tenantID, streamSessionID string,
+) error {
+	if p.sessions == nil {
+		return fmt.Errorf("%w: server-owned catalog preparation classification is unavailable", domain.ErrValidation)
+	}
+	binding, err := p.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return fmt.Errorf("%w: load server-owned catalog preparation classification: %v", domain.ErrValidation, err)
+	}
+	if binding == nil {
+		return fmt.Errorf("%w: server-owned catalog preparation classification is unavailable", domain.ErrValidation)
+	}
+	if binding.CatalogPreparationMode == domain.CatalogPreparationModeLegacy {
+		return nil
+	}
+	if binding.CatalogPreparationMode == domain.CatalogPreparationModeMerchantPreparationRequired {
+		return fmt.Errorf(
+			"%w: P0 merchant sessions require approved merchant preparation before binding",
+			domain.ErrValidation,
+		)
+	}
+	return fmt.Errorf("%w: server-owned catalog preparation classification is unknown", domain.ErrValidation)
+}
+
 func (p *DefaultRuntimeCatalogPreparer) persistPreparation(
 	ctx context.Context,
 	tenantID,
@@ -153,11 +189,12 @@ func mapRuntimeProduct(product domain.AIProductContext) domain.AIRuntimeProduct 
 	}
 
 	var stockTotal *int
-	inStock := true
+	var inStock *bool
 	if product.CurrentInventory != nil && product.CurrentInventory.AvailableQuantity != nil {
 		quantity := *product.CurrentInventory.AvailableQuantity
 		stockTotal = &quantity
-		inStock = quantity > 0
+		available := quantity > 0
+		inStock = &available
 	}
 
 	features := make([]string, 0, len(product.Claims)+2)
@@ -183,12 +220,14 @@ func mapRuntimeProduct(product domain.AIProductContext) domain.AIRuntimeProduct 
 	colors := uniqueVariantOptions(product.Variants, "color", "colour", "màu", "mau")
 	sizes := uniqueVariantOptions(product.Variants, "size", "kích thước", "kich thuoc")
 	promotion := ""
-	if product.LivePromotion != nil {
+	if product.LivePromotion != nil && product.LivePromotion.PromotionValidUntil != nil && product.LivePromotion.PromotionValidUntil.After(time.Now().UTC()) {
 		promotion = strings.TrimSpace(product.LivePromotion.PromotionText)
 	}
 
 	return domain.AIRuntimeProduct{
-		ID:            firstNonEmpty(product.ExternalProductID, product.ID),
+		// The runtime keeps Livento's internal product identity.  External IDs
+		// remain catalog metadata and must not replace the tenant-safe key.
+		ID:            product.ID,
 		Name:          product.Name,
 		Description:   firstNonEmpty(product.ShortDescription, product.AISummary),
 		Price:         currentPrice,

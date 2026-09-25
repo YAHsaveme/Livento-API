@@ -172,6 +172,47 @@ func TestHTTPAIRuntimeClientUsesCurrentSessionContractAndAuthPlanes(t *testing.T
 	}
 }
 
+func TestHTTPAIRuntimeClientApprovesMerchantSetOverAdminBoundary(t *testing.T) {
+	var actor string
+	var authorization string
+	var payload map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/script-sets/script-set-1/approve-batch" {
+			t.Fatalf("path = %s", r.URL.Path)
+		}
+		actor = r.Header.Get("X-Livento-Approval-Actor")
+		authorization = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode approval request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"approvals":{}}`))
+	}))
+	defer server.Close()
+
+	client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{
+		BaseURL:   server.URL,
+		ViewerKey: "viewer-secret",
+		AdminKey:  "admin-secret",
+		Timeout:   time.Second,
+	})
+	if _, err := client.ApproveMerchantScriptSet(context.Background(), "script-set-1", "owner-1", map[string]any{
+		"product_ids": []string{"P001"},
+		"version_ids": map[string]string{"P001": "version-1"},
+	}); err != nil {
+		t.Fatalf("ApproveMerchantScriptSet() error = %v", err)
+	}
+	if authorization != "Bearer admin-secret" || actor != "owner-1" {
+		t.Fatalf("approval boundary headers = auth %q actor %q", authorization, actor)
+	}
+	if _, exists := payload["actor"]; exists {
+		t.Fatalf("actor leaked into forgeable approval body: %#v", payload)
+	}
+	if _, exists := payload["actor_authorized"]; exists {
+		t.Fatalf("authorization flag leaked into approval body: %#v", payload)
+	}
+}
+
 func TestHTTPAIRuntimeClientCanReadApprovedTextVerbatim(t *testing.T) {
 	var payload domain.AIRuntimeSayRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -32,6 +32,8 @@ func TestAIRuntimeOpenAPIIsValidYAMLWithResolvableLocalRefs(t *testing.T) {
 		"/api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/attach",
 		"/api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/plan/create",
 		"/api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/catalog/prepare",
+		"/api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/merchant-preparation",
+		"/api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/merchant-preparation/bind",
 	} {
 		if _, exists := paths[requiredPath]; !exists {
 			t.Errorf("required AI runtime path %q is missing", requiredPath)

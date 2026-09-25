@@ -1,11 +1,11 @@
 {
-  "ai_commit": "90ace3dd17dbdc3a716036c5a948bad2263bda83",
+  "ai_commit": "4e2502d8a48eda5880a74706ec32956f992f91f1",
   "contracts": [
     {
       "service": "backend_service",
       "source": "services/product/backend_service/contracts/v1/openapi.json",
       "snapshot": "docs/openapi/upstream/backend_service.openapi.json",
-      "sha256": "a2ce5d9c8e4515a080b1773885178cc44fc13ec53b53aaacc3a72a9440617868",
+      "sha256": "5faa8dbb74d5bf8c30abae9321ff6ae87dc0ad84bdf515318c8ad66d040211f6",
       "operations": [
         {
           "method": "GET",
@@ -349,5 +349,5 @@
       ]
     }
   ],
-  "ai_worktree": "p0-fb/lifecycle-command-contract (uncommitted)"
+  "ai_worktree": "p0-fb/merchant-preparation-approved-facts @ 4e2502d8a48eda5880a74706ec32956f992f91f1"
 }

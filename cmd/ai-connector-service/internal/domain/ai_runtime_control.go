@@ -18,6 +18,15 @@ const (
 	AIRuntimeAvatarStatusDeleting = "deleting"
 	AIRuntimeAvatarStatusDeleted  = "deleted"
 	AIRuntimeAvatarStatusFailed   = "failed"
+
+	// CatalogPreparationModeLegacy is set only for stream sessions which
+	// predate the P0 merchant-preparation boundary. Raw catalog preparation is
+	// allowed only for this server-owned classification.
+	CatalogPreparationModeLegacy = "legacy"
+	// CatalogPreparationModeMerchantPreparationRequired is the default for new
+	// stream sessions. It requires the merchant-preparation flow rather than
+	// letting raw catalog facts enter the AI runtime.
+	CatalogPreparationModeMerchantPreparationRequired = "merchant_preparation_required"
 )
 
 var (
@@ -33,17 +42,18 @@ var (
 // provider session is created. It prevents callers from substituting another
 // tenant's host or immutable host configuration.
 type AIRuntimeStreamBinding struct {
-	TenantID           string
-	StreamSessionID    string
-	Platform           string
-	ConnectedAccountID string
-	ExternalSessionID  string
-	AIHostID           string
-	AIHostConfigID     string
-	StreamStatus       string
-	ScheduledStart     time.Time
-	ScheduledEnd       *time.Time
-	Cast               []AIRuntimeCastMember
+	TenantID               string
+	StreamSessionID        string
+	CatalogPreparationMode string
+	Platform               string
+	ConnectedAccountID     string
+	ExternalSessionID      string
+	AIHostID               string
+	AIHostConfigID         string
+	StreamStatus           string
+	ScheduledStart         time.Time
+	ScheduledEnd           *time.Time
+	Cast                   []AIRuntimeCastMember
 }
 
 type AIRuntimeCastMember struct {
@@ -156,7 +166,7 @@ type AIRuntimeProduct struct {
 	Material      string   `json:"material,omitempty"`
 	Shipping      string   `json:"shipping,omitempty"`
 	Warranty      string   `json:"warranty,omitempty"`
-	InStock       bool     `json:"in_stock"`
+	InStock       *bool    `json:"in_stock,omitempty"`
 	StockTotal    *int     `json:"stock_total,omitempty"`
 	RefImage      string   `json:"ref_image,omitempty"`
 	Features      []string `json:"features,omitempty"`
@@ -303,7 +313,9 @@ type AIRuntimeConfigResponse struct {
 }
 
 type AIRuntimeScriptSetBindingRequest struct {
-	ScriptSetID string `json:"script_set_id"`
+	ScriptSetID       string `json:"script_set_id"`
+	TenantID          string `json:"tenant_id,omitempty"`
+	BusinessSessionID string `json:"business_session_id,omitempty"`
 }
 
 type AIRuntimePlanRequest struct {

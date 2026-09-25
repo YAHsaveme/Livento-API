@@ -159,6 +159,22 @@ func (c *HTTPAIRuntimeClient) doJSON(
 	requestID string,
 	idempotencyKey string,
 ) error {
+	return c.doJSONWithHeaders(
+		ctx, method, path, payload, dst, authPlane, requestID, idempotencyKey, nil,
+	)
+}
+
+func (c *HTTPAIRuntimeClient) doJSONWithHeaders(
+	ctx context.Context,
+	method string,
+	path string,
+	payload any,
+	dst any,
+	authPlane runtimeAuthPlane,
+	requestID string,
+	idempotencyKey string,
+	headers http.Header,
+) error {
 	if c == nil || c.baseURL == "" {
 		return fmt.Errorf("ai runtime base url is not configured")
 	}
@@ -186,6 +202,11 @@ func (c *HTTPAIRuntimeClient) doJSON(
 	}
 	if idempotencyKey != "" {
 		httpReq.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	for name, values := range headers {
+		for _, value := range values {
+			httpReq.Header.Add(name, value)
+		}
 	}
 	token := c.apiKey
 	if authPlane == runtimeAuthAdmin {

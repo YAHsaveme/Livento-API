@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 type runtimeCatalogControlStub struct {
@@ -44,6 +45,29 @@ func (s *runtimeCatalogControlStub) CreatePlan(
 			}},
 		},
 	}, nil
+}
+
+func startP0RuntimeCatalogSession(t *testing.T, sessions *memoryRuntimeControlRepo) {
+	t.Helper()
+	provider := &p0RuntimeProvider{
+		trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)},
+		capabilities: domain.AIRuntimeCapabilities{
+			Version:   executioncontract.Version,
+			Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1"},
+		},
+	}
+	starter := NewAIRuntimeControlUsecase(sessions, sessions, provider, AIRuntimeControlOptions{})
+	started, err := starter.StartSession(
+		context.Background(), "tenant-1", "business-1", "actor-1", "start-with-contract", domain.StartAIRuntimeSessionRequest{
+			ExecutionContract: executioncontract.Version,
+		},
+	)
+	if err != nil {
+		t.Fatalf("StartSession() error = %v", err)
+	}
+	if started.Session.Metadata["execution_contract"] != executioncontract.Version {
+		t.Fatalf("started session execution contract = %#v, want %q", started.Session.Metadata, executioncontract.Version)
+	}
 }
 
 func TestRuntimeCatalogAllowsAuthoritativelyLegacySession(t *testing.T) {
@@ -112,22 +136,18 @@ func TestRuntimeCatalogPreparesP0EventBindingFromLiventoSession(t *testing.T) {
 	}
 }
 
-func TestRuntimeCatalogRejectsRawPreparationForP0MerchantSessionWithExecutionContract(t *testing.T) {
+func TestRuntimeCatalogRejectsRawPreparationForP0MerchantSessionStartedWithExecutionContract(t *testing.T) {
 	repo := &fakeAIContextRepository{products: []domain.AIProductContext{{
 		ID: "product-1", Name: "Product",
 	}}}
 	control := &runtimeCatalogControlStub{}
 	sessions := &memoryRuntimeControlRepo{
 		binding: &domain.AIRuntimeStreamBinding{
-			TenantID: "tenant-1", StreamSessionID: "business-1", CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
-		},
-		session: &domain.AIRuntimeSession{
-			TenantID: "tenant-1", StreamSessionID: "business-1",
-			Metadata: map[string]any{
-				"execution_contract": "p0.execution.v1",
-			},
+			TenantID: "tenant-1", StreamSessionID: "business-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+			CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
 		},
 	}
+	startP0RuntimeCatalogSession(t, sessions)
 	preparer := NewDefaultRuntimeCatalogPreparer(repo, control, RuntimeCatalogPreparerOptions{
 		CreateRunPlan: true,
 		SessionRepo:   sessions,
@@ -180,12 +200,12 @@ func TestRuntimeCatalogMerchantModeRejectsDowngradedExecutionContractMarker(t *t
 	control := &runtimeCatalogControlStub{}
 	sessions := &memoryRuntimeControlRepo{
 		binding: &domain.AIRuntimeStreamBinding{
-			TenantID: "tenant-1", StreamSessionID: "business-1", CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
-		},
-		session: &domain.AIRuntimeSession{
-			TenantID: "tenant-1", StreamSessionID: "business-1", Metadata: map[string]any{"execution_contract": "legacy"},
+			TenantID: "tenant-1", StreamSessionID: "business-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+			CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
 		},
 	}
+	startP0RuntimeCatalogSession(t, sessions)
+	sessions.session.Metadata["execution_contract"] = "legacy"
 	preparer := NewDefaultRuntimeCatalogPreparer(
 		&fakeAIContextRepository{products: []domain.AIProductContext{{ID: "product-1", Name: "Product"}}},
 		control,

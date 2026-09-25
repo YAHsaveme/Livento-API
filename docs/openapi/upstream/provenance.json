@@ -1,5 +1,5 @@
 {
-  "ai_commit": "11c32e421833b36bc8f141299732e1f7e8351580",
+  "ai_commit": "4e2502d8a48eda5880a74706ec32956f992f91f1",
   "contracts": [
     {
       "service": "backend_service",
@@ -349,5 +349,5 @@
       ]
     }
   ],
-  "ai_worktree": "p0-fb/merchant-preparation-approved-facts @ 11c32e421833b36bc8f141299732e1f7e8351580"
+  "ai_worktree": "p0-fb/merchant-preparation-approved-facts @ 4e2502d8a48eda5880a74706ec32956f992f91f1"
 }

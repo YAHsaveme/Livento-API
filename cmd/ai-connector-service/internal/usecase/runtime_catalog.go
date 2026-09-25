@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 )
@@ -153,11 +154,12 @@ func mapRuntimeProduct(product domain.AIProductContext) domain.AIRuntimeProduct 
 	}
 
 	var stockTotal *int
-	inStock := true
+	var inStock *bool
 	if product.CurrentInventory != nil && product.CurrentInventory.AvailableQuantity != nil {
 		quantity := *product.CurrentInventory.AvailableQuantity
 		stockTotal = &quantity
-		inStock = quantity > 0
+		available := quantity > 0
+		inStock = &available
 	}
 
 	features := make([]string, 0, len(product.Claims)+2)
@@ -183,12 +185,14 @@ func mapRuntimeProduct(product domain.AIProductContext) domain.AIRuntimeProduct 
 	colors := uniqueVariantOptions(product.Variants, "color", "colour", "màu", "mau")
 	sizes := uniqueVariantOptions(product.Variants, "size", "kích thước", "kich thuoc")
 	promotion := ""
-	if product.LivePromotion != nil {
+	if product.LivePromotion != nil && product.LivePromotion.PromotionValidUntil != nil && product.LivePromotion.PromotionValidUntil.After(time.Now().UTC()) {
 		promotion = strings.TrimSpace(product.LivePromotion.PromotionText)
 	}
 
 	return domain.AIRuntimeProduct{
-		ID:            firstNonEmpty(product.ExternalProductID, product.ID),
+		// The runtime keeps Livento's internal product identity.  External IDs
+		// remain catalog metadata and must not replace the tenant-safe key.
+		ID:            product.ID,
 		Name:          product.Name,
 		Description:   firstNonEmpty(product.ShortDescription, product.AISummary),
 		Price:         currentPrice,

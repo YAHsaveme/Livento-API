@@ -18,6 +18,15 @@ type AIRuntimeHandler struct {
 	control domain.AIRuntimeControlUsecase
 	avatars domain.AIRuntimeAvatarUsecase
 	catalog usecase.RuntimeCatalogManager
+	merchantPreparation usecase.MerchantPreparationManager
+}
+
+// SetMerchantPreparation wires the bounded merchant authoring facade without
+// changing the existing generic runtime-control constructor contract.
+func (h *AIRuntimeHandler) SetMerchantPreparation(manager usecase.MerchantPreparationManager) {
+	if h != nil {
+		h.merchantPreparation = manager
+	}
 }
 
 func NewAIRuntimeHandler(
@@ -56,6 +65,12 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 		r.With(requireAIRuntimeOperator).Post("/chat", h.Chat)
 		r.With(requireAIRuntimeOperator).Post("/plan/create", h.CreatePlan)
 		r.With(requireAIRuntimeOperator).Post("/catalog/prepare", h.PrepareCatalog)
+		r.With(requireAIRuntimeOperator).Post("/merchant-preparation", h.CreateMerchantPreparation)
+		r.With(requireAIRuntimeOperator).Get("/merchant-preparation", h.GetMerchantPreparation)
+		r.With(requireAIRuntimeOperator).Put("/merchant-preparation/drafts", h.SaveMerchantDrafts)
+		r.With(requireAIRuntimeOperator).Post("/merchant-preparation/submit", h.SubmitMerchantPreparation)
+		r.With(requireAIRuntimeOperator).Post("/merchant-preparation/approve", h.ApproveMerchantPreparation)
+		r.With(requireAIRuntimeOperator).Post("/merchant-preparation/bind", h.BindMerchantPreparation)
 		r.Post("/media/token", h.MintMediaToken)
 		r.Post("/media/sources", h.MintMediaSources)
 	})

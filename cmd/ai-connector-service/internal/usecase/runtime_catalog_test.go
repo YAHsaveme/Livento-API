@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 )
@@ -72,8 +73,8 @@ func TestRuntimeCatalogPrepareWithReportAttachesApprovedProductsAndReturnsPlan(t
 	if control.attached == nil || len(control.attached.Products) != 1 {
 		t.Fatalf("attached = %#v, want one approved product", control.attached)
 	}
-	if control.attached.Products[0].ID != "sku-1" {
-		t.Fatalf("attached product ID = %q, want external tenant-safe ID", control.attached.Products[0].ID)
+	if control.attached.Products[0].ID != "product-1" {
+		t.Fatalf("attached product ID = %q, want Livento internal product ID", control.attached.Products[0].ID)
 	}
 	if control.planned == nil || len(control.planned.Products) != 1 {
 		t.Fatalf("planned = %#v, want the same frozen catalog", control.planned)
@@ -131,6 +132,7 @@ func TestRuntimeCatalogPrepareWithReportPersistsEmptyApprovedCatalog(t *testing.
 
 func TestMapRuntimeProductUsesOnlyExactVNDPriceAndApprovedContext(t *testing.T) {
 	available := 0
+	promotionUntil := time.Now().UTC().Add(time.Hour)
 	product := domain.AIProductContext{
 		ID:                "product-1",
 		ExternalProductID: "sku-public-1",
@@ -143,7 +145,7 @@ func TestMapRuntimeProductUsesOnlyExactVNDPriceAndApprovedContext(t *testing.T) 
 			Currency:        "VND",
 		},
 		CurrentInventory: &domain.AIInventoryContext{AvailableQuantity: &available},
-		LivePromotion:    &domain.AILivePromotionContext{PromotionText: "Giảm trong live"},
+		LivePromotion:    &domain.AILivePromotionContext{PromotionText: "Giảm trong live", PromotionValidUntil: &promotionUntil},
 		Variants: []domain.AIProductVariantContext{
 			{OptionValues: map[string]any{"color": "Đen", "size": "M"}},
 			{OptionValues: map[string]any{"color": "Trắng", "size": "L"}},
@@ -156,8 +158,8 @@ func TestMapRuntimeProductUsesOnlyExactVNDPriceAndApprovedContext(t *testing.T) 
 
 	got := mapRuntimeProduct(product)
 
-	if got.ID != "sku-public-1" || got.Name != product.Name {
-		t.Fatalf("identity = %q/%q, want external id and product name", got.ID, got.Name)
+	if got.ID != product.ID || got.Name != product.Name {
+		t.Fatalf("identity = %q/%q, want Livento product id and product name", got.ID, got.Name)
 	}
 	if got.Price == nil || *got.Price != 329000 {
 		t.Fatalf("price = %#v, want 329000 VND", got.Price)
@@ -165,7 +167,7 @@ func TestMapRuntimeProductUsesOnlyExactVNDPriceAndApprovedContext(t *testing.T) 
 	if got.OriginalPrice == nil || *got.OriginalPrice != 490000 {
 		t.Fatalf("original price = %#v, want 490000 VND", got.OriginalPrice)
 	}
-	if got.InStock || got.StockTotal == nil || *got.StockTotal != 0 {
+	if got.InStock == nil || *got.InStock || got.StockTotal == nil || *got.StockTotal != 0 {
 		t.Fatalf("stock = in_stock:%v total:%v, want false/0", got.InStock, got.StockTotal)
 	}
 	if len(got.Colors) != 2 || got.Colors[0] != "Trắng" || got.Colors[1] != "Đen" {
@@ -194,6 +196,22 @@ func TestMapRuntimeProductOmitsCurrencyAmbiguityAndFractionalVND(t *testing.T) {
 				t.Fatalf("price = %d, want omitted to prevent an incorrect VND claim", *got.Price)
 			}
 		})
+	}
+}
+
+func TestMapRuntimeProductPreservesUnknownInventoryAndDropsExpiredPromotion(t *testing.T) {
+	expired := time.Now().UTC().Add(-time.Minute)
+	got := mapRuntimeProduct(domain.AIProductContext{
+		ID: "product-1", Name: "Áo Livento",
+		LivePromotion: &domain.AILivePromotionContext{
+			PromotionText: "Khuyến mãi đã hết hạn", PromotionValidUntil: &expired,
+		},
+	})
+	if got.InStock != nil || got.StockTotal != nil {
+		t.Fatalf("unknown inventory must be omitted, got in_stock:%v total:%v", got.InStock, got.StockTotal)
+	}
+	if got.Promotion != "" {
+		t.Fatalf("expired promotion must not be attached, got %q", got.Promotion)
 	}
 }
 

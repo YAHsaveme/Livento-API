@@ -147,12 +147,21 @@ func main() {
 		CreateRunPlan:      getEnvBool("AI_RUNTIME_AUTO_CREATE_PLAN", true),
 		SessionRepo:        aiRuntimeRepo,
 	})
+	merchantPreparation := usecase.NewMerchantPreparationManager(
+		aiContextRepo, runtimeControlUsecase, aiRuntimeRepo, aiRuntime,
+		usecase.MerchantPreparationOptions{
+			MaxProducts: getEnvInt("AI_RUNTIME_CATALOG_MAX_PRODUCTS", 20),
+			ClaimsPerProduct: getEnvInt("AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT", 8),
+			VariantsPerProduct: getEnvInt("AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT", 20),
+		},
+	)
 
 	// 5. Initialize Delivery (HTTP)
 	jobHandler := aihttp.NewJobHandler(jobUsecase)
 
 	webhookHandler := aihttp.NewAIWebhookHandler(webhookReceiver, logger)
 	runtimeHandler := aihttp.NewAIRuntimeHandler(runtimeControlUsecase, runtimeAvatarUsecase, runtimeCatalogPreparer)
+	runtimeHandler.SetMerchantPreparation(merchantPreparation)
 	liveAvatarHandler := aihttp.NewLiveAvatarHandler(liveAvatarUsecase)
 	ttsVoiceProfileHandler := aihttp.NewTTSVoiceProfileHandler(
 		ttsVoiceProfileUsecase,
@@ -287,6 +296,7 @@ func buildAIRuntime(logger *slog.Logger) interface {
 	usecase.AIRuntimeClient
 	usecase.LiveInputRuntimeClient
 	usecase.AIRuntimeProviderClient
+	usecase.MerchantScriptAuthoringClient
 } {
 	baseURL := strings.TrimSpace(os.Getenv("AI_RUNTIME_BASE_URL"))
 	if baseURL == "" {

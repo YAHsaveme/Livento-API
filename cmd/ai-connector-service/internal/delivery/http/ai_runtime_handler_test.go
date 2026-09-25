@@ -1,12 +1,14 @@
 package http
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/livento/livento/pkg/middleware"
 )
 
 func TestAIRuntimeHandlerRegistersDirectorCatalogRoutes(t *testing.T) {
@@ -25,6 +27,12 @@ func TestAIRuntimeHandlerRegistersDirectorCatalogRoutes(t *testing.T) {
 		"POST /sessions/{sessionID}/attach",
 		"POST /sessions/{sessionID}/plan/create",
 		"POST /sessions/{sessionID}/catalog/prepare",
+		"POST /sessions/{sessionID}/merchant-preparation",
+		"GET /sessions/{sessionID}/merchant-preparation",
+		"PUT /sessions/{sessionID}/merchant-preparation/drafts",
+		"POST /sessions/{sessionID}/merchant-preparation/submit",
+		"POST /sessions/{sessionID}/merchant-preparation/approve",
+		"POST /sessions/{sessionID}/merchant-preparation/bind",
 		"POST /sessions/{sessionID}/media/sources",
 	} {
 		if !routes[route] {
@@ -37,6 +45,23 @@ func TestAIRuntimeHandlerRegistersDirectorCatalogRoutes(t *testing.T) {
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("catalog prepare without owner/admin role returned %d, want 403", recorder.Code)
+	}
+}
+
+func TestMerchantPreparationOwnerAndAdminPassOperatorBoundary(t *testing.T) {
+	for _, role := range []string{"owner", "admin"} {
+		t.Run(role, func(t *testing.T) {
+			handler := requireAIRuntimeOperator(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			ctx := context.WithValue(context.Background(), middleware.TenantRoleKey, role)
+			request := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusNoContent {
+				t.Fatalf("%s role returned %d, want %d", role, recorder.Code, http.StatusNoContent)
+			}
+		})
 	}
 }
 

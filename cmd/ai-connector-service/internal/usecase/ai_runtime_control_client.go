@@ -220,6 +220,39 @@ func (c *HTTPAIRuntimeClient) BindScriptSet(ctx context.Context, runtimeSessionI
 	return response, err
 }
 
+// Merchant authoring calls use the same service-to-service viewer credential
+// as the bounded runtime session path. They are not exposed through the
+// provider-wide operator API.
+func (c *HTTPAIRuntimeClient) CreateMerchantScriptSet(ctx context.Context, req map[string]any) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/script-sets", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) GetMerchantScriptSet(ctx context.Context, scriptSetID string) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/script-sets/"+url.PathEscape(scriptSetID), nil, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) SaveMerchantDraft(ctx context.Context, scriptSetID, productID string, req map[string]any) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/products/"+url.PathEscape(productID)+"/draft", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) SubmitMerchantDraft(ctx context.Context, scriptSetID, productID string) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/products/"+url.PathEscape(productID)+"/submit", nil, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) ApproveMerchantScriptSet(ctx context.Context, scriptSetID string, req map[string]any) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/approve-batch", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
 func (c *HTTPAIRuntimeClient) CreatePlan(ctx context.Context, runtimeSessionID string, req domain.AIRuntimePlanRequest) (domain.AIRuntimePlanResponse, error) {
 	var response domain.AIRuntimePlanResponse
 	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/plan/create", req, &response, runtimeAuthViewer, "", "")
@@ -367,6 +400,26 @@ func (d *DummyAIRuntime) ApplyConfig(context.Context, string, domain.AIRuntimeRu
 
 func (d *DummyAIRuntime) BindScriptSet(_ context.Context, _ string, req domain.AIRuntimeScriptSetBindingRequest) (map[string]any, error) {
 	return map[string]any{"ok": true, "script_set_id": req.ScriptSetID}, nil
+}
+
+func (d *DummyAIRuntime) CreateMerchantScriptSet(context.Context, map[string]any) (map[string]any, error) {
+	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
+}
+
+func (d *DummyAIRuntime) GetMerchantScriptSet(context.Context, string) (map[string]any, error) {
+	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
+}
+
+func (d *DummyAIRuntime) SaveMerchantDraft(context.Context, string, string, map[string]any) (map[string]any, error) {
+	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
+}
+
+func (d *DummyAIRuntime) SubmitMerchantDraft(context.Context, string, string) (map[string]any, error) {
+	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
+}
+
+func (d *DummyAIRuntime) ApproveMerchantScriptSet(context.Context, string, map[string]any) (map[string]any, error) {
+	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
 }
 
 func (d *DummyAIRuntime) CreatePlan(_ context.Context, sessionID string, _ domain.AIRuntimePlanRequest) (domain.AIRuntimePlanResponse, error) {

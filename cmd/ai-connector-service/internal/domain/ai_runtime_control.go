@@ -156,7 +156,7 @@ type AIRuntimeProduct struct {
 	Material      string   `json:"material,omitempty"`
 	Shipping      string   `json:"shipping,omitempty"`
 	Warranty      string   `json:"warranty,omitempty"`
-	InStock       bool     `json:"in_stock"`
+	InStock       *bool    `json:"in_stock,omitempty"`
 	StockTotal    *int     `json:"stock_total,omitempty"`
 	RefImage      string   `json:"ref_image,omitempty"`
 	Features      []string `json:"features,omitempty"`
@@ -303,7 +303,9 @@ type AIRuntimeConfigResponse struct {
 }
 
 type AIRuntimeScriptSetBindingRequest struct {
-	ScriptSetID string `json:"script_set_id"`
+	ScriptSetID        string `json:"script_set_id"`
+	TenantID           string `json:"tenant_id,omitempty"`
+	BusinessSessionID  string `json:"business_session_id,omitempty"`
 }
 
 type AIRuntimePlanRequest struct {

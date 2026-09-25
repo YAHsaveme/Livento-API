@@ -52,9 +52,8 @@ func TestAIRuntimeTextAndBatchLimitsMatchProviderSchema(t *testing.T) {
 
 func TestAIRuntimeProductAndPlanLimitsMatchProviderSchema(t *testing.T) {
 	valid := domain.AIRuntimeProduct{
-		ID:      "product-1",
-		Name:    "Product",
-		InStock: true,
+		ID:   "product-1",
+		Name: "Product",
 	}
 	tests := []struct {
 		name    string

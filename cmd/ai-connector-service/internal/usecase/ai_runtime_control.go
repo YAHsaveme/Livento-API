@@ -122,6 +122,18 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	if len(idempotencyKey) > 512 {
 		return nil, fmt.Errorf("%w: Idempotency-Key exceeds 512 characters", domain.ErrValidation)
 	}
+	binding, err := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return nil, err
+	}
+	if binding == nil {
+		return nil, domain.ErrAIRuntimeSessionNotFound
+	}
+	// Merchant execution identity is server-owned, even if a caller omits
+	// the optional transport marker. Raw-catalog classification stays intact.
+	if binding.CatalogPreparationMode == domain.CatalogPreparationModeMerchantPreparationRequired && req.ExecutionContract == "" {
+		req.ExecutionContract = executioncontract.Version
+	}
 	p0Execution := req.ExecutionContract != ""
 	if p0Execution {
 		if req.ExecutionContract != executioncontract.Version {
@@ -132,7 +144,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			return nil, err
 		}
 		capabilities := executioncontract.Capabilities{Version: readiness.Capabilities.Version, Available: readiness.Capabilities.Available}
-		if !readiness.OK || !capabilities.Supports("comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1") {
+		if !readiness.OK || !capabilities.Supports("comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1") {
 			return nil, fmt.Errorf("%w: incompatible runtime capabilities", domain.ErrAIRuntimeUnavailable)
 		}
 		if _, ok := u.runtime().(interface {
@@ -142,10 +154,6 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		}
 	}
 
-	binding, err := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
-	if err != nil {
-		return nil, err
-	}
 	switch strings.ToLower(strings.TrimSpace(binding.StreamStatus)) {
 	case "preparing", "ready", "live", "paused":
 	default:

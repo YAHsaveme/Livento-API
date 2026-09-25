@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 	"strings"
 	"unicode/utf8"
 )
 
 func (u *aiRuntimeControlUsecase) Say(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeSayRequest) (*domain.AIRuntimeSayResponse, error) {
-	req.Text = strings.TrimSpace(req.Text)
-	if !runtimeStringLengthBetween(req.Text, 1, maxRuntimeSayLength) {
+	if strings.TrimSpace(req.Text) == "" || !runtimeStringLengthBetween(req.Text, 1, maxRuntimeSayLength) {
 		return nil, fmt.Errorf("%w: text must contain 1-%d characters", domain.ErrValidation, maxRuntimeSayLength)
 	}
 	session, err := u.activeSession(ctx, tenantID, streamSessionID)
@@ -167,7 +167,30 @@ func (u *aiRuntimeControlUsecase) BindScriptSet(ctx context.Context, tenantID, s
 	if err != nil {
 		return nil, err
 	}
-	return u.runtime().BindScriptSet(ctx, session.RuntimeSessionID, req)
+	readiness, err := u.runtime().Readiness(ctx)
+	if err != nil {
+		return nil, err
+	}
+	capabilities := executioncontract.Capabilities{Version: readiness.Capabilities.Version, Available: readiness.Capabilities.Available}
+	if !readiness.OK || !capabilities.Supports("content.approved_speech.v1") {
+		return nil, fmt.Errorf("%w: approved speech capability required", domain.ErrAIRuntimeUnavailable)
+	}
+	// Scope comes from the authenticated business session, never caller omission.
+	req.TenantID, req.BusinessSessionID = tenantID, streamSessionID
+	result, err := u.runtime().BindScriptSet(ctx, session.RuntimeSessionID, req)
+	if err != nil {
+		return nil, err
+	}
+	bound, ok := result["binding"].(map[string]any)
+	if !ok || result["ok"] != true || result["session_id"] != session.RuntimeSessionID || bound["script_set_id"] != req.ScriptSetID {
+		return nil, fmt.Errorf("%w: invalid approved binding receipt", domain.ErrValidation)
+	}
+	// Runtime resolves products/facts exclusively from the approved binding.
+	// An empty transport catalog cannot introduce raw facts. Attach stays dormant.
+	if _, err := u.runtime().Attach(ctx, session.RuntimeSessionID, domain.AIRuntimeAttachRequest{Products: []domain.AIRuntimeProduct{}}); err != nil {
+		return nil, fmt.Errorf("attach approved execution envelope: %w", err)
+	}
+	return result, nil
 }
 
 func (u *aiRuntimeControlUsecase) Ingest(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeIngestRequest) (map[string]any, error) {

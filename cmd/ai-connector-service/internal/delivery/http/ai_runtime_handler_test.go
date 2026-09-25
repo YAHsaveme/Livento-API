@@ -65,6 +65,23 @@ func TestMerchantPreparationOwnerAndAdminPassOperatorBoundary(t *testing.T) {
 	}
 }
 
+func TestMerchantPreparationRejectsNonOperatorAtBoundary(t *testing.T) {
+	for _, role := range []string{"", "viewer", "operator", "member"} {
+		t.Run(role, func(t *testing.T) {
+			handler := requireAIRuntimeOperator(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			ctx := context.WithValue(context.Background(), middleware.TenantRoleKey, role)
+			request := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			if recorder.Code != http.StatusForbidden {
+				t.Fatalf("%q role returned %d, want %d", role, recorder.Code, http.StatusForbidden)
+			}
+		})
+	}
+}
+
 func TestAIRuntimeOperatorMediaRouteUsesDedicatedSecret(t *testing.T) {
 	router := chi.NewRouter()
 	NewAIRuntimeOperatorHandler(nil, nil, "operator-secret", "media-secret").RegisterRoutes(router)

@@ -247,9 +247,23 @@ func (c *HTTPAIRuntimeClient) SubmitMerchantDraft(ctx context.Context, scriptSet
 	return response, err
 }
 
-func (c *HTTPAIRuntimeClient) ApproveMerchantScriptSet(ctx context.Context, scriptSetID string, req map[string]any) (map[string]any, error) {
+func (c *HTTPAIRuntimeClient) ApproveMerchantScriptSet(ctx context.Context, scriptSetID, actorID string, req map[string]any) (map[string]any, error) {
+	actorID = strings.TrimSpace(actorID)
+	if actorID == "" {
+		return nil, fmt.Errorf("%w: authenticated approval actor is required", domain.ErrValidation)
+	}
 	var response map[string]any
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/approve-batch", req, &response, runtimeAuthViewer, "", "")
+	err := c.doJSONWithHeaders(
+		ctx,
+		http.MethodPost,
+		"/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/approve-batch",
+		req,
+		&response,
+		runtimeAuthAdmin,
+		"",
+		"",
+		http.Header{"X-Livento-Approval-Actor": []string{actorID}},
+	)
 	return response, err
 }
 
@@ -418,7 +432,7 @@ func (d *DummyAIRuntime) SubmitMerchantDraft(context.Context, string, string) (m
 	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
 }
 
-func (d *DummyAIRuntime) ApproveMerchantScriptSet(context.Context, string, map[string]any) (map[string]any, error) {
+func (d *DummyAIRuntime) ApproveMerchantScriptSet(context.Context, string, string, map[string]any) (map[string]any, error) {
 	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
 }
 

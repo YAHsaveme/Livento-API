@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -103,6 +104,35 @@ func TestRuntimeCatalogPreparesP0EventBindingFromLiventoSession(t *testing.T) {
 		binding.BusinessSessionID != "business-1" || binding.Platform != "facebook" ||
 		binding.ConnectedAccountID != "page-1" || binding.ExternalSessionID != "live-1" {
 		t.Fatalf("prepared binding = %#v", binding)
+	}
+}
+
+func TestRuntimeCatalogRejectsRawPreparationForP0MerchantSession(t *testing.T) {
+	repo := &fakeAIContextRepository{products: []domain.AIProductContext{{
+		ID: "product-1", Name: "Product",
+	}}}
+	control := &runtimeCatalogControlStub{}
+	sessions := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{
+		TenantID:        "tenant-1",
+		StreamSessionID: "business-1",
+		Metadata: map[string]any{
+			"execution_contract": "p0.execution.v1",
+		},
+	}}
+	preparer := NewDefaultRuntimeCatalogPreparer(repo, control, RuntimeCatalogPreparerOptions{
+		CreateRunPlan: true,
+		SessionRepo:   sessions,
+	})
+
+	_, err := preparer.PrepareWithReport(context.Background(), "tenant-1", "business-1")
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("PrepareWithReport() error = %v, want P0 merchant preparation rejection", err)
+	}
+	if control.attached != nil || control.planned != nil {
+		t.Fatalf("raw catalog knowledge reached the P0 runtime: attached=%#v plan=%#v", control.attached, control.planned)
+	}
+	if _, ok := sessions.session.Metadata["catalog_preparation"]; ok {
+		t.Fatalf("raw catalog preparation was persisted for P0 session: %#v", sessions.session.Metadata)
 	}
 }
 

@@ -28,7 +28,7 @@ func (merchantAuthoringStub) SubmitMerchantDraft(context.Context, string, string
 	return nil, domain.ErrAIRuntimeUnavailable
 }
 
-func (merchantAuthoringStub) ApproveMerchantScriptSet(context.Context, string, map[string]any) (map[string]any, error) {
+func (merchantAuthoringStub) ApproveMerchantScriptSet(context.Context, string, string, map[string]any) (map[string]any, error) {
 	return nil, domain.ErrAIRuntimeUnavailable
 }
 

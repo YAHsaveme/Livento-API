@@ -21,7 +21,7 @@ type MerchantScriptAuthoringClient interface {
 	GetMerchantScriptSet(context.Context, string) (map[string]any, error)
 	SaveMerchantDraft(context.Context, string, string, map[string]any) (map[string]any, error)
 	SubmitMerchantDraft(context.Context, string, string) (map[string]any, error)
-	ApproveMerchantScriptSet(context.Context, string, map[string]any) (map[string]any, error)
+	ApproveMerchantScriptSet(context.Context, string, string, map[string]any) (map[string]any, error)
 }
 
 type MerchantPreparationManager interface {
@@ -223,9 +223,8 @@ func (m *merchantPreparationManager) Approve(ctx context.Context, tenantID, sess
 			return nil, fmt.Errorf("%w: approval version must belong to this preparation", domain.ErrValidation)
 		}
 	}
-	if _, err := m.authoring.ApproveMerchantScriptSet(ctx, fmt.Sprint(set["id"]), map[string]any{
-		"product_ids": productIDs, "version_ids": versionIDs, "actor": actorID,
-		"actor_is_human": true, "actor_authorized": true,
+	if _, err := m.authoring.ApproveMerchantScriptSet(ctx, fmt.Sprint(set["id"]), actorID, map[string]any{
+		"product_ids": productIDs, "version_ids": versionIDs,
 	}); err != nil {
 		return nil, err
 	}

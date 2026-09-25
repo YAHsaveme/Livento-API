@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
-	"github.com/livento/livento/pkg/executioncontract"
 )
 
 type RuntimeCatalogPreparerOptions struct {
@@ -129,39 +128,36 @@ func (p *DefaultRuntimeCatalogPreparer) PrepareWithReport(
 	return p.persistPreparation(ctx, tenantID, streamSessionID, report)
 }
 
-// rejectRawCatalogForP0Session keeps the legacy catalog preparation route
-// available to non-P0 sessions while preventing it from attaching raw catalog
-// facts to a P0 session. P0 merchant sessions must cross the bounded
-// merchant-preparation path, which records facts, approval, scope, and
-// freshness before the script-set bind occurs.
+// rejectRawCatalogForP0Session keeps raw catalog preparation available only to
+// sessions positively classified as legacy by Livento's persisted stream
+// session state. The classification deliberately does not inspect request or
+// runtime-session metadata: callers can omit or downgrade those optional
+// markers. Unknown server state fails closed before raw facts are attached,
+// planned, or persisted.
 func (p *DefaultRuntimeCatalogPreparer) rejectRawCatalogForP0Session(
 	ctx context.Context,
 	tenantID, streamSessionID string,
 ) error {
 	if p.sessions == nil {
-		return nil
+		return fmt.Errorf("%w: server-owned catalog preparation classification is unavailable", domain.ErrValidation)
 	}
-	session, err := p.sessions.GetRuntimeSession(ctx, tenantID, streamSessionID)
+	binding, err := p.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
 	if err != nil {
-		if errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
-			// Legacy callers may prepare before a durable runtime session is
-			// available. They have no P0 capability to gate here.
-			return nil
-		}
-		return fmt.Errorf("load runtime session before catalog preparation: %w", err)
+		return fmt.Errorf("%w: load server-owned catalog preparation classification: %v", domain.ErrValidation, err)
 	}
-	if session == nil || session.Metadata == nil {
+	if binding == nil {
+		return fmt.Errorf("%w: server-owned catalog preparation classification is unavailable", domain.ErrValidation)
+	}
+	if binding.CatalogPreparationMode == domain.CatalogPreparationModeLegacy {
 		return nil
 	}
-	if session.Metadata["execution_contract"] != executioncontract.Version {
-		if _, prepared := session.Metadata["merchant_preparation"]; !prepared {
-			return nil
-		}
+	if binding.CatalogPreparationMode == domain.CatalogPreparationModeMerchantPreparationRequired {
+		return fmt.Errorf(
+			"%w: P0 merchant sessions require approved merchant preparation before binding",
+			domain.ErrValidation,
+		)
 	}
-	return fmt.Errorf(
-		"%w: P0 merchant sessions require approved merchant preparation before binding",
-		domain.ErrValidation,
-	)
+	return fmt.Errorf("%w: server-owned catalog preparation classification is unknown", domain.ErrValidation)
 }
 
 func (p *DefaultRuntimeCatalogPreparer) persistPreparation(

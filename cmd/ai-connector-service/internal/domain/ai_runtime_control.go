@@ -18,6 +18,15 @@ const (
 	AIRuntimeAvatarStatusDeleting = "deleting"
 	AIRuntimeAvatarStatusDeleted  = "deleted"
 	AIRuntimeAvatarStatusFailed   = "failed"
+
+	// CatalogPreparationModeLegacy is set only for stream sessions which
+	// predate the P0 merchant-preparation boundary. Raw catalog preparation is
+	// allowed only for this server-owned classification.
+	CatalogPreparationModeLegacy = "legacy"
+	// CatalogPreparationModeMerchantPreparationRequired is the default for new
+	// stream sessions. It requires the merchant-preparation flow rather than
+	// letting raw catalog facts enter the AI runtime.
+	CatalogPreparationModeMerchantPreparationRequired = "merchant_preparation_required"
 )
 
 var (
@@ -33,17 +42,18 @@ var (
 // provider session is created. It prevents callers from substituting another
 // tenant's host or immutable host configuration.
 type AIRuntimeStreamBinding struct {
-	TenantID           string
-	StreamSessionID    string
-	Platform           string
-	ConnectedAccountID string
-	ExternalSessionID  string
-	AIHostID           string
-	AIHostConfigID     string
-	StreamStatus       string
-	ScheduledStart     time.Time
-	ScheduledEnd       *time.Time
-	Cast               []AIRuntimeCastMember
+	TenantID               string
+	StreamSessionID        string
+	CatalogPreparationMode string
+	Platform               string
+	ConnectedAccountID     string
+	ExternalSessionID      string
+	AIHostID               string
+	AIHostConfigID         string
+	StreamStatus           string
+	ScheduledStart         time.Time
+	ScheduledEnd           *time.Time
+	Cast                   []AIRuntimeCastMember
 }
 
 type AIRuntimeCastMember struct {

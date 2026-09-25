@@ -65,6 +65,7 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 		SELECT
 			s.tenant_id,
 			s.id,
+			s.catalog_preparation_mode,
 			s.ai_host_id,
 			s.ai_host_config_id,
 			s.status,
@@ -87,6 +88,7 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 	`, tenantID, streamSessionID).Scan(
 		&binding.TenantID,
 		&binding.StreamSessionID,
+		&binding.CatalogPreparationMode,
 		&binding.AIHostID,
 		&binding.AIHostConfigID,
 		&binding.StreamStatus,

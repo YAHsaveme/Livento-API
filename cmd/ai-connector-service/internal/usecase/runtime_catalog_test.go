@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -45,7 +46,7 @@ func (s *runtimeCatalogControlStub) CreatePlan(
 	}, nil
 }
 
-func TestRuntimeCatalogPrepareWithReportAttachesApprovedProductsAndReturnsPlan(t *testing.T) {
+func TestRuntimeCatalogAllowsAuthoritativelyLegacySession(t *testing.T) {
 	repo := &fakeAIContextRepository{
 		products: []domain.AIProductContext{{
 			ID:                "product-1",
@@ -54,11 +55,14 @@ func TestRuntimeCatalogPrepareWithReportAttachesApprovedProductsAndReturnsPlan(t
 		}},
 	}
 	control := &runtimeCatalogControlStub{}
-	sessionRepo := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{
-		TenantID:        "tenant-1",
-		StreamSessionID: "stream-1",
-		Metadata:        map[string]any{},
-	}}
+	sessionRepo := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "stream-1", CatalogPreparationMode: domain.CatalogPreparationModeLegacy,
+		},
+		session: &domain.AIRuntimeSession{
+			TenantID: "tenant-1", StreamSessionID: "stream-1", Metadata: map[string]any{},
+		},
+	}
 	preparer := NewDefaultRuntimeCatalogPreparer(repo, control, RuntimeCatalogPreparerOptions{
 		CreateRunPlan: true,
 		SessionRepo:   sessionRepo,
@@ -92,6 +96,7 @@ func TestRuntimeCatalogPreparesP0EventBindingFromLiventoSession(t *testing.T) {
 		binding: &domain.AIRuntimeStreamBinding{
 			TenantID: "tenant-1", StreamSessionID: "business-1", Platform: "Facebook",
 			ConnectedAccountID: "page-1", ExternalSessionID: "live-1",
+			CatalogPreparationMode: domain.CatalogPreparationModeLegacy,
 		},
 		session: &domain.AIRuntimeSession{TenantID: "tenant-1", StreamSessionID: "business-1", Metadata: map[string]any{}},
 	}
@@ -107,18 +112,22 @@ func TestRuntimeCatalogPreparesP0EventBindingFromLiventoSession(t *testing.T) {
 	}
 }
 
-func TestRuntimeCatalogRejectsRawPreparationForP0MerchantSession(t *testing.T) {
+func TestRuntimeCatalogRejectsRawPreparationForP0MerchantSessionWithExecutionContract(t *testing.T) {
 	repo := &fakeAIContextRepository{products: []domain.AIProductContext{{
 		ID: "product-1", Name: "Product",
 	}}}
 	control := &runtimeCatalogControlStub{}
-	sessions := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{
-		TenantID:        "tenant-1",
-		StreamSessionID: "business-1",
-		Metadata: map[string]any{
-			"execution_contract": "p0.execution.v1",
+	sessions := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "business-1", CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
 		},
-	}}
+		session: &domain.AIRuntimeSession{
+			TenantID: "tenant-1", StreamSessionID: "business-1",
+			Metadata: map[string]any{
+				"execution_contract": "p0.execution.v1",
+			},
+		},
+	}
 	preparer := NewDefaultRuntimeCatalogPreparer(repo, control, RuntimeCatalogPreparerOptions{
 		CreateRunPlan: true,
 		SessionRepo:   sessions,
@@ -136,13 +145,158 @@ func TestRuntimeCatalogRejectsRawPreparationForP0MerchantSession(t *testing.T) {
 	}
 }
 
+func TestRuntimeCatalogRejectsP0StartWhenExecutionContractIsOmitted(t *testing.T) {
+	sessions := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+		TenantID: "tenant-1", StreamSessionID: "business-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+		CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
+	}}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	starter := NewAIRuntimeControlUsecase(sessions, sessions, provider, AIRuntimeControlOptions{})
+	if _, err := starter.StartSession(
+		context.Background(), "tenant-1", "business-1", "actor-1", "start-without-contract", domain.StartAIRuntimeSessionRequest{},
+	); err != nil {
+		t.Fatalf("StartSession() error = %v", err)
+	}
+
+	control := &runtimeCatalogControlStub{}
+	preparer := NewDefaultRuntimeCatalogPreparer(
+		&fakeAIContextRepository{products: []domain.AIProductContext{{ID: "product-1", Name: "Product"}}},
+		control,
+		RuntimeCatalogPreparerOptions{CreateRunPlan: true, SessionRepo: sessions},
+	)
+	_, err := preparer.PrepareWithReport(context.Background(), "tenant-1", "business-1")
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("PrepareWithReport() error = %v, want P0 merchant preparation rejection", err)
+	}
+	if control.attached != nil || control.planned != nil {
+		t.Fatalf("raw catalog knowledge reached the P0 runtime: attached=%#v plan=%#v", control.attached, control.planned)
+	}
+	if _, ok := sessions.session.Metadata["catalog_preparation"]; ok {
+		t.Fatalf("raw catalog preparation was persisted for P0 session: %#v", sessions.session.Metadata)
+	}
+}
+
+func TestRuntimeCatalogMerchantModeRejectsDowngradedExecutionContractMarker(t *testing.T) {
+	control := &runtimeCatalogControlStub{}
+	sessions := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "business-1", CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
+		},
+		session: &domain.AIRuntimeSession{
+			TenantID: "tenant-1", StreamSessionID: "business-1", Metadata: map[string]any{"execution_contract": "legacy"},
+		},
+	}
+	preparer := NewDefaultRuntimeCatalogPreparer(
+		&fakeAIContextRepository{products: []domain.AIProductContext{{ID: "product-1", Name: "Product"}}},
+		control,
+		RuntimeCatalogPreparerOptions{CreateRunPlan: true, SessionRepo: sessions},
+	)
+
+	_, err := preparer.PrepareWithReport(context.Background(), "tenant-1", "business-1")
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("PrepareWithReport() error = %v, want P0 merchant preparation rejection", err)
+	}
+	if control.attached != nil || control.planned != nil {
+		t.Fatalf("downgraded marker reached the raw catalog path: attached=%#v plan=%#v", control.attached, control.planned)
+	}
+	if _, ok := sessions.session.Metadata["catalog_preparation"]; ok {
+		t.Fatalf("raw catalog preparation was persisted for downgraded marker: %#v", sessions.session.Metadata)
+	}
+}
+
+func TestRuntimeCatalogRejectsUnknownServerCatalogClassification(t *testing.T) {
+	control := &runtimeCatalogControlStub{}
+	sessions := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{TenantID: "tenant-1", StreamSessionID: "business-1"},
+		session: &domain.AIRuntimeSession{
+			TenantID: "tenant-1", StreamSessionID: "business-1", Metadata: map[string]any{},
+		},
+	}
+	preparer := NewDefaultRuntimeCatalogPreparer(
+		&fakeAIContextRepository{products: []domain.AIProductContext{{ID: "product-1", Name: "Product"}}},
+		control,
+		RuntimeCatalogPreparerOptions{CreateRunPlan: true, SessionRepo: sessions},
+	)
+
+	_, err := preparer.PrepareWithReport(context.Background(), "tenant-1", "business-1")
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("PrepareWithReport() error = %v, want unknown-classification rejection", err)
+	}
+	if control.attached != nil || control.planned != nil {
+		t.Fatalf("unknown classification reached the raw catalog path: attached=%#v plan=%#v", control.attached, control.planned)
+	}
+	if _, ok := sessions.session.Metadata["catalog_preparation"]; ok {
+		t.Fatalf("raw catalog preparation was persisted for unknown classification: %#v", sessions.session.Metadata)
+	}
+}
+
+func TestRuntimeCatalogMerchantModeRejectsRetriesWithoutMutatingState(t *testing.T) {
+	control := &runtimeCatalogControlStub{}
+	sessions := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "business-1", CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
+		},
+		session: &domain.AIRuntimeSession{
+			TenantID: "tenant-1", StreamSessionID: "business-1", Status: domain.AIRuntimeSessionStatusActive,
+			Metadata: map[string]any{"execution_contract": "legacy"},
+		},
+	}
+	beforeMetadata := map[string]any{"execution_contract": "legacy"}
+	preparer := NewDefaultRuntimeCatalogPreparer(
+		&fakeAIContextRepository{products: []domain.AIProductContext{{ID: "product-1", Name: "Product"}}},
+		control,
+		RuntimeCatalogPreparerOptions{CreateRunPlan: true, SessionRepo: sessions},
+	)
+
+	for attempt := 0; attempt < 2; attempt++ {
+		if _, err := preparer.PrepareWithReport(context.Background(), "tenant-1", "business-1"); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("attempt %d PrepareWithReport() error = %v, want rejection", attempt+1, err)
+		}
+	}
+	if control.attached != nil || control.planned != nil {
+		t.Fatalf("retry reached the raw catalog path: attached=%#v plan=%#v", control.attached, control.planned)
+	}
+	if sessions.session.Status != domain.AIRuntimeSessionStatusActive || !reflect.DeepEqual(sessions.session.Metadata, beforeMetadata) {
+		t.Fatalf("rejected retries mutated runtime state: %#v", sessions.session)
+	}
+}
+
+func TestRuntimeCatalogRejectsCrossTenantBindingBeforeRawPreparation(t *testing.T) {
+	control := &runtimeCatalogControlStub{}
+	sessions := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "business-1", CatalogPreparationMode: domain.CatalogPreparationModeLegacy,
+		},
+		session: &domain.AIRuntimeSession{TenantID: "tenant-1", StreamSessionID: "business-1", Metadata: map[string]any{}},
+	}
+	preparer := NewDefaultRuntimeCatalogPreparer(
+		&fakeAIContextRepository{products: []domain.AIProductContext{{ID: "product-1", Name: "Product"}}},
+		control,
+		RuntimeCatalogPreparerOptions{CreateRunPlan: true, SessionRepo: sessions},
+	)
+
+	_, err := preparer.PrepareWithReport(context.Background(), "tenant-2", "business-1")
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("PrepareWithReport() error = %v, want cross-tenant classification rejection", err)
+	}
+	if control.attached != nil || control.planned != nil {
+		t.Fatalf("cross-tenant binding reached raw catalog path: attached=%#v plan=%#v", control.attached, control.planned)
+	}
+	if _, ok := sessions.session.Metadata["catalog_preparation"]; ok {
+		t.Fatalf("cross-tenant raw catalog preparation was persisted: %#v", sessions.session.Metadata)
+	}
+}
+
 func TestRuntimeCatalogPrepareWithReportPersistsEmptyApprovedCatalog(t *testing.T) {
 	repo := &fakeAIContextRepository{}
-	sessionRepo := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{
-		TenantID:        "tenant-1",
-		StreamSessionID: "stream-1",
-		Metadata:        map[string]any{},
-	}}
+	sessionRepo := &memoryRuntimeControlRepo{
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "stream-1", CatalogPreparationMode: domain.CatalogPreparationModeLegacy,
+		},
+		session: &domain.AIRuntimeSession{
+			TenantID: "tenant-1", StreamSessionID: "stream-1", Metadata: map[string]any{},
+		},
+	}
 	preparer := NewDefaultRuntimeCatalogPreparer(repo, &runtimeCatalogControlStub{}, RuntimeCatalogPreparerOptions{
 		CreateRunPlan: true,
 		SessionRepo:   sessionRepo,

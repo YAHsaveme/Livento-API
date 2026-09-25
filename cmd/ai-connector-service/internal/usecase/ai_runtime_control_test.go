@@ -17,8 +17,8 @@ type memoryRuntimeControlRepo struct {
 	avatars map[string]*domain.AIRuntimeAvatar
 }
 
-func (r *memoryRuntimeControlRepo) GetStreamBinding(context.Context, string, string) (*domain.AIRuntimeStreamBinding, error) {
-	if r.binding == nil {
+func (r *memoryRuntimeControlRepo) GetStreamBinding(_ context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeStreamBinding, error) {
+	if r.binding == nil || r.binding.TenantID != tenantID || r.binding.StreamSessionID != streamSessionID {
 		return nil, domain.ErrAIRuntimeSessionNotFound
 	}
 	copyBinding := *r.binding

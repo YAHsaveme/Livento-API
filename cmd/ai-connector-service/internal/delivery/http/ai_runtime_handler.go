@@ -15,9 +15,9 @@ import (
 )
 
 type AIRuntimeHandler struct {
-	control domain.AIRuntimeControlUsecase
-	avatars domain.AIRuntimeAvatarUsecase
-	catalog usecase.RuntimeCatalogManager
+	control             domain.AIRuntimeControlUsecase
+	avatars             domain.AIRuntimeAvatarUsecase
+	catalog             usecase.RuntimeCatalogManager
 	merchantPreparation usecase.MerchantPreparationManager
 }
 

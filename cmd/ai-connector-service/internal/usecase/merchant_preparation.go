@@ -269,8 +269,8 @@ func merchantFacts(products []domain.AIProductContext, now time.Time) (map[strin
 			return nil, "", "", "", fmt.Errorf("%w: product identity and name are required", domain.ErrValidation)
 		}
 		entry := map[string]any{
-			"product_name": product.Name,
-			"source": "livento_approved_product_catalog",
+			"product_name":   product.Name,
+			"source":         "livento_approved_product_catalog",
 			"source_version": stableVersion(product),
 			"allowed_claims": merchantClaims(product),
 		}

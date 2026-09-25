@@ -150,8 +150,8 @@ func main() {
 	merchantPreparation := usecase.NewMerchantPreparationManager(
 		aiContextRepo, runtimeControlUsecase, aiRuntimeRepo, aiRuntime,
 		usecase.MerchantPreparationOptions{
-			MaxProducts: getEnvInt("AI_RUNTIME_CATALOG_MAX_PRODUCTS", 20),
-			ClaimsPerProduct: getEnvInt("AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT", 8),
+			MaxProducts:        getEnvInt("AI_RUNTIME_CATALOG_MAX_PRODUCTS", 20),
+			ClaimsPerProduct:   getEnvInt("AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT", 8),
 			VariantsPerProduct: getEnvInt("AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT", 20),
 		},
 	)

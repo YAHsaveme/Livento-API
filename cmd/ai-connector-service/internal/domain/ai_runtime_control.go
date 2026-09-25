@@ -303,9 +303,9 @@ type AIRuntimeConfigResponse struct {
 }
 
 type AIRuntimeScriptSetBindingRequest struct {
-	ScriptSetID        string `json:"script_set_id"`
-	TenantID           string `json:"tenant_id,omitempty"`
-	BusinessSessionID  string `json:"business_session_id,omitempty"`
+	ScriptSetID       string `json:"script_set_id"`
+	TenantID          string `json:"tenant_id,omitempty"`
+	BusinessSessionID string `json:"business_session_id,omitempty"`
 }
 
 type AIRuntimePlanRequest struct {

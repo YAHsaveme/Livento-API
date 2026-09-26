@@ -53,7 +53,7 @@ func startP0RuntimeCatalogSession(t *testing.T, sessions *memoryRuntimeControlRe
 		trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)},
 		capabilities: domain.AIRuntimeCapabilities{
 			Version:   executioncontract.Version,
-			Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1"},
+			Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1"},
 		},
 	}
 	starter := NewAIRuntimeControlUsecase(sessions, sessions, provider, AIRuntimeControlOptions{})
@@ -170,7 +170,13 @@ func TestRuntimeCatalogRejectsP0StartWhenExecutionContractIsOmitted(t *testing.T
 		TenantID: "tenant-1", StreamSessionID: "business-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
 		CatalogPreparationMode: domain.CatalogPreparationModeMerchantPreparationRequired,
 	}}
-	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	provider := &p0RuntimeProvider{
+		trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)},
+		capabilities: domain.AIRuntimeCapabilities{
+			Version:   executioncontract.Version,
+			Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1"},
+		},
+	}
 	starter := NewAIRuntimeControlUsecase(sessions, sessions, provider, AIRuntimeControlOptions{})
 	if _, err := starter.StartSession(
 		context.Background(), "tenant-1", "business-1", "actor-1", "start-without-contract", domain.StartAIRuntimeSessionRequest{},

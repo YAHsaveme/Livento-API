@@ -212,7 +212,7 @@ func TestP0StartCapabilityGateAndGeneration(t *testing.T) {
 	if repo.session != nil || provider.starts != 0 {
 		t.Fatal("incompatible runtime started")
 	}
-	provider.capabilities = domain.AIRuntimeCapabilities{Version: executioncontract.Version, Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1"}}
+	provider.capabilities = domain.AIRuntimeCapabilities{Version: executioncontract.Version, Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1"}}
 	started, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", req)
 	if err != nil {
 		t.Fatal(err)

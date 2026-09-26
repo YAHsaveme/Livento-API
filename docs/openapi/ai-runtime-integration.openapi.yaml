@@ -111,7 +111,13 @@ paths:
       tags: [AI Runtime Sessions]
       operationId: requestAIRuntimeCommand
       summary: Request a generation-scoped command and read its applied or rejected outcome
-      description: HTTP 200 is a receipt; only outcome.status=applied confirms execution.
+      description: >-
+        HTTP 200 is a receipt. For start, applied/opening_scheduled means the
+        approved opening was scheduled, never viewer-live. Supply the exact
+        tenant/business/runtime/generation identity previously read from execution.
+        The server derives command_id and requested_at for one semantic start;
+        retries return the original outcome. Other commands retain their original
+        command_id/requested_at and truthful unsupported-capability behavior.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -121,11 +127,22 @@ paths:
           application/json:
             schema:
               type: object
-              required: [command_id, command, requested_at]
+              required: [command]
+              oneOf:
+                - required: [tenant_id, business_session_id, runtime_session_id, generation]
+                  properties:
+                    command: { const: start }
+                - required: [command_id, requested_at]
+                  properties:
+                    command: { enum: [hold, resume, interrupt, end, emergency_end] }
               properties:
                 command_id: { type: string, minLength: 1 }
-                command: { type: string, enum: [hold, resume, interrupt, end, emergency_end] }
+                command: { type: string, enum: [start, hold, resume, interrupt, end, emergency_end] }
                 requested_at: { type: string, format: date-time }
+                tenant_id: { type: string, minLength: 1 }
+                business_session_id: { type: string, minLength: 1 }
+                runtime_session_id: { type: string, minLength: 1 }
+                generation: { type: string, minLength: 1 }
       responses:
         "200":
           $ref: "#/components/responses/ObjectResponse"

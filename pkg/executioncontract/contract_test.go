@@ -26,7 +26,9 @@ func TestEvidenceGenerationSequenceAndTerminal(t *testing.T) {
 	if _, err = Apply(state, stale); err == nil {
 		t.Fatal("old generation accepted")
 	}
-	state, err = Apply(state, Evidence{Identity: id, Sequence: 2, Kind: FirstAIBroadcast, Phase: Warming})
+	media := &MediaReadiness{ReadinessID: "r", DestinationID: "d", SourceID: "s", MediaReady: true, PlatformReady: true}
+	state.StartCommandID, state.OpeningTurnID, state.MediaReadiness = "start", "opening", media
+	state, err = Apply(state, Evidence{Identity: id, Sequence: 2, Kind: FirstAIBroadcast, Phase: Warming, MediaReadiness: media, OpeningTurnID: "opening", MediaUtteranceID: "u", MediaEvidenceID: "e"})
 	if err != nil || !state.FirstBroadcast {
 		t.Fatalf("first broadcast missing: %+v %v", state, err)
 	}

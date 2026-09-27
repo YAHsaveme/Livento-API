@@ -1551,6 +1551,70 @@ paths:
           description: Không có quyền truy cập workspace
         "404":
           description: Không tìm thấy phiên livestream trong workspace
+  /api/v1/workspaces/{tenantID}/platforms/facebook/sessions/{sessionID}/live/binding:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    get:
+      tags: [Platform Connector]
+      summary: Read the canonical Facebook Live binding and provider status
+      description: Server-owned tenant/session/Page binding only. No stream URL, key, token, or secret is returned.
+      security: [{bearerAuth: []}]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200": { description: Canonical Live binding and current provider status, content: { application/json: { schema: { $ref: "#/components/schemas/APIFacebookLiveBindingResponse" } } } }
+        "403": { description: Tenant or Facebook Live access denied }
+        "404": { description: Binding not found }
+        "409": { description: Reconciliation is required before provider state can be trusted }
+    post:
+      tags: [Platform Connector]
+      summary: Create one unpublished Facebook Live or verify one supplied development Live
+      description: The Page and connection selectors are revalidated against the server-owned stream session. Repeated requests return the same binding; an ambiguous provider create is fail-closed and never retried blindly.
+      security: [{bearerAuth: []}]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateFacebookLiveBindingRequest" }
+      responses:
+        "201": { description: Bound Facebook Live, content: { application/json: { schema: { $ref: "#/components/schemas/APIFacebookLiveBindingResponse" } } } }
+        "403": { description: Tenant, Page, connection, or server-side Live access denied }
+        "409": { description: Creation in progress, missing destination, stale state, or reconciliation required }
+  /api/v1/workspaces/{tenantID}/platforms/facebook/sessions/{sessionID}/live/binding/publish:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    post:
+      tags: [Platform Connector]
+      summary: Publish the exact canonical Facebook Live binding
+      security: [{bearerAuth: []}]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200": { description: Provider-verified published binding, content: { application/json: { schema: { $ref: "#/components/schemas/APIFacebookLiveBindingResponse" } } } }
+        "403": { description: Tenant or server-side Live access denied }
+        "409": { description: Binding is stale, ended, or requires reconciliation }
+  /api/v1/workspaces/{tenantID}/platforms/facebook/sessions/{sessionID}/live/binding/end:
+    servers:
+      - url: http://localhost:8005
+        description: Platform connector service direct route
+    post:
+      tags: [Platform Connector]
+      summary: End the exact canonical Facebook Live binding
+      security: [{bearerAuth: []}]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200": { description: Provider-verified ended binding, content: { application/json: { schema: { $ref: "#/components/schemas/APIFacebookLiveBindingResponse" } } } }
+        "403": { description: Tenant or server-side Live access denied }
+        "409": { description: Binding is stale, incompatible, or requires reconciliation }
   /api/v1/workspaces/{tenantID}/platforms/{platform}/integration-readiness:
     servers:
       - url: http://localhost:8005
@@ -3674,6 +3738,42 @@ components:
           items: { type: string }
         blocked_reason:
           type: string
+    CreateFacebookLiveBindingRequest:
+      type: object
+      required: [platform_connection_id, page_id]
+      properties:
+        platform_connection_id: { type: string, format: uuid }
+        page_id: { type: string, minLength: 1, maxLength: 255 }
+        existing_live_id:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Optional development Live input. It is provider-verified against the server-owned Page before acceptance.
+        title: { type: string, maxLength: 255 }
+        description: { type: string, maxLength: 5000 }
+    FacebookLiveBinding:
+      type: object
+      description: Canonical server-owned Facebook Live identity. destination_id references encrypted backend storage; no provider credential appears in this object.
+      required: [id, tenant_id, session_id, platform_connection_id, page_id, external_session_id, destination_id, provider_status, state, correlation_id, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        session_id: { type: string, format: uuid }
+        platform_connection_id: { type: string, format: uuid }
+        page_id: { type: string }
+        external_session_id: { type: string, description: Facebook Live Video ID }
+        destination_id: { type: string, format: uuid, description: Encrypted server-side broadcast destination reference }
+        provider_status: { type: string, description: Exact non-secret status returned by the provider }
+        state: { type: string, enum: [creating, bound, published, ended, failed, reconciliation_required] }
+        correlation_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    APIFacebookLiveBindingResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data: { $ref: "#/components/schemas/FacebookLiveBinding" }
     PlatformOAuthExchangeResponse:
       type: object
       required: [platform, connections]

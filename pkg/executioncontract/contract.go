@@ -3,6 +3,7 @@
 package executioncontract
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -85,22 +86,53 @@ func (c Capabilities) Supports(required ...string) bool {
 
 type Evidence struct {
 	Identity
-	Sequence   uint64       `json:"sequence"`
-	Kind       EvidenceKind `json:"kind"`
-	Phase      Phase        `json:"phase"`
-	ReasonCode ReasonCode   `json:"reason_code,omitempty"`
-	OccurredAt time.Time    `json:"occurred_at"`
-	Healthy    *bool        `json:"healthy,omitempty"`
+	Sequence         uint64          `json:"sequence"`
+	Kind             EvidenceKind    `json:"kind"`
+	Phase            Phase           `json:"phase"`
+	ReasonCode       ReasonCode      `json:"reason_code,omitempty"`
+	OccurredAt       time.Time       `json:"occurred_at"`
+	Healthy          *bool           `json:"healthy,omitempty"`
+	MediaReadiness   *MediaReadiness `json:"media_readiness,omitempty"`
+	OpeningTurnID    string          `json:"opening_turn_id,omitempty"`
+	MediaUtteranceID string          `json:"media_utterance_id,omitempty"`
+	MediaEvidenceID  string          `json:"media_evidence_id,omitempty"`
+}
+
+type MediaReadiness struct {
+	ReadinessID   string `json:"readiness_id"`
+	DestinationID string `json:"destination_id"`
+	SourceID      string `json:"source_id"`
+	MediaReady    bool   `json:"media_ready"`
+	PlatformReady bool   `json:"platform_ready"`
+}
+
+func (m *MediaReadiness) Ready() bool {
+	return m != nil && m.ReadinessID != "" && m.DestinationID != "" && m.SourceID != "" && m.MediaReady && m.PlatformReady
+}
+
+// StartCommandID identifies one semantic start for an exact execution.
+// Length-prefixed UTF-8 matches Runtime, including IDs containing delimiters.
+func StartCommandID(i Identity) string {
+	var input strings.Builder
+	for _, value := range []string{i.TenantID, i.BusinessSessionID, i.RuntimeSessionID, i.Generation} {
+		fmt.Fprintf(&input, "%d:%s", len(value), value)
+	}
+	return fmt.Sprintf("start:%x", sha256.Sum256([]byte(input.String())))
 }
 
 type State struct {
 	Identity
-	Sequence       uint64     `json:"sequence"`
-	Phase          Phase      `json:"phase"`
-	RuntimeReady   bool       `json:"runtime_ready"`
-	FirstBroadcast bool       `json:"first_ai_broadcast"`
-	Healthy        *bool      `json:"healthy,omitempty"`
-	TerminalReason ReasonCode `json:"terminal_reason,omitempty"`
+	Sequence                uint64          `json:"sequence"`
+	Phase                   Phase           `json:"phase"`
+	RuntimeReady            bool            `json:"runtime_ready"`
+	FirstBroadcast          bool            `json:"first_ai_broadcast"`
+	Healthy                 *bool           `json:"healthy,omitempty"`
+	TerminalReason          ReasonCode      `json:"terminal_reason,omitempty"`
+	MediaReadiness          *MediaReadiness `json:"media_readiness,omitempty"`
+	ApprovedEnvelopeHash    string          `json:"approved_envelope_hash,omitempty"`
+	StartCommandID          string          `json:"start_command_id,omitempty"`
+	OpeningTurnID           string          `json:"opening_turn_id,omitempty"`
+	FirstPlayableEvidenceID string          `json:"first_playable_evidence_id,omitempty"`
 }
 
 // LegacyRuntimePhaseHint is deliberately conservative. An active provider
@@ -150,11 +182,21 @@ func Apply(current State, event Evidence) (State, error) {
 			return current, fmt.Errorf("%s: runtime ready phase", ReasonInvalidLifecycleState)
 		}
 		next.RuntimeReady = true
+		next.MediaReadiness = event.MediaReadiness
 	case FirstAIBroadcast:
 		if !current.RuntimeReady || (event.Phase != Warming && event.Phase != Selling) {
 			return current, fmt.Errorf("%s: first broadcast requires ready", ReasonRuntimeNotReady)
 		}
+		if current.StartCommandID == "" || current.OpeningTurnID == "" || event.OpeningTurnID != current.OpeningTurnID ||
+			!current.MediaReadiness.Ready() || event.MediaReadiness == nil || *event.MediaReadiness != *current.MediaReadiness ||
+			event.MediaUtteranceID == "" || event.MediaEvidenceID == "" {
+			return current, errors.New("uncorrelated_media")
+		}
+		if current.FirstBroadcast {
+			return current, errors.New("already_live")
+		}
 		next.FirstBroadcast = true
+		next.FirstPlayableEvidenceID = event.MediaEvidenceID
 	case Health:
 		if event.Healthy == nil || event.Phase != current.Phase {
 			return current, fmt.Errorf("%s: health evidence", ReasonInvalidLifecycleState)
@@ -188,6 +230,7 @@ func Apply(current State, event Evidence) (State, error) {
 type Command string
 
 const (
+	Start        Command = "start"
 	Hold         Command = "hold"
 	Resume       Command = "resume"
 	Interrupt    Command = "interrupt"
@@ -205,10 +248,11 @@ type CommandRequest struct {
 
 type CommandOutcome struct {
 	CommandRequest
-	Status     string     `json:"status"` // accepted, applied, rejected
-	ReasonCode ReasonCode `json:"reason_code,omitempty"`
-	ResultAt   time.Time  `json:"result_at"`
-	Sequence   uint64     `json:"sequence,omitempty"`
+	Status        string     `json:"status"` // accepted, applied, rejected
+	ReasonCode    ReasonCode `json:"reason_code,omitempty"`
+	ResultAt      time.Time  `json:"result_at"`
+	Sequence      uint64     `json:"sequence,omitempty"`
+	OpeningTurnID string     `json:"opening_turn_id,omitempty"`
 }
 
 func ValidateCommand(state State, req CommandRequest, capabilities Capabilities) ReasonCode {
@@ -222,7 +266,7 @@ func ValidateCommand(state State, req CommandRequest, capabilities Capabilities)
 		return ReasonAlreadyTerminal
 	}
 	switch req.Command {
-	case Hold, Resume, Interrupt, End, EmergencyEnd:
+	case Start, Hold, Resume, Interrupt, End, EmergencyEnd:
 	default:
 		return ReasonRejectedCommand
 	}

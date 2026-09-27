@@ -45,12 +45,30 @@ func (h *AIRuntimeHandler) RequestExecutionCommand(w http.ResponseWriter, r *htt
 		return
 	}
 	var input struct {
+		executioncontract.Identity
 		CommandID   string                    `json:"command_id"`
 		Command     executioncontract.Command `json:"command"`
 		RequestedAt time.Time                 `json:"requested_at"`
 	}
 	if err := decodeRuntimeJSON(r, &input, true); err != nil {
 		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		return
+	}
+	if input.Command == executioncontract.Start {
+		starter, ok := h.control.(interface {
+			RequestAutonomousStart(context.Context, string, string, string, executioncontract.Identity) (executioncontract.CommandOutcome, bool, error)
+		})
+		if !ok {
+			response.Error(w, r, http.StatusNotImplemented, "UNSUPPORTED_CAPABILITY", "autonomous start unavailable")
+			return
+		}
+		outcome, replayed, err := starter.RequestAutonomousStart(r.Context(), tenantID, sessionID, actorID, input.Identity)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		response.JSON(w, r, http.StatusOK, map[string]any{"outcome": outcome, "replayed": replayed})
 		return
 	}
 	if strings.TrimSpace(input.CommandID) == "" {

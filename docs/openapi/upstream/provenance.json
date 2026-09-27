@@ -1,11 +1,11 @@
 {
-  "ai_commit": "4e2502d8a48eda5880a74706ec32956f992f91f1",
+  "ai_commit": "aa682c911951b0cf5f31a59e85fe3f760d2e6227",
   "contracts": [
     {
       "service": "backend_service",
       "source": "services/product/backend_service/contracts/v1/openapi.json",
       "snapshot": "docs/openapi/upstream/backend_service.openapi.json",
-      "sha256": "5faa8dbb74d5bf8c30abae9321ff6ae87dc0ad84bdf515318c8ad66d040211f6",
+      "sha256": "68b0fc1a6bb7dcde20b30ee4fb123e577d213a3011517a0076cf2b10ba0531f7",
       "operations": [
         {
           "method": "GET",

@@ -106,6 +106,7 @@ func main() {
 		jwtCfg,
 		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_SECRET", ""),
 	)
+	facebookCommentAccessPolicy := usecase.LoadFacebookCommentAccessPolicy()
 	integrationService := usecase.NewPlatformIntegrationService(platformRepo, usecase.LoadPlatformRuntimeConfig(), nil)
 	integrationHandler := httpdelivery.NewPlatformIntegrationHandler(integrationService, jwtCfg)
 	platformOAuthService := usecase.NewPlatformOAuthService(
@@ -120,6 +121,7 @@ func main() {
 			),
 			AppEnvironment:                 config.GetEnv("APP_ENV", "development"),
 			CredentialEncryptionConfigured: credentialKeyring.Configured(),
+			FacebookCommentAccessPolicy:    facebookCommentAccessPolicy,
 		},
 		nil,
 	)
@@ -278,8 +280,8 @@ func main() {
 			logger.Error("Facebook comment collector requires platform credential encryption")
 			os.Exit(1)
 		}
-		if !config.GetEnvBool("FACEBOOK_COMMENT_APP_REVIEW_APPROVED", false) {
-			logger.Error("Facebook comment collector requires explicit App Review approval")
+		if err := facebookCommentAccessPolicy.ConfigurationError(); err != nil {
+			logger.Error("invalid Facebook comment access configuration", "error_kind", "facebook_comment_access", "error", err)
 			os.Exit(1)
 		}
 		facebookVersion := strings.Trim(config.GetEnv("FACEBOOK_GRAPH_API_VERSION", ""), "/ ")
@@ -303,6 +305,7 @@ func main() {
 		}
 		facebookCollector = usecase.NewFacebookCommentCollector(
 			liveCommentBindingRepository,
+			platformOAuthService,
 			platformOAuthService,
 			facebookClient,
 			ingestionUsecase,

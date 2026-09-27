@@ -18,6 +18,17 @@ type fakeFacebookLiveAPI struct {
 	afterCursor string
 }
 
+type fakeFacebookCommentAccessProvider struct {
+	access *domain.FacebookCommentAccess
+	err    error
+	called bool
+}
+
+func (p *fakeFacebookCommentAccessProvider) EvaluateFacebookCommentAccess(_ context.Context, _, _ string) (*domain.FacebookCommentAccess, error) {
+	p.called = true
+	return p.access, p.err
+}
+
 func (a *fakeFacebookLiveAPI) ListLiveVideoComments(_ context.Context, token, liveID, afterCursor string) (*facebookapi.LiveVideoCommentPage, error) {
 	a.token = token
 	a.liveID = liveID
@@ -96,6 +107,86 @@ func TestFacebookCollectorMarksAuthorizationRequiredForGraphPermissionError(t *t
 	}
 }
 
+func TestFacebookCollectorPermitsTrustedDevelopmentAssetWithProductionApprovalFalse(t *testing.T) {
+	now := time.Date(2026, time.August, 27, 6, 11, 0, 0, time.UTC)
+	binding := facebookBinding(now.Add(-time.Minute))
+	connection := &domain.PlatformConnection{
+		ID:                binding.PlatformConnectionID,
+		TenantID:          binding.TenantID,
+		Platform:          domain.PlatformFacebook,
+		ExternalAccountID: binding.ExternalAccountID,
+		Status:            domain.ConnectionStatusActive,
+		Metadata: map[string]any{
+			"facebook_authorization": facebookPermissionEvidence("pages_read_user_content", "granted"),
+		},
+	}
+	policy := NewFacebookCommentAccessPolicy(FacebookCommentAccessPolicyConfig{
+		Mode:                "DEVELOPMENT_TEST",
+		AppID:               "controlled-development-app",
+		Environment:         "development",
+		ProductionApproved:  false,
+		RequiredPermissions: []string{"pages_read_user_content"},
+		DevelopmentAllowlist: []FacebookDevelopmentAsset{{
+			TenantID: binding.TenantID, ConnectionID: binding.PlatformConnectionID, PageID: binding.ExternalAccountID,
+			AppID: "controlled-development-app", Environment: "development",
+		}},
+	})
+	if err := policy.ConfigurationError(); err != nil {
+		t.Fatal(err)
+	}
+	accessService := NewPlatformOAuthService(
+		&fakePlatformRepo{connection: connection},
+		nil,
+		PlatformOAuthOptions{FacebookCommentAccessPolicy: policy},
+		catalogClock{now: now},
+	)
+	repository := &fakeLiveCommentBindingRepository{binding: binding}
+	api := &fakeFacebookLiveAPI{page: &facebookapi.LiveVideoCommentPage{}}
+	collector := NewFacebookCommentCollector(
+		repository,
+		&fakeCollectorTokenProvider{token: "development-page-token"},
+		accessService,
+		api,
+		&fakeCanonicalChatIngestor{},
+		nil,
+		FacebookCommentCollectorOptions{Enabled: true, WorkerID: "facebook-worker-1"},
+		catalogClock{now: now},
+	)
+
+	if err := collector.runCycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if api.token != "development-page-token" || repository.authCode != "" {
+		t.Fatalf("trusted development operation = token:%q auth:%q", api.token, repository.authCode)
+	}
+}
+
+func TestFacebookCollectorRejectsServerDeniedDevelopmentAssetBeforeTokenOrGraphAccess(t *testing.T) {
+	now := time.Date(2026, time.August, 27, 6, 12, 0, 0, time.UTC)
+	repository := &fakeLiveCommentBindingRepository{binding: facebookBinding(now.Add(-time.Minute))}
+	access := &fakeFacebookCommentAccessProvider{access: &domain.FacebookCommentAccess{
+		Mode:          domain.FacebookCommentAccessModeDevelopmentTest,
+		BlockedReason: "development_asset_not_permitted",
+	}}
+	collector := NewFacebookCommentCollector(
+		repository,
+		&fakeCollectorTokenProvider{token: "must-not-be-used"},
+		access,
+		&fakeFacebookLiveAPI{page: &facebookapi.LiveVideoCommentPage{}},
+		&fakeCanonicalChatIngestor{},
+		nil,
+		FacebookCommentCollectorOptions{Enabled: true, WorkerID: "facebook-worker-1"},
+		catalogClock{now: now},
+	)
+
+	if err := collector.runCycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !access.called || repository.authCode != "development_asset_not_permitted" {
+		t.Fatalf("access evaluation/denial = %v/%q", access.called, repository.authCode)
+	}
+}
+
 func TestFacebookCollectorEndsBindingWhenCanonicalSessionIsGone(t *testing.T) {
 	now := time.Date(2026, time.August, 27, 6, 15, 0, 0, time.UTC)
 	repository := &fakeLiveCommentBindingRepository{binding: facebookBinding(now.Add(-time.Minute))}
@@ -130,7 +221,7 @@ func testFacebookCollector(
 	tokens PlatformAccessTokenProvider,
 	now time.Time,
 ) *FacebookCommentCollector {
-	return NewFacebookCommentCollector(repository, tokens, api, ingestor, nil, FacebookCommentCollectorOptions{
+	return NewFacebookCommentCollector(repository, tokens, &fakeFacebookCommentAccessProvider{access: &domain.FacebookCommentAccess{Allowed: true}}, api, ingestor, nil, FacebookCommentCollectorOptions{
 		Enabled: true, WorkerID: "facebook-worker-1", ScanInterval: 3 * time.Second,
 		LeaseDuration: 5 * time.Minute, RefreshBefore: 5 * time.Minute,
 		InitialHistoryGrace: 10 * time.Second, MinBackoff: 3 * time.Second,

@@ -277,6 +277,7 @@ type fakePlatformRepo struct {
 	eventKeys          map[string]bool
 	tokensByOpenID     map[string]*domain.StoredConnectionTokens
 	connection         *domain.PlatformConnection
+	connections        []*domain.PlatformConnection
 	tokens             *domain.StoredConnectionTokens
 	updatedTokens      *domain.StoredConnectionTokens
 	updatedStatus      string
@@ -346,7 +347,16 @@ func (r *fakePlatformRepo) MarkConnectionDisconnected(ctx context.Context, tenan
 }
 
 func (r *fakePlatformRepo) ListConnections(ctx context.Context, tenantID, platform string) ([]*domain.PlatformConnection, error) {
-	return nil, nil
+	if r.connections == nil {
+		return nil, nil
+	}
+	items := make([]*domain.PlatformConnection, 0, len(r.connections))
+	for _, connection := range r.connections {
+		if connection != nil && connection.TenantID == tenantID && (platform == "" || connection.Platform == platform) {
+			items = append(items, connection)
+		}
+	}
+	return items, nil
 }
 
 func (r *fakePlatformRepo) ResolveWebhookEventOwnership(ctx context.Context, platform, externalAccountID string) (*domain.WebhookEventOwnership, error) {

@@ -20,6 +20,10 @@ type FacebookLiveAPI interface {
 	ListLiveVideoComments(ctx context.Context, accessToken, liveVideoID, afterCursor string) (*facebookapi.LiveVideoCommentPage, error)
 }
 
+type FacebookCommentAccessProvider interface {
+	EvaluateFacebookCommentAccess(ctx context.Context, tenantID, connectionID string) (*domain.FacebookCommentAccess, error)
+}
+
 type FacebookCommentCollectorOptions struct {
 	Enabled             bool
 	WorkerID            string
@@ -34,13 +38,14 @@ type FacebookCommentCollectorOptions struct {
 }
 
 type FacebookCommentCollector struct {
-	repository    domain.LiveCommentBindingRepository
-	tokenProvider PlatformAccessTokenProvider
-	api           FacebookLiveAPI
-	ingestor      CanonicalChatIngestor
-	logger        *slog.Logger
-	options       FacebookCommentCollectorOptions
-	clock         Clock
+	repository     domain.LiveCommentBindingRepository
+	tokenProvider  PlatformAccessTokenProvider
+	accessProvider FacebookCommentAccessProvider
+	api            FacebookLiveAPI
+	ingestor       CanonicalChatIngestor
+	logger         *slog.Logger
+	options        FacebookCommentCollectorOptions
+	clock          Clock
 
 	mu               sync.RWMutex
 	running          bool
@@ -52,6 +57,7 @@ type FacebookCommentCollector struct {
 func NewFacebookCommentCollector(
 	repository domain.LiveCommentBindingRepository,
 	tokenProvider PlatformAccessTokenProvider,
+	accessProvider FacebookCommentAccessProvider,
 	api FacebookLiveAPI,
 	ingestor CanonicalChatIngestor,
 	logger *slog.Logger,
@@ -65,13 +71,14 @@ func NewFacebookCommentCollector(
 		clock = realClock{}
 	}
 	return &FacebookCommentCollector{
-		repository:    repository,
-		tokenProvider: tokenProvider,
-		api:           api,
-		ingestor:      ingestor,
-		logger:        logger,
-		options:       normalizeFacebookCollectorOptions(options),
-		clock:         clock,
+		repository:     repository,
+		tokenProvider:  tokenProvider,
+		accessProvider: accessProvider,
+		api:            api,
+		ingestor:       ingestor,
+		logger:         logger,
+		options:        normalizeFacebookCollectorOptions(options),
+		clock:          clock,
 	}
 }
 
@@ -79,7 +86,7 @@ func (c *FacebookCommentCollector) Run(ctx context.Context) error {
 	if !c.options.Enabled {
 		return nil
 	}
-	if c.repository == nil || c.tokenProvider == nil || c.api == nil || c.ingestor == nil {
+	if c.repository == nil || c.tokenProvider == nil || c.accessProvider == nil || c.api == nil || c.ingestor == nil {
 		return errors.New("Facebook comment collector dependencies are incomplete")
 	}
 	c.setRunning(true)
@@ -160,6 +167,15 @@ func (c *FacebookCommentCollector) runCycle(ctx context.Context) error {
 }
 
 func (c *FacebookCommentCollector) processClaim(ctx context.Context, binding *domain.LiveCommentBinding, claimToken string) {
+	access, err := c.accessProvider.EvaluateFacebookCommentAccess(ctx, binding.TenantID, binding.PlatformConnectionID)
+	if err != nil || access == nil || !access.Allowed {
+		reason := "facebook_access_denied"
+		if access != nil && strings.TrimSpace(access.BlockedReason) != "" {
+			reason = access.BlockedReason
+		}
+		_ = c.repository.MarkAuthRequired(ctx, binding.ID, claimToken, reason, c.clock.Now().UTC())
+		return
+	}
 	accessToken, err := c.tokenProvider.EnsureAccessToken(
 		ctx,
 		binding.TenantID,

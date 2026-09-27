@@ -3639,6 +3639,8 @@ components:
               items: { type: string }
             facebook_authorization:
               $ref: "#/components/schemas/FacebookAuthorizationEvidence"
+        facebook_comment_access:
+          $ref: "#/components/schemas/FacebookCommentAccess"
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     FacebookAuthorizationEvidence:
@@ -3653,6 +3655,25 @@ components:
           additionalProperties:
             type: string
             enum: [granted, declined, expired]
+    FacebookCommentAccess:
+      type: object
+      description: Server-derived Facebook comment collection decision for this Page connection. Clients must display this result and cannot select the mode or turn a denial into permission. This contains no credential and development/test permission does not attest production readiness.
+      required: [mode, allowed, development_eligible, production_approval_present, required_permissions]
+      properties:
+        mode:
+          type: string
+          enum: [DEVELOPMENT_TEST, PRODUCTION]
+        allowed: { type: boolean }
+        development_eligible: { type: boolean }
+        production_approval_present: { type: boolean }
+        required_permissions:
+          type: array
+          items: { type: string }
+        missing_permissions:
+          type: array
+          items: { type: string }
+        blocked_reason:
+          type: string
     PlatformOAuthExchangeResponse:
       type: object
       required: [platform, connections]

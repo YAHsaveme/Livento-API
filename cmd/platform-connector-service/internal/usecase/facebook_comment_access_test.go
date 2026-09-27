@@ -105,6 +105,65 @@ func TestFacebookCommentAccessConfigurationRejectsMalformedOrAmbiguousDevelopmen
 	}
 }
 
+func TestFacebookCommentAccessRequiredPermissionConfigurationFailsClosed(t *testing.T) {
+	now := time.Date(2026, time.September, 27, 10, 0, 0, 0, time.UTC)
+	for _, raw := range []string{
+		"pages_read_user_content,pages_manage_posts!",
+		"pages_read_user_content,",
+		",pages_manage_posts",
+		"pages_read_user_content,,pages_manage_posts",
+		"pages_read_user_content,   ,pages_manage_posts",
+		"   ",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			policy := loadFacebookDevelopmentPolicyWithRequiredPermissions(t, raw)
+			if policy.ConfigurationError() == nil {
+				t.Fatal("malformed required-permission configuration was accepted")
+			}
+			access := policy.Evaluate(facebookAccessConnection(now), now)
+			if access.Allowed || access.BlockedReason != "development_configuration_invalid" || len(access.RequiredPermissions) != 0 {
+				t.Fatalf("malformed configuration access = %#v", access)
+			}
+		})
+	}
+
+	production := NewFacebookCommentAccessPolicy(FacebookCommentAccessPolicyConfig{
+		Mode: "PRODUCTION", ProductionApproved: true,
+		RequiredPermissions: []string{"pages_read_user_content", "pages_manage_posts!"},
+	})
+	if production.ConfigurationError() == nil {
+		t.Fatal("malformed production required-permission configuration was accepted")
+	}
+	productionAccess := production.Evaluate(facebookAccessConnection(now), now)
+	if productionAccess.Allowed || productionAccess.BlockedReason != "configuration_invalid" {
+		t.Fatalf("malformed production configuration access = %#v", productionAccess)
+	}
+}
+
+func TestFacebookCommentAccessRequiredPermissionConfigurationPreservesValidMultiplePermissions(t *testing.T) {
+	now := time.Date(2026, time.September, 27, 10, 0, 0, 0, time.UTC)
+	policy := loadFacebookDevelopmentPolicyWithRequiredPermissions(t, " pages_read_user_content , pages_manage_posts ")
+	if err := policy.ConfigurationError(); err != nil {
+		t.Fatal(err)
+	}
+	connection := facebookAccessConnection(now)
+	denied := policy.Evaluate(connection, now)
+	if denied.Allowed || denied.BlockedReason != "required_permissions_missing" || len(denied.RequiredPermissions) != 2 || len(denied.MissingPermissions) != 1 || denied.MissingPermissions[0] != "pages_manage_posts" {
+		t.Fatalf("missing granted permission access = %#v", denied)
+	}
+	connection.Metadata["facebook_authorization"] = map[string]any{
+		"source": "graph_user_permissions", "checked_at": "2026-09-27T10:00:00Z",
+		"permissions": map[string]any{
+			"pages_read_user_content": "granted",
+			"pages_manage_posts":      "granted",
+		},
+	}
+	allowed := policy.Evaluate(connection, now)
+	if !allowed.Allowed || len(allowed.RequiredPermissions) != 2 || allowed.DevelopmentEligible != true {
+		t.Fatalf("valid multiple required permissions access = %#v", allowed)
+	}
+}
+
 func TestFacebookConnectionResponseUsesServerPolicyAndIgnoresClientLikeMetadata(t *testing.T) {
 	now := time.Date(2026, time.September, 27, 10, 0, 0, 0, time.UTC)
 	connection := facebookAccessConnection(now)
@@ -148,4 +207,15 @@ func facebookPermissionEvidence(permission, status string) map[string]any {
 		"source": "graph_user_permissions", "checked_at": "2026-09-27T10:00:00Z",
 		"permissions": map[string]any{permission: status},
 	}
+}
+
+func loadFacebookDevelopmentPolicyWithRequiredPermissions(t *testing.T, raw string) FacebookCommentAccessPolicy {
+	t.Helper()
+	t.Setenv("FACEBOOK_COMMENT_ACCESS_MODE", "DEVELOPMENT_TEST")
+	t.Setenv("FACEBOOK_APP_ID", "app-dev-1")
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("FACEBOOK_COMMENT_APP_REVIEW_APPROVED", "false")
+	t.Setenv("FACEBOOK_COMMENT_REQUIRED_PERMISSIONS", raw)
+	t.Setenv("FACEBOOK_COMMENT_DEVELOPMENT_TEST_ALLOWLIST", `[{"tenant_id":"tenant-a","connection_id":"connection-a","page_id":"page-a","app_id":"app-dev-1","environment":"development"}]`)
+	return LoadFacebookCommentAccessPolicy()
 }

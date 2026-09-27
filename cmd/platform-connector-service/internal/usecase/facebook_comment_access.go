@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/config"
@@ -55,25 +54,33 @@ func LoadFacebookCommentAccessPolicy() FacebookCommentAccessPolicy {
 	if err != nil {
 		configurationError = err.Error()
 	}
+	requiredPermissions, err := parseFacebookPermissionList(config.GetEnv("FACEBOOK_COMMENT_REQUIRED_PERMISSIONS", defaultFacebookCommentRequiredPermission))
+	if err != nil {
+		configurationError = firstFacebookConfigurationError(configurationError, err.Error())
+	}
 	return NewFacebookCommentAccessPolicy(FacebookCommentAccessPolicyConfig{
 		Mode:                 config.GetEnv("FACEBOOK_COMMENT_ACCESS_MODE", "production"),
 		AppID:                config.GetEnv("FACEBOOK_APP_ID", ""),
 		Environment:          config.GetEnv("APP_ENV", "development"),
 		ProductionApproved:   config.GetEnvBool("FACEBOOK_COMMENT_APP_REVIEW_APPROVED", false),
-		RequiredPermissions:  parseFacebookPermissionList(config.GetEnv("FACEBOOK_COMMENT_REQUIRED_PERMISSIONS", defaultFacebookCommentRequiredPermission)),
+		RequiredPermissions:  requiredPermissions,
 		DevelopmentAllowlist: allowlist,
 		ConfigurationError:   configurationError,
 	})
 }
 
 func NewFacebookCommentAccessPolicy(cfg FacebookCommentAccessPolicyConfig) FacebookCommentAccessPolicy {
+	requiredPermissions, requiredPermissionsErr := normalizeFacebookPermissions(cfg.RequiredPermissions)
 	policy := FacebookCommentAccessPolicy{
 		appID:                strings.TrimSpace(cfg.AppID),
 		environment:          strings.ToLower(strings.TrimSpace(cfg.Environment)),
 		productionApproved:   cfg.ProductionApproved,
-		requiredPermissions:  normalizeFacebookPermissions(cfg.RequiredPermissions),
+		requiredPermissions:  requiredPermissions,
 		developmentAllowlist: append([]FacebookDevelopmentAsset(nil), cfg.DevelopmentAllowlist...),
 		configurationError:   strings.TrimSpace(cfg.ConfigurationError),
+	}
+	if requiredPermissionsErr != nil {
+		policy.configurationError = firstFacebookConfigurationError(policy.configurationError, requiredPermissionsErr.Error())
 	}
 	if policy.environment == "" {
 		policy.environment = "development"
@@ -117,6 +124,14 @@ func (p FacebookCommentAccessPolicy) Evaluate(connection *domain.PlatformConnect
 		ProductionApprovalPresent: p.productionApproved,
 		RequiredPermissions:       append([]string(nil), p.requiredPermissions...),
 	}
+	if p.configurationError != "" {
+		if p.mode == domain.FacebookCommentAccessModeDevelopmentTest {
+			access.BlockedReason = "development_configuration_invalid"
+		} else {
+			access.BlockedReason = "configuration_invalid"
+		}
+		return access
+	}
 	if connection == nil || strings.TrimSpace(connection.ID) == "" {
 		access.BlockedReason = "connection_not_found"
 		return access
@@ -157,10 +172,6 @@ func (p FacebookCommentAccessPolicy) Evaluate(connection *domain.PlatformConnect
 		return access
 	}
 
-	if p.configurationError != "" {
-		access.BlockedReason = "development_configuration_invalid"
-		return access
-	}
 	if !p.developmentAssetPermitted(connection) {
 		access.BlockedReason = "development_asset_not_permitted"
 		return access
@@ -254,19 +265,17 @@ func validateFacebookDevelopmentAllowlist(assets []FacebookDevelopmentAsset) err
 	return nil
 }
 
-func parseFacebookPermissionList(raw string) []string {
-	return normalizeFacebookPermissions(strings.FieldsFunc(raw, func(value rune) bool {
-		return value == ',' || unicode.IsSpace(value)
-	}))
+func parseFacebookPermissionList(raw string) ([]string, error) {
+	return normalizeFacebookPermissions(strings.Split(raw, ","))
 }
 
-func normalizeFacebookPermissions(values []string) []string {
+func normalizeFacebookPermissions(values []string) ([]string, error) {
 	seen := map[string]struct{}{}
 	permissions := make([]string, 0, len(values))
-	for _, value := range values {
+	for index, value := range values {
 		permission := strings.ToLower(strings.TrimSpace(value))
 		if !isFacebookPermissionName(permission) {
-			continue
+			return nil, fmt.Errorf("FACEBOOK_COMMENT_REQUIRED_PERMISSIONS token %d is invalid", index+1)
 		}
 		if _, exists := seen[permission]; exists {
 			continue
@@ -275,7 +284,7 @@ func normalizeFacebookPermissions(values []string) []string {
 		permissions = append(permissions, permission)
 	}
 	sort.Strings(permissions)
-	return permissions
+	return permissions, nil
 }
 
 func isFacebookPermissionName(value string) bool {

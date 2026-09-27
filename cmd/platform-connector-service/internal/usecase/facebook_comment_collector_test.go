@@ -161,6 +161,50 @@ func TestFacebookCollectorPermitsTrustedDevelopmentAssetWithProductionApprovalFa
 	}
 }
 
+func TestFacebookCollectorFailsClosedForMalformedRequiredPermissionConfiguration(t *testing.T) {
+	now := time.Date(2026, time.August, 27, 6, 11, 30, 0, time.UTC)
+	policy := loadFacebookDevelopmentPolicyWithRequiredPermissions(t, "pages_read_user_content,pages_manage_posts!")
+	if policy.ConfigurationError() == nil {
+		t.Fatal("malformed required-permission configuration was accepted")
+	}
+	binding := facebookBinding(now.Add(-time.Minute))
+	connection := &domain.PlatformConnection{
+		ID:                binding.PlatformConnectionID,
+		TenantID:          binding.TenantID,
+		Platform:          domain.PlatformFacebook,
+		ExternalAccountID: binding.ExternalAccountID,
+		Status:            domain.ConnectionStatusActive,
+		Metadata: map[string]any{
+			"facebook_authorization": facebookPermissionEvidence("pages_read_user_content", "granted"),
+		},
+	}
+	accessService := NewPlatformOAuthService(
+		&fakePlatformRepo{connection: connection},
+		nil,
+		PlatformOAuthOptions{FacebookCommentAccessPolicy: policy},
+		catalogClock{now: now},
+	)
+	repository := &fakeLiveCommentBindingRepository{binding: binding}
+	api := &fakeFacebookLiveAPI{page: &facebookapi.LiveVideoCommentPage{}}
+	collector := NewFacebookCommentCollector(
+		repository,
+		&fakeCollectorTokenProvider{token: "must-not-be-used"},
+		accessService,
+		api,
+		&fakeCanonicalChatIngestor{},
+		nil,
+		FacebookCommentCollectorOptions{Enabled: true, WorkerID: "facebook-worker-1"},
+		catalogClock{now: now},
+	)
+
+	if err := collector.runCycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if api.token != "" || repository.authCode != "development_configuration_invalid" {
+		t.Fatalf("malformed configuration reached token or Graph path: token:%q auth:%q", api.token, repository.authCode)
+	}
+}
+
 func TestFacebookCollectorRejectsServerDeniedDevelopmentAssetBeforeTokenOrGraphAccess(t *testing.T) {
 	now := time.Date(2026, time.August, 27, 6, 12, 0, 0, time.UTC)
 	repository := &fakeLiveCommentBindingRepository{binding: facebookBinding(now.Add(-time.Minute))}

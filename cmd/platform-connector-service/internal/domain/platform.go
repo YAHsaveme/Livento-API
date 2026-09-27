@@ -22,6 +22,11 @@ const (
 )
 
 const (
+	FacebookCommentAccessModeDevelopmentTest = "DEVELOPMENT_TEST"
+	FacebookCommentAccessModeProduction      = "PRODUCTION"
+)
+
+const (
 	ConnectionStatusActive       = "active"
 	ConnectionStatusDisconnected = "disconnected"
 	ConnectionStatusExpired      = "expired"
@@ -63,17 +68,30 @@ var (
 )
 
 type PlatformConnection struct {
-	ID                string         `json:"id"`
-	TenantID          string         `json:"tenant_id"`
-	Platform          string         `json:"platform"`
-	ExternalAccountID string         `json:"external_account_id"`
-	AccountName       string         `json:"account_name"`
-	Status            string         `json:"status"`
-	TokenExpiresAt    *time.Time     `json:"token_expires_at,omitempty"`
-	RefreshExpiresAt  *time.Time     `json:"refresh_expires_at,omitempty"`
-	Metadata          map[string]any `json:"metadata,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
-	UpdatedAt         time.Time      `json:"updated_at"`
+	ID                    string                 `json:"id"`
+	TenantID              string                 `json:"tenant_id"`
+	Platform              string                 `json:"platform"`
+	ExternalAccountID     string                 `json:"external_account_id"`
+	AccountName           string                 `json:"account_name"`
+	Status                string                 `json:"status"`
+	TokenExpiresAt        *time.Time             `json:"token_expires_at,omitempty"`
+	RefreshExpiresAt      *time.Time             `json:"refresh_expires_at,omitempty"`
+	Metadata              map[string]any         `json:"metadata,omitempty"`
+	FacebookCommentAccess *FacebookCommentAccess `json:"facebook_comment_access,omitempty"`
+	CreatedAt             time.Time              `json:"created_at"`
+	UpdatedAt             time.Time              `json:"updated_at"`
+}
+
+// FacebookCommentAccess is a server-derived snapshot for the connected Page.
+// It does not contain credentials and is never accepted from client requests.
+type FacebookCommentAccess struct {
+	Mode                      string   `json:"mode"`
+	Allowed                   bool     `json:"allowed"`
+	DevelopmentEligible       bool     `json:"development_eligible"`
+	ProductionApprovalPresent bool     `json:"production_approval_present"`
+	RequiredPermissions       []string `json:"required_permissions"`
+	MissingPermissions        []string `json:"missing_permissions,omitempty"`
+	BlockedReason             string   `json:"blocked_reason,omitempty"`
 }
 
 type ConnectionProfile struct {

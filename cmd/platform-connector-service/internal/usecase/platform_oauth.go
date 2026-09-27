@@ -20,14 +20,16 @@ type PlatformOAuthOptions struct {
 	AllowedRedirectOrigins         []string
 	AppEnvironment                 string
 	CredentialEncryptionConfigured bool
+	FacebookCommentAccessPolicy    FacebookCommentAccessPolicy
 }
 
 type PlatformOAuthService struct {
-	repository domain.PlatformRepository
-	providers  map[string]provideroauth.Provider
-	state      platformOAuthStateSigner
-	clock      Clock
-	options    PlatformOAuthOptions
+	repository                  domain.PlatformRepository
+	providers                   map[string]provideroauth.Provider
+	state                       platformOAuthStateSigner
+	clock                       Clock
+	options                     PlatformOAuthOptions
+	facebookCommentAccessPolicy FacebookCommentAccessPolicy
 }
 
 func NewPlatformOAuthService(repository domain.PlatformRepository, providers []provideroauth.Provider, options PlatformOAuthOptions, clock Clock) *PlatformOAuthService {
@@ -41,9 +43,14 @@ func NewPlatformOAuthService(repository domain.PlatformRepository, providers []p
 		}
 	}
 	options.AllowedRedirectOrigins = normalizeOrigins(options.AllowedRedirectOrigins)
+	facebookCommentAccessPolicy := options.FacebookCommentAccessPolicy
+	if facebookCommentAccessPolicy.mode == "" {
+		facebookCommentAccessPolicy = NewFacebookCommentAccessPolicy(FacebookCommentAccessPolicyConfig{})
+	}
 	return &PlatformOAuthService{
 		repository: repository, providers: providerMap, clock: clock, options: options,
-		state: newPlatformOAuthStateSigner(options.StateSecret, options.StateTTL, clock),
+		state:                       newPlatformOAuthStateSigner(options.StateSecret, options.StateTTL, clock),
+		facebookCommentAccessPolicy: facebookCommentAccessPolicy,
 	}
 }
 
@@ -215,7 +222,7 @@ func (s *PlatformOAuthService) ExchangeCode(ctx context.Context, tenantID, actor
 	if len(connections) == 0 {
 		return nil, fmt.Errorf("%w: no eligible account was returned", domain.ErrValidation)
 	}
-	return &domain.PlatformExchangeCodeResponse{Platform: platform, Connections: connections}, nil
+	return &domain.PlatformExchangeCodeResponse{Platform: platform, Connections: s.withFacebookCommentAccess(connections)}, nil
 }
 
 func (s *PlatformOAuthService) ListConnections(ctx context.Context, tenantID, platform string) ([]*domain.PlatformConnection, error) {
@@ -223,7 +230,15 @@ func (s *PlatformOAuthService) ListConnections(ctx context.Context, tenantID, pl
 	if _, ok := s.providers[platform]; !ok {
 		return nil, fmt.Errorf("%w: %s", domain.ErrPlatformOAuthUnavailable, platform)
 	}
-	return s.repository.ListConnections(ctx, strings.TrimSpace(tenantID), platform)
+	connections, err := s.repository.ListConnections(ctx, strings.TrimSpace(tenantID), platform)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]*domain.PlatformConnection, 0, len(connections))
+	for _, connection := range connections {
+		items = append(items, s.withFacebookCommentAccessConnection(connection))
+	}
+	return items, nil
 }
 
 func (s *PlatformOAuthService) Disconnect(ctx context.Context, tenantID, platform, connectionID string) error {
@@ -244,7 +259,39 @@ func (s *PlatformOAuthService) RefreshConnection(ctx context.Context, tenantID, 
 	if _, err := s.refreshConnectionTokens(ctx, tenantID, platform, connectionID, 0, true); err != nil {
 		return nil, err
 	}
-	return s.repository.GetConnection(ctx, tenantID, connectionID)
+	connection, err := s.repository.GetConnection(ctx, tenantID, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	return s.withFacebookCommentAccessConnection(connection), nil
+}
+
+// EvaluateFacebookCommentAccess is used by the backend collector and returns
+// only a non-sensitive decision snapshot. Callers cannot select its mode.
+func (s *PlatformOAuthService) EvaluateFacebookCommentAccess(ctx context.Context, tenantID, connectionID string) (*domain.FacebookCommentAccess, error) {
+	connection, err := s.repository.GetConnection(ctx, strings.TrimSpace(tenantID), strings.TrimSpace(connectionID))
+	if err != nil {
+		return nil, err
+	}
+	return s.facebookCommentAccessPolicy.Evaluate(connection, s.clock.Now().UTC()), nil
+}
+
+func (s *PlatformOAuthService) withFacebookCommentAccess(connections []domain.PlatformConnection) []domain.PlatformConnection {
+	for index := range connections {
+		connections[index] = *s.withFacebookCommentAccessConnection(&connections[index])
+	}
+	return connections
+}
+
+func (s *PlatformOAuthService) withFacebookCommentAccessConnection(connection *domain.PlatformConnection) *domain.PlatformConnection {
+	if connection == nil {
+		return nil
+	}
+	copy := *connection
+	if copy.Platform == domain.PlatformFacebook {
+		copy.FacebookCommentAccess = s.facebookCommentAccessPolicy.Evaluate(&copy, s.clock.Now().UTC())
+	}
+	return &copy
 }
 
 // EnsureAccessToken returns a backend-only capability. Never expose it to browsers, logs or AI providers.

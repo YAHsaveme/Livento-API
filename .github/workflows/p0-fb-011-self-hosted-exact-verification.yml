@@ -38,16 +38,6 @@ jobs:
           docker version
           docker info >/dev/null
           docker compose version
-          if command -v jq >/dev/null 2>&1; then
-            jq --version
-          else
-            echo 'runner.jq=missing; Compose Config will run the unchanged jq filter in an isolated container.'
-          fi
-          if command -v pwsh >/dev/null 2>&1; then
-            pwsh --version
-          else
-            echo 'runner.pwsh=missing; Release Probe Plans will run the unchanged script in an isolated PowerShell container.'
-          fi
 
   format:
     name: Format and Contracts
@@ -265,17 +255,20 @@ jobs:
 
       - name: Validate comment relay canary plan without network mutation
         shell: bash
+        working-directory: cmd/platform-connector-service
+        env:
+          LIVENTO_COMMENT_RELAY_API_BASE_URL: https://staging.example.com/api/v1
+          LIVENTO_COMMENT_RELAY_TENANT_ID: ci-release-probe
+          LIVENTO_COMMENT_RELAY_SESSION_ID: 00000000-0000-4000-8000-000000000001
+          LIVENTO_COMMENT_RELAY_TARGET_ENVIRONMENT: staging
         run: >-
-          docker run --rm --network none
-          --volume "$PWD:/workspace:ro"
-          --workdir /workspace
-          mcr.microsoft.com/powershell:7.4-ubuntu-22.04
-          pwsh -NoProfile -File scripts/production/Invoke-LiventoCommentRelayCanary.ps1
-          -TenantID ci-release-probe
-          -SessionID 00000000-0000-4000-8000-000000000001
-          -ApiBaseURL https://staging.example.com/api/v1
-          -TargetEnvironment Staging
-          -Profile Canary
+          go run ./tools/comment-relay-canary
+          -messages=3
+          -concurrency=1
+          -target-rps=2
+          -p95-threshold=1500ms
+          -max-error-rate=0
+          -source=tiktok_studio_companion
 
   build:
     name: Build (platform-connector-service)
@@ -391,11 +384,16 @@ jobs:
 
       - name: Validate ECS ADOT sidecar JSON
         shell: bash
-        run: >-
-          docker run --rm --network none
-          --volume "$PWD/deployments/observability/aws/ecs-adot-sidecar.container-definition.json:/input.json:ro"
-          jqlang/jq:1.7.1
-          --exit-status 'type == "object"' /input.json
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          value = json.loads(Path("deployments/observability/aws/ecs-adot-sidecar.container-definition.json").read_text(encoding="utf-8"))
+          if type(value) is not dict:
+              raise SystemExit("ECS ADOT sidecar definition must be a JSON object")
+          PY
 
       - name: Validate Collector component schemas
         shell: bash

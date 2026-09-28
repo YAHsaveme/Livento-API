@@ -41,7 +41,7 @@ jobs:
           if command -v jq >/dev/null 2>&1; then
             jq --version
           else
-            echo 'runner.jq=missing; Compose Config will provision the package before its unchanged jq gate.'
+            echo 'runner.jq=missing; Compose Config will run the unchanged jq filter in an isolated container.'
           fi
           if command -v pwsh >/dev/null 2>&1; then
             pwsh --version
@@ -389,24 +389,13 @@ jobs:
           --file deployments/observability/compose.yaml
           config --quiet
 
-      - name: Provision jq required by the existing Compose gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          if command -v jq >/dev/null 2>&1; then
-            jq --version
-            exit 0
-          fi
-          if ! command -v sudo >/dev/null 2>&1; then
-            echo 'Missing jq and sudo; self-hosted runner cannot provision the required Compose validator.' >&2
-            exit 1
-          fi
-          sudo apt-get update
-          sudo apt-get install --yes jq
-          jq --version
-
       - name: Validate ECS ADOT sidecar JSON
-        run: jq --exit-status 'type == "object"' deployments/observability/aws/ecs-adot-sidecar.container-definition.json
+        shell: bash
+        run: >-
+          docker run --rm --network none
+          --volume "$PWD/deployments/observability/aws/ecs-adot-sidecar.container-definition.json:/input.json:ro"
+          jqlang/jq:1.7.1
+          --exit-status 'type == "object"' /input.json
 
       - name: Validate Collector component schemas
         shell: bash

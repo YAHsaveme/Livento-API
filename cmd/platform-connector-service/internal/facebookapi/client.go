@@ -67,6 +67,15 @@ type LiveVideoComment struct {
 	CreatedTime time.Time
 }
 
+// LiveVideo contains only provider state and identity. SecureStreamURL is
+// deliberately not serializable; callers must persist it in the destination
+// vault and must never return or log it.
+type LiveVideo struct {
+	ID              string `json:"id"`
+	Status          string `json:"status"`
+	SecureStreamURL string `json:"-"`
+}
+
 func NewClient(config Config) (*Client, error) {
 	baseURL := strings.TrimSpace(config.BaseURL)
 	parsed, err := url.Parse(baseURL)
@@ -178,6 +187,131 @@ func (c *Client) ListLiveVideoComments(
 		page.Comments = append(page.Comments, comment)
 	}
 	return page, nil
+}
+
+func (c *Client) CreateUnpublishedLiveVideo(ctx context.Context, accessToken, pageID, title, description string) (*LiveVideo, error) {
+	accessToken = strings.TrimSpace(accessToken)
+	pageID = strings.TrimSpace(pageID)
+	if accessToken == "" {
+		return nil, ErrAccessTokenRequired
+	}
+	if pageID == "" {
+		return nil, errors.New("facebook page id is required")
+	}
+	form := url.Values{"status": {"UNPUBLISHED"}, "title": {strings.TrimSpace(title)}, "description": {strings.TrimSpace(description)}}
+	return c.liveVideoRequest(ctx, http.MethodPost, pageID+"/live_videos", accessToken, form)
+}
+
+// GetPageLiveVideo verifies ownership by resolving the ID from the intended
+// Page's Live Video edge. A supplied ID is never accepted from a global lookup.
+func (c *Client) GetPageLiveVideo(ctx context.Context, accessToken, pageID, liveVideoID string) (*LiveVideo, error) {
+	accessToken = strings.TrimSpace(accessToken)
+	pageID = strings.TrimSpace(pageID)
+	liveVideoID = strings.TrimSpace(liveVideoID)
+	if accessToken == "" {
+		return nil, ErrAccessTokenRequired
+	}
+	if pageID == "" || liveVideoID == "" {
+		return nil, errors.New("facebook page and live video id are required")
+	}
+	endpoint := *c.baseURL
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + url.PathEscape(pageID) + "/live_videos"
+	endpoint.RawQuery = url.Values{"fields": {"id"}, "limit": {"100"}}.Encode()
+	body, err := c.do(ctx, http.MethodGet, endpoint, accessToken, nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Data []struct {
+			ID              string `json:"id"`
+			Status          string `json:"status"`
+			SecureStreamURL string `json:"secure_stream_url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, errors.New("decode Facebook live video list response")
+	}
+	for _, item := range payload.Data {
+		if strings.TrimSpace(item.ID) == liveVideoID {
+			return c.liveVideoRequest(ctx, http.MethodGet, liveVideoID, accessToken, url.Values{"fields": {"id,status,secure_stream_url"}})
+		}
+	}
+	return nil, ErrLiveVideoNotFound
+}
+
+func (c *Client) PublishLiveVideo(ctx context.Context, accessToken, liveVideoID string) error {
+	_, err := c.liveVideoRequest(ctx, http.MethodPost, strings.TrimSpace(liveVideoID), accessToken, url.Values{"status": {"LIVE_NOW"}})
+	return err
+}
+
+func (c *Client) EndLiveVideo(ctx context.Context, accessToken, liveVideoID string) error {
+	_, err := c.liveVideoRequest(ctx, http.MethodPost, strings.TrimSpace(liveVideoID), accessToken, url.Values{"end_live_video": {"true"}})
+	return err
+}
+
+var ErrLiveVideoNotFound = errors.New("facebook live video was not found on the expected page")
+
+func (c *Client) liveVideoRequest(ctx context.Context, method, path, accessToken string, form url.Values) (*LiveVideo, error) {
+	accessToken = strings.TrimSpace(accessToken)
+	path = strings.Trim(path, "/")
+	if accessToken == "" {
+		return nil, ErrAccessTokenRequired
+	}
+	if path == "" {
+		return nil, errors.New("facebook live video path is required")
+	}
+	endpoint := *c.baseURL
+	parts := strings.Split(path, "/")
+	for index, part := range parts {
+		parts[index] = url.PathEscape(part)
+	}
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + strings.Join(parts, "/")
+	if form != nil {
+		endpoint.RawQuery = form.Encode()
+	}
+	body, err := c.do(ctx, method, endpoint, accessToken, nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		ID              string `json:"id"`
+		Status          string `json:"status"`
+		SecureStreamURL string `json:"secure_stream_url"`
+		Success         bool   `json:"success"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, errors.New("decode Facebook live video response")
+	}
+	if method == http.MethodPost && strings.TrimSpace(payload.ID) == "" && !payload.Success {
+		return nil, errors.New("Facebook live video response did not confirm success")
+	}
+	return &LiveVideo{ID: strings.TrimSpace(payload.ID), Status: strings.TrimSpace(payload.Status), SecureStreamURL: strings.TrimSpace(payload.SecureStreamURL)}, nil
+}
+
+func (c *Client) do(ctx context.Context, method string, endpoint url.URL, accessToken string, body io.Reader) ([]byte, error) {
+	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
+	if err != nil {
+		return nil, fmt.Errorf("create Facebook Graph API request: %w", err)
+	}
+	request.Header.Set("Authorization", "Bearer "+accessToken)
+	request.Header.Set("Accept", "application/json")
+	request.Header.Set("User-Agent", "Livento-Platform-Connector/1.0")
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("Facebook Graph API unavailable: %w", err)
+	}
+	defer response.Body.Close()
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxProviderResponseSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("read Facebook Graph API response: %w", err)
+	}
+	if len(responseBody) > maxProviderResponseSize {
+		return nil, errors.New("facebook Graph API response exceeded size limit")
+	}
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return nil, parseAPIError(response, responseBody)
+	}
+	return responseBody, nil
 }
 
 func parseAPIError(response *http.Response, body []byte) *APIError {

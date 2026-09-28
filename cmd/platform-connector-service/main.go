@@ -126,6 +126,32 @@ func main() {
 		nil,
 	)
 	platformOAuthHandler := httpdelivery.NewPlatformOAuthHandler(platformOAuthService, jwtCfg)
+	facebookLiveBindingRepository := repository.NewPostgresFacebookLiveBindingRepository(dbPool, credentialKeyring)
+	facebookLiveAccessPolicy := usecase.LoadFacebookLiveAccessPolicy()
+	var facebookLiveLifecycle *usecase.FacebookLiveLifecycle
+	facebookLiveVersion := strings.Trim(config.GetEnv("FACEBOOK_GRAPH_API_VERSION", ""), "/ ")
+	if facebookLiveVersion != "" {
+		facebookLiveBaseURL := config.GetEnv("FACEBOOK_GRAPH_API_BASE_URL", "")
+		officialFacebookLiveBaseURL := "https://graph.facebook.com/" + facebookLiveVersion
+		if strings.TrimSpace(facebookLiveBaseURL) == "" {
+			facebookLiveBaseURL = officialFacebookLiveBaseURL
+		}
+		if strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") && facebookLiveBaseURL != officialFacebookLiveBaseURL {
+			logger.Error("production Facebook Live lifecycle must use the official versioned Graph API endpoint", "error_kind", "facebook_api_endpoint")
+		} else if facebookLiveClient, clientErr := facebookapi.NewClient(facebookapi.Config{BaseURL: facebookLiveBaseURL}); clientErr != nil {
+			logger.Error("invalid Facebook Live Graph API configuration", "error_kind", "facebook_api_endpoint")
+		} else {
+			facebookLiveLifecycle = usecase.NewFacebookLiveLifecycle(
+				facebookLiveBindingRepository,
+				platformRepo,
+				platformOAuthService,
+				facebookLiveClient,
+				facebookLiveAccessPolicy,
+				nil,
+			)
+		}
+	}
+	facebookLiveLifecycleHandler := httpdelivery.NewFacebookLiveLifecycleHandler(facebookLiveLifecycle, jwtCfg)
 	tiktokUsecase := usecase.NewTikTokUsecaseWithOptions(platformRepo, tiktokClient, logger, nil, usecase.TikTokOptions{
 		OAuthStateSecret:               tiktokCfg.OAuthStateSecret,
 		LiveEmbedDomain:                tiktokCfg.LiveEmbedDomain,
@@ -510,6 +536,7 @@ func main() {
 	integrationHandler.RegisterRoutes(r)
 	commentReadinessHandler.RegisterRoutes(r)
 	broadcastDestinationHandler.RegisterPublicRoutes(r)
+	facebookLiveLifecycleHandler.RegisterRoutes(r)
 	r.Route("/api/v1", func(r chi.Router) {
 		webhookHandler.RegisterRoutes(r)
 		tiktokHandler.RegisterRoutes(r)
@@ -517,6 +544,7 @@ func main() {
 		integrationHandler.RegisterRoutes(r)
 		commentReadinessHandler.RegisterRoutes(r)
 		broadcastDestinationHandler.RegisterPublicRoutes(r)
+		facebookLiveLifecycleHandler.RegisterRoutes(r)
 		httpdelivery.NewPlatformAdapterHandlerWithOptions(r, platformAdapterRouter, jwtCfg, platformEventSimulatorEnabled)
 		commentRelayHandler.RegisterRoutes(r)
 	})

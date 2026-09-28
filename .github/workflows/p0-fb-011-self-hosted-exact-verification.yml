@@ -1,0 +1,424 @@
+name: P0-FB-011 Self-Hosted Exact-Head Verification
+
+on:
+  push:
+    branches:
+      - ci/p0-fb-011-self-hosted-exact-verification
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: p0-fb-011-self-hosted-exact-verification-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOFLAGS: -mod=readonly
+  CANDIDATE_SHA: c33a3815cdc006b5e74a681d9ecdca7d4b100716
+
+jobs:
+  runner-preflight:
+    name: Runner Infrastructure Preflight
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - name: Record runner identity and diagnose required infrastructure
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME"
+          for tool in bash git python3 docker jq gcc openssl pwsh; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "Missing required self-hosted runner tool: $tool" >&2
+              exit 1
+            fi
+          done
+          gcc --version
+          docker version
+          docker info >/dev/null
+          docker compose version
+
+  format:
+    name: Format and Contracts
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact P0-FB-011 candidate with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Check gofmt
+        shell: bash
+        run: |
+          set -euo pipefail
+          files="$(gofmt -l ./pkg ./cmd)"
+          if [ -n "$files" ]; then
+            echo "Files need gofmt:"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: Check module manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for module in pkg cmd/*; do
+            if [ ! -f "${module}/go.mod" ]; then
+              continue
+            fi
+            echo "Checking ${module}"
+            (
+              cd "${module}"
+              GOFLAGS='' GOWORK=off go mod tidy -diff
+            )
+          done
+
+      - name: Verify repository boundaries and module registration
+        run: python3 scripts/verify-repository-structure.py
+
+      - name: Verify reviewed AI contracts without running AI
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-ai-contracts.py
+          python3 scripts/sync-runtime-operations-contract.py --check
+
+  platform-connector-test:
+    name: Test (platform-connector-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: format
+    steps:
+      - name: Checkout exact P0-FB-011 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet
+        working-directory: cmd/platform-connector-service
+        run: go vet ./...
+
+      - name: Scan reachable Go vulnerabilities
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.work
+          work-dir: cmd/platform-connector-service
+          go-package: ./...
+
+      - name: Linux test with race detector
+        working-directory: cmd/platform-connector-service
+        run: go test -race -count=1 -cover ./...
+
+  postgres-integration:
+    name: PostgreSQL Intake and Lease Integration
+    runs-on: [self-hosted, linux, x64]
+    needs: format
+    steps:
+      - name: Checkout exact P0-FB-011 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Provision isolated loopback PostgreSQL database
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="p0-fb-011-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          password="$(openssl rand -hex 24)"
+          docker run --detach --rm \
+            --name "$container" \
+            --publish 127.0.0.1::5432 \
+            --env POSTGRES_DB=livento_facebook_comment_test \
+            --env POSTGRES_USER=postgres \
+            --env POSTGRES_PASSWORD="$password" \
+            postgres:16-alpine >/dev/null
+          port="$(docker port "$container" 5432/tcp | sed -E 's/.*:([0-9]+)$/\1/')"
+          if [ -z "$port" ]; then
+            echo 'Unable to determine disposable PostgreSQL loopback port.' >&2
+            exit 1
+          fi
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" pg_isready -U postgres -d livento_facebook_comment_test >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo 'Disposable PostgreSQL did not become ready.' >&2
+              docker logs "$container" >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          printf 'P0_FB_011_POSTGRES_CONTAINER=%s\n' "$container" >> "$GITHUB_ENV"
+          printf 'LIVENTO_FACEBOOK_COMMENT_TEST_DATABASE_URL=postgres://postgres:%s@127.0.0.1:%s/livento_facebook_comment_test?sslmode=disable\n' \
+            "$password" "$port" >> "$GITHUB_ENV"
+
+      - name: Run opt-in Facebook intake and lease integration suite
+        working-directory: cmd/platform-connector-service
+        run: >-
+          go test -count=1 -v
+          -run '^TestPostgresFacebookCommentIntakeFencesWritesDeduplicatesAndQuarantines$'
+          ./internal/repository
+
+      - name: Destroy disposable PostgreSQL database
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${P0_FB_011_POSTGRES_CONTAINER:-}" ]; then
+            docker rm --force "$P0_FB_011_POSTGRES_CONTAINER" >/dev/null 2>&1 || true
+          fi
+
+  release-probes:
+    name: Release Probe Plans
+    runs-on: [self-hosted, linux, x64]
+    needs: format
+    steps:
+      - name: Checkout exact P0-FB-011 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Validate comment relay canary plan without network mutation
+        shell: pwsh
+        run: >-
+          ./scripts/production/Invoke-LiventoCommentRelayCanary.ps1
+          -TenantID ci-release-probe
+          -SessionID 00000000-0000-4000-8000-000000000001
+          -ApiBaseURL https://staging.example.com/api/v1
+          -TargetEnvironment Staging
+          -Profile Canary
+
+  build:
+    name: Build (platform-connector-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: platform-connector-test
+    steps:
+      - name: Checkout exact P0-FB-011 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Build service binary
+        working-directory: cmd/platform-connector-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../../build
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -trimpath \
+            -ldflags="-s -w -X main.version=${CANDIDATE_SHA}" \
+            -o ../../build/platform-connector-service .
+          test -s ../../build/platform-connector-service
+
+      - name: Upload service binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: platform-connector-service-linux-amd64-${{ env.CANDIDATE_SHA }}
+          path: build/platform-connector-service
+          if-no-files-found: error
+          retention-days: 7
+
+  docker:
+    name: Docker Build (platform-connector-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: platform-connector-test
+    steps:
+      - name: Checkout exact P0-FB-011 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Build image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            SERVICE_NAME=platform-connector-service
+            VERSION=${{ env.CANDIDATE_SHA }}
+          push: false
+          load: false
+          platforms: linux/amd64,linux/arm64
+          tags: livento/platform-connector-service:${{ env.CANDIDATE_SHA }}
+
+  compose:
+    name: Compose Config
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact P0-FB-011 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Validate docker-compose.yaml
+        run: docker compose --env-file .env.example config --quiet
+
+      - name: Validate local observability stack
+        run: >-
+          docker compose
+          --env-file deployments/observability/.env.example
+          --file deployments/observability/compose.yaml
+          config --quiet
+
+      - name: Validate ECS ADOT sidecar JSON
+        run: jq --exit-status 'type == "object"' deployments/observability/aws/ecs-adot-sidecar.container-definition.json
+
+      - name: Validate Collector component schemas
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none \
+            --volume "$PWD/deployments/observability/otel-collector.local.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            otel/opentelemetry-collector-contrib:0.156.0@sha256:125bdbeb7590cc1952c5b3430ecf14063568980c2c93d5b38676cc0446ed8108 \
+            validate --config=/etc/otelcol-contrib/config.yaml
+          for config in \
+            deployments/observability/aws/ecs-collector.xray.yaml \
+            deployments/k8s-overlays/aws-observability/otel-collector.xray.yaml; do
+            docker run --rm --network none \
+              --env AWS_REGION=ap-northeast-2 \
+              --volume "$PWD/$config:/etc/otelcol-contrib/config.yaml:ro" \
+              otel/opentelemetry-collector-contrib:0.156.0@sha256:125bdbeb7590cc1952c5b3430ecf14063568980c2c93d5b38676cc0446ed8108 \
+              validate --config=/etc/otelcol-contrib/config.yaml
+          done
+
+  secret-scan:
+    name: Secret Scan
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact P0-FB-011 candidate with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Scan Git history without network access
+        run: >-
+          docker run --rm --network none
+          --volume "$PWD:/repo:ro"
+          zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+          git --redact --no-banner /repo

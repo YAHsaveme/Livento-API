@@ -48,6 +48,9 @@ func (u *streamUsecase) UpdateSession(ctx context.Context, tenantID, sessionID, 
 		session.Description = strings.TrimSpace(*req.Description)
 	}
 	if req.PlatformAccountID != nil {
+		if session.Platform == domain.PlatformFacebook && strings.TrimSpace(*req.PlatformAccountID) != session.PlatformAccountID {
+			return nil, fmt.Errorf("%w: Facebook Page is immutable after verified provisioning", domain.ErrPlatformBindingDenied)
+		}
 		session.PlatformAccountID = strings.TrimSpace(*req.PlatformAccountID)
 	}
 	if req.AutoStart != nil {

@@ -221,25 +221,31 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 	}
 
 	var response domain.LiveChatInputResponse
-	err = u.withRetry(ctx, func(attemptCtx context.Context) error {
+	attempts, err := u.withRetry(ctx, func(attemptCtx context.Context) error {
 		var callErr error
 		response, callErr = u.runtime.SubmitLiveInput(attemptCtx, aiSessionID, request)
 		return callErr
 	})
 	if err != nil {
-		u.failIdempotency(ctx, request, err)
-		u.opts.BudgetGuard.Release(ctx, request.TenantID, request.RequestID, "live_chat_runtime_failed")
+		return u.reportDeliveryFailure(ctx, event, message, aiSessionID, request, attempts, err)
+	}
+
+	// A retryable outcome must not consume the stable identity: the claim is
+	// released so a later attempt can still deliver.
+	if domain.IsLiveChatStatusRetryable(response.Status) {
+		u.releaseIdempotencyClaim(ctx, request)
 		return &domain.LiveChatInputResult{
-			Status:         "failed",
-			Reason:         "runtime_call_failed",
+			Status:         response.Status,
 			EventID:        event.EventID,
 			RequestID:      request.RequestID,
 			IdempotencyKey: request.IdempotencyKey,
 			TenantID:       message.TenantID,
 			SessionID:      message.SessionID,
 			AISessionID:    aiSessionID,
+			AIJobID:        response.AIJobID,
 			Output:         request.OutputRequested,
-		}, err
+			Attempts:       attempts,
+		}, nil
 	}
 
 	if err := u.completeIdempotency(ctx, request, response); err != nil {
@@ -254,11 +260,12 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 			AISessionID:    aiSessionID,
 			AIJobID:        response.AIJobID,
 			Output:         request.OutputRequested,
+			Attempts:       attempts,
 		}, err
 	}
 
 	return &domain.LiveChatInputResult{
-		Status:         firstNonEmpty(response.Status, "accepted"),
+		Status:         firstNonEmpty(response.Status, domain.LiveChatDeliveryStatusUnknown),
 		EventID:        event.EventID,
 		RequestID:      request.RequestID,
 		IdempotencyKey: request.IdempotencyKey,
@@ -267,7 +274,49 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 		AISessionID:    aiSessionID,
 		AIJobID:        response.AIJobID,
 		Output:         request.OutputRequested,
+		Attempts:       attempts,
 	}, nil
+}
+
+// reportDeliveryFailure turns a bounded retry exhaustion into an explicit,
+// audited non-deliverable outcome instead of a silent drop. The stable
+// identity is marked terminal so the work does not retry forever.
+func (u *LiveChatInputUsecase) reportDeliveryFailure(
+	ctx context.Context,
+	event eventbus.Event,
+	message domain.NormalizedChatMessage,
+	aiSessionID string,
+	request domain.LiveChatInputRequest,
+	attempts int,
+	cause error,
+) (*domain.LiveChatInputResult, error) {
+	u.failIdempotency(ctx, request, cause, domain.AIRequestStatusNonDeliverable)
+	u.opts.BudgetGuard.Release(ctx, request.TenantID, request.RequestID, "live_chat_runtime_failed")
+	return &domain.LiveChatInputResult{
+		Status:         domain.LiveChatDeliveryStatusNonDeliverable,
+		Reason:         "delivery_retry_exhausted",
+		EventID:        event.EventID,
+		RequestID:      request.RequestID,
+		IdempotencyKey: request.IdempotencyKey,
+		TenantID:       message.TenantID,
+		SessionID:      message.SessionID,
+		AISessionID:    aiSessionID,
+		Output:         request.OutputRequested,
+		Attempts:       attempts,
+	}, &domain.LiveChatRetryExhaustedError{Attempts: attempts, Cause: cause}
+}
+
+func (u *LiveChatInputUsecase) releaseIdempotencyClaim(ctx context.Context, request domain.LiveChatInputRequest) {
+	if u.opts.IdempotencyStore == nil {
+		return
+	}
+	if _, err := u.opts.IdempotencyStore.ReleaseAIRequestClaim(ctx, request.TenantID, request.IdempotencyKey, u.opts.Clock()); err != nil {
+		u.logger.Warn("failed to release AI request claim for a retryable delivery outcome",
+			"request_id", request.RequestID,
+			"idempotency_key", request.IdempotencyKey,
+			"error", err,
+		)
+	}
 }
 
 func (u *LiveChatInputUsecase) claimIdempotency(
@@ -323,13 +372,14 @@ func (u *LiveChatInputUsecase) completeIdempotency(ctx context.Context, request 
 	return nil
 }
 
-func (u *LiveChatInputUsecase) failIdempotency(ctx context.Context, request domain.LiveChatInputRequest, cause error) {
+func (u *LiveChatInputUsecase) failIdempotency(ctx context.Context, request domain.LiveChatInputRequest, cause error, status domain.AIRequestStatus) {
 	if u.opts.IdempotencyStore == nil || cause == nil {
 		return
 	}
 	_, err := u.opts.IdempotencyStore.FailAIRequest(ctx, request.TenantID, request.IdempotencyKey, domain.AIRequestFailure{
 		ErrorMessage: cause.Error(),
 		FailedAt:     u.opts.Clock(),
+		Status:       status,
 	})
 	if err != nil {
 		u.logger.Warn("failed to mark AI request idempotency record as failed",
@@ -403,14 +453,17 @@ func resolveLiveChatRequestIdentity(event eventbus.Event, message domain.Normali
 	return requestID, idempotencyKey
 }
 
-func (u *LiveChatInputUsecase) withRetry(ctx context.Context, fn func(context.Context) error) error {
+// withRetry runs fn up to 1+len(RetryBackoffs) times and reports how many
+// attempts were spent, so exhaustion can be stated explicitly rather than
+// surfacing as an opaque last error.
+func (u *LiveChatInputUsecase) withRetry(ctx context.Context, fn func(context.Context) error) (int, error) {
 	var lastErr error
 	for attempt := 0; attempt <= len(u.opts.RetryBackoffs); attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, u.opts.RequestTimeout)
 		lastErr = fn(attemptCtx)
 		cancel()
 		if lastErr == nil {
-			return nil
+			return attempt + 1, nil
 		}
 		if attempt == len(u.opts.RetryBackoffs) {
 			break
@@ -421,11 +474,11 @@ func (u *LiveChatInputUsecase) withRetry(ctx context.Context, fn func(context.Co
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return attempt + 1, ctx.Err()
 		case <-timer.C:
 		}
 	}
-	return lastErr
+	return len(u.opts.RetryBackoffs) + 1, lastErr
 }
 
 func decodeChatMessage(payload any) (domain.NormalizedChatMessage, error) {

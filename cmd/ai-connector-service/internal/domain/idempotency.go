@@ -13,11 +13,19 @@ const (
 	AIRequestStatusCompleted  AIRequestStatus = "completed"
 	AIRequestStatusFailed     AIRequestStatus = "failed"
 	AIRequestStatusSkipped    AIRequestStatus = "skipped"
+	// AIRequestStatusNonDeliverable is the audited terminal state of a
+	// bounded retry exhaustion. It is distinct from failed so an exhausted
+	// identity is not retried like a transient transport failure.
+	AIRequestStatusNonDeliverable AIRequestStatus = "non_deliverable"
 )
 
 var (
 	ErrAIRequestNotFound   = errors.New("ai request not found")
 	ErrIdempotencyConflict = errors.New("idempotency key was reused with a different payload")
+	// ErrAIRequestStaleClaim reports that the worker no longer owns the
+	// claim it tried to complete: a newer attempt or outcome already won.
+	// A stale worker must not overwrite it.
+	ErrAIRequestStaleClaim = errors.New("ai request claim is no longer owned by this worker")
 )
 
 type AIRequestRecord struct {
@@ -58,10 +66,18 @@ type AIRequestCompletion struct {
 type AIRequestFailure struct {
 	ErrorMessage string
 	FailedAt     time.Time
+	// Status overrides the terminal status, defaulting to failed. It lets a
+	// bounded-retry exhaustion record a non_deliverable terminal state that
+	// is distinguishable from a plain transport failure.
+	Status AIRequestStatus
 }
 
 type AIRequestRepository interface {
 	ClaimAIRequest(ctx context.Context, record *AIRequestRecord, lockUntil time.Time) (*AIRequestClaim, error)
 	CompleteAIRequest(ctx context.Context, tenantID, idempotencyKey string, patch AIRequestCompletion) (*AIRequestRecord, error)
 	FailAIRequest(ctx context.Context, tenantID, idempotencyKey string, patch AIRequestFailure) (*AIRequestRecord, error)
+	// ReleaseAIRequestClaim clears the claim lock without consuming the
+	// stable identity, so a later attempt can still deliver. It is used for
+	// retryable outcomes, which must never be closed as done.
+	ReleaseAIRequestClaim(ctx context.Context, tenantID, idempotencyKey string, releasedAt time.Time) (*AIRequestRecord, error)
 }

@@ -52,6 +52,10 @@ type fakeAIRequestStore struct {
 	failedTenant    string
 	failedKey       string
 	failedPatch     domain.AIRequestFailure
+	releaseCalls    int
+	releaseErr      error
+	releasedTenant  string
+	releasedKey     string
 }
 
 type fakeLiveChatContextBuilder struct {
@@ -116,11 +120,29 @@ func (s *fakeAIRequestStore) FailAIRequest(_ context.Context, tenantID, idempote
 	if s.failErr != nil {
 		return nil, s.failErr
 	}
+	status := patch.Status
+	if status == "" {
+		status = domain.AIRequestStatusFailed
+	}
 	return &domain.AIRequestRecord{
 		TenantID:       tenantID,
 		IdempotencyKey: idempotencyKey,
-		Status:         domain.AIRequestStatusFailed,
+		Status:         status,
 		ErrorMessage:   patch.ErrorMessage,
+	}, nil
+}
+
+func (s *fakeAIRequestStore) ReleaseAIRequestClaim(_ context.Context, tenantID, idempotencyKey string, releasedAt time.Time) (*domain.AIRequestRecord, error) {
+	s.releaseCalls++
+	s.releasedTenant = tenantID
+	s.releasedKey = idempotencyKey
+	if s.releaseErr != nil {
+		return nil, s.releaseErr
+	}
+	return &domain.AIRequestRecord{
+		TenantID:       tenantID,
+		IdempotencyKey: idempotencyKey,
+		Status:         domain.AIRequestStatusProcessing,
 	}, nil
 }
 

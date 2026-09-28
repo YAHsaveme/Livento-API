@@ -69,12 +69,35 @@ func (r *postgresCommentInboxRepository) StoreCanonical(
 	ctx context.Context,
 	message domain.NormalizedChatMessage,
 ) (*domain.CommentInboxRecord, bool, error) {
+	return r.storeCanonical(ctx, message, nil)
+}
+
+func (r *postgresCommentInboxRepository) StoreFacebookCanonical(
+	ctx context.Context,
+	message domain.NormalizedChatMessage,
+	fence domain.FacebookCommentIntakeFence,
+) (*domain.CommentInboxRecord, bool, error) {
+	return r.storeCanonical(ctx, message, &fence)
+}
+
+func (r *postgresCommentInboxRepository) storeCanonical(
+	ctx context.Context,
+	message domain.NormalizedChatMessage,
+	facebookFence *domain.FacebookCommentIntakeFence,
+) (*domain.CommentInboxRecord, bool, error) {
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback(ctx)
-
+	if facebookFence != nil {
+		if !facebookFenceMatchesMessage(*facebookFence, message) {
+			return nil, false, domain.ErrCommentBindingMismatch
+		}
+		if err := ensureFacebookCommentFence(ctx, tx, *facebookFence); err != nil {
+			return nil, false, err
+		}
+	}
 	message, err = bindCommentToSession(ctx, tx, message)
 	if err != nil {
 		return nil, false, err
@@ -521,7 +544,69 @@ func canonicalCommentContentHash(message domain.NormalizedChatMessage) string {
 		message.UserName,
 		message.NormalizedText,
 		message.Language,
+		message.ReceivedAt.UTC().Format(time.RFC3339Nano),
 	)
+}
+
+func facebookFenceMatchesMessage(fence domain.FacebookCommentIntakeFence, message domain.NormalizedChatMessage) bool {
+	return strings.TrimSpace(message.TenantID) == strings.TrimSpace(fence.TenantID) &&
+		strings.TrimSpace(message.SessionID) == strings.TrimSpace(fence.SessionID) &&
+		strings.EqualFold(strings.TrimSpace(message.Platform), domain.PlatformFacebook) &&
+		strings.TrimSpace(message.PlatformConnectionID) == strings.TrimSpace(fence.PlatformConnectionID) &&
+		strings.TrimSpace(message.PlatformAccountID) == strings.TrimSpace(fence.ExternalAccountID) &&
+		commentMetadataString(message.Metadata, "external_session_id", "facebook_live_video_id") == strings.TrimSpace(fence.ExternalLiveID)
+}
+
+func ensureFacebookCommentFence(ctx context.Context, tx pgx.Tx, fence domain.FacebookCommentIntakeFence) error {
+	if strings.TrimSpace(fence.BindingID) == "" || strings.TrimSpace(fence.ClaimToken) == "" ||
+		strings.TrimSpace(fence.TenantID) == "" || strings.TrimSpace(fence.SessionID) == "" ||
+		strings.TrimSpace(fence.PlatformConnectionID) == "" || strings.TrimSpace(fence.ExternalAccountID) == "" ||
+		strings.TrimSpace(fence.ExternalLiveID) == "" {
+		return domain.ErrLiveCommentBindingClaimLost
+	}
+	var matched bool
+	err := tx.QueryRow(ctx, `
+		SELECT TRUE
+		FROM platform_live_comment_bindings binding
+		JOIN stream_sessions session
+			ON session.tenant_id = binding.tenant_id AND session.id = binding.session_id
+		JOIN platform_connections connection
+			ON connection.tenant_id = binding.tenant_id AND connection.id = binding.platform_connection_id
+		WHERE binding.id = $1
+			AND binding.lease_token = $2
+			AND binding.lease_until > CURRENT_TIMESTAMP
+			AND binding.tenant_id = $3
+			AND binding.session_id = $4
+			AND binding.platform_connection_id = $5
+			AND binding.external_account_id = $6
+			AND binding.external_live_id = $7
+			AND binding.platform = $8
+			AND binding.enabled = TRUE
+			AND binding.state = $9
+			AND session.platform = $8
+			AND session.platform_connection_id = binding.platform_connection_id
+			AND session.platform_account_id = binding.external_account_id
+			AND btrim(COALESCE(session.external_session_id, '')) = binding.external_live_id
+			AND session.status IN ('preparing', 'ready', 'live', 'paused')
+			AND connection.platform = $8
+			AND connection.external_account_id = binding.external_account_id
+			AND connection.status = $10
+		FOR KEY SHARE OF binding, session, connection`,
+		strings.TrimSpace(fence.BindingID),
+		strings.TrimSpace(fence.ClaimToken),
+		strings.TrimSpace(fence.TenantID),
+		strings.TrimSpace(fence.SessionID),
+		strings.TrimSpace(fence.PlatformConnectionID),
+		strings.TrimSpace(fence.ExternalAccountID),
+		strings.TrimSpace(fence.ExternalLiveID),
+		domain.PlatformFacebook,
+		domain.LiveCommentBindingActive,
+		domain.ConnectionStatusActive,
+	).Scan(&matched)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrLiveCommentBindingClaimLost
+	}
+	return err
 }
 
 func sha256Hex(values ...string) string {

@@ -42,6 +42,8 @@ type Publisher interface {
 	Publish(ctx context.Context, topic string, event eventbus.Event) error
 }
 
+type canonicalCommentStore func(context.Context, domain.NormalizedChatMessage) (*domain.CommentInboxRecord, bool, error)
+
 type IngestionUsecase struct {
 	deduper         Deduper
 	publisher       Publisher
@@ -122,8 +124,41 @@ func (u *IngestionUsecase) IngestChatMessage(ctx context.Context, req domain.Cha
 	}, nil
 }
 
+// IngestFacebookChatMessage is the Graph collector's only canonical intake
+// path. The repository transaction verifies the live-binding lease immediately
+// before the inbox write, so an expired or rebound worker cannot persist a
+// stale comment and later rely on durable deduplication to hide the race.
+func (u *IngestionUsecase) IngestFacebookChatMessage(
+	ctx context.Context,
+	req domain.ChatMessageRequest,
+	fence domain.FacebookCommentIntakeFence,
+) (*domain.IngestionResult, error) {
+	normalized, err := u.normalizeChat(req)
+	if err != nil {
+		return nil, err
+	}
+	if u.commentInbox == nil {
+		return nil, errors.New("facebook canonical intake requires a durable inbox")
+	}
+	inbox, ok := u.commentInbox.(domain.FacebookCommentInboxRepository)
+	if !ok {
+		return nil, errors.New("facebook canonical intake requires a fenced durable inbox")
+	}
+	return u.ingestDurableStoredChatMessage(ctx, normalized, func(ctx context.Context, message domain.NormalizedChatMessage) (*domain.CommentInboxRecord, bool, error) {
+		return inbox.StoreFacebookCanonical(ctx, message, fence)
+	})
+}
+
 func (u *IngestionUsecase) ingestDurableChatMessage(ctx context.Context, normalized domain.NormalizedChatMessage) (*domain.IngestionResult, error) {
-	record, created, err := u.commentInbox.StoreCanonical(ctx, normalized)
+	return u.ingestDurableStoredChatMessage(ctx, normalized, u.commentInbox.StoreCanonical)
+}
+
+func (u *IngestionUsecase) ingestDurableStoredChatMessage(
+	ctx context.Context,
+	normalized domain.NormalizedChatMessage,
+	store canonicalCommentStore,
+) (*domain.IngestionResult, error) {
+	record, created, err := store(ctx, normalized)
 	if err != nil {
 		if errors.Is(err, domain.ErrCommentSessionNotFound) ||
 			errors.Is(err, domain.ErrCommentBindingMismatch) ||
@@ -263,13 +298,29 @@ func (u *IngestionUsecase) normalizeChat(req domain.ChatMessageRequest) (domain.
 		return domain.NormalizedChatMessage{}, &ValidationError{Message: "comment text must be valid UTF-8 and contain at most 1000 Unicode code points"}
 	}
 
-	receivedAt := u.parseTimestamp(req.Timestamp)
+	facebookGraphComment := platform == domain.PlatformFacebook && metadataString(req.Metadata, "source") == "facebook_graph_api"
+	var receivedAt time.Time
+	if facebookGraphComment {
+		rawTimestamp := strings.TrimSpace(req.Timestamp)
+		if rawTimestamp == "" {
+			return domain.NormalizedChatMessage{}, &ValidationError{Message: domain.ErrFacebookCommentTimestampMissing.Error(), Cause: domain.ErrFacebookCommentTimestampMissing}
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, rawTimestamp)
+		if err != nil {
+			return domain.NormalizedChatMessage{}, &ValidationError{Message: domain.ErrFacebookCommentTimestampInvalid.Error(), Cause: domain.ErrFacebookCommentTimestampInvalid}
+		}
+		receivedAt = parsed.UTC()
+	} else {
+		receivedAt = u.parseTimestamp(req.Timestamp)
+	}
 	metadata := make(map[string]any, len(req.Metadata)+2)
 	for key, value := range req.Metadata {
 		metadata[key] = value
 	}
-	if _, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(req.Timestamp)); err != nil {
-		metadata["source_timestamp_generated"] = true
+	if !facebookGraphComment {
+		if _, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(req.Timestamp)); err != nil {
+			metadata["source_timestamp_generated"] = true
+		}
 	}
 	platformMessageID := firstNonEmpty(req.PlatformMessageID, req.MessageID, req.EventID, req.IdempotencyKey)
 	if firstNonEmpty(req.PlatformMessageID, req.MessageID, req.EventID) == "" {

@@ -91,7 +91,12 @@ func (r *postgresAIRequestRepo) ClaimAIRequest(ctx context.Context, record *doma
 		}, nil
 	}
 
-	if existing.Status == domain.AIRequestStatusCompleted || existing.Status == domain.AIRequestStatusSkipped {
+	// A bounded retry exhaustion is terminal in the same way a completed or
+	// skipped identity is. Reclaiming it here would hand a redelivery a fresh
+	// retry budget and defeat the bound.
+	if existing.Status == domain.AIRequestStatusCompleted ||
+		existing.Status == domain.AIRequestStatusSkipped ||
+		existing.Status == domain.AIRequestStatusNonDeliverable {
 		if err := tx.Commit(ctx); err != nil {
 			return nil, fmt.Errorf("commit ai request duplicate: %w", err)
 		}

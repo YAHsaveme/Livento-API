@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\n' \
             "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME"
-          for tool in bash git python3 docker gcc openssl pwsh; do
+          for tool in bash git python3 docker gcc openssl; do
             if ! command -v "$tool" >/dev/null 2>&1; then
               echo "Missing required self-hosted runner tool: $tool" >&2
               exit 1
@@ -42,6 +42,11 @@ jobs:
             jq --version
           else
             echo 'runner.jq=missing; Compose Config will provision the package before its unchanged jq gate.'
+          fi
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh --version
+          else
+            echo 'runner.pwsh=missing; Release Probe Plans will run the unchanged script in an isolated PowerShell container.'
           fi
 
   format:
@@ -259,9 +264,13 @@ jobs:
             cmd/*/go.sum
 
       - name: Validate comment relay canary plan without network mutation
-        shell: pwsh
+        shell: bash
         run: >-
-          ./scripts/production/Invoke-LiventoCommentRelayCanary.ps1
+          docker run --rm --network none
+          --volume "$PWD:/workspace:ro"
+          --workdir /workspace
+          mcr.microsoft.com/powershell:7.4-ubuntu-22.04
+          pwsh -NoProfile -File scripts/production/Invoke-LiventoCommentRelayCanary.ps1
           -TenantID ci-release-probe
           -SessionID 00000000-0000-4000-8000-000000000001
           -ApiBaseURL https://staging.example.com/api/v1

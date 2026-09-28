@@ -351,6 +351,8 @@ func (h *StreamHandler) handleError(w http.ResponseWriter, r *http.Request, err 
 		response.Error(w, r, http.StatusConflict, "INVALID_TRANSITION", err.Error())
 	case errors.Is(err, domain.ErrIdempotencyConflict):
 		response.Error(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with another create request")
+	case errors.Is(err, domain.ErrPlatformBindingDenied):
+		response.Error(w, r, http.StatusForbidden, "PLATFORM_BINDING_FORBIDDEN", "The selected platform connection and Page are not permitted for this workspace")
 	default:
 		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred")
 	}

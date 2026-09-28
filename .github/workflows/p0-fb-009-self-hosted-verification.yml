@@ -39,6 +39,8 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.work
+          # Cache transport on this runner stalled before candidate gates started.
+          cache: false
           cache-dependency-path: |
             pkg/go.sum
             cmd/*/go.sum
@@ -98,6 +100,8 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.work
+          # Cache transport on this runner stalled before candidate gates started.
+          cache: false
           cache-dependency-path: |
             pkg/go.sum
             cmd/*/go.sum
@@ -142,6 +146,8 @@ jobs:
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.work
+          # Cache transport on this runner stalled before candidate gates started.
+          cache: false
           cache-dependency-path: |
             pkg/go.sum
             cmd/*/go.sum

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -91,6 +93,94 @@ func TestFacebookLiveLifecycleTimeoutAndUnreconcilableAmbiguityFailClosed(t *tes
 	}
 	if api.createCalls != 1 {
 		t.Fatalf("ambiguous retry created %d lives", api.createCalls)
+	}
+}
+
+func TestFacebookLiveLifecycleAmbiguousProvider4xxNeverRetriesCreate(t *testing.T) {
+	for name, createErr := range map[string]error{
+		"request_timeout":    &facebookapi.APIError{StatusCode: http.StatusRequestTimeout},
+		"provider_transient": &facebookapi.APIError{StatusCode: http.StatusBadRequest, Transient: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, repo, api := newTestFacebookLiveLifecycle()
+			api.createErr = createErr
+			request := domain.FacebookLiveBindingRequest{TenantID: "tenant-a", SessionID: "session-a", PlatformConnectionID: "connection-a", PageID: "page-a"}
+
+			if _, err := service.CreateOrVerifyBinding(context.Background(), request, "title", ""); err == nil {
+				t.Fatal("ambiguous provider result must fail closed")
+			}
+			if repo.binding == nil || repo.binding.State != domain.FacebookLiveBindingStateReconciliationRequired {
+				t.Fatalf("ambiguous provider state = %#v", repo.binding)
+			}
+			if _, err := service.CreateOrVerifyBinding(context.Background(), request, "title", ""); !errors.Is(err, domain.ErrFacebookLiveReconciliationRequired) {
+				t.Fatalf("retry error = %v", err)
+			}
+			if api.createCalls != 1 {
+				t.Fatalf("ambiguous provider retry created %d Live Videos, want 1", api.createCalls)
+			}
+			if repo.binding.State != domain.FacebookLiveBindingStateReconciliationRequired {
+				t.Fatalf("retry changed fail-closed state to %q", repo.binding.State)
+			}
+		})
+	}
+}
+
+func TestFacebookLiveLifecycleRejectsEndedOrUnknownResultBeforeBindingCompletion(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		status         string
+		existingLiveID string
+		wantState      string
+	}{
+		{name: "created_vod", status: "VOD", wantState: domain.FacebookLiveBindingStateFailed},
+		{name: "supplied_vod", status: "VOD", existingLiveID: "live-a", wantState: domain.FacebookLiveBindingStateFailed},
+		{name: "created_unknown", status: "UNKNOWN_PROVIDER_STATE", wantState: domain.FacebookLiveBindingStateReconciliationRequired},
+		{name: "supplied_unknown", status: "UNKNOWN_PROVIDER_STATE", existingLiveID: "live-a", wantState: domain.FacebookLiveBindingStateReconciliationRequired},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, repo, api := newTestFacebookLiveLifecycle()
+			api.live.Status = test.status
+			request := domain.FacebookLiveBindingRequest{TenantID: "tenant-a", SessionID: "session-a", PlatformConnectionID: "connection-a", PageID: "page-a", ExistingLiveID: test.existingLiveID}
+
+			binding, err := service.CreateOrVerifyBinding(context.Background(), request, "title", "")
+			if binding != nil || !errors.Is(err, domain.ErrFacebookLiveProviderStateIncompatible) {
+				t.Fatalf("CreateOrVerifyBinding() = %#v, %v; want no usable binding and provider-state error", binding, err)
+			}
+			if repo.binding == nil || repo.binding.State != test.wantState {
+				t.Fatalf("stored state = %#v, want %q", repo.binding, test.wantState)
+			}
+			if repo.destinationURL != "" || repo.binding.DestinationID != "" || repo.binding.ExternalSessionID != "" {
+				t.Fatalf("unusable provider result must not persist a destination or usable binding: %#v", repo.binding)
+			}
+			if wantCalls := map[bool]int{true: 0, false: 1}[test.existingLiveID != ""]; api.createCalls != wantCalls {
+				t.Fatalf("provider create calls = %d, want %d", api.createCalls, wantCalls)
+			}
+			if test.name == "created_vod" {
+				if _, retryErr := service.CreateOrVerifyBinding(context.Background(), request, "title", ""); !errors.Is(retryErr, domain.ErrFacebookLiveReconciliationRequired) {
+					t.Fatalf("VOD retry error = %v", retryErr)
+				}
+				if api.createCalls != 1 {
+					t.Fatalf("VOD retry created %d Live Videos, want 1", api.createCalls)
+				}
+			}
+		})
+	}
+}
+
+func TestFacebookLiveLifecyclePersistsSupportedProviderLiveState(t *testing.T) {
+	service, repo, api := newTestFacebookLiveLifecycle()
+	api.live.Status = "LIVE"
+	request := domain.FacebookLiveBindingRequest{TenantID: "tenant-a", SessionID: "session-a", PlatformConnectionID: "connection-a", PageID: "page-a", ExistingLiveID: "live-a"}
+
+	binding, err := service.CreateOrVerifyBinding(context.Background(), request, "title", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding.State != domain.FacebookLiveBindingStatePublished || binding.ProviderStatus != "LIVE" {
+		t.Fatalf("supported provider Live = %#v", binding)
+	}
+	if repo.destinationURL == "" || binding.DestinationID == "" || binding.ExternalSessionID != "live-a" {
+		t.Fatalf("supported provider Live did not complete securely: %#v", binding)
 	}
 }
 
@@ -247,6 +337,9 @@ func (r *fakeFacebookLiveBindingRepository) ReserveFacebookLiveBinding(_ context
 		return cloneFacebookLiveBinding(r.binding), true, nil
 	}
 	if r.binding.State == domain.FacebookLiveBindingStateFailed {
+		if strings.EqualFold(r.binding.ProviderStatus, "VOD") {
+			return nil, false, domain.ErrFacebookLiveReconciliationRequired
+		}
 		r.binding.State = domain.FacebookLiveBindingStateCreating
 		return cloneFacebookLiveBinding(r.binding), true, nil
 	}
@@ -260,13 +353,13 @@ func (r *fakeFacebookLiveBindingRepository) GetFacebookLiveBinding(_ context.Con
 	}
 	return cloneFacebookLiveBinding(r.binding), nil
 }
-func (r *fakeFacebookLiveBindingRepository) CompleteFacebookLiveBinding(_ context.Context, bindingID, externalID, destinationURL, providerStatus, _ string) (*domain.FacebookLiveBinding, error) {
+func (r *fakeFacebookLiveBindingRepository) CompleteFacebookLiveBinding(_ context.Context, bindingID, externalID, destinationURL, providerStatus, state, _ string) (*domain.FacebookLiveBinding, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.binding == nil || r.binding.ID != bindingID || r.binding.State != domain.FacebookLiveBindingStateCreating {
+	if r.binding == nil || r.binding.ID != bindingID || r.binding.State != domain.FacebookLiveBindingStateCreating || (state != domain.FacebookLiveBindingStateBound && state != domain.FacebookLiveBindingStatePublished) {
 		return nil, domain.ErrFacebookLiveProviderStateIncompatible
 	}
-	r.binding.ExternalSessionID, r.binding.DestinationID, r.binding.ProviderStatus, r.binding.State, r.destinationURL = externalID, "destination-a", providerStatus, domain.FacebookLiveBindingStateBound, destinationURL
+	r.binding.ExternalSessionID, r.binding.DestinationID, r.binding.ProviderStatus, r.binding.State, r.destinationURL = externalID, "destination-a", providerStatus, state, destinationURL
 	return cloneFacebookLiveBinding(r.binding), nil
 }
 func (r *fakeFacebookLiveBindingRepository) MarkFacebookLiveBinding(_ context.Context, bindingID, state, providerStatus string) (*domain.FacebookLiveBinding, error) {

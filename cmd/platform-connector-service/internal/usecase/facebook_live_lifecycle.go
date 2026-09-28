@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -67,11 +68,7 @@ func (s *FacebookLiveLifecycle) CreateOrVerifyBinding(ctx context.Context, reque
 			_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateFailed, "")
 			return nil, fmt.Errorf("verify supplied Facebook live video: %w", err)
 		}
-		if strings.TrimSpace(live.SecureStreamURL) == "" {
-			_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateFailed, live.Status)
-			return nil, domain.ErrFacebookLiveDestinationMissing
-		}
-		return s.bindings.CompleteFacebookLiveBinding(ctx, binding.ID, live.ID, live.SecureStreamURL, live.Status, request.ActorID)
+		return s.completeUsableFacebookLiveBinding(ctx, binding, live, request.ActorID)
 	}
 	live, err := s.api.CreateUnpublishedLiveVideo(ctx, token, connection.ExternalAccountID, title, description)
 	if err != nil {
@@ -82,11 +79,33 @@ func (s *FacebookLiveLifecycle) CreateOrVerifyBinding(ctx context.Context, reque
 		}
 		return nil, fmt.Errorf("create Facebook live video: %w", err)
 	}
+	return s.completeUsableFacebookLiveBinding(ctx, binding, live, request.ActorID)
+}
+
+func (s *FacebookLiveLifecycle) completeUsableFacebookLiveBinding(ctx context.Context, binding *domain.FacebookLiveBinding, live *facebookapi.LiveVideo, actorID string) (*domain.FacebookLiveBinding, error) {
+	if binding == nil || live == nil {
+		return nil, domain.ErrFacebookLiveProviderStateIncompatible
+	}
+	state, recognized := facebookLiveBindingStateForProviderStatus(live.Status)
+	if !recognized {
+		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, live.Status)
+		return nil, domain.ErrFacebookLiveProviderStateIncompatible
+	}
+	if state == domain.FacebookLiveBindingStateEnded {
+		// VOD is a verified but unusable result. Keep the exact provider status
+		// and fence retries because a create may already have happened.
+		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateFailed, live.Status)
+		return nil, domain.ErrFacebookLiveProviderStateIncompatible
+	}
+	if state != domain.FacebookLiveBindingStateBound && state != domain.FacebookLiveBindingStatePublished {
+		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, live.Status)
+		return nil, domain.ErrFacebookLiveProviderStateIncompatible
+	}
 	if strings.TrimSpace(live.ID) == "" || strings.TrimSpace(live.SecureStreamURL) == "" {
 		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, live.Status)
 		return nil, domain.ErrFacebookLiveDestinationMissing
 	}
-	completed, err := s.bindings.CompleteFacebookLiveBinding(ctx, binding.ID, live.ID, live.SecureStreamURL, live.Status, request.ActorID)
+	completed, err := s.bindings.CompleteFacebookLiveBinding(ctx, binding.ID, live.ID, live.SecureStreamURL, live.Status, state, actorID)
 	if err != nil {
 		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, live.Status)
 		return nil, fmt.Errorf("persist Facebook live binding: %w", err)
@@ -283,7 +302,13 @@ func existingFacebookLiveBinding(binding *domain.FacebookLiveBinding) (*domain.F
 
 func isDefinitiveFacebookProviderRejection(err error) bool {
 	var providerError *facebookapi.APIError
-	return errors.As(err, &providerError) && providerError.StatusCode >= 400 && providerError.StatusCode < 500
+	if !errors.As(err, &providerError) || providerError.StatusCode < 400 || providerError.StatusCode >= 500 {
+		return false
+	}
+	// A request timeout or a provider-declared transient response can arrive
+	// after Facebook accepted the mutation. They must remain fenced rather than
+	// authorizing a blind second create.
+	return providerError.StatusCode != http.StatusRequestTimeout && !providerError.Transient
 }
 
 func facebookLiveBindingStateForProviderStatus(providerStatus string) (string, bool) {

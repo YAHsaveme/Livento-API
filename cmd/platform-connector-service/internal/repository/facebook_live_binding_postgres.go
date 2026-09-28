@@ -91,7 +91,7 @@ func (r *postgresFacebookLiveBindingRepository) ReserveFacebookLiveBinding(ctx c
 		return nil, false, domain.ErrFacebookLiveBindingOwnership
 	}
 	if binding.State == domain.FacebookLiveBindingStateFailed {
-		if strings.TrimSpace(sessionExternalID) != "" || strings.TrimSpace(binding.ExternalSessionID) != "" {
+		if strings.TrimSpace(sessionExternalID) != "" || strings.TrimSpace(binding.ExternalSessionID) != "" || strings.EqualFold(strings.TrimSpace(binding.ProviderStatus), "VOD") {
 			return nil, false, domain.ErrFacebookLiveReconciliationRequired
 		}
 		if err := tx.QueryRow(ctx, `
@@ -129,13 +129,16 @@ func (r *postgresFacebookLiveBindingRepository) GetFacebookLiveBinding(ctx conte
 	return binding, nil
 }
 
-func (r *postgresFacebookLiveBindingRepository) CompleteFacebookLiveBinding(ctx context.Context, bindingID, externalSessionID, destinationURL, providerStatus, actorID string) (*domain.FacebookLiveBinding, error) {
+func (r *postgresFacebookLiveBindingRepository) CompleteFacebookLiveBinding(ctx context.Context, bindingID, externalSessionID, destinationURL, providerStatus, state, actorID string) (*domain.FacebookLiveBinding, error) {
 	if r.db == nil || r.keyring == nil || !r.keyring.Configured() {
 		return nil, domain.ErrCredentialEncryption
 	}
 	bindingID, externalSessionID, destinationURL = strings.TrimSpace(bindingID), strings.TrimSpace(externalSessionID), strings.TrimSpace(destinationURL)
 	if bindingID == "" || externalSessionID == "" || destinationURL == "" {
 		return nil, domain.ErrFacebookLiveDestinationMissing
+	}
+	if state != domain.FacebookLiveBindingStateBound && state != domain.FacebookLiveBindingStatePublished {
+		return nil, domain.ErrFacebookLiveProviderStateIncompatible
 	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -186,7 +189,7 @@ func (r *postgresFacebookLiveBindingRepository) CompleteFacebookLiveBinding(ctx 
 		RETURNING id, tenant_id, session_id, platform_connection_id, page_id,
 			COALESCE(external_session_id, ''), COALESCE(destination_id::text, ''), provider_status, state,
 			correlation_id::text, created_at, updated_at`,
-		binding.ID, externalSessionID, destinationID, strings.TrimSpace(providerStatus), domain.FacebookLiveBindingStateBound,
+		binding.ID, externalSessionID, destinationID, strings.TrimSpace(providerStatus), state,
 	).Scan(facebookLiveBindingScanTargets(binding)...)
 	if err != nil {
 		return nil, err

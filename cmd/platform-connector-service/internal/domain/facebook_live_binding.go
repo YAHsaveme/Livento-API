@@ -57,6 +57,6 @@ type FacebookLiveBindingRequest struct {
 type FacebookLiveBindingRepository interface {
 	ReserveFacebookLiveBinding(ctx context.Context, request FacebookLiveBindingRequest) (*FacebookLiveBinding, bool, error)
 	GetFacebookLiveBinding(ctx context.Context, tenantID, sessionID string) (*FacebookLiveBinding, error)
-	CompleteFacebookLiveBinding(ctx context.Context, bindingID, externalSessionID, destinationURL, providerStatus, actorID string) (*FacebookLiveBinding, error)
+	CompleteFacebookLiveBinding(ctx context.Context, bindingID, externalSessionID, destinationURL, providerStatus, state, actorID string) (*FacebookLiveBinding, error)
 	MarkFacebookLiveBinding(ctx context.Context, bindingID, state, providerStatus string) (*FacebookLiveBinding, error)
 }

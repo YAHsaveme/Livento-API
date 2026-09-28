@@ -63,6 +63,22 @@ func TestFacebookLiveBindingRepositoryPersistsOneCanonicalIDAndEncryptedDestinat
 	}
 }
 
+func TestFacebookLiveBindingRepositoryCompletesOnlyProviderValidatedUsableStates(t *testing.T) {
+	source, err := testsource.ReadGroup("facebook_live_binding_postgres.go")
+	if err != nil {
+		t.Fatalf("read repository: %v", err)
+	}
+	for _, fragment := range []string{
+		"state != domain.FacebookLiveBindingStateBound && state != domain.FacebookLiveBindingStatePublished",
+		"provider_status = $4, state = $5",
+		"strings.EqualFold(strings.TrimSpace(binding.ProviderStatus), \"VOD\")",
+	} {
+		if !strings.Contains(string(source), fragment) {
+			t.Errorf("repository does not preserve provider lifecycle truth: missing %q", fragment)
+		}
+	}
+}
+
 func TestFacebookLiveBindingFeedsTheExistingCollectorAndEgressVaultByCanonicalReferences(t *testing.T) {
 	collector, err := testsource.ReadGroup("live_comment_binding_postgres.go")
 	if err != nil {

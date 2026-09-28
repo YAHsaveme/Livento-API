@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\n' \
             "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME"
-          for tool in bash git python3 docker jq gcc openssl pwsh; do
+          for tool in bash git python3 docker gcc openssl pwsh; do
             if ! command -v "$tool" >/dev/null 2>&1; then
               echo "Missing required self-hosted runner tool: $tool" >&2
               exit 1
@@ -38,6 +38,11 @@ jobs:
           docker version
           docker info >/dev/null
           docker compose version
+          if command -v jq >/dev/null 2>&1; then
+            jq --version
+          else
+            echo 'runner.jq=missing; Compose Config will provision the package before its unchanged jq gate.'
+          fi
 
   format:
     name: Format and Contracts
@@ -374,6 +379,22 @@ jobs:
           --env-file deployments/observability/.env.example
           --file deployments/observability/compose.yaml
           config --quiet
+
+      - name: Provision jq required by the existing Compose gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v jq >/dev/null 2>&1; then
+            jq --version
+            exit 0
+          fi
+          if ! command -v sudo >/dev/null 2>&1; then
+            echo 'Missing jq and sudo; self-hosted runner cannot provision the required Compose validator.' >&2
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install --yes jq
+          jq --version
 
       - name: Validate ECS ADOT sidecar JSON
         run: jq --exit-status 'type == "object"' deployments/observability/aws/ecs-adot-sidecar.container-definition.json

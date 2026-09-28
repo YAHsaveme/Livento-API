@@ -122,19 +122,47 @@ func (c *HTTPAIRuntimeClient) SubmitLiveInput(ctx context.Context, aiSessionID s
 	if err := c.doJSON(ctx, http.MethodPost, path, payload, &upstream, runtimeAuthViewer, req.RequestID, req.IdempotencyKey); err != nil {
 		return domain.LiveChatInputResponse{}, err
 	}
-	status := "rejected"
-	commentID := ""
-	if len(upstream.Events) > 0 {
-		status = upstream.Events[0].Status
-		commentID = upstream.Events[0].CommentID
-	} else if upstream.Accepted > 0 {
-		status = "accepted"
+	outcome, err := resolveLiveInputOutcome(eventID, &upstream)
+	if err != nil {
+		return domain.LiveChatInputResponse{}, err
 	}
 	return domain.LiveChatInputResponse{
 		RequestID: req.RequestID,
-		Status:    status,
-		AIJobID:   commentID,
+		Status:    outcome.Status,
+		AIJobID:   outcome.CommentID,
 	}, nil
+}
+
+// resolveLiveInputOutcome maps the upstream per-event outcome back onto the
+// single event that was submitted.
+//
+// The batch counters (Accepted/Duplicate/Rejected) are deliberately ignored:
+// a count says how many of the submitted events upstream took, never what
+// happened to this one. A response that does not carry this event's outcome
+// fails instead of falling back to a success, so a false "accepted" cannot
+// survive transport. An outcome that is present but carries no status becomes
+// unknown, which the consumer treats as unresolved rather than delivered.
+func resolveLiveInputOutcome(eventID string, upstream *domain.AIRuntimeEventsResponse) (domain.AIRuntimeEventOutcome, error) {
+	if upstream == nil {
+		return domain.AIRuntimeEventOutcome{}, fmt.Errorf("%w: ai runtime returned no response body", domain.ErrAIRuntimeUnavailable)
+	}
+	if len(upstream.Events) != 1 {
+		return domain.AIRuntimeEventOutcome{}, fmt.Errorf(
+			"%w: ai runtime returned %d per-event outcomes for 1 submitted event",
+			domain.ErrAIRuntimeUnavailable, len(upstream.Events),
+		)
+	}
+	outcome := upstream.Events[0]
+	if got := firstNonEmpty(outcome.EventID); got != "" && got != eventID {
+		return domain.AIRuntimeEventOutcome{}, fmt.Errorf(
+			"%w: ai runtime per-event outcome is for event %q, want %q",
+			domain.ErrAIRuntimeUnavailable, got, eventID,
+		)
+	}
+	if outcome.Status = firstNonEmpty(outcome.Status); outcome.Status == "" {
+		outcome.Status = domain.LiveChatDeliveryStatusUnknown
+	}
+	return outcome, nil
 }
 
 func (c *HTTPAIRuntimeClient) postJSON(ctx context.Context, path string, req any, dst any, requestID, idempotencyKey string) error {

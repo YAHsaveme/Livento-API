@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 19221d1e428928b8619232fdeffc546ac4c38cd9
+  CANDIDATE_SHA: 7fd3c04d62965ea110af848e42acfc353666b509
   P011_SHA: c33a3815cdc006b5e74a681d9ecdca7d4b100716
 
 jobs:
@@ -445,6 +445,25 @@ jobs:
             END;
           END $$;
           SQL
+
+      - name: Run exact-candidate HTTP/PostgreSQL integration and P0-FB-009 reservation compatibility
+        shell: bash
+        env:
+          LIVENTO_STREAM_TEST_DATABASE_URL: ${{ env.P0_FB_012_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          test "$(git -C .p0-fb-012-migration-source rev-parse HEAD)" = "$CANDIDATE_SHA"
+          (
+            cd .p0-fb-012-migration-source/cmd/stream-service
+            go test -race -count=1 -v -run 'TestFacebookSessionProvisioningOverHTTPAndPostgres|TestFacebookBindingTriggerDirectWrites' ./internal/delivery/http/ | tee /tmp/p0-fb-012-http.log
+            grep -q -- '--- PASS: TestFacebookSessionProvisioningOverHTTPAndPostgres' /tmp/p0-fb-012-http.log
+            grep -q -- '--- PASS: TestFacebookBindingTriggerDirectWrites' /tmp/p0-fb-012-http.log
+          )
+          (
+            cd .p0-fb-012-migration-source/cmd/platform-connector-service
+            go test -race -count=1 -v -run 'TestFacebookLiveBindingReservationAcceptsProvisionedSessionBinding' ./internal/repository/ | tee /tmp/p0-fb-012-p009.log
+            grep -q -- '--- PASS: TestFacebookLiveBindingReservationAcceptsProvisionedSessionBinding' /tmp/p0-fb-012-p009.log
+          )
 
       - name: Destroy disposable PostgreSQL database
         if: always()

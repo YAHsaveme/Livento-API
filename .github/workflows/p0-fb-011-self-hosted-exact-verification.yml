@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: c33a3815cdc006b5e74a681d9ecdca7d4b100716
+  CANDIDATE_SHA: 36b46ffce9ab15c3875fd81690ebdff4c802466a
 
 jobs:
   runner-preflight:
@@ -213,7 +213,7 @@ jobs:
         working-directory: cmd/platform-connector-service
         run: >-
           go test -count=1 -v
-          -run '^TestPostgresFacebookCommentIntakeFencesWritesDeduplicatesAndQuarantines$'
+          -run '^(TestPostgresFacebookCommentIntakeFencesWritesDeduplicatesAndQuarantines|TestPostgresFacebookBackoffRetryResumesIntakeAndAdvancesCursor)$'
           ./internal/repository
 
       - name: Destroy disposable PostgreSQL database

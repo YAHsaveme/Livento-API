@@ -293,28 +293,43 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
-      - name: Checkout accepted API main for disposable integration assembly
+      - name: Checkout accepted API main for disposable migration assembly
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Assemble exact-candidate test-only integration tree
+      - name: Checkout exact P0-FB-011 migration source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.P011_SHA }}
+          path: .p0-fb-011-migration-source
+          persist-credentials: false
+
+      - name: Checkout exact P0-FB-012 migration source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: .p0-fb-012-migration-source
+          persist-credentials: false
+
+      - name: Assemble exact-source migration inputs on accepted main
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          git fetch --no-tags origin \
-            p0-fb/facebook-comment-identity-time \
-            p0-fb/facebook-guided-session-creation
-          git checkout -B p0-fb-012-combined-migration-test "$GITHUB_SHA"
-          git cherry-pick "$P011_SHA"
-          git cherry-pick "$CANDIDATE_SHA"
-          test "$(git log -1 --format=%s)" = "feat(stream): provision verified Facebook sessions"
-          test "$(git log -2 --format=%s | tail -n 1)" = "fix(facebook): fence comment identity and timestamps"
-          printf 'integration_base=%s\np011_source_sha=%s\np012_source_sha=%s\nintegration_head=%s\n' \
-            "$GITHUB_SHA" "$P011_SHA" "$CANDIDATE_SHA" "$(git rev-parse HEAD)"
+          test "$(git -C .p0-fb-011-migration-source rev-parse HEAD)" = "$P011_SHA"
+          test "$(git -C .p0-fb-012-migration-source rev-parse HEAD)" = "$CANDIDATE_SHA"
+          cp .p0-fb-011-migration-source/migrations/000042_facebook_comment_quarantine.up.sql migrations/
+          cp .p0-fb-011-migration-source/migrations/000042_facebook_comment_quarantine.down.sql migrations/
+          cp .p0-fb-012-migration-source/migrations/000043_facebook_session_binding_persistence.up.sql migrations/
+          cp .p0-fb-012-migration-source/migrations/000043_facebook_session_binding_persistence.down.sql migrations/
+          cmp migrations/000042_facebook_comment_quarantine.up.sql .p0-fb-011-migration-source/migrations/000042_facebook_comment_quarantine.up.sql
+          cmp migrations/000042_facebook_comment_quarantine.down.sql .p0-fb-011-migration-source/migrations/000042_facebook_comment_quarantine.down.sql
+          cmp migrations/000043_facebook_session_binding_persistence.up.sql .p0-fb-012-migration-source/migrations/000043_facebook_session_binding_persistence.up.sql
+          cmp migrations/000043_facebook_session_binding_persistence.down.sql .p0-fb-012-migration-source/migrations/000043_facebook_session_binding_persistence.down.sql
+          printf 'integration_base=%s\np011_source_sha=%s\np012_source_sha=%s\nassembled_migration_inputs=000042,000043\n' \
+            "$GITHUB_SHA" "$P011_SHA" "$CANDIDATE_SHA"
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

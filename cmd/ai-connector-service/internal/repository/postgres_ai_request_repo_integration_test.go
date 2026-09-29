@@ -21,7 +21,7 @@ import (
 var aiRequestMigrations = []string{
 	"000001_core_auth_tenant.up.sql",
 	"000011_ai_request_idempotency.up.sql",
-	"000042_ai_request_non_deliverable_status.up.sql",
+	"000044_ai_request_non_deliverable_status.up.sql",
 }
 
 // isolatedAIRequestRepository applies the real migrations inside a uniquely

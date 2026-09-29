@@ -29,7 +29,7 @@ ghi ra. Ba danh sách phải cùng một danh sách:
 - write fence `AND status NOT IN (...)` trên complete và fail.
 - CHECK constraint `ai_requests_status_check` trong migration.
 
-Các danh sách này đã trôi lệch một lần: `000042_ai_request_non_deliverable_status` thêm
+Các danh sách này đã trôi lệch một lần: `000044_ai_request_non_deliverable_status` thêm
 `non_deliverable` vào CHECK (trước đó `FailAIRequest` với status này bị Postgres từ chối), và
 claim path vẫn tái nhận identity đã cạn retry. `TestAIRequestTerminalStatusesAgreeAcrossRepositoryAndMigration`
 giữ ba danh sách không trôi lệch nữa.
@@ -38,7 +38,7 @@ giữ ba danh sách không trôi lệch nữa.
 
 Suite đọc `LIVENTO_AI_REQUEST_TEST_DATABASE_URL` và chỉ chấp nhận database tên
 `livento_ai_request_test` trên `localhost` hoặc `127.0.0.1`. Dùng một PostgreSQL disposable, không
-trỏ vào database khách hàng. Mỗi test tạo và dọn schema riêng, áp dụng migration thật 000001/000011/000042.
+trỏ vào database khách hàng. Mỗi test tạo và dọn schema riêng, áp dụng migration thật 000001/000011/000044.
 
 ```bash
 # PostgreSQL 16 disposable, cổng ephemeral do Docker chọn:

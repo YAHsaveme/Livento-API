@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"strings"
@@ -156,7 +157,7 @@ func (r *postgresStreamRepo) CreateSession(ctx context.Context, session *domain.
 		nullableString(session.CreateRequestHash),
 	)
 	if err != nil {
-		return err
+		return facebookBindingViolation(err)
 	}
 	if err := insertSessionCast(ctx, tx, session.Cast); err != nil {
 		return err
@@ -285,6 +286,17 @@ func validateFacebookSessionBinding(ctx context.Context, tx pgx.Tx, session *dom
 		return domain.ErrPlatformBindingDenied
 	}
 	return nil
+}
+
+// facebookBindingViolation turns a database binding fence rejection into the
+// same intentional client error the transaction-level check returns.
+func facebookBindingViolation(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.ConstraintName == "stream_sessions_facebook_connection_required" ||
+		pgErr.ConstraintName == "stream_sessions_platform_connection_tenant_fk") {
+		return fmt.Errorf("%w: %s", domain.ErrPlatformBindingDenied, pgErr.ConstraintName)
+	}
+	return err
 }
 
 func insertFacebookProvisioningAudit(ctx context.Context, tx pgx.Tx, session *domain.StreamSession) error {

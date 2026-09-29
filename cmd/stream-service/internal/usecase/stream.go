@@ -112,6 +112,9 @@ func (u *streamUsecase) CreateSession(ctx context.Context, tenantID, actorID str
 	if platform == "" {
 		platform = domain.PlatformTikTok
 	}
+	if platform != domain.PlatformFacebook && strings.TrimSpace(req.PlatformConnectionID) != "" {
+		return nil, fmt.Errorf("%w: platform_connection_id is supported only for Facebook sessions", domain.ErrValidation)
+	}
 
 	autoStart := true
 	if platform == domain.PlatformFacebook {

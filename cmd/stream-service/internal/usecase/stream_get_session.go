@@ -69,6 +69,10 @@ func (u *streamUsecase) UpdateSession(ctx context.Context, tenantID, sessionID, 
 	if req.Metadata != nil {
 		session.Metadata = cloneMetadata(req.Metadata)
 	}
+	if session.Platform == domain.PlatformFacebook {
+		// Binding and readiness metadata stay server-owned across every edit.
+		session.Metadata = canonicalSessionMetadata(session.Platform, session.Metadata, session.PlatformConnectionID, session.PlatformAccountID)
+	}
 
 	session.UpdatedBy = strings.TrimSpace(actorID)
 	session.UpdatedAt = u.clock.Now()

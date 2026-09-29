@@ -28,6 +28,17 @@ BEGIN
         RETURN NEW;
     END IF;
 
+    -- An edit that leaves the binding identity untouched must not revalidate a
+    -- connection that has since expired or been revoked. It cannot restore
+    -- connection authority or readiness either: those are checked at use time.
+    IF TG_OP = 'UPDATE'
+        AND NEW.tenant_id IS NOT DISTINCT FROM OLD.tenant_id
+        AND NEW.platform IS NOT DISTINCT FROM OLD.platform
+        AND NEW.platform_account_id IS NOT DISTINCT FROM OLD.platform_account_id
+        AND NEW.platform_connection_id IS NOT DISTINCT FROM OLD.platform_connection_id THEN
+        RETURN NEW;
+    END IF;
+
     IF NEW.platform_connection_id IS NULL OR length(btrim(NEW.platform_account_id)) = 0 THEN
         RAISE EXCEPTION 'Facebook stream sessions require a Page connection'
             USING ERRCODE = '23514', CONSTRAINT = 'stream_sessions_facebook_connection_required';
@@ -53,7 +64,7 @@ END;
 $$;
 
 CREATE TRIGGER trg_stream_sessions_facebook_binding
-BEFORE INSERT OR UPDATE OF platform, platform_account_id, platform_connection_id ON stream_sessions
+BEFORE INSERT OR UPDATE OF tenant_id, platform, platform_account_id, platform_connection_id ON stream_sessions
 FOR EACH ROW EXECUTE FUNCTION enforce_facebook_stream_session_binding();
 
 COMMENT ON COLUMN stream_sessions.platform_connection_id IS

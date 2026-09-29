@@ -427,6 +427,78 @@ func TestFacebookSessionCannotChangePageOrCreateAnUnboundDuplicate(t *testing.T)
 	}
 }
 
+func TestFacebookSessionPatchCannotForgeServerOwnedMetadata(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	endAt := now.Add(2 * time.Hour)
+	session, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", domain.CreateSessionRequest{
+		AIHostID: "host-1", AIHostConfigID: "config-1", Title: "Facebook guided launch",
+		Platform: domain.PlatformFacebook, PlatformAccountID: "facebook-page-1",
+		PlatformConnectionID: "61f22b58-d3b3-4a64-a274-680dfddc0e11",
+		ScheduledStartAt:     now.Add(time.Hour), ScheduledEndAt: &endAt,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession returned error: %v", err)
+	}
+	title := "Renamed"
+	for name, req := range map[string]domain.UpdateSessionRequest{
+		"forged metadata": {Metadata: map[string]any{
+			"custom_note": "keep me",
+			"tenant_id":   "tenant-2", "platform_connection_id": "forged", "page_id": "forged", "runnable": true,
+			"facebook_provisioning": map[string]any{
+				"connection_id": "forged", "page_id": "forged",
+				"runtime_ready": true, "media_ready": true, "viewer_ready": true, "runnable": true,
+			},
+		}},
+		"metadata cleared": {Metadata: map[string]any{}},
+		"title only":       {Title: &title},
+	} {
+		updated, err := uc.UpdateSession(context.Background(), session.TenantID, session.ID, "owner-1", req)
+		if err != nil {
+			t.Fatalf("%s: UpdateSession returned error: %v", name, err)
+		}
+		for _, got := range []*domain.StreamSession{updated, repo.sessions[session.ID]} {
+			for _, key := range []string{"tenant_id", "platform_connection_id", "page_id", "runnable"} {
+				if _, exists := got.Metadata[key]; exists {
+					t.Fatalf("%s: forged %s persisted: %#v", name, key, got.Metadata)
+				}
+			}
+			provisioning, _ := got.Metadata["facebook_provisioning"].(map[string]any)
+			if provisioning["connection_id"] != session.PlatformConnectionID || provisioning["page_id"] != session.PlatformAccountID {
+				t.Fatalf("%s: provisioning binding = %#v, want canonical connection/Page", name, provisioning)
+			}
+			for _, key := range []string{"runtime_ready", "media_ready", "viewer_ready", "runnable"} {
+				if provisioning[key] != false {
+					t.Fatalf("%s: provisioning %s = %#v, want false", name, key, provisioning[key])
+				}
+			}
+		}
+		if name == "forged metadata" && updated.Metadata["custom_note"] != "keep me" {
+			t.Fatalf("editable metadata was not preserved: %#v", updated.Metadata)
+		}
+	}
+}
+
+func TestNonFacebookCreateRejectsPlatformConnectionID(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	for _, platform := range []string{"", domain.PlatformTikTok} {
+		_, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", domain.CreateSessionRequest{
+			AIHostID: "host-1", AIHostConfigID: "config-1", Title: "TikTok launch", Platform: platform,
+			PlatformAccountID: "tiktok-account", PlatformConnectionID: "61f22b58-d3b3-4a64-a274-680dfddc0e11",
+			ScheduledStartAt: now.Add(time.Hour),
+		})
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("platform %q with connection error = %v, want ErrValidation", platform, err)
+		}
+	}
+	if len(repo.sessions) != 0 {
+		t.Fatalf("rejected creates persisted %d sessions", len(repo.sessions))
+	}
+}
+
 func boolPtr(value bool) *bool {
 	return &value
 }

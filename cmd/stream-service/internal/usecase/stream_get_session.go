@@ -135,23 +135,20 @@ func (u *streamUsecase) StartSession(ctx context.Context, tenantID, sessionID, a
 	)
 }
 
+// MarkReady is gated by server-owned readiness evidence; an Owner/Admin
+// request cannot force a P0 session READY (see stream_runtime_readiness.go).
 func (u *streamUsecase) MarkReady(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusPreparing},
-		domain.StatusReady,
-		actorID,
+	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusReady, actorID,
 		defaultReason(req.Reason, "runtime_ready"),
 		domain.EventSessionReady,
 		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
+		readyCheck(domain.RuntimeCallback{}),
 	)
 }
 
 func (u *streamUsecase) GoLive(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
 	now := u.clock.Now()
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusPreparing, domain.StatusReady},
-		domain.StatusLive,
-		actorID,
+	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusLive, actorID,
 		defaultReason(req.Reason, "live_started"),
 		domain.EventSessionStarted,
 		domain.StatusPatch{
@@ -159,6 +156,7 @@ func (u *streamUsecase) GoLive(ctx context.Context, tenantID, sessionID, actorID
 			ActualStartAt:     &now,
 			Metadata:          cloneMetadata(req.Metadata),
 		},
+		goLiveCheck,
 	)
 }
 

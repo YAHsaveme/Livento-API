@@ -237,6 +237,9 @@ type StreamRepository interface {
 	ListSessions(ctx context.Context, filter ListSessionsFilter) ([]*StreamSession, error)
 	UpdateSession(ctx context.Context, session *StreamSession) error
 	TransitionSession(ctx context.Context, tenantID, sessionID string, allowedFrom []StreamStatus, to StreamStatus, patch StatusPatch) (*StreamSession, error)
+	// TransitionWithRuntimeReadiness applies a transition only if check accepts
+	// the server-owned readiness read under the same stream row lock.
+	TransitionWithRuntimeReadiness(ctx context.Context, tenantID, sessionID string, to StreamStatus, patch StatusPatch, check ReadinessCheck) (*StreamSession, error)
 	ClaimSessionsForPreparation(ctx context.Context, now time.Time, horizon time.Time, limit int) ([]*StreamSession, error)
 	ClaimSessionsForEnding(ctx context.Context, now time.Time, limit int) ([]*StreamSession, error)
 	ClaimStalePreparingSessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*StreamSession, error)
@@ -261,6 +264,8 @@ type StreamUsecase interface {
 	StartSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	MarkReady(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	GoLive(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
+	ConfirmRuntimeReady(ctx context.Context, tenantID, sessionID string, callback RuntimeCallback) (*StreamSession, error)
+	FailFromRuntime(ctx context.Context, tenantID, sessionID string, callback RuntimeCallback) (*StreamSession, error)
 	PauseSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	ResumeSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	RequestStopSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)

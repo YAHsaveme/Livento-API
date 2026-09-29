@@ -13,6 +13,7 @@ import (
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/eventbus"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 const (
@@ -43,10 +44,18 @@ type StreamRuntimeFailedNotification struct {
 	Generation      string `json:"generation,omitempty"`
 }
 
+// ErrStreamCallbackRejected means stream-service refused a runtime callback as
+// no longer applicable (HTTP 409: terminal/other status or stale generation).
+// Retrying cannot change that answer, so the event is acknowledged.
+var ErrStreamCallbackRejected = errors.New("stream service rejected runtime callback")
+
 type RuntimeLifecycleOptions struct {
 	IsSandbox       bool
 	CatalogPreparer RuntimeCatalogPreparer
-	Logger          *slog.Logger
+	// Sessions, when set, re-reads the stream status after a start so a
+	// runtime started for a stream that ended meanwhile is not orphaned.
+	Sessions domain.AIRuntimeSessionRepository
+	Logger   *slog.Logger
 }
 
 type RuntimeCatalogPreparer interface {
@@ -55,7 +64,9 @@ type RuntimeCatalogPreparer interface {
 
 // RuntimeLifecycleConsumer binds Livento's durable stream lifecycle to the AI
 // provider lifecycle. Kafka retries are safe because StartSession is guarded by
-// the stream event ID as its idempotency key.
+// the stream event ID as its idempotency key, and a runtime already started for
+// the stream under another key is adopted rather than duplicated. A returned
+// error is retried by the broker, so only transient states return one.
 type RuntimeLifecycleConsumer struct {
 	control  domain.AIRuntimeControlUsecase
 	notifier StreamRuntimeNotifier
@@ -90,6 +101,8 @@ func (c *RuntimeLifecycleConsumer) handlePrepare(ctx context.Context, event even
 	}
 	idempotencyKey := "stream-prepare:" + firstNonEmpty(event.EventID, event.SessionID)
 	isSandbox := c.opts.IsSandbox
+	var session *domain.AIRuntimeSession
+	failedGeneration := ""
 	started, err := c.control.StartSession(
 		ctx,
 		event.TenantID,
@@ -98,44 +111,125 @@ func (c *RuntimeLifecycleConsumer) handlePrepare(ctx context.Context, event even
 		idempotencyKey,
 		domain.StartAIRuntimeSessionRequest{IsSandbox: &isSandbox},
 	)
-	if err != nil {
-		if c.notifier != nil {
-			notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			notifyErr := c.notifier.MarkRuntimeFailed(notifyCtx, StreamRuntimeFailedNotification{
-				TenantID:        event.TenantID,
-				StreamSessionID: event.SessionID,
-				Reason:          sanitizeRuntimeError(err),
-			})
-			cancel()
-			if notifyErr == nil {
-				return nil
-			}
-			return errors.Join(fmt.Errorf("start AI runtime for stream: %w", err), notifyErr)
+	if err == nil {
+		session = started.Session
+	} else if errors.Is(err, domain.ErrAIRuntimeIdempotency) || errors.Is(err, domain.ErrAIRuntimeOperationPending) {
+		// One runtime row exists per stream. Another starter (Studio, an
+		// earlier event) owns it; adopt it once active instead of failing.
+		existing, getErr := c.control.GetSession(ctx, event.TenantID, event.SessionID)
+		if getErr != nil {
+			return fmt.Errorf("load existing AI runtime for stream: %w", getErr)
 		}
-		return fmt.Errorf("start AI runtime for stream: %w", err)
+		switch existing.Status {
+		case domain.AIRuntimeSessionStatusActive:
+			session, err = existing, nil
+		case domain.AIRuntimeSessionStatusStarting, domain.AIRuntimeSessionStatusStopping:
+			return fmt.Errorf("%w: existing runtime is %s", domain.ErrAIRuntimeOperationPending, existing.Status)
+		default:
+			// The stream's only runtime already failed or stopped.
+			failedGeneration = executionGeneration(existing)
+		}
+	}
+	if err != nil {
+		return c.reportFailed(ctx, event, failedGeneration, fmt.Errorf("start AI runtime for stream: %w", err))
+	}
+	if !c.streamStillPreparable(ctx, event) {
+		_, stopErr := c.control.Stop(context.WithoutCancel(ctx), event.TenantID, event.SessionID)
+		return stopErr
+	}
+	err = c.prepareCatalog(ctx, event)
+	if errors.Is(err, domain.ErrMerchantPreparationRequired) {
+		// P0: the runtime stays up and the stream stays preparing until an
+		// approved merchant binding is recorded for this generation (or the
+		// preparation timeout fails the stream and stops the runtime).
+		return confirmMerchantReadiness(ctx, c.notifier, session)
 	}
 	if c.notifier == nil {
-		return c.prepareCatalog(ctx, event)
+		return err
 	}
-	if err := c.prepareCatalog(ctx, event); err != nil {
+	if err != nil {
 		_, _ = c.control.Stop(context.WithoutCancel(ctx), event.TenantID, event.SessionID)
-		notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		notifyErr := c.notifier.MarkRuntimeFailed(notifyCtx, StreamRuntimeFailedNotification{
-			TenantID:        event.TenantID,
-			StreamSessionID: event.SessionID,
-			Reason:          sanitizeRuntimeError(err),
-			Generation:      executionGeneration(started.Session),
-		})
-		cancel()
-		return errors.Join(fmt.Errorf("prepare AI runtime catalog: %w", err), notifyErr)
+		return c.reportFailed(ctx, event, executionGeneration(session), fmt.Errorf("prepare AI runtime catalog: %w", err))
 	}
-	return c.notifier.MarkRuntimeReady(ctx, StreamRuntimeReadyNotification{
+	err = c.notifier.MarkRuntimeReady(ctx, StreamRuntimeReadyNotification{
 		TenantID:        event.TenantID,
 		StreamSessionID: event.SessionID,
-		AISessionID:     started.Session.RuntimeSessionID,
-		LiveKitURL:      started.Session.LiveKitURL,
-		Generation:      executionGeneration(started.Session),
+		AISessionID:     session.RuntimeSessionID,
+		LiveKitURL:      session.LiveKitURL,
+		Generation:      executionGeneration(session),
 	})
+	if errors.Is(err, ErrStreamCallbackRejected) {
+		// Final either way. Stop the runtime only if the stream really left
+		// preparing; a 409 can also mean readiness evidence is missing.
+		if c.streamStillPreparable(ctx, event) {
+			return nil
+		}
+		_, stopErr := c.control.Stop(context.WithoutCancel(ctx), event.TenantID, event.SessionID)
+		return stopErr
+	}
+	return err
+}
+
+// reportFailed records a truthful runtime failure on the stream. A rejected
+// callback is final; any other notification error is retried by the broker.
+func (c *RuntimeLifecycleConsumer) reportFailed(ctx context.Context, event eventbus.Event, generation string, cause error) error {
+	if c.notifier == nil {
+		return cause
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	notifyErr := c.notifier.MarkRuntimeFailed(notifyCtx, StreamRuntimeFailedNotification{
+		TenantID:        event.TenantID,
+		StreamSessionID: event.SessionID,
+		Reason:          sanitizeRuntimeError(cause),
+		Generation:      generation,
+	})
+	if notifyErr == nil || errors.Is(notifyErr, ErrStreamCallbackRejected) {
+		return nil
+	}
+	return errors.Join(cause, notifyErr)
+}
+
+func (c *RuntimeLifecycleConsumer) streamStillPreparable(ctx context.Context, event eventbus.Event) bool {
+	if c.opts.Sessions == nil {
+		return true
+	}
+	binding, err := c.opts.Sessions.GetStreamBinding(ctx, event.TenantID, event.SessionID)
+	if err != nil || binding == nil {
+		// Unknown: keep the runtime; the stream's stop/fail event cleans up.
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(binding.StreamStatus)) {
+	case "preparing", "ready", "live", "paused":
+		return true
+	default:
+		return false
+	}
+}
+
+// confirmMerchantReadiness asks stream-service to mark READY once approved
+// merchant preparation is recorded for the runtime's current generation.
+// stream-service re-verifies the same server-owned evidence under its row lock,
+// so this callback is only a trigger and carries no authority of its own.
+func confirmMerchantReadiness(ctx context.Context, notifier StreamRuntimeNotifier, session *domain.AIRuntimeSession) error {
+	if notifier == nil || session == nil {
+		return nil
+	}
+	generation, ok := executioncontract.BoundGeneration(session.ID, session.Status, session.RuntimeSessionID, session.Metadata)
+	if !ok {
+		return nil
+	}
+	err := notifier.MarkRuntimeReady(ctx, StreamRuntimeReadyNotification{
+		TenantID:        session.TenantID,
+		StreamSessionID: session.StreamSessionID,
+		AISessionID:     session.RuntimeSessionID,
+		LiveKitURL:      session.LiveKitURL,
+		Generation:      generation,
+	})
+	if errors.Is(err, ErrStreamCallbackRejected) {
+		return nil
+	}
+	return err
 }
 
 func executionGeneration(session *domain.AIRuntimeSession) string {
@@ -167,6 +261,9 @@ func (c *RuntimeLifecycleConsumer) handleStop(ctx context.Context, event eventbu
 	case domain.AIRuntimeSessionStatusActive:
 		_, err = c.control.Stop(ctx, event.TenantID, event.SessionID)
 		return err
+	case domain.AIRuntimeSessionStatusStarting:
+		// Acking now would orphan the runtime once its start completes.
+		return fmt.Errorf("%w: runtime start still in progress", domain.ErrAIRuntimeOperationPending)
 	default:
 		return nil
 	}
@@ -220,6 +317,9 @@ func (n *HTTPStreamRuntimeNotifier) post(ctx context.Context, path string, paylo
 		return fmt.Errorf("send stream runtime notification: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("%w: HTTP 409", ErrStreamCallbackRejected)
+	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("stream service returned HTTP %d", resp.StatusCode)
 	}

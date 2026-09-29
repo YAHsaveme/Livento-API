@@ -36,6 +36,10 @@ var (
 	ErrAIRuntimeOperationPending  = errors.New("AI runtime operation is already in progress")
 	ErrAIRuntimeUnavailable       = errors.New("AI runtime is unavailable")
 	ErrAIRuntimeInvalidTransition = errors.New("invalid AI runtime session transition")
+	// ErrMerchantPreparationRequired marks a server-classified P0 session:
+	// raw catalog preparation is refused and readiness waits for an approved
+	// merchant binding of the current execution generation.
+	ErrMerchantPreparationRequired = errors.New("P0 merchant sessions require approved merchant preparation before binding")
 )
 
 // AIRuntimeStreamBinding is the Livento-owned source of truth used when a

@@ -582,7 +582,7 @@ func ensureFacebookCommentFence(ctx context.Context, tx pgx.Tx, fence domain.Fac
 			AND binding.external_live_id = $7
 			AND binding.platform = $8
 			AND binding.enabled = TRUE
-			AND binding.state = $9
+			AND binding.state IN ($9, $11)
 			AND session.platform = $8
 			AND session.platform_connection_id = binding.platform_connection_id
 			AND session.platform_account_id = binding.external_account_id
@@ -602,6 +602,7 @@ func ensureFacebookCommentFence(ctx context.Context, tx pgx.Tx, fence domain.Fac
 		domain.PlatformFacebook,
 		domain.LiveCommentBindingActive,
 		domain.ConnectionStatusActive,
+		domain.LiveCommentBindingBackoff,
 	).Scan(&matched)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ErrLiveCommentBindingClaimLost

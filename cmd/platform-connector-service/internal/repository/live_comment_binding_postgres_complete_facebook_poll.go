@@ -11,7 +11,8 @@ import (
 // CompleteFacebookPoll takes key-share locks on the current session and Page
 // binding before moving the cursor. A Live/connection rebind therefore fences
 // a poll result even when it races after Graph has returned but before cursor
-// completion.
+// completion. A due backoff claim is accepted so a successful retry restores
+// the binding to active.
 func (r *postgresLiveCommentBindingRepository) CompleteFacebookPoll(
 	ctx context.Context,
 	bindingID,
@@ -34,7 +35,7 @@ func (r *postgresLiveCommentBindingRepository) CompleteFacebookPoll(
 				AND binding.lease_until > $7
 				AND binding.platform = $8
 				AND binding.enabled = TRUE
-				AND binding.state = $9
+				AND binding.state IN ($9, $11)
 				AND session.platform = $8
 				AND session.platform_connection_id = binding.platform_connection_id
 				AND session.platform_account_id = binding.external_account_id
@@ -70,6 +71,7 @@ func (r *postgresLiveCommentBindingRepository) CompleteFacebookPoll(
 		domain.PlatformFacebook,
 		domain.LiveCommentBindingActive,
 		domain.ConnectionStatusActive,
+		domain.LiveCommentBindingBackoff,
 	)
 	return bindingClaimResult(tag.RowsAffected(), err)
 }

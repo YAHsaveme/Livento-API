@@ -119,6 +119,7 @@ func TestFacebookCursorCompletionRechecksCurrentBindingBeforeAdvancing(t *testin
 		"WITH authoritative AS",
 		"binding.lease_token = $2",
 		"binding.lease_until > $7",
+		"binding.state IN ($9, $11)",
 		"session.platform_connection_id = binding.platform_connection_id",
 		"session.platform_account_id = binding.external_account_id",
 		"btrim(COALESCE(session.external_session_id, '')) = binding.external_live_id",

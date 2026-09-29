@@ -227,3 +227,193 @@ func TestPostgresFacebookCommentIntakeFencesWritesDeduplicatesAndQuarantines(t *
 		t.Fatalf("quarantine rows = %d/%v", count, err)
 	}
 }
+
+// A transient failure moves a binding to backoff. Once genuinely due, a fresh
+// claim must be able to ingest and move the cursor again; stale, premature,
+// competing, and terminal claims must stay fenced.
+func TestPostgresFacebookBackoffRetryResumesIntakeAndAdvancesCursor(t *testing.T) {
+	repositories := isolatedFacebookCommentRepositoriesForTest(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	tenantID, connectionID, sessionID, bindingID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{"INSERT INTO tenants(id) VALUES($1)", []any{tenantID}},
+		{`INSERT INTO platform_connections(id, tenant_id, platform, external_account_id, status, updated_at)
+			VALUES($1,$2,'facebook','page-1','active',$3)`, []any{connectionID, tenantID, now}},
+		{`INSERT INTO stream_sessions(id, tenant_id, platform, platform_connection_id, platform_account_id, external_session_id, status)
+			VALUES($1,$2,'facebook',$3,'page-1','live-1','live')`, []any{sessionID, tenantID, connectionID}},
+		{`INSERT INTO platform_live_comment_bindings(
+			id, tenant_id, session_id, platform_connection_id, platform, external_account_id,
+			connection_revision_at, external_live_id, external_chat_id, state, enabled,
+			next_poll_at, page_cursor, bound_at
+		) VALUES($1,$2,$3,$4,'facebook','page-1',$5,'live-1','live-1','active',TRUE,$5,'cursor-1',$5)`,
+			[]any{bindingID, tenantID, sessionID, connectionID, now.Add(-time.Minute)}},
+	} {
+		if _, err := repositories.db.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lease := 5 * time.Minute
+	providerTime := now.Add(-time.Second)
+	message := func(id, claim string) (domain.NormalizedChatMessage, domain.FacebookCommentIntakeFence) {
+		return domain.NormalizedChatMessage{
+				TenantID: tenantID, SessionID: sessionID, Platform: domain.PlatformFacebook,
+				PlatformConnectionID: connectionID, PlatformAccountID: "page-1", PlatformMessageID: id,
+				EventID: id, RequestID: "facebook-" + id, IdempotencyKey: "facebook:live-1:" + id,
+				Source: "facebook_graph_api", Message: "xin chao " + id, NormalizedText: "xin chao " + id,
+				ReceivedAt: providerTime,
+				Metadata:   map[string]any{"facebook_live_video_id": "live-1", "facebook_created_time": providerTime.Format(time.RFC3339Nano)},
+			}, domain.FacebookCommentIntakeFence{
+				BindingID: bindingID, ClaimToken: claim, TenantID: tenantID, SessionID: sessionID,
+				PlatformConnectionID: connectionID, ExternalAccountID: "page-1", ExternalLiveID: "live-1",
+			}
+	}
+	bindingState := func() (state, cursor string, failures int) {
+		t.Helper()
+		if err := repositories.db.QueryRow(ctx, `
+			SELECT state, COALESCE(page_cursor, ''), consecutive_failures
+			FROM platform_live_comment_bindings WHERE id=$1`, bindingID).Scan(&state, &cursor, &failures); err != nil {
+			t.Fatal(err)
+		}
+		return state, cursor, failures
+	}
+
+	// Transient failure: the first claim backs off for 30 seconds.
+	first, firstClaim, err := repositories.bindings.ClaimFacebookDue(ctx, "worker-a", now, now.Add(lease))
+	if err != nil || first == nil {
+		t.Fatalf("initial claim = %#v/%v", first, err)
+	}
+	retryAt := now.Add(30 * time.Second)
+	if err := repositories.bindings.MarkBackoff(ctx, bindingID, firstClaim, "facebook_comments_poll_failed", retryAt); err != nil {
+		t.Fatalf("mark backoff: %v", err)
+	}
+	if state, cursor, failures := bindingState(); state != domain.LiveCommentBindingBackoff || cursor != "cursor-1" || failures != 1 {
+		t.Fatalf("after backoff = %s/%s/%d", state, cursor, failures)
+	}
+
+	// Premature retry is not claimable, and the released claim cannot write.
+	if early, _, err := repositories.bindings.ClaimFacebookDue(ctx, "worker-a", retryAt.Add(-time.Second), retryAt.Add(lease)); err != nil || early != nil {
+		t.Fatalf("premature retry claim = %#v/%v", early, err)
+	}
+	staleMessage, staleFence := message("comment-stale", firstClaim)
+	if _, _, err := repositories.inbox.StoreFacebookCanonical(ctx, staleMessage, staleFence); !errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+		t.Fatalf("released claim intake error = %v", err)
+	}
+	if err := repositories.bindings.CompleteFacebookPoll(ctx, bindingID, firstClaim, "stale-cursor", 3*time.Second, now); !errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+		t.Fatalf("released claim cursor error = %v", err)
+	}
+
+	// Competing collectors race for the due binding; exactly one wins.
+	type claimResult struct {
+		binding *domain.LiveCommentBinding
+		token   string
+		err     error
+	}
+	results := make(chan claimResult, 2)
+	start := make(chan struct{})
+	for _, worker := range []string{"worker-b", "worker-c"} {
+		go func() {
+			<-start
+			binding, token, err := repositories.bindings.ClaimFacebookDue(ctx, worker, retryAt, retryAt.Add(lease))
+			results <- claimResult{binding, token, err}
+		}()
+	}
+	close(start)
+	var retryClaim string
+	winners := 0
+	for range 2 {
+		result := <-results
+		if result.err != nil {
+			t.Fatalf("competing claim: %v", result.err)
+		}
+		if result.binding != nil {
+			winners++
+			retryClaim = result.token
+			if result.binding.State != domain.LiveCommentBindingBackoff || result.binding.PageCursor != "cursor-1" {
+				t.Fatalf("retry claim binding = %#v", result.binding)
+			}
+		}
+	}
+	if winners != 1 {
+		t.Fatalf("competing claim winners = %d", winners)
+	}
+
+	// The due retry resumes durable intake and cursor completion.
+	retryMessage, retryFence := message("comment-retry", retryClaim)
+	record, created, err := repositories.inbox.StoreFacebookCanonical(ctx, retryMessage, retryFence)
+	if err != nil || !created || record == nil {
+		t.Fatalf("retry intake = %#v/%v/%v", record, created, err)
+	}
+	if !record.CanonicalMessage.ReceivedAt.Equal(providerTime) {
+		t.Fatalf("retry intake provider time = %s, want %s", record.CanonicalMessage.ReceivedAt, providerTime)
+	}
+	poison := domain.FacebookCommentQuarantine{
+		SourceCommentID: "poison-retry", Message: "bad time", CreatedTimeRaw: "not-a-time",
+		Reason: domain.FacebookCommentQuarantineInvalidCreatedTime,
+	}
+	if err := repositories.bindings.QuarantineFacebookComment(ctx, retryFence, poison, retryAt); err != nil {
+		t.Fatalf("retry quarantine: %v", err)
+	}
+	if again, created, err := repositories.inbox.StoreFacebookCanonical(ctx, retryMessage, retryFence); err != nil || created || again.ID != record.ID {
+		t.Fatalf("retry intake dedupe = %#v/%v/%v", again, created, err)
+	}
+	if err := repositories.bindings.CompleteFacebookPoll(ctx, bindingID, retryClaim, "cursor-2", 3*time.Second, retryAt); err != nil {
+		t.Fatalf("retry cursor completion: %v", err)
+	}
+	if state, cursor, failures := bindingState(); state != domain.LiveCommentBindingActive || cursor != "cursor-2" || failures != 0 {
+		t.Fatalf("after recovery = %s/%s/%d", state, cursor, failures)
+	}
+	// The completed retry claim is spent and cannot overwrite newer state.
+	if err := repositories.bindings.CompleteFacebookPoll(ctx, bindingID, retryClaim, "replayed-cursor", 3*time.Second, retryAt); !errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+		t.Fatalf("replayed retry cursor error = %v", err)
+	}
+
+	// Terminal state keeps a still-leased binding ineligible for writes.
+	terminalClaim := uuid.NewString()
+	if _, err := repositories.db.Exec(ctx, `
+		UPDATE platform_live_comment_bindings
+		SET state='auth_required', lease_owner='worker', lease_token=$2, lease_until=$3 WHERE id=$1`,
+		bindingID, terminalClaim, time.Now().UTC().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	terminalMessage, terminalFence := message("comment-terminal", terminalClaim)
+	if _, _, err := repositories.inbox.StoreFacebookCanonical(ctx, terminalMessage, terminalFence); !errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+		t.Fatalf("terminal intake error = %v", err)
+	}
+	if err := repositories.bindings.CompleteFacebookPoll(ctx, bindingID, terminalClaim, "terminal-cursor", 3*time.Second, now); !errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+		t.Fatalf("terminal cursor error = %v", err)
+	}
+
+	// A backoff binding on an ended session is neither claimable nor writable.
+	endedClaim := uuid.NewString()
+	if _, err := repositories.db.Exec(ctx, `
+		UPDATE platform_live_comment_bindings
+		SET state='backoff', lease_owner='worker', lease_token=$2, lease_until=$3 WHERE id=$1`,
+		bindingID, endedClaim, time.Now().UTC().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repositories.db.Exec(ctx, "UPDATE stream_sessions SET status='ended' WHERE id=$1", sessionID); err != nil {
+		t.Fatal(err)
+	}
+	endedMessage, endedFence := message("comment-ended", endedClaim)
+	if _, _, err := repositories.inbox.StoreFacebookCanonical(ctx, endedMessage, endedFence); !errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+		t.Fatalf("ended-session intake error = %v", err)
+	}
+	if err := repositories.bindings.CompleteFacebookPoll(ctx, bindingID, endedClaim, "ended-cursor", 3*time.Second, now); !errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+		t.Fatalf("ended-session cursor error = %v", err)
+	}
+	if ended, _, err := repositories.bindings.ClaimFacebookDue(ctx, "worker-d", now.Add(time.Hour), now.Add(time.Hour+lease)); err != nil || ended != nil {
+		t.Fatalf("ended-session claim = %#v/%v", ended, err)
+	}
+
+	var inboxRows int
+	if err := repositories.db.QueryRow(ctx, "SELECT count(*) FROM platform_comment_inbox").Scan(&inboxRows); err != nil || inboxRows != 1 {
+		t.Fatalf("inbox rows = %d/%v", inboxRows, err)
+	}
+	if _, cursor, _ := bindingState(); cursor != "cursor-2" {
+		t.Fatalf("final cursor = %q", cursor)
+	}
+}

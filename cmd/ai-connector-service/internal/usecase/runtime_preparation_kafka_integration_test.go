@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -40,10 +41,35 @@ func TestFIND1KafkaLifecycleThroughRealBroker(t *testing.T) {
 	kafkaCfg.ConsumerMaxBackoff = time.Second
 	kafkaCfg.ConsumerMaxAttempts = 20
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	for _, topic := range []string{TopicStreamPrepareRequested, TopicStreamFailed, TopicStreamCanceled} {
-		consumer := eventbus.NewConsumer(kafkaCfg, topic, e.consumer.Handle, logger)
+	topics := []string{TopicStreamPrepareRequested, TopicStreamFailed, TopicStreamCanceled}
+	// One group with a reader per topic, as main.go wires it. A fresh group
+	// rebalances several times before it fetches, so each consumer must see a
+	// warm-up marker (ignored by the handler) before any session starts.
+	warm := make(chan string, len(topics))
+	for _, topic := range topics {
+		consumer := eventbus.NewConsumer(kafkaCfg, topic, func(ctx context.Context, event eventbus.Event) error {
+			if event.EventType == "find1.warmup" {
+				warm <- topic
+			}
+			return e.consumer.Handle(ctx, event)
+		}, logger)
 		go func() { _ = consumer.Start(t.Context()) }()
 		t.Cleanup(func() { _ = consumer.Close() })
+	}
+	producer := eventbus.NewProducer(kafkaCfg, logger)
+	t.Cleanup(func() { _ = producer.Close() })
+	for _, topic := range topics {
+		if err := producer.Publish(t.Context(), topic, eventbus.NewEvent("find1.warmup", "1.0", e.tenant, map[string]any{})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for seen := map[string]bool{}; len(seen) < len(topics); {
+		select {
+		case topic := <-warm:
+			seen[topic] = true
+		case <-time.After(3 * time.Minute):
+			t.Fatalf("consumer group never received warm-up markers: %v", seen)
+		}
 	}
 
 	owner := uuid.NewString()
@@ -119,8 +145,6 @@ func TestFIND1KafkaLifecycleThroughRealBroker(t *testing.T) {
 	}
 
 	// A redelivered and a late prepare event travel through the broker too.
-	producer := eventbus.NewProducer(kafkaCfg, logger)
-	t.Cleanup(func() { _ = producer.Close() })
 	for _, id := range []string{"redelivered-" + bound, "late-" + bound} {
 		event := eventbus.NewEvent(TopicStreamPrepareRequested, "1.0", e.tenant, map[string]any{})
 		event.EventID, event.SessionID = id, bound

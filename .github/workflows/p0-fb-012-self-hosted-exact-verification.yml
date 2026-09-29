@@ -376,11 +376,11 @@ jobs:
           set -euo pipefail
           GOWORK=off GOBIN="$RUNNER_TEMP/bin" go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1
           "$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" up
-          test "$("$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" version | tr -d '\r')" = "43"
+          test "$("$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" version 2>&1 | tr -d '\r')" = "43"
           "$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" down 1
-          test "$("$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" version | tr -d '\r')" = "42"
+          test "$("$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" version 2>&1 | tr -d '\r')" = "42"
           "$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" up 1
-          test "$("$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" version | tr -d '\r')" = "43"
+          test "$("$RUNNER_TEMP/bin/migrate" -path ./migrations -database "$P0_FB_012_DATABASE_URL" version 2>&1 | tr -d '\r')" = "43"
 
       - name: Verify database binding fences and P0-FB-009 tuple compatibility
         shell: bash

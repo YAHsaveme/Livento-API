@@ -302,14 +302,28 @@ interrupt/stop guard, stream-service (business pause, emergency stop) and Web.
 Unmarked sessions (TikTok, legacy, started while off) never see any new behavior, and
 flipping the switch does not change a running session.
 
-Partial deployment fails closed: API on / Runtime off marks the session but the Runtime
-advertises nothing, so commands are rejected `unsupported_capability` and the untracked
-legacy interrupt/stop stay refused (operate via Stop before live); API off / Runtime on
-never marks a session, so nothing is advertised.
+Partial deployment is "both or neither": the Runtime start response echoes
+`rescue_commands` (whether it accepted the marker) and the API sets `execution_rescue`
+from that echo. API on / Runtime off therefore yields an unmarked session that stays fully
+legacy (interrupt, stop, emergency-stop work); API off / Runtime on never marks.
+
+Required configuration with the switch on: Runtime `ADMIN_API_TOKEN` (the Runtime refuses to
+boot without it, in every APP_ENV) and the same value as the API `AI_RUNTIME_ADMIN_TOKEN`
+(ai-connector exits at startup without it; the client never asks the Runtime to mark
+without it). The API's internal lifecycle Stop sends it in `X-Livento-Internal-Cleanup`;
+the Runtime accepts that header on a marked session's legacy `/stop` only when it equals a
+non-empty admin token.
 
 When marked: legacy interrupt and in-flight stop return `USE_EXECUTION_COMMAND`; business
-pause is rejected; the business `/emergency-stop` is refused for a live or paused stream
-(use the `emergency_end` command) and only ends a pre-live stream. Enable order: API
+pause is rejected; the business `/emergency-stop`, `/stop`, `/complete` and `/fail` are
+refused with `use_execution_command` for a live or paused stream (use `end` or
+`emergency_end`) and only act on a pre-live stream. System-originated ends are not
+refused: the scheduler's overdue stop (`scheduled_end_reached`), Runtime-evidence ends,
+and lifecycle/entitlement consumers. Runtime `PUT /sessions/{id}/script-set` (authoring
+rebind, viewer auth, also reachable via the operator proxy) still interrupts playback on a
+marked session without an audited command: a documented P0-FB-018/019 dependency.
+The facade `/stop` is refused when the phase is unreadable only for a live or paused
+stream; orphaned or pre-live ones can still be cleaned up. Enable order: API
 (migration 000045 first) -> Runtime -> Web -> flip the switch on both backends, then
 start new sessions. End ends the session immediately with no spoken closing (approved
 closing is deferred; C-RESCUE-CMD-001 amendment recorded by Main Management). Rollback:

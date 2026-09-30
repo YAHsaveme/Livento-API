@@ -60,6 +60,16 @@ func (u *aiRuntimeControlUsecase) GuardLegacyStop(ctx context.Context, tenantID,
 	}
 	state, _, err := u.GetExecution(ctx, tenantID, streamSessionID)
 	if err != nil {
+		// Phase unreadable: fail closed only for a live/paused stream; an
+		// orphaned or pre-live/ended one must stay cleanable through the facade.
+		binding, bErr := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+		if bErr == nil && binding != nil {
+			switch strings.ToLower(strings.TrimSpace(binding.StreamStatus)) {
+			case "live", "paused":
+				return domain.ErrUseExecutionCommand
+			}
+			return nil
+		}
 		return domain.ErrUseExecutionCommand
 	}
 	switch state.Phase {

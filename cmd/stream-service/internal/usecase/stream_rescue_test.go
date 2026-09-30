@@ -141,3 +141,41 @@ func TestP0EmergencyStopRefusedWhenLiveEndsWhenPreLiveLegacyStillFails(t *testin
 		t.Fatalf("legacy emergency: %+v %v", failed, err)
 	}
 }
+
+// R4-R1: owner/admin stop, complete and fail do not end a live rescue P0 stream
+// without an execution command; pre-live and legacy behaviour is unchanged.
+func TestP0BusinessStopCompleteFailRefusedWhenLiveAllowedOtherwise(t *testing.T) {
+	ops := map[string]func(uc domain.StreamUsecase, s *domain.StreamSession) (*domain.StreamSession, error){
+		"stop": func(uc domain.StreamUsecase, s *domain.StreamSession) (*domain.StreamSession, error) {
+			return uc.RequestStopSession(context.Background(), s.TenantID, s.ID, "owner-1", domain.TransitionRequest{})
+		},
+		"complete": func(uc domain.StreamUsecase, s *domain.StreamSession) (*domain.StreamSession, error) {
+			return uc.CompleteSession(context.Background(), s.TenantID, s.ID, "owner-1", domain.TransitionRequest{})
+		},
+		"fail": func(uc domain.StreamUsecase, s *domain.StreamSession) (*domain.StreamSession, error) {
+			return uc.FailSession(context.Background(), s.TenantID, s.ID, "owner-1", domain.FailSessionRequest{Reason: "operator"})
+		},
+	}
+	for name, op := range ops {
+		for _, from := range []domain.StreamStatus{domain.StatusLive, domain.StatusPaused} {
+			repo, publisher, _, uc, session := newRescueUsecase(t, rescueReadiness(), from)
+			if _, err := op(uc, session); !errors.Is(err, ErrBusinessEndUseCommand) || repo.sessions[session.ID].Status != from || len(publisher.events) != 0 {
+				t.Fatalf("%s from %s: %v status=%s", name, from, err, repo.sessions[session.ID].Status)
+			}
+			_, _, _, legacy, lsession := newRescueUsecase(t, domain.RuntimeReadiness{CatalogPreparationMode: "legacy"}, from)
+			if got, err := op(legacy, lsession); err != nil || got == nil {
+				t.Fatalf("legacy %s from %s: %v", name, from, err)
+			}
+		}
+	}
+	// Pre-live P0 stop is unchanged.
+	_, _, _, uc, session := newRescueUsecase(t, rescueReadiness(), domain.StatusReady)
+	if got, err := ops["stop"](uc, session); err != nil || got.Status != domain.StatusEnding {
+		t.Fatalf("pre-live stop: %+v %v", got, err)
+	}
+	// The system-originated end from Runtime evidence still works on a live P0 stream.
+	_, _, _, uc, session = newRescueUsecase(t, rescueReadiness(), domain.StatusLive)
+	if _, err := uc.EndFromExecution(context.Background(), session.TenantID, session.ID, domain.RuntimeCallback{Generation: "gen-1", Reason: "normal_end"}); errors.Is(err, ErrBusinessEndUseCommand) {
+		t.Fatalf("system end refused: %v", err)
+	}
+}

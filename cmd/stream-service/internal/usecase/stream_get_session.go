@@ -184,25 +184,21 @@ func (u *streamUsecase) ResumeSession(ctx context.Context, tenantID, sessionID, 
 }
 
 func (u *streamUsecase) RequestStopSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused},
-		domain.StatusEnding,
-		actorID,
-		defaultReason(req.Reason, "stop_requested"),
+	reason := defaultReason(req.Reason, "stop_requested")
+	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, actorID, reason,
 		domain.EventSessionStopRequested,
 		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
+		businessEndCheck(domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused),
 	)
 }
 
 func (u *streamUsecase) CompleteSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
 	now := u.clock.Now()
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusEnding, domain.StatusLive, domain.StatusPaused},
-		domain.StatusEnded,
-		actorID,
-		defaultReason(req.Reason, "ended"),
+	reason := defaultReason(req.Reason, "ended")
+	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnded, actorID, reason,
 		domain.EventSessionEnded,
 		domain.StatusPatch{ActualEndAt: &now, Metadata: cloneMetadata(req.Metadata)},
+		businessEndCheck(domain.StatusEnding, domain.StatusLive, domain.StatusPaused),
 	)
 }
 
@@ -227,17 +223,14 @@ func (u *streamUsecase) FailSession(ctx context.Context, tenantID, sessionID, ac
 	}
 
 	now := u.clock.Now()
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding},
-		domain.StatusFailed,
-		actorID,
-		reason,
+	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusFailed, actorID, reason,
 		domain.EventSessionFailed,
 		domain.StatusPatch{
 			FailureReason: reason,
 			ActualEndAt:   &now,
 			Metadata:      cloneMetadata(req.Metadata),
 		},
+		businessEndCheck(domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding),
 	)
 }
 

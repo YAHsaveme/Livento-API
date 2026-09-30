@@ -196,9 +196,9 @@ paths:
       operationId: interruptAIRuntime
       summary: Interrupt the active AI host turn
       description: >-
-        On a Facebook P0 session with LIVENTO_P0_RESCUE_COMMANDS on, this legacy route
+        On a Facebook P0 session marked rescue-enabled at start, this legacy route
         returns 409 USE_EXECUTION_COMMAND (interrupt always; stop while warming, selling
-        or closing). Use the execution command instead. Unchanged otherwise.
+        or closing, or when the phase is unreadable for a live or paused stream). Use the execution command instead. Unchanged otherwise.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -213,9 +213,9 @@ paths:
       operationId: stopAIRuntimeSession
       summary: Stop an active AI runtime session
       description: >-
-        On a Facebook P0 session with LIVENTO_P0_RESCUE_COMMANDS on, this legacy route
+        On a Facebook P0 session marked rescue-enabled at start, this legacy route
         returns 409 USE_EXECUTION_COMMAND (interrupt always; stop while warming, selling
-        or closing). Use the execution command instead. Unchanged otherwise.
+        or closing, or when the phase is unreadable for a live or paused stream). Use the execution command instead. Unchanged otherwise.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"

@@ -24,6 +24,7 @@ import (
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/database"
 	"github.com/livento/livento/pkg/eventbus"
+	"github.com/livento/livento/pkg/executioncontract"
 	"github.com/livento/livento/pkg/httpserver"
 	liventomw "github.com/livento/livento/pkg/middleware"
 	"github.com/livento/livento/pkg/observability"
@@ -318,6 +319,10 @@ func buildAIRuntime(logger *slog.Logger) interface {
 	adminToken := strings.TrimSpace(os.Getenv("AI_RUNTIME_ADMIN_TOKEN"))
 	operatorSecret := strings.TrimSpace(os.Getenv("AI_RUNTIME_OPERATOR_SECRET"))
 	mediaSecret := aiRuntimeMediaSecret()
+	if executioncontract.RescueCommandsEnabled() && adminToken == "" {
+		logger.Error("AI_RUNTIME_ADMIN_TOKEN is required when LIVENTO_P0_RESCUE_COMMANDS is on")
+		os.Exit(1)
+	}
 	if strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") {
 		if viewerToken == "" {
 			logger.Error("AI_RUNTIME_VIEWER_TOKEN is required in production")

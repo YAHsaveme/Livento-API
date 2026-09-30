@@ -76,11 +76,15 @@ type rescueRuntime struct {
 	outcomes   map[string]executioncontract.CommandOutcome
 	lose       int // responses lost after applying
 	interrupts int
+	getErr     error
 }
 
 func (p *rescueRuntime) GetExecution(context.Context, string) (executioncontract.State, executioncontract.Capabilities, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.getErr != nil {
+		return executioncontract.State{}, executioncontract.Capabilities{}, p.getErr
+	}
 	return p.state, p.caps, nil
 }
 
@@ -394,5 +398,19 @@ func TestRescueMarkedSessionIgnoresLiveSwitchOff(t *testing.T) {
 	runtime.setPhase(executioncontract.Selling)
 	if err := control.GuardLegacyStop(context.Background(), id.TenantID, id.BusinessSessionID); !errors.Is(err, domain.ErrUseExecutionCommand) {
 		t.Fatalf("marked stop with switch off: %v", err)
+	}
+}
+
+// R4-O5: an unreadable phase is refused only for a live/paused stream; an
+// orphaned or pre-live one stays cleanable through the facade.
+func TestRescueGuardLegacyStopWhenExecutionUnreadable(t *testing.T) {
+	for status, blocked := range map[string]bool{"live": true, "paused": true, "ready": false, "ended": false} {
+		control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
+		repo.binding.StreamStatus = status
+		runtime.getErr = errors.New("runtime gone")
+		err := control.GuardLegacyStop(context.Background(), id.TenantID, id.BusinessSessionID)
+		if errors.Is(err, domain.ErrUseExecutionCommand) != blocked || (!blocked && err != nil) {
+			t.Fatalf("%s: err=%v want blocked=%v", status, err, blocked)
+		}
 	}
 }

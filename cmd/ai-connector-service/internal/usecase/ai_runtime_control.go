@@ -288,6 +288,8 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	}
 
 	startedMembers := make([]domain.AIRuntimeSessionMember, 0, len(memberSpecs))
+	// R4-R2: the marker is what every Runtime member accepted, not what was asked.
+	rescueAccepted := rescue
 	mediaSources := make([]domain.AIRuntimeMediaSource, 0, len(memberSpecs))
 	for _, spec := range memberSpecs {
 		avatarID := ""
@@ -314,6 +316,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			u.releaseRuntimeBudget(ctx, tenantID, budgetRequestID, "ai_runtime_cast_start_failed")
 			return nil, startErr
 		}
+		rescueAccepted = rescueAccepted && started.RescueCommands
 		member := domain.AIRuntimeSessionMember{
 			AIHostID: spec.Cast.AIHostID, AIHostConfigID: spec.Cast.AIHostConfigID,
 			RuntimeAvatarMappingID: mappingID, RuntimeAvatarID: avatarID,
@@ -351,7 +354,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		RuntimeSessionID: primaryMember.RuntimeSessionID,
 		Mode:             primaryMember.Mode,
 		LiveKitURL:       primaryMember.LiveKitURL,
-		MetadataPatch: map[string]any{"runtime_members": startedMembers, "execution_contract": req.ExecutionContract, "execution_rescue": rescue, "execution_generation": func() string {
+		MetadataPatch: map[string]any{"runtime_members": startedMembers, "execution_contract": req.ExecutionContract, "execution_rescue": rescueAccepted, "execution_generation": func() string {
 			if p0Execution {
 				return record.ID
 			}

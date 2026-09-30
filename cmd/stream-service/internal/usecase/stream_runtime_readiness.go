@@ -107,6 +107,21 @@ func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID
 	)
 }
 
+// ErrBusinessEndUseCommand: owner/admin /stop, /complete and /fail would end a
+// live rescue-enabled stream with no audited command. Only the HTTP entry points
+// call these use-cases; system paths (scheduler RequestOverdueStops, Runtime
+// evidence EndFromExecution, lifecycle/entitlement consumers) do not.
+var ErrBusinessEndUseCommand = fmt.Errorf("%w: use_execution_command: use the end or emergency_end execution command for live P0 sessions", domain.ErrInvalidStatusTransition)
+
+func businessEndCheck(allowed ...domain.StreamStatus) domain.ReadinessCheck {
+	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+		if readiness.RescueP0() && (from == domain.StatusLive || from == domain.StatusPaused) {
+			return nil, ErrBusinessEndUseCommand
+		}
+		return nil, requireFrom(from, allowed...)
+	}
+}
+
 const runtimeCallbackActor = "ai-connector-service"
 
 func (u *streamUsecase) readinessTransition(ctx context.Context, tenantID, sessionID string, to domain.StreamStatus, actorID, reason, eventType string, patch domain.StatusPatch, check domain.ReadinessCheck) (*domain.StreamSession, error) {

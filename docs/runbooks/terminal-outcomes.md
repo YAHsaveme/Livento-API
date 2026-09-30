@@ -23,39 +23,66 @@ is merged and Main Management records the activation. The Runtime side is gated 
 - `POST /records` - the Runtime (or the API supervisor, P0-FB-020) delivers a terminal record.
   `201 created`, `200 replayed` (idempotent on `terminal_record_id` + `record_hash`; a replay may advance cleanup
   monotonically), `409 already_terminal` (first durable terminal wins; the attempt is audited as
-  `late_success`, `late_failure` or `conflicting_terminal`), `409 stale_generation`, `404 UNKNOWN_SESSION`,
+  `late_success`, `late_failure` or `conflicting_terminal`), `409 stale_generation`, `409 binding_mismatch`, `404 UNKNOWN_SESSION`,
   `422 INVALID_TERMINAL_RECORD`, `413`, `503` (retry).
 - `GET /tenants/{tenantID}/sessions/{sessionID}[/generations/{generation}]` - reader (latest, or one generation).
 
 A failure found after `ENDED` was recorded never rewrites the phase: it sets `cleanup.status=failed` and appends a
 `late_failure` event. `FAILED` is never rewritten to `ENDED`.
 
+## Tenant isolation: what RLS does and does not guarantee
+
+* Both tables have row level security **enabled and forced** on `app.current_tenant`. Forced RLS applies to the
+  table owner too, so every statement must run in a transaction that first calls
+  `set_config('app.current_tenant', <tenant uuid>, true)`; a session with no tenant bound sees no rows.
+* `app.current_tenant` is an ordinary, settable setting. **RLS is therefore a guard against a missing or wrong
+  `WHERE`, not an authorization boundary against a role that can run arbitrary SQL**: any role holding the grants
+  below can set the setting to another tenant's id and read that tenant's terminal rows. Use a role that is not a
+  superuser and not `BYPASSRLS`, give it only these grants, and never hand it to anything but the service. A
+  superuser or `BYPASSRLS` role ignores RLS entirely.
+* The only **writer** (the callback) does not depend on the body's tenant. It calls
+  `ai_runtime_terminal_bind(runtime_session_id, generation)`, a narrow `SECURITY DEFINER` lookup with a pinned
+  `search_path` that returns only `(tenant, business session, generation_match)` of that one runtime session id
+  from `ai_runtime_sessions`, takes the tenant for `app.current_tenant` from that result, and rejects the record
+  (`409 binding_mismatch`, nothing written) when its claimed tenant or business session differs. The lookup
+  `FOR SHARE`-locks the mapping row for the rest of the transaction, so a concurrent restart cannot commit a new
+  generation between the check and the insert; a stale-generation record gets `409 stale_generation`.
+  A redelivery of an already stored record is accepted after the mapping moved on (its id is a hash over tenant,
+  session, runtime session and generation, so it verifies itself).
+* The internal **reader** takes the tenant from the URL and is authenticated by the shared secret only; it is an
+  operator/internal surface, not a tenant-facing one. The tenant-facing display (Web) must go through the API
+  record, never this endpoint.
+
 ## Database role requirements
 
-* Both tables have row level security **enabled and forced**, with policies keyed on `app.current_tenant`.
-  Forced RLS applies to the table owner too, so every statement must run in a transaction that first calls
-  `set_config('app.current_tenant', <tenant uuid>, true)`. The repository does this. A session with no tenant set
-  sees no rows.
-* Use a role that is **not** a superuser and **not** `BYPASSRLS` for the service. A superuser or `BYPASSRLS` role
-  ignores RLS, so tenant isolation then rests on application code alone.
-* There is no cross-tenant read path and no `SECURITY DEFINER` function in this slice. The supervisor scan of
-  P0-FB-020 must add its own narrowly scoped, `search_path`-pinned function; never a self-settable setting.
-* The migration needs only ordinary DDL rights on the schema (a `CREATEROLE` non-superuser migrator that owns the
-  database is sufficient). It creates no roles and issues no grants.
+* The migration needs only ordinary DDL rights (a `CREATEROLE` non-superuser that owns the database is enough).
+  It creates no roles and issues no grants, and revokes `EXECUTE` on the lookup from `PUBLIC`.
+* The `SECURITY DEFINER` function runs as its owner and must be owned by a role that can read
+  `ai_runtime_sessions` (the migrator/owner; that table's RLS is not forced).
 
-Minimum application grants (run once as the table owner after the migration):
+Minimum application grants (run once as the owner after the migration):
 
 ```sql
 GRANT USAGE ON SCHEMA public TO livento_app;
-GRANT SELECT ON ai_runtime_sessions TO livento_app;   -- current generation check (no FOR SHARE, so no UPDATE needed)
 GRANT SELECT, INSERT ON ai_runtime_terminal_outcomes, ai_runtime_terminal_events TO livento_app;
 GRANT UPDATE (cleanup_status, cleanup_attempts, cleanup_last_error_class, cleanup_refs, evidence_refs, reconciled_at)
     ON ai_runtime_terminal_outcomes TO livento_app;
+GRANT EXECUTE ON FUNCTION ai_runtime_terminal_bind(TEXT, TEXT) TO livento_app;
 ```
 
-There is deliberately no `DELETE` grant or policy: terminal evidence is never deleted through the application.
-Column-level `UPDATE` plus the `ai_runtime_terminal_outcomes_guard` trigger keep the terminal core immutable
-(even for the owner and superusers) and make cleanup monotonic. `ai_runtime_terminal_events` is append-only.
+The application needs no privilege on `ai_runtime_sessions` (the lookup is the definer's). There is deliberately
+no `DELETE` grant or policy. Column-level `UPDATE` plus the `ai_runtime_terminal_outcomes_guard` trigger keep the
+terminal core immutable (even for the owner and superusers) and make cleanup strictly monotonic: status only
+advances `pending -> retrying -> succeeded|failed` and `succeeded -> failed`, `failed` is final, attempts never
+decrease, the error class is set once, and cleanup/evidence reference maps are fill-only.
+`ai_runtime_terminal_events` is append-only.
+
+## Tenant offboarding
+
+Neither table cascades from `tenants`, and `stream_sessions` does not cascade into them: deleting a tenant or a
+session that has terminal history fails with a foreign-key error. Offboarding must first archive
+`ai_runtime_terminal_outcomes` and `ai_runtime_terminal_events` for the tenant (export, then remove as the
+owner/superuser in an audited maintenance step), and only then delete the tenant.
 
 ## Operations
 

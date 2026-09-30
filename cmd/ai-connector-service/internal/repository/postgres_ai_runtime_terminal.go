@@ -214,117 +214,149 @@ func insertTerminal(ctx context.Context, tx pgx.Tx, rec executioncontract.Termin
 	return tag.RowsAffected() == 1, err
 }
 
-// currentMapping returns the generation and runtime session the API currently
-// binds to the business session. It is read without a row lock so the
-// application role needs only SELECT on ai_runtime_sessions (FOR SHARE would
-// require UPDATE); a restart racing this check is fenced by the producer's
-// identity and by the next generation's own record.
-func currentMapping(ctx context.Context, tx pgx.Tx, tenantID, sessionID string) (generation, runtimeSessionID string, err error) {
-	var gen, rt *string
-	err = tx.QueryRow(ctx, `
-		SELECT metadata->>'execution_generation', runtime_session_id
-		  FROM ai_runtime_sessions WHERE tenant_id = $1 AND stream_session_id = $2`,
-		tenantID, sessionID).Scan(&gen, &rt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", domain.ErrTerminalUnknownSession
-	}
-	if err != nil {
-		return "", "", err
-	}
-	if gen != nil {
-		generation = *gen
-	}
-	if rt != nil {
-		runtimeSessionID = *rt
-	}
-	return generation, runtimeSessionID, nil
+// terminalBinding is the authoritative binding of a runtime session id.
+type terminalBinding struct {
+	tenantID, sessionID string
+	generationMatch     bool
 }
 
-// RecordTerminal applies C-TERMINAL-001 precedence idempotently. A redelivery of
-// the same record returns the stored one; a refused record is audited and the
-// audit is committed before the *TerminalRejection is returned.
+// bindRuntimeSession asks the authoritative mapping (ai_runtime_sessions, through
+// the SECURITY DEFINER ai_runtime_terminal_bind) who owns a runtime session id.
+// The row is locked FOR SHARE until the transaction ends, so a concurrent
+// restart cannot change the mapping between this check and the insert. It
+// returns (nil, nil) when the runtime session id is not mapped at all.
+func bindRuntimeSession(ctx context.Context, tx pgx.Tx, runtimeSessionID, generation string) (*terminalBinding, error) {
+	var b terminalBinding
+	err := tx.QueryRow(ctx,
+		`SELECT bound_tenant_id::text, bound_session_id::text, generation_match FROM ai_runtime_terminal_bind($1, $2)`,
+		runtimeSessionID, generation).Scan(&b.tenantID, &b.sessionID, &b.generationMatch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+func sameUUID(a, b string) bool {
+	x, errA := uuid.Parse(a)
+	y, errB := uuid.Parse(b)
+	return errA == nil && errB == nil && x == y
+}
+
+// RecordTerminal applies C-TERMINAL-001 precedence idempotently.
+//
+// The tenant is NEVER taken from the body: it is derived from the authoritative
+// runtime-session mapping and the record is rejected (nothing written) when its
+// claimed tenant or session differs. A redelivery of an already stored record
+// is accepted even after the mapping moved on (its terminal_record_id is a
+// hash over tenant, session, runtime session and generation, so it verifies
+// itself); a NEW record must match the live generation. A refused record is
+// audited and the audit is committed before the *TerminalRejection is returned.
 func (r *postgresTerminalOutcomeRepository) RecordTerminal(ctx context.Context, rec executioncontract.TerminalRecord) (domain.TerminalRecordResult, error) {
 	if err := executioncontract.ValidateTerminalRecord(rec); err != nil {
 		return domain.TerminalRecordResult{}, err
 	}
+	id := rec.Identity
+	if _, err := uuid.Parse(id.TenantID); err != nil {
+		return domain.TerminalRecordResult{}, fmt.Errorf("%w: tenant_id must be a UUID", executioncontract.ErrInvalidTerminalRecord)
+	}
+	if _, err := uuid.Parse(id.BusinessSessionID); err != nil {
+		return domain.TerminalRecordResult{}, fmt.Errorf("%w: business_session_id must be a UUID", executioncontract.ErrInvalidTerminalRecord)
+	}
 	var result domain.TerminalRecordResult
 	var rejection *domain.TerminalRejection
-	id := rec.Identity
-	err := r.inTenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
-		existing, err := selectTerminal(ctx, tx, id.TenantID, id.BusinessSessionID, &id.Generation, true)
-		if errors.Is(err, domain.ErrTerminalNotFound) {
-			existing, err = nil, nil
-		}
-		if err != nil {
-			return err
-		}
-		if existing == nil {
-			// A redelivery of a stored record is accepted even after the mapping moved
-			// on; only a NEW record must match the current generation.
-			gen, rt, err := currentMapping(ctx, tx, id.TenantID, id.BusinessSessionID)
-			if err != nil {
-				return err
-			}
-			if gen != id.Generation || rt != id.RuntimeSessionID {
-				return domain.ErrTerminalStaleGeneration
-			}
-			inserted, err := insertTerminal(ctx, tx, rec)
-			if err != nil {
-				return err
-			}
-			if inserted {
-				stored, err := selectTerminal(ctx, tx, id.TenantID, id.BusinessSessionID, &id.Generation, false)
-				if err != nil {
-					return err
-				}
-				result = domain.TerminalRecordResult{Status: "created", Record: *stored}
-				return nil
-			}
-			// Lost a race with a concurrent identical or different record.
-			if existing, err = selectTerminal(ctx, tx, id.TenantID, id.BusinessSessionID, &id.Generation, true); err != nil {
-				return err
-			}
-		}
-		decision := executioncontract.ReduceTerminal(&existing.TerminalRecord, rec)
-		switch decision.Action {
-		case executioncontract.TerminalReplay:
-			cleanup, cleanupChanged := executioncontract.ReduceCleanup(existing.Cleanup, rec.Cleanup)
-			refs, refsChanged := executioncontract.MergeEvidenceRefs(existing.EvidenceRefs, rec.EvidenceRefs)
-			stored := existing
-			if cleanupChanged || refsChanged {
-				if err := updateMutable(ctx, tx, id, cleanup, refs); err != nil {
-					return err
-				}
-				if err := insertEvent(ctx, tx, rec, "cleanup_update", fmt.Sprintf("%s:%d:%s", rec.RecordHash, cleanup.Attempts, cleanup.Status)); err != nil {
-					return err
-				}
-				if stored, err = selectTerminal(ctx, tx, id.TenantID, id.BusinessSessionID, &id.Generation, false); err != nil {
-					return err
-				}
-			}
-			result = domain.TerminalRecordResult{Status: "replayed", CleanupUpdated: cleanupChanged || refsChanged, Record: *stored}
-			return nil
-		case executioncontract.TerminalReject:
-			if err := insertEvent(ctx, tx, rec, string(decision.Audit), rec.RecordHash); err != nil {
-				return err
-			}
-			stored := existing
-			if decision.CleanupFailure && rec.FailureClass != nil {
-				if cleanup, changed := executioncontract.ApplyLateFailure(existing.Cleanup, *rec.FailureClass); changed {
-					if err := updateMutable(ctx, tx, id, cleanup, existing.EvidenceRefs); err != nil {
-						return err
-					}
-					if stored, err = selectTerminal(ctx, tx, id.TenantID, id.BusinessSessionID, &id.Generation, false); err != nil {
-						return err
-					}
-				}
-			}
-			rejection = &domain.TerminalRejection{Reason: decision.Reason, Audit: decision.Audit, Existing: *stored}
-			return nil
-		}
-		return fmt.Errorf("unexpected terminal decision %q", decision.Action)
-	})
+	tx, err := r.db.Begin(ctx)
 	if err != nil {
+		return result, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	bound, err := bindRuntimeSession(ctx, tx, id.RuntimeSessionID, id.Generation)
+	if err != nil {
+		return result, err
+	}
+	tenant := id.TenantID
+	if bound != nil {
+		if !sameUUID(bound.tenantID, id.TenantID) || !sameUUID(bound.sessionID, id.BusinessSessionID) {
+			return result, domain.ErrTerminalBindingMismatch
+		}
+		tenant = bound.tenantID
+	}
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenant); err != nil {
+		return result, err
+	}
+
+	existing, err := selectTerminal(ctx, tx, tenant, id.BusinessSessionID, &id.Generation, true)
+	if errors.Is(err, domain.ErrTerminalNotFound) {
+		existing, err = nil, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	if existing == nil {
+		if bound == nil {
+			return result, domain.ErrTerminalUnknownSession
+		}
+		if !bound.generationMatch {
+			return result, domain.ErrTerminalStaleGeneration
+		}
+		inserted, err := insertTerminal(ctx, tx, rec)
+		if err != nil {
+			return result, err
+		}
+		if inserted {
+			stored, err := selectTerminal(ctx, tx, tenant, id.BusinessSessionID, &id.Generation, false)
+			if err != nil {
+				return result, err
+			}
+			result = domain.TerminalRecordResult{Status: "created", Record: *stored}
+			return result, tx.Commit(ctx)
+		}
+		// Lost a race with a concurrent record for the same generation.
+		if existing, err = selectTerminal(ctx, tx, tenant, id.BusinessSessionID, &id.Generation, true); err != nil {
+			return result, err
+		}
+	}
+	decision := executioncontract.ReduceTerminal(&existing.TerminalRecord, rec)
+	switch decision.Action {
+	case executioncontract.TerminalReplay:
+		cleanup, cleanupChanged := executioncontract.ReduceCleanup(existing.Cleanup, rec.Cleanup)
+		refs, refsChanged := executioncontract.MergeEvidenceRefs(existing.EvidenceRefs, rec.EvidenceRefs)
+		stored := existing
+		if cleanupChanged || refsChanged {
+			if err := updateMutable(ctx, tx, id, cleanup, refs); err != nil {
+				return result, err
+			}
+			if err := insertEvent(ctx, tx, rec, "cleanup_update", fmt.Sprintf("%s:%d:%s", rec.RecordHash, cleanup.Attempts, cleanup.Status)); err != nil {
+				return result, err
+			}
+			if stored, err = selectTerminal(ctx, tx, tenant, id.BusinessSessionID, &id.Generation, false); err != nil {
+				return result, err
+			}
+		}
+		result = domain.TerminalRecordResult{Status: "replayed", CleanupUpdated: cleanupChanged || refsChanged, Record: *stored}
+	case executioncontract.TerminalReject:
+		if err := insertEvent(ctx, tx, rec, string(decision.Audit), rec.RecordHash); err != nil {
+			return result, err
+		}
+		stored := existing
+		if decision.CleanupFailure && rec.FailureClass != nil {
+			if cleanup, changed := executioncontract.ApplyLateFailure(existing.Cleanup, *rec.FailureClass); changed {
+				if err := updateMutable(ctx, tx, id, cleanup, existing.EvidenceRefs); err != nil {
+					return result, err
+				}
+				if stored, err = selectTerminal(ctx, tx, tenant, id.BusinessSessionID, &id.Generation, false); err != nil {
+					return result, err
+				}
+			}
+		}
+		rejection = &domain.TerminalRejection{Reason: decision.Reason, Audit: decision.Audit, Existing: *stored}
+	default:
+		return result, fmt.Errorf("unexpected terminal decision %q", decision.Action)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return domain.TerminalRecordResult{}, err
 	}
 	if rejection != nil {

@@ -278,16 +278,16 @@ func TestTerminalStaleGenerationUnknownSessionAndRedeliveryAfterRestart(t *testi
 		}
 		wrongRuntime := s.Identity
 		wrongRuntime.RuntimeSessionID = "rt-other"
-		if _, err := repo.RecordTerminal(ctx, terminalRecord(wrongRuntime, nil)); !errors.Is(err, domain.ErrTerminalStaleGeneration) {
-			t.Fatalf("runtime session mismatch: %v", err)
+		if _, err := repo.RecordTerminal(ctx, terminalRecord(wrongRuntime, nil)); !errors.Is(err, domain.ErrTerminalUnknownSession) {
+			t.Fatalf("a runtime session id with no mapping: %v", err)
 		}
 		if n := countRows(t, admin, "ai_runtime_terminal_outcomes", s.Identity); n != 0 {
 			t.Fatalf("a stale record must not be stored: %d", n)
 		}
 		unknown := s.Identity
 		unknown.BusinessSessionID = uuid.NewString()
-		if _, err := repo.RecordTerminal(ctx, terminalRecord(unknown, nil)); !errors.Is(err, domain.ErrTerminalUnknownSession) {
-			t.Fatalf("unknown session: %v", err)
+		if _, err := repo.RecordTerminal(ctx, terminalRecord(unknown, nil)); !errors.Is(err, domain.ErrTerminalBindingMismatch) {
+			t.Fatalf("a claimed session that differs from the mapping: %v", err)
 		}
 		rec := terminalRecord(s.Identity, nil)
 		if _, err := repo.RecordTerminal(ctx, rec); err != nil {
@@ -499,7 +499,8 @@ func TestTerminalTablesEnableAndForceRowLevelSecurity(t *testing.T) {
 		}
 	}
 	var definers int
-	if err := admin.QueryRow(context.Background(), `SELECT count(*) FROM pg_proc WHERE prosecdef AND proname LIKE 'ai_runtime_terminal%'`).Scan(&definers); err != nil || definers != 0 {
-		t.Fatalf("no cross-tenant SECURITY DEFINER function is part of this slice: %d %v", definers, err)
+	var name string
+	if err := admin.QueryRow(context.Background(), `SELECT count(*), COALESCE(min(proname), '') FROM pg_proc WHERE prosecdef AND proname LIKE 'ai_runtime_terminal%'`).Scan(&definers, &name); err != nil || definers != 1 || name != "ai_runtime_terminal_bind" {
+		t.Fatalf("exactly one SECURITY DEFINER function (the binding lookup) is expected: %d %s %v", definers, name, err)
 	}
 }

@@ -86,6 +86,8 @@ func (h *AIRuntimeTerminalHandler) Record(w http.ResponseWriter, r *http.Request
 		})
 	case errors.Is(err, domain.ErrTerminalStaleGeneration):
 		response.JSON(w, r, http.StatusConflict, map[string]any{"code": string(executioncontract.ReasonStaleGeneration)})
+	case errors.Is(err, domain.ErrTerminalBindingMismatch):
+		response.JSON(w, r, http.StatusConflict, map[string]any{"code": "binding_mismatch"})
 	case errors.Is(err, domain.ErrTerminalUnknownSession):
 		response.Error(w, r, http.StatusNotFound, "UNKNOWN_SESSION", "no runtime mapping for the business session")
 	case errors.Is(err, executioncontract.ErrInvalidTerminalRecord):

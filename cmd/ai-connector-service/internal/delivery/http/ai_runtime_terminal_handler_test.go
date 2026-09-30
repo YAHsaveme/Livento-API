@@ -129,6 +129,7 @@ func TestTerminalReceiverAuthenticatesAndMapsOutcomes(t *testing.T) {
 		{"replayed", domain.TerminalRecordResult{Status: "replayed", Record: stored}, nil, nethttp.StatusOK, ""},
 		{"already terminal", domain.TerminalRecordResult{}, &domain.TerminalRejection{Reason: executioncontract.ReasonAlreadyTerminal, Audit: executioncontract.AuditLateSuccess, Existing: stored}, nethttp.StatusConflict, "already_terminal"},
 		{"stale generation", domain.TerminalRecordResult{}, domain.ErrTerminalStaleGeneration, nethttp.StatusConflict, "stale_generation"},
+		{"binding mismatch", domain.TerminalRecordResult{}, domain.ErrTerminalBindingMismatch, nethttp.StatusConflict, "binding_mismatch"},
 		{"unknown session", domain.TerminalRecordResult{}, domain.ErrTerminalUnknownSession, nethttp.StatusNotFound, ""},
 		{"invalid", domain.TerminalRecordResult{}, executioncontract.ErrInvalidTerminalRecord, nethttp.StatusUnprocessableEntity, ""},
 		{"store down", domain.TerminalRecordResult{}, errors.New("connection refused"), nethttp.StatusServiceUnavailable, ""},

@@ -11,7 +11,7 @@ import (
 )
 
 // The Runtime twin pins the same digest: editing one copy without the other fails both suites.
-const terminalFixtureSHA256 = "2c89244e9a5b570e28582ff17816bf9f4eda783ebaa0e85215483c6744d14ed3"
+const terminalFixtureSHA256 = "773140a62b075458fe4e840c4c67166e200a65c25bd14a4e5a0fbaa0670247cb"
 
 type terminalFixture struct {
 	Schema string `json:"schema"`

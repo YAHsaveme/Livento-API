@@ -10,12 +10,17 @@
 -- Rejected or late evidence is appended to ai_runtime_terminal_events.
 --
 -- Tenant isolation: RLS is enabled AND forced, keyed on app.current_tenant.
--- There is deliberately no cross-tenant read path and no SECURITY DEFINER
--- function; a future supervisor scan must add its own narrowly scoped one.
+-- app.current_tenant is a settable GUC, so RLS alone is NOT tenant
+-- authorization; see docs/runbooks/terminal-outcomes.md. The writer derives the
+-- tenant from ai_runtime_sessions through ai_runtime_terminal_bind(), a narrow
+-- SECURITY DEFINER lookup, and never from the request body.
+--
+-- History is durable: neither table cascades from tenants. Deleting a tenant
+-- that has terminal history fails until the history is archived (runbook).
 
 CREATE TABLE ai_runtime_terminal_outcomes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    tenant_id UUID NOT NULL REFERENCES tenants(id),
     stream_session_id UUID NOT NULL,
     generation VARCHAR(255) NOT NULL,
     runtime_session_id VARCHAR(255) NOT NULL,
@@ -80,7 +85,7 @@ CREATE TABLE ai_runtime_terminal_outcomes (
 
 CREATE TABLE ai_runtime_terminal_events (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    tenant_id UUID NOT NULL REFERENCES tenants(id),
     stream_session_id UUID NOT NULL,
     generation VARCHAR(255) NOT NULL,
     terminal_record_id VARCHAR(67) NOT NULL,
@@ -120,11 +125,48 @@ BEGIN
            OLD.received_at) THEN
         RAISE EXCEPTION 'terminal outcome core is immutable' USING ERRCODE = 'check_violation';
     END IF;
+
+    -- Cleanup status only advances: pending -> retrying -> succeeded|failed, and
+    -- succeeded -> failed (a failure found after ENDED). No reversal, failed is final.
+    IF NEW.cleanup_status IS DISTINCT FROM OLD.cleanup_status AND NOT (
+           (OLD.cleanup_status = 'pending'  AND NEW.cleanup_status IN ('retrying', 'succeeded', 'failed'))
+        OR (OLD.cleanup_status = 'retrying' AND NEW.cleanup_status IN ('succeeded', 'failed'))
+        OR (OLD.cleanup_status = 'succeeded' AND NEW.cleanup_status = 'failed')) THEN
+        RAISE EXCEPTION 'terminal cleanup status only advances' USING ERRCODE = 'check_violation';
+    END IF;
     IF NEW.cleanup_attempts < OLD.cleanup_attempts
-       OR (OLD.cleanup_status = 'failed' AND NEW.cleanup_status <> 'failed')
-       OR (OLD.cleanup_status = 'succeeded' AND NEW.cleanup_status NOT IN ('succeeded', 'failed'))
-       OR (OLD.reconciled_at IS NOT NULL AND NEW.reconciled_at IS DISTINCT FROM OLD.reconciled_at) THEN
-        RAISE EXCEPTION 'terminal cleanup and reconciliation are monotonic' USING ERRCODE = 'check_violation';
+       OR (OLD.cleanup_status = 'failed' AND NEW.cleanup_attempts <> OLD.cleanup_attempts) THEN
+        RAISE EXCEPTION 'terminal cleanup attempts never decrease' USING ERRCODE = 'check_violation';
+    END IF;
+
+    -- The error class is set once; it may change only into the final failed state.
+    IF OLD.cleanup_last_error_class IS NOT NULL AND (
+           NEW.cleanup_last_error_class IS NULL
+        OR (NEW.cleanup_last_error_class <> OLD.cleanup_last_error_class
+            AND (NEW.cleanup_status <> 'failed' OR OLD.cleanup_status = 'failed'))) THEN
+        RAISE EXCEPTION 'terminal cleanup error class is append-only' USING ERRCODE = 'check_violation';
+    END IF;
+
+    -- Reference maps only fill: a non-null value is frozen (last_execution_sequence may only grow).
+    IF EXISTS (SELECT 1 FROM jsonb_each(OLD.cleanup_refs) o
+                WHERE o.value <> 'null'::jsonb AND NEW.cleanup_refs -> o.key IS DISTINCT FROM o.value) THEN
+        RAISE EXCEPTION 'terminal cleanup refs are fill-only' USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_each(OLD.evidence_refs) o
+                WHERE o.value <> 'null'::jsonb AND o.key <> 'last_execution_sequence'
+                  AND NEW.evidence_refs -> o.key IS DISTINCT FROM o.value) THEN
+        RAISE EXCEPTION 'terminal evidence refs are fill-only' USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.evidence_refs -> 'last_execution_sequence' IS NOT NULL
+       AND OLD.evidence_refs -> 'last_execution_sequence' <> 'null'::jsonb
+       AND (NEW.evidence_refs -> 'last_execution_sequence' IS NULL
+            OR NEW.evidence_refs -> 'last_execution_sequence' = 'null'::jsonb
+            OR (NEW.evidence_refs ->> 'last_execution_sequence')::bigint < (OLD.evidence_refs ->> 'last_execution_sequence')::bigint) THEN
+        RAISE EXCEPTION 'terminal last_execution_sequence only grows' USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.reconciled_at IS NOT NULL AND NEW.reconciled_at IS DISTINCT FROM OLD.reconciled_at THEN
+        RAISE EXCEPTION 'terminal reconciliation is write-once' USING ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
 END;
@@ -150,6 +192,30 @@ $$;
 CREATE TRIGGER trg_ai_runtime_terminal_events_append_only
 BEFORE UPDATE ON ai_runtime_terminal_events
 FOR EACH ROW EXECUTE FUNCTION ai_runtime_terminal_events_append_only();
+
+-- Narrow lookup of the AUTHORITATIVE binding for one runtime session id. The
+-- writer calls it inside its transaction and takes the tenant from the result,
+-- never from the request body. It returns only the binding of that single key,
+-- and FOR SHARE keeps a concurrent restart (which UPDATEs the mapping) from
+-- committing between the generation check and the terminal insert. It runs as
+-- the owner (who reads ai_runtime_sessions past its non-forced RLS) so the
+-- application role needs no UPDATE privilege on the mapping.
+CREATE FUNCTION ai_runtime_terminal_bind(p_runtime_session_id TEXT, p_generation TEXT)
+RETURNS TABLE (bound_tenant_id UUID, bound_session_id UUID, generation_match BOOLEAN)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RETURN QUERY
+    SELECT s.tenant_id, s.stream_session_id, (s.metadata ->> 'execution_generation') IS NOT DISTINCT FROM p_generation
+      FROM public.ai_runtime_sessions s
+     WHERE s.runtime_session_id = p_runtime_session_id
+       FOR SHARE OF s;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION ai_runtime_terminal_bind(TEXT, TEXT) FROM PUBLIC;
 
 ALTER TABLE ai_runtime_terminal_outcomes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ai_runtime_terminal_outcomes FORCE ROW LEVEL SECURITY;

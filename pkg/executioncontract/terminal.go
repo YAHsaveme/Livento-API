@@ -391,6 +391,9 @@ func ReduceCleanup(existing, incoming Cleanup) (Cleanup, bool) {
 		return existing, false
 	}
 	merged := incoming
+	if merged.LastErrorClass == nil {
+		merged.LastErrorClass = existing.LastErrorClass // the error class is append-only
+	}
 	merged.Refs = CleanupRefs{
 		Media:        fillRef(existing.Refs.Media, incoming.Refs.Media),
 		LiveKitRoom:  fillRef(existing.Refs.LiveKitRoom, incoming.Refs.LiveKitRoom),

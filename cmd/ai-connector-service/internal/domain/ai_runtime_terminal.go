@@ -14,6 +14,7 @@ import (
 var (
 	ErrTerminalUnknownSession   = errors.New("terminal outcome: no runtime mapping for the business session")
 	ErrTerminalStaleGeneration  = errors.New("terminal outcome: stale_generation")
+	ErrTerminalBindingMismatch  = errors.New("terminal outcome: record does not match the authoritative runtime-session binding")
 	ErrTerminalNotFound         = errors.New("terminal outcome not found")
 	ErrTerminalOutcomesDisabled = errors.New("terminal outcomes are disabled")
 )

@@ -437,10 +437,18 @@ func TestP0MediaScanSettingGrantsNothingToOrdinaryRoles(t *testing.T) {
 		t.Fatalf("scan setting allowed a write: rows=%d err=%v", tag.RowsAffected(), err)
 	}
 	// Nobody can assume the scanner role, the owner-shaped role included.
+	var scanner string
+	if err := a.db.QueryRow(t.Context(), `SELECT proowner::regrole::text FROM pg_proc WHERE proname = 'p0_media_work_v1'`).Scan(&scanner); err != nil {
+		t.Fatal(err)
+	}
 	for _, e := range []*p0Env{a, newP0Env(t, roleOwner)} {
-		if _, err := e.db.Exec(t.Context(), `SET ROLE p0_media_scanner`); err == nil {
-			t.Fatal("SET ROLE p0_media_scanner succeeded")
+		if _, err := e.db.Exec(t.Context(), `SET ROLE `+scanner); err == nil {
+			t.Fatalf("SET ROLE %s succeeded", scanner)
 		}
+	}
+	// The app role cannot re-grant itself the scanner either.
+	if _, err := a.app.Exec(t.Context(), `GRANT `+scanner+` TO p010_app WITH SET TRUE`); err == nil {
+		t.Fatal("app role granted itself the scanner role")
 	}
 	// EXECUTE is not public.
 	a.exec(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p010_noexec') THEN CREATE ROLE p010_noexec NOLOGIN; END IF; END $$;
@@ -483,6 +491,83 @@ func TestP0MediaLastObservedOKIsMonotonicAndProjected(t *testing.T) {
 		}
 		if err := e.repo.MarkMediaObservedOK(ctx, id, "bogus", t0); err == nil {
 			t.Fatal("unknown source accepted")
+		}
+	})
+}
+
+// Round 4 R2: the D3 view is security_invoker, so a usage role needs SELECT on the view AND on
+// the listed base-table columns (the runbook's grant set). This is that exact set, on a role that
+// has nothing else; the base table's cleanup column stays unreadable.
+func TestP0MediaEvidenceViewReadableWithDocumentedUsageGrants(t *testing.T) {
+	e := newP0Env(t, roleOwner)
+	e.evidenceRow("me:" + e.tenant)
+	e.exec(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p010_usage') THEN CREATE ROLE p010_usage NOLOGIN; END IF; END $$;
+		GRANT p010_usage TO CURRENT_USER WITH SET TRUE`)
+	read := func() (int, error) {
+		tx, err := e.db.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(t.Context(), `SET LOCAL ROLE p010_usage`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `SELECT set_config('app.current_tenant', $1, true)`, e.tenant); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		err = tx.QueryRow(t.Context(), `SELECT count(*) FROM p0_media_evidence_v1`).Scan(&n)
+		return n, err
+	}
+	e.exec(`GRANT SELECT ON p0_media_evidence_v1 TO p010_usage`)
+	if _, err := read(); err == nil {
+		t.Fatal("view alone was enough; the runbook's base-table column grant would be unnecessary")
+	}
+	e.exec(`GRANT SELECT (media_evidence_id, tenant_id, stream_session_id, runtime_session_id, generation,
+		first_broadcast_at, destination_id, egress_id, media_last_ok_at, platform_last_ok_at) ON p0_media_sessions TO p010_usage`)
+	if n, err := read(); err != nil || n != 1 {
+		t.Fatalf("documented grant set: count=%d err=%v, want 1", n, err)
+	}
+	tx, err := e.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, _ = tx.Exec(t.Context(), `SET LOCAL ROLE p010_usage`)
+	if _, err := tx.Exec(t.Context(), `SELECT cleanup FROM p0_media_sessions`); err == nil {
+		t.Fatal("usage role can read the cleanup column")
+	}
+}
+
+// Round 4 O2: a batch smaller than the backlog must rotate. The worker claims what it gets (which
+// bumps updated_at), and least-recently-touched sessions come first, so nothing starves.
+func TestP0MediaWorkRotatesWhenBacklogExceedsBatch(t *testing.T) {
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		for range 4 {
+			newP0Env(t, e.mode)
+		}
+		ctx := context.Background()
+		all, err := e.repo.ListMediaWork(ctx, 200)
+		if err != nil || len(all) < 5 {
+			t.Fatalf("backlog = %d err=%v", len(all), err)
+		}
+		const batch = 2
+		seen := map[string]bool{}
+		for round := 0; round <= (len(all)+batch-1)/batch && len(seen) < len(all); round++ {
+			items, err := e.repo.ListMediaWork(ctx, batch)
+			if err != nil || len(items) != batch {
+				t.Fatalf("round %d: %d items err=%v", round, len(items), err)
+			}
+			for _, item := range items {
+				seen[item.SessionID] = true
+				id := domain.MediaIdentity{TenantID: item.TenantID, StreamSessionID: item.SessionID, RuntimeSessionID: "rt", Generation: uuid.NewString()}
+				if _, _, err := e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if len(seen) < len(all) {
+			t.Fatalf("starvation: saw %d of %d sessions", len(seen), len(all))
 		}
 	})
 }

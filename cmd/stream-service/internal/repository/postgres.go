@@ -49,7 +49,8 @@ func (r *postgresStreamRepo) WithEgressStartLock(ctx context.Context, tenantID, 
 	// lock must not hold a pool connection (round-3 HIGH). The former FOR UPDATE on the session
 	// row is replaced by a plain existence check: the advisory lock already serializes every
 	// egress start, and a row lock held on this side connection would block the operation's own
-	// session updates.
+	// session updates. The window this opens (End/Cancel finishing during the LiveKit call) is
+	// closed by the post-start session re-check in startEgressLocked, which stops the egress.
 	key := strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(sessionID) + ":livekit-egress-start"
 	var result *domain.LiveKitEgressInfo
 	err := r.withDedicatedAdvisoryLock(ctx, egressStartLockSlots, key, func(conn *pgx.Conn) error {

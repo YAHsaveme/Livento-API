@@ -95,59 +95,68 @@ CREATE POLICY p0_media_sessions_tenant_isolation ON p0_media_sessions
 -- The media join worker lists work across tenants (ListMediaWork). There is NO policy opened by a
 -- session setting: any role that can run SQL can SET a custom GUC, so a setting-gated policy is
 -- no isolation at all (round-3 HIGH). The only cross-tenant path is the SECURITY DEFINER function
--- p0_media_work_v1 below, owned by the NOLOGIN role p0_media_scanner, which
---   * is the only role the two scan policies apply to (nobody can log in or SET ROLE to it),
---   * has SELECT on just the five columns the function reads,
+-- p0_media_work_v1 below, owned by a NOLOGIN scanner role, which
+--   * is the only role the two scan policies apply to (nobody can log in or SET ROLE to it,
+--     except a superuser or a role holding ADMIN OPTION on it, i.e. the role's creator),
+--   * has SELECT on just the columns the function reads,
 --   * returns only (tenant_id, session_id),
 --   * is executable only by roles explicitly granted EXECUTE (revoked from PUBLIC).
--- Creating the role needs CREATEROLE on the migration role (see the runbook).
-DO $$
+-- The scanner role is named per database (p0_media_scanner_<database>): roles are cluster-wide,
+-- and on PostgreSQL 16 a CREATEROLE role can only grant a role it created, so a shared name made
+-- the migration fail for a second database migrated by a different CREATEROLE role (round 4 R1).
+-- Needs PostgreSQL 16 (GRANT ... WITH SET) and a migration role that is a superuser or CREATEROLE.
+DO $mig$
+DECLARE
+    scanner text := format('p0_media_scanner_%s',
+        left(regexp_replace(current_database(), '[^A-Za-z0-9_]', '_', 'g'), 40));
+    migrator text := current_user;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p0_media_scanner') THEN
-        CREATE ROLE p0_media_scanner NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = scanner) THEN
+        EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT', scanner);
     END IF;
-END $$;
-GRANT p0_media_scanner TO CURRENT_USER WITH SET TRUE;  -- only until the function owner change below
+    BEGIN
+        EXECUTE format('GRANT %I TO %I WITH SET TRUE', scanner, migrator);  -- only until the owner change below
+    EXCEPTION WHEN insufficient_privilege THEN
+        RAISE EXCEPTION 'role % already exists and % has no ADMIN OPTION on it. A superuser must run once: GRANT % TO % WITH ADMIN OPTION; (or DROP ROLE % if it is stale), then rerun this migration',
+            scanner, migrator, scanner, migrator, scanner;
+    END;
 
-GRANT SELECT (id, tenant_id, platform, status, catalog_preparation_mode) ON stream_sessions TO p0_media_scanner;
-GRANT SELECT (id, tenant_id, stream_session_id, state) ON p0_media_sessions TO p0_media_scanner;
+    EXECUTE format('GRANT SELECT (id, tenant_id, platform, status, catalog_preparation_mode, created_at) ON public.stream_sessions TO %I', scanner);
+    EXECUTE format('GRANT SELECT (id, tenant_id, stream_session_id, state, updated_at) ON public.p0_media_sessions TO %I', scanner);
+    EXECUTE format('CREATE POLICY p0_media_sessions_scanner_select ON public.p0_media_sessions FOR SELECT TO %I USING (true)', scanner);
+    EXECUTE format('CREATE POLICY stream_sessions_p0_media_scanner_select ON public.stream_sessions FOR SELECT TO %I USING (platform = ''facebook'')', scanner);
 
-CREATE POLICY p0_media_sessions_scanner_select ON p0_media_sessions FOR SELECT TO p0_media_scanner
-    USING (true);
-CREATE POLICY stream_sessions_p0_media_scanner_select ON stream_sessions FOR SELECT TO p0_media_scanner
-    USING (platform = 'facebook');
-
-CREATE FUNCTION p0_media_work_v1(p_limit integer)
-RETURNS TABLE (tenant_id uuid, session_id uuid)
-LANGUAGE sql STABLE SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-    SELECT DISTINCT s.tenant_id, s.id
-    FROM public.stream_sessions s
-    LEFT JOIN public.p0_media_sessions m ON m.tenant_id = s.tenant_id AND m.stream_session_id = s.id
-    WHERE s.platform = 'facebook' AND s.catalog_preparation_mode <> 'legacy'
-      AND (s.status IN ('preparing', 'ready', 'live', 'paused')
-           OR (s.status IN ('ending', 'failed', 'canceled', 'ended')
-               AND m.id IS NOT NULL AND m.state NOT IN ('cleaned', 'failed')))
-    LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 200)
-$$;
-REVOKE ALL ON FUNCTION p0_media_work_v1(integer) FROM PUBLIC;
-GRANT CREATE ON SCHEMA public TO p0_media_scanner;   -- required to receive ownership (PostgreSQL 15+)
-ALTER FUNCTION p0_media_work_v1(integer) OWNER TO p0_media_scanner;
-REVOKE CREATE ON SCHEMA public FROM p0_media_scanner;
--- The migration role is the service role in an owner-shaped deployment; other worker roles are
--- granted EXECUTE explicitly (runbook). The owner change discards the old owner's ACL entry, so
--- this grant (with grant option, so the migration role can grant EXECUTE to worker roles) is made
--- as the new owner. The membership is then dropped: nobody, the migration role included, can
--- assume the scanner role afterwards.
-DO $$
-DECLARE migrator text := current_user;
-BEGIN
-    SET ROLE p0_media_scanner;
+    -- Fair rotation: least recently touched first (a claim bumps p0_media_sessions.updated_at, and
+    -- sessions without a media row sort first), so a batch smaller than the backlog cannot starve.
+    CREATE FUNCTION public.p0_media_work_v1(p_limit integer)
+    RETURNS TABLE (tenant_id uuid, session_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, pg_temp
+    AS $fn$
+        SELECT s.tenant_id, s.id
+        FROM public.stream_sessions s
+        LEFT JOIN public.p0_media_sessions m ON m.tenant_id = s.tenant_id AND m.stream_session_id = s.id
+        WHERE s.platform = 'facebook' AND s.catalog_preparation_mode <> 'legacy'
+          AND (s.status IN ('preparing', 'ready', 'live', 'paused')
+               OR (s.status IN ('ending', 'failed', 'canceled', 'ended')
+                   AND m.id IS NOT NULL AND m.state NOT IN ('cleaned', 'failed')))
+        GROUP BY s.tenant_id, s.id
+        ORDER BY COALESCE(max(m.updated_at), '-infinity'::timestamptz), min(s.created_at), s.id
+        LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 200)
+    $fn$;
+    REVOKE ALL ON FUNCTION public.p0_media_work_v1(integer) FROM PUBLIC;
+    EXECUTE format('GRANT CREATE ON SCHEMA public TO %I', scanner);  -- required to receive ownership (PostgreSQL 15+)
+    EXECUTE format('ALTER FUNCTION public.p0_media_work_v1(integer) OWNER TO %I', scanner);
+    EXECUTE format('REVOKE CREATE ON SCHEMA public FROM %I', scanner);
+    -- The owner change discards the old owner's ACL entry, so the migration role (the service role in
+    -- an owner-shaped deployment) gets EXECUTE, with grant option for worker roles, as the new owner.
+    EXECUTE format('SET ROLE %I', scanner);
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.p0_media_work_v1(integer) TO %I WITH GRANT OPTION', migrator);
     RESET ROLE;
-END $$;
-REVOKE p0_media_scanner FROM CURRENT_USER;
+    -- Drop the temporary SET-able membership. A creating CREATEROLE role keeps the ADMIN OPTION that
+    -- PostgreSQL gave it at CREATE ROLE (it cannot be revoked without a superuser); see the runbook.
+    EXECUTE format('REVOKE %I FROM %I', scanner, migrator);
+END $mig$;
 
 CREATE TABLE p0_media_health_intervals (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

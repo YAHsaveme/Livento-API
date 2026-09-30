@@ -309,6 +309,16 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 		return nil, err
 	}
 	response := mapLiveKitEgress(info)
+	// The start call takes seconds and holds no row lock (the lock is a side-connection
+	// advisory lock, see WithEgressStartLock), so End/Cancel can finish meanwhile and their
+	// egress cleanup would have found nothing. Re-read after the start and compensate.
+	if fresh, freshErr := u.loadEgressControlSession(ctx, tenantID, sessionID); freshErr != nil || !egressAllowed(fresh.Status) {
+		_, _ = u.runtimeClient().StopEgress(context.WithoutCancel(ctx), response.EgressID)
+		if freshErr != nil {
+			return nil, fmt.Errorf("egress stopped: session re-check failed: %w", freshErr)
+		}
+		return nil, fmt.Errorf("%w: session left the egress-capable states during the egress start; egress %s was stopped", domain.ErrInvalidStatusTransition, response.EgressID)
+	}
 	if recordingArtifact != nil {
 		if err := u.registerRecordingArtifact(ctx, session, response, recordingArtifact, info); err != nil {
 			_, _ = u.runtimeClient().StopEgress(ctx, response.EgressID)

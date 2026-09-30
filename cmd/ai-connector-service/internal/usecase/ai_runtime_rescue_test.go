@@ -382,3 +382,17 @@ func TestRescueLegacyInterruptAndStopOnP0UseExecutionCommand(t *testing.T) {
 		t.Fatalf("legacy stop guarded: %v", err)
 	}
 }
+
+// Codex r3 F1: after start the per-session marker is the only gate; the
+// process switch being off (or flipped off) must not un-guard a marked session.
+func TestRescueMarkedSessionIgnoresLiveSwitchOff(t *testing.T) {
+	t.Setenv(executioncontract.RescueSwitchEnv, "0")
+	control, runtime, _, _, id := rescueFixture(t, rescueCaps...)
+	if err := control.Interrupt(context.Background(), id.TenantID, id.BusinessSessionID); !errors.Is(err, domain.ErrUseExecutionCommand) || runtime.interrupts != 0 {
+		t.Fatalf("marked interrupt with switch off: %v", err)
+	}
+	runtime.setPhase(executioncontract.Selling)
+	if err := control.GuardLegacyStop(context.Background(), id.TenantID, id.BusinessSessionID); !errors.Is(err, domain.ErrUseExecutionCommand) {
+		t.Fatalf("marked stop with switch off: %v", err)
+	}
+}

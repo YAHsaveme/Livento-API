@@ -191,9 +191,18 @@ func (c *HTTPAIRuntimeClient) Interrupt(ctx context.Context, runtimeSessionID st
 	return c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/interrupt", nil, &response, runtimeAuthViewer, "", "")
 }
 
+// RuntimeInternalCleanupHeader authenticates API-internal lifecycle cleanup.
+const RuntimeInternalCleanupHeader = "X-Livento-Internal-Cleanup"
+
 func (c *HTTPAIRuntimeClient) Stop(ctx context.Context, runtimeSessionID string) error {
 	var response map[string]any
-	return c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/stop", nil, &response, runtimeAuthViewer, "", "")
+	// Internal cleanup marker: a marked P0 session's Runtime /stop needs the
+	// admin token in this header; the viewer token alone gets use_execution_command.
+	h := http.Header{}
+	if c.adminAPIKey != "" {
+		h.Set(RuntimeInternalCleanupHeader, c.adminAPIKey)
+	}
+	return c.doJSONWithHeaders(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/stop", nil, &response, runtimeAuthViewer, "", "", h)
 }
 
 func (c *HTTPAIRuntimeClient) Attach(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeAttachRequest) (map[string]any, error) {

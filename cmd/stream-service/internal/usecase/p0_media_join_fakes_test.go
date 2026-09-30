@@ -42,6 +42,7 @@ type memMediaRepo struct {
 	intervals []domain.MediaInterval
 	open      map[string]int
 	lease     map[string]time.Time
+	lastOK    map[string]time.Time
 	clock     *stepClock
 }
 
@@ -162,6 +163,18 @@ func (r *memMediaRepo) CloseMediaInterval(_ context.Context, id domain.MediaIden
 		end := at
 		r.intervals[index].EndedAt = &end
 		delete(r.open, key)
+	}
+	return nil
+}
+
+func (r *memMediaRepo) MarkMediaObservedOK(_ context.Context, id domain.MediaIdentity, source string, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lastOK == nil {
+		r.lastOK = map[string]time.Time{}
+	}
+	if key := rowKey(id) + "/" + source; at.After(r.lastOK[key]) {
+		r.lastOK[key] = at
 	}
 	return nil
 }

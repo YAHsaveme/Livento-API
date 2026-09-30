@@ -183,6 +183,7 @@ func (j *P0MediaJoin) observeMedia(ctx context.Context, row *domain.P0MediaSessi
 		return false
 	case avatarErr == nil && egressErr == nil:
 		_ = j.repo.CloseMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, now)
+		_ = j.repo.MarkMediaObservedOK(ctx, row.MediaIdentity, domain.MediaSourceMedia, now)
 		return true
 	}
 	return false
@@ -195,6 +196,7 @@ func (j *P0MediaJoin) observePlatform(ctx context.Context, row *domain.P0MediaSe
 	}
 	if j.ingestAcceptable(health) {
 		_ = j.repo.CloseMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, now)
+		_ = j.repo.MarkMediaObservedOK(ctx, row.MediaIdentity, domain.MediaSourcePlatform, now)
 		return
 	}
 	_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, "ingest_unhealthy", now)

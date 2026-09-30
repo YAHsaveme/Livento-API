@@ -113,6 +113,9 @@ type MediaEvidence struct {
 	DestinationID    string
 	EgressID         string
 	Unusable         []MediaInterval
+	// Last positive observation per source (F3). Nil or stale means unknown, not healthy.
+	MediaLastOKAt    *time.Time
+	PlatformLastOKAt *time.Time
 }
 
 // RuntimeMediaInfo is the server-owned ai_runtime_sessions projection the
@@ -206,6 +209,8 @@ type P0MediaRepository interface {
 	RecordMediaEvidence(ctx context.Context, id MediaIdentity, evidenceID, openingTurnID, utteranceID string, firstBroadcastAt time.Time) (row *P0MediaSession, created bool, err error)
 	OpenMediaInterval(ctx context.Context, id MediaIdentity, source, reason string, at time.Time) error
 	CloseMediaInterval(ctx context.Context, id MediaIdentity, source string, at time.Time) error
+	// MarkMediaObservedOK records a positive observation of source (never moves backwards).
+	MarkMediaObservedOK(ctx context.Context, id MediaIdentity, source string, at time.Time) error
 	ListMediaIntervals(ctx context.Context, id MediaIdentity) ([]MediaInterval, error)
 	GetMediaEvidence(ctx context.Context, tenantID, mediaEvidenceID string) (*MediaEvidence, error)
 }

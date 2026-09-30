@@ -224,6 +224,21 @@ func (r *PostgresP0MediaRepository) CloseMediaInterval(ctx context.Context, id d
 	return err
 }
 
+func (r *PostgresP0MediaRepository) MarkMediaObservedOK(ctx context.Context, id domain.MediaIdentity, source string, at time.Time) error {
+	column := "media_last_ok_at"
+	switch source {
+	case domain.MediaSourceMedia:
+	case domain.MediaSourcePlatform:
+		column = "platform_last_ok_at"
+	default:
+		return fmt.Errorf("unknown media source %q", source)
+	}
+	_, err := r.db.Exec(ctx, `UPDATE p0_media_sessions SET `+column+` = GREATEST(COALESCE(`+column+`, $4), $4)
+		WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3`,
+		id.TenantID, id.StreamSessionID, id.Generation, at)
+	return err
+}
+
 func (r *PostgresP0MediaRepository) ListMediaIntervals(ctx context.Context, id domain.MediaIdentity) ([]domain.MediaInterval, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT source, reason, started_at, ended_at FROM p0_media_health_intervals
@@ -248,11 +263,13 @@ func (r *PostgresP0MediaRepository) GetMediaEvidence(ctx context.Context, tenant
 	var evidence domain.MediaEvidence
 	err := r.db.QueryRow(ctx, `
 		SELECT media_evidence_id, tenant_id::text, business_session_id::text, runtime_session_id, generation,
-		       first_broadcast_at, COALESCE(destination_id::text, ''), COALESCE(egress_id, '')
+		       first_broadcast_at, COALESCE(destination_id::text, ''), COALESCE(egress_id, ''),
+		       media_last_ok_at, platform_last_ok_at
 		FROM p0_media_evidence_v1 WHERE tenant_id = $1 AND media_evidence_id = $2`, tenantID, strings.TrimSpace(mediaEvidenceID)).
 		Scan(&evidence.MediaEvidenceID, &evidence.Identity.TenantID, &evidence.Identity.StreamSessionID,
 			&evidence.Identity.RuntimeSessionID, &evidence.Identity.Generation,
-			&evidence.FirstBroadcastAt, &evidence.DestinationID, &evidence.EgressID)
+			&evidence.FirstBroadcastAt, &evidence.DestinationID, &evidence.EgressID,
+			&evidence.MediaLastOKAt, &evidence.PlatformLastOKAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrMediaSessionNotFound
 	}

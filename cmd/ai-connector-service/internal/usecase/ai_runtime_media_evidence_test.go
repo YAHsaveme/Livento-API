@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -270,5 +272,37 @@ func TestAutonomousStartForFacebookP0RequiresLiveOnlyWhenEnabled(t *testing.T) {
 				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// F1 / C-MEDIA-001: testdata/opening_media_playback_started.json is byte-identical to the
+// Runtime repo fixture tests/fixtures/opening_media_playback_started.json (the Runtime test
+// asserts its GET /execution emits exactly this object). Decoded here through the real HTTP client.
+func TestRuntimeExecutionOpeningMediaSharedFixtureDecodesThroughHTTPClient(t *testing.T) {
+	fixture, err := os.ReadFile("testdata/opening_media_playback_started.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"state":{},"capabilities":{},"opening_media":` + string(fixture) + `}`))
+	}))
+	defer srv.Close()
+	client := NewHTTPAIRuntimeClient(srv.URL, "k", time.Second, nil)
+	_, opening, err := client.GetExecutionWithOpening(context.Background(), "rt-1")
+	if err != nil {
+		t.Fatalf("Runtime opening_media rejected: %v", err)
+	}
+	want := time.Date(2025, 9, 30, 10, 0, 0, 250000000, time.UTC)
+	if opening == nil || opening.PlaybackStartedAt == nil || !opening.PlaybackStartedAt.Equal(want) {
+		t.Fatalf("playback_started_at = %+v, want %s", opening, want)
+	}
+}
+
+// The decoder stays strict: only an RFC3339 string (or null) is accepted; an epoch number is a contract violation.
+func TestRuntimeOpeningMediaRejectsEpochNumber(t *testing.T) {
+	var opening OpeningMedia
+	if err := json.Unmarshal([]byte(`{"playback_started_at":1759226400.25}`), &opening); err == nil {
+		t.Fatal("epoch float must not decode")
 	}
 }

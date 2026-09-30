@@ -235,3 +235,82 @@ func TestP0MediaRepositoryWorkAndClassification(t *testing.T) {
 		t.Fatal("cleaned session still has work")
 	}
 }
+
+// evidenceRow creates a claimed session with correlated first-broadcast evidence for e's tenant.
+func (e *p0Env) evidenceRow(evidenceID string) domain.MediaIdentity {
+	e.t.Helper()
+	ctx := context.Background()
+	id := e.id(uuid.NewString())
+	row, _, err := e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	row.EgressID, row.DestinationID = "EG_1", uuid.NewString()
+	if err := e.repo.SaveMediaSession(ctx, row, true); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, _, err := e.repo.RecordMediaEvidence(ctx, id, evidenceID, "turn-1", "utt-1", time.Now().UTC()); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}
+
+// F5: the D3 view must apply the reader's tenant RLS. Before the fix (plain owner-privileged
+// view) a tenant-A reader saw tenant B's rows through it while the table hid them.
+func TestP0MediaEvidenceViewHonorsTenantRLS(t *testing.T) {
+	a, b := newP0Env(t), newP0Env(t)
+	a.evidenceRow("me:" + a.tenant)
+	b.evidenceRow("me:" + b.tenant)
+	tx, err := a.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }() // role, grants and setting all roll back
+	for _, sql := range []string{
+		`CREATE ROLE p010_usage_ro NOLOGIN`,
+		`GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions TO p010_usage_ro`,
+		`SELECT set_config('app.current_tenant', '` + a.tenant + `', true)`,
+		`SET LOCAL ROLE p010_usage_ro`,
+	} {
+		if _, err := tx.Exec(t.Context(), sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	for _, rel := range []string{"p0_media_sessions", "p0_media_evidence_v1"} {
+		var own, foreign int
+		if err := tx.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE tenant_id = $1), count(*) FILTER (WHERE tenant_id <> $1) FROM `+rel, a.tenant).
+			Scan(&own, &foreign); err != nil {
+			t.Fatal(err)
+		}
+		if own != 1 || foreign != 0 {
+			t.Fatalf("%s as tenant A: own=%d foreign=%d, want 1 and 0", rel, own, foreign)
+		}
+	}
+}
+
+// F3: the last positive observation is stored per source, never moves backwards, and is
+// exposed through the D3 read so a consumer can treat a stale value as unknown.
+func TestP0MediaLastObservedOKIsMonotonicAndProjected(t *testing.T) {
+	e := newP0Env(t)
+	ctx := context.Background()
+	id := e.evidenceRow("me:" + e.tenant)
+	t0 := time.Now().UTC().Truncate(time.Microsecond)
+	for _, step := range []struct {
+		source string
+		at     time.Time
+	}{{domain.MediaSourceMedia, t0}, {domain.MediaSourceMedia, t0.Add(-time.Minute)}, {domain.MediaSourcePlatform, t0.Add(5 * time.Second)}} {
+		if err := e.repo.MarkMediaObservedOK(ctx, id, step.source, step.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ev, err := e.repo.GetMediaEvidence(ctx, e.tenant, "me:"+e.tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.MediaLastOKAt == nil || !ev.MediaLastOKAt.Equal(t0) || ev.PlatformLastOKAt == nil || !ev.PlatformLastOKAt.Equal(t0.Add(5*time.Second)) {
+		t.Fatalf("last ok media=%v platform=%v", ev.MediaLastOKAt, ev.PlatformLastOKAt)
+	}
+	if err := e.repo.MarkMediaObservedOK(ctx, id, "bogus", t0); err == nil {
+		t.Fatal("unknown source accepted")
+	}
+}

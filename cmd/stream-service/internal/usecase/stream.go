@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -64,6 +65,7 @@ type streamUsecase struct {
 	engine    domain.StreamEngine
 	clock     Clock
 	options   Options
+	goLiveMu  sync.Map // P0-FB-010 F2 fallback lock, keyed tenant:session
 }
 
 type runtimeTerminationResult struct {

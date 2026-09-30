@@ -273,6 +273,11 @@ type LiveKitRuntimeUsecase interface {
 	ReconcilePendingRecordings(ctx context.Context, limit int) error
 }
 
+// GoLiveLocker serializes GoLive per session across replicas (P0-FB-010 F2).
+type GoLiveLocker interface {
+	WithGoLiveLock(ctx context.Context, tenantID, sessionID string, operation func() error) error
+}
+
 // LiveKitEgressStartLocker serializes the semantic "check active then start"
 // operation across stream-service replicas. The PostgreSQL repository holds a
 // transaction-scoped advisory lock while operation runs.

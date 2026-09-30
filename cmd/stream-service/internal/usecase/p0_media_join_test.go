@@ -709,3 +709,36 @@ func TestNoSecretsInRowsOrLogsSurface(t *testing.T) {
 		}
 	}
 }
+
+// F3: an observation gap is visible. last_ok advances only on a positive observation; a failure
+// or an unknown probe never moves it, so 018 can treat time past it as unknown, not healthy.
+func TestLastObservedOKAdvancesOnlyOnPositiveObservation(t *testing.T) {
+	h := liveHarness(t)
+	id := h.repo.only(t).MediaIdentity
+	lastOK := func(source string) time.Time {
+		h.repo.mu.Lock()
+		defer h.repo.mu.Unlock()
+		return h.repo.lastOK[rowKey(id)+"/"+source]
+	}
+	h.tick() // healthy
+	first := h.clock.Now()
+	if !lastOK("media").Equal(first) || !lastOK("platform").Equal(first) {
+		t.Fatalf("after healthy tick: media=%v platform=%v want %v", lastOK("media"), lastOK("platform"), first)
+	}
+	h.clock.Advance(10 * time.Second)
+	h.lk.listErr = errBoom // unknown probes
+	h.platform.healthErr = errBoom
+	h.tick()
+	if !lastOK("media").Equal(first) || !lastOK("platform").Equal(first) {
+		t.Fatalf("unknown probe moved last_ok: media=%v platform=%v", lastOK("media"), lastOK("platform"))
+	}
+	h.lk.listErr = nil
+	h.platform.healthErr = nil
+	h.lk.setEgress("EG_1", lkproto.EgressStatus_EGRESS_FAILED, lkproto.StreamInfo_FAILED)
+	h.platform.health = domain.MediaLiveHealth{StreamHealth: "bad"}
+	h.clock.Advance(10 * time.Second)
+	h.tick()
+	if !lastOK("media").Equal(first) || !lastOK("platform").Equal(first) {
+		t.Fatalf("failed observation moved last_ok: media=%v platform=%v", lastOK("media"), lastOK("platform"))
+	}
+}

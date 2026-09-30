@@ -26,6 +26,10 @@ CREATE TABLE p0_media_sessions (
     media_utterance_id TEXT,
     media_evidence_id TEXT,
     first_broadcast_at TIMESTAMPTZ,
+    -- F3: last positive observation per source. An interval only exists when a failure was
+    -- observed, so a stale value here means "unknown", never "healthy" (C-USAGE-EVIDENCE-001).
+    media_last_ok_at TIMESTAMPTZ,
+    platform_last_ok_at TIMESTAMPTZ,
     cleanup JSONB NOT NULL DEFAULT '{"status":"pending","attempts":0,"last_error_class":"","refs":{"media":"","livekit_room":"","egress":"","platform_live":""}}'::jsonb,
     last_error_class TEXT NOT NULL DEFAULT '',
     lease_until TIMESTAMPTZ,
@@ -134,8 +138,11 @@ CREATE POLICY p0_media_health_intervals_tenant_isolation ON p0_media_health_inte
     WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
 
 -- D3: read-only projection usage-service may SELECT. It exposes no URL, key or
--- health detail, only the correlated first-broadcast identity.
-CREATE VIEW p0_media_evidence_v1 AS
+-- health detail, only the correlated first-broadcast identity and the last time
+-- each source was positively observed healthy. security_invoker (PostgreSQL 15+,
+-- production is 16) makes the base table's tenant RLS apply to the reader; without
+-- it the view runs as its owner and shows every tenant (F5).
+CREATE VIEW p0_media_evidence_v1 WITH (security_invoker = true) AS
 SELECT media_evidence_id,
        tenant_id,
        stream_session_id AS business_session_id,
@@ -143,9 +150,14 @@ SELECT media_evidence_id,
        generation,
        first_broadcast_at,
        destination_id,
-       egress_id
+       egress_id,
+       media_last_ok_at,
+       platform_last_ok_at
 FROM p0_media_sessions
 WHERE media_evidence_id IS NOT NULL AND first_broadcast_at IS NOT NULL;
+
+COMMENT ON VIEW p0_media_evidence_v1 IS
+    'D3 for usage. Unusable time = p0_media_health_intervals. Time after first_broadcast_at that is neither inside an interval nor covered by media_last_ok_at/platform_last_ok_at (observations are polled every P0_MEDIA_JOIN_INTERVAL) is UNKNOWN, not billable-healthy.';
 
 COMMENT ON TABLE p0_media_sessions IS
     'P0-FB-010 D5: one server-owned media join per Facebook P0 execution generation. No stream key or URL is stored.';

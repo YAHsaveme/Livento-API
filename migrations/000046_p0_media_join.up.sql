@@ -92,16 +92,62 @@ CREATE POLICY p0_media_sessions_tenant_isolation ON p0_media_sessions
     USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
 
--- The media join worker lists work across tenants (ListMediaWork). That is the only
--- cross-tenant path: a SELECT-only policy opened by a transaction-local setting that
--- only that query sets. Writes always stay tenant-scoped.
-CREATE POLICY p0_media_sessions_worker_scan ON p0_media_sessions FOR SELECT
-    USING (current_setting('app.p0_media_scan', true) = 'on');
+-- The media join worker lists work across tenants (ListMediaWork). There is NO policy opened by a
+-- session setting: any role that can run SQL can SET a custom GUC, so a setting-gated policy is
+-- no isolation at all (round-3 HIGH). The only cross-tenant path is the SECURITY DEFINER function
+-- p0_media_work_v1 below, owned by the NOLOGIN role p0_media_scanner, which
+--   * is the only role the two scan policies apply to (nobody can log in or SET ROLE to it),
+--   * has SELECT on just the five columns the function reads,
+--   * returns only (tenant_id, session_id),
+--   * is executable only by roles explicitly granted EXECUTE (revoked from PUBLIC).
+-- Creating the role needs CREATEROLE on the migration role (see the runbook).
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p0_media_scanner') THEN
+        CREATE ROLE p0_media_scanner NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT;
+    END IF;
+END $$;
+GRANT p0_media_scanner TO CURRENT_USER WITH SET TRUE;  -- only until the function owner change below
 
--- Same scan on the session table, narrowed to Facebook, so a non-owner service role
--- can list work. Additive: the owner already bypasses stream_sessions RLS (not forced there).
-CREATE POLICY stream_sessions_p0_media_scan ON stream_sessions FOR SELECT
-    USING (platform = 'facebook' AND current_setting('app.p0_media_scan', true) = 'on');
+GRANT SELECT (id, tenant_id, platform, status, catalog_preparation_mode) ON stream_sessions TO p0_media_scanner;
+GRANT SELECT (id, tenant_id, stream_session_id, state) ON p0_media_sessions TO p0_media_scanner;
+
+CREATE POLICY p0_media_sessions_scanner_select ON p0_media_sessions FOR SELECT TO p0_media_scanner
+    USING (true);
+CREATE POLICY stream_sessions_p0_media_scanner_select ON stream_sessions FOR SELECT TO p0_media_scanner
+    USING (platform = 'facebook');
+
+CREATE FUNCTION p0_media_work_v1(p_limit integer)
+RETURNS TABLE (tenant_id uuid, session_id uuid)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT DISTINCT s.tenant_id, s.id
+    FROM public.stream_sessions s
+    LEFT JOIN public.p0_media_sessions m ON m.tenant_id = s.tenant_id AND m.stream_session_id = s.id
+    WHERE s.platform = 'facebook' AND s.catalog_preparation_mode <> 'legacy'
+      AND (s.status IN ('preparing', 'ready', 'live', 'paused')
+           OR (s.status IN ('ending', 'failed', 'canceled', 'ended')
+               AND m.id IS NOT NULL AND m.state NOT IN ('cleaned', 'failed')))
+    LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 200)
+$$;
+REVOKE ALL ON FUNCTION p0_media_work_v1(integer) FROM PUBLIC;
+GRANT CREATE ON SCHEMA public TO p0_media_scanner;   -- required to receive ownership (PostgreSQL 15+)
+ALTER FUNCTION p0_media_work_v1(integer) OWNER TO p0_media_scanner;
+REVOKE CREATE ON SCHEMA public FROM p0_media_scanner;
+-- The migration role is the service role in an owner-shaped deployment; other worker roles are
+-- granted EXECUTE explicitly (runbook). The owner change discards the old owner's ACL entry, so
+-- this grant (with grant option, so the migration role can grant EXECUTE to worker roles) is made
+-- as the new owner. The membership is then dropped: nobody, the migration role included, can
+-- assume the scanner role afterwards.
+DO $$
+DECLARE migrator text := current_user;
+BEGIN
+    SET ROLE p0_media_scanner;
+    EXECUTE format('GRANT EXECUTE ON FUNCTION public.p0_media_work_v1(integer) TO %I WITH GRANT OPTION', migrator);
+    RESET ROLE;
+END $$;
+REVOKE p0_media_scanner FROM CURRENT_USER;
 
 CREATE TABLE p0_media_health_intervals (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

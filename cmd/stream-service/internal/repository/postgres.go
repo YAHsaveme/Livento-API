@@ -45,31 +45,26 @@ type postgresStreamRepo struct {
 // same kind of output for a room between the active-egress check and LiveKit's
 // start response. The callback is intentionally bounded by the request context.
 func (r *postgresStreamRepo) WithEgressStartLock(ctx context.Context, tenantID, sessionID string, operation func() (*domain.LiveKitEgressInfo, error)) (*domain.LiveKitEgressInfo, error) {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	lockKey := strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(sessionID) + ":livekit-egress-start"
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
-		return nil, err
-	}
-	var sessionExists int
-	if err := tx.QueryRow(ctx, `
-		SELECT 1 FROM stream_sessions
-		WHERE tenant_id = $1 AND id = $2
-		FOR UPDATE`, tenantID, sessionID).Scan(&sessionExists); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, domain.ErrSessionNotFound
+	// Same dedicated-connection lock as WithGoLiveLock: the operation re-enters the pool, so the
+	// lock must not hold a pool connection (round-3 HIGH). The former FOR UPDATE on the session
+	// row is replaced by a plain existence check: the advisory lock already serializes every
+	// egress start, and a row lock held on this side connection would block the operation's own
+	// session updates.
+	key := strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(sessionID) + ":livekit-egress-start"
+	var result *domain.LiveKitEgressInfo
+	err := r.withDedicatedAdvisoryLock(ctx, egressStartLockSlots, key, func(conn *pgx.Conn) error {
+		var exists int
+		if err := conn.QueryRow(ctx, `SELECT 1 FROM stream_sessions WHERE tenant_id = $1 AND id = $2`, tenantID, sessionID).Scan(&exists); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.ErrSessionNotFound
+			}
+			return err
 		}
-		return nil, err
-	}
-	result, err := operation()
+		var opErr error
+		result, opErr = operation()
+		return opErr
+	})
 	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return result, nil

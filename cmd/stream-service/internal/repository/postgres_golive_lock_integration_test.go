@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/livento/livento/cmd/stream-service/internal/domain"
 )
 
 func smallPoolRepo(t *testing.T, maxConns int32) (*postgresStreamRepo, *pgxpool.Pool) {
@@ -149,6 +150,97 @@ func TestWithGoLiveLockSerializesSessionAndAlwaysReleases(t *testing.T) {
 	ran := false
 	if err := repo.WithGoLiveLock(t.Context(), "tenant-1", key, func() error { ran = true; return nil }); err != nil || !ran {
 		t.Fatalf("lock not released after error/cancel: ran=%v err=%v", ran, err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); advisoryLocksHeld(t, pool) != 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("advisory locks leaked")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// Round 3, HIGH: WithEgressStartLock (reached by the media join worker) held a pool transaction
+// while its operation re-entered the pool. MaxConns=2 with two sessions starting egress at once
+// took both connections and each operation then waited forever for a third.
+func TestWithEgressStartLockCannotSelfDeadlockSmallPool(t *testing.T) {
+	repo, pool := smallPoolRepo(t, 2)
+	sessions := []*p0Env{newP0Env(t, roleOwner), newP0Env(t, roleOwner)}
+	bothInside := make(chan struct{})
+	var inside atomic.Int32
+	done := make(chan error, 2)
+	for _, e := range sessions {
+		go func() {
+			_, err := repo.WithEgressStartLock(t.Context(), e.tenant, e.session, func() (*domain.LiveKitEgressInfo, error) {
+				if inside.Add(1) == 2 {
+					close(bothInside)
+				}
+				select {
+				case <-bothInside:
+				case <-time.After(5 * time.Second):
+					return nil, errors.New("second session never took its lock")
+				}
+				qctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				var one int
+				if err := pool.QueryRow(qctx, `SELECT 1`).Scan(&one); err != nil {
+					return nil, err
+				}
+				// The operation also updates the session row, which a row lock on the lock's
+				// side connection would block.
+				_, err := pool.Exec(qctx, `UPDATE stream_sessions SET updated_at = now() WHERE id = $1`, e.session)
+				return &domain.LiveKitEgressInfo{}, err
+			})
+			done <- err
+		}()
+	}
+	for _, err := range waitAll(t, 15*time.Second, 2, done) {
+		if err != nil {
+			t.Fatalf("operation using the pool under lock: %v", err)
+		}
+	}
+}
+
+func TestWithEgressStartLockSerializesUnknownSessionAndReleases(t *testing.T) {
+	repo, pool := smallPoolRepo(t, 2)
+	e := newP0Env(t, roleOwner)
+	var running, maxRunning atomic.Int32
+	var wg sync.WaitGroup
+	errs := make(chan error, 6)
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := repo.WithEgressStartLock(t.Context(), e.tenant, e.session, func() (*domain.LiveKitEgressInfo, error) {
+				if n := running.Add(1); n > maxRunning.Load() {
+					maxRunning.Store(n)
+				}
+				time.Sleep(20 * time.Millisecond)
+				running.Add(-1)
+				return &domain.LiveKitEgressInfo{}, nil
+			})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if maxRunning.Load() != 1 {
+		t.Fatalf("same-session egress starts overlapped: %d", maxRunning.Load())
+	}
+	if _, err := repo.WithEgressStartLock(t.Context(), e.tenant, "00000000-0000-0000-0000-000000000000", func() (*domain.LiveKitEgressInfo, error) {
+		t.Fatal("operation ran for an unknown session")
+		return nil, nil
+	}); !errors.Is(err, domain.ErrSessionNotFound) {
+		t.Fatalf("unknown session err = %v", err)
+	}
+	if _, err := repo.WithEgressStartLock(t.Context(), e.tenant, e.session, func() (*domain.LiveKitEgressInfo, error) {
+		return nil, errors.New("boom")
+	}); err == nil {
+		t.Fatal("operation error swallowed")
 	}
 	for deadline := time.Now().Add(5 * time.Second); advisoryLocksHeld(t, pool) != 0; {
 		if time.Now().After(deadline) {

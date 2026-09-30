@@ -22,9 +22,19 @@ var goLiveLockSlots = make(chan struct{}, 8)
 // Closing the connection ends the session and releases the lock, so release is
 // guaranteed on every path (return, error, panic, cancelled context).
 func (r *postgresStreamRepo) WithGoLiveLock(ctx context.Context, tenantID, sessionID string, operation func() error) error {
+	return r.withDedicatedAdvisoryLock(ctx, goLiveLockSlots, tenantID+":"+sessionID+":golive", func(*pgx.Conn) error { return operation() })
+}
+
+// egressStartLockSlots is separate from goLiveLockSlots so a GoLive holder that starts an
+// egress cannot wait on its own slot pool.
+var egressStartLockSlots = make(chan struct{}, 8)
+
+// withDedicatedAdvisoryLock holds a session-level advisory lock on a connection opened outside
+// the pool for the duration of operation; closing the connection releases it on every path.
+func (r *postgresStreamRepo) withDedicatedAdvisoryLock(ctx context.Context, slots chan struct{}, key string, operation func(conn *pgx.Conn) error) error {
 	select {
-	case goLiveLockSlots <- struct{}{}:
-		defer func() { <-goLiveLockSlots }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -33,8 +43,8 @@ func (r *postgresStreamRepo) WithGoLiveLock(ctx context.Context, tenantID, sessi
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, tenantID+":"+sessionID+":golive"); err != nil {
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, key); err != nil {
 		return err
 	}
-	return operation()
+	return operation(conn)
 }

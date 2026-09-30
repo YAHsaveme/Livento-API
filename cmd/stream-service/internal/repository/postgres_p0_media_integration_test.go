@@ -83,7 +83,8 @@ func newP0Env(t *testing.T, mode string) *p0Env {
 		}
 		if _, err := db.Exec(t.Context(), `
 			GRANT SELECT, INSERT, UPDATE, DELETE ON p0_media_sessions, p0_media_health_intervals TO p010_app;
-			GRANT SELECT ON p0_media_evidence_v1, stream_sessions, ai_runtime_sessions TO p010_app`); err != nil {
+			GRANT SELECT ON p0_media_evidence_v1, stream_sessions, ai_runtime_sessions TO p010_app;
+			GRANT EXECUTE ON FUNCTION p0_media_work_v1(integer) TO p010_app`); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := pgxpool.ParseConfig(raw)
@@ -379,9 +380,8 @@ func TestP0MediaEvidenceViewAndTablesHonorTenantRLS(t *testing.T) {
 	})
 }
 
-// The media join worker lists work across tenants. That must keep working under FORCE for both
-// roles, through the documented scan setting only, and the scan must not open writes.
-func TestP0MediaWorkScanIsTheOnlyCrossTenantPath(t *testing.T) {
+// The media join worker lists work across tenants through p0_media_work_v1 for both roles.
+func TestP0MediaWorkScanListsAllTenantsThroughTheFunction(t *testing.T) {
 	forEachRole(t, func(t *testing.T, a *p0Env) {
 		b := newP0Env(t, a.mode)
 		a.evidenceRow("me:" + a.tenant)
@@ -397,24 +397,66 @@ func TestP0MediaWorkScanIsTheOnlyCrossTenantPath(t *testing.T) {
 		if !seen[a.session] || !seen[b.session] {
 			t.Fatalf("ListMediaWork missed a tenant under %s role: a=%v b=%v", a.mode, seen[a.session], seen[b.session])
 		}
-		scan := map[string]string{"app.p0_media_scan": "on"}
-		if own, foreign := a.scopedCounts("p0_media_sessions", a.tenant, scan); own != 1 || foreign < 1 {
-			t.Fatalf("scan read: own=%d foreign=%d, want cross-tenant SELECT", own, foreign)
-		}
-		// The scan setting alone grants no write: updates match zero rows.
-		tx, err := a.app.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		if _, err := tx.Exec(t.Context(), `SELECT set_config('app.p0_media_scan', 'on', true)`); err != nil {
-			t.Fatal(err)
-		}
-		tag, err := tx.Exec(t.Context(), `UPDATE p0_media_sessions SET last_error_class = 'scan-write'`)
-		if err != nil || tag.RowsAffected() != 0 {
-			t.Fatalf("scan setting allowed a write: rows=%d err=%v", tag.RowsAffected(), err)
-		}
 	})
+}
+
+// Round-3 HIGH: the old cross-tenant policies were opened by the custom setting app.p0_media_scan,
+// which any SQL-capable role can SET (Codex read 18 tenants' rows). Now a role that sets it (or
+// any setting) sees nothing across tenants on either table, cannot assume the scanner role, and a
+// role without EXECUTE cannot call the scan function.
+func TestP0MediaScanSettingGrantsNothingToOrdinaryRoles(t *testing.T) {
+	a := newP0Env(t, roleNonOwner)
+	b := newP0Env(t, roleNonOwner)
+	a.evidenceRow("me:" + a.tenant)
+	b.evidenceRow("me:" + b.tenant)
+	for _, rel := range []string{"p0_media_sessions", "p0_media_health_intervals", "stream_sessions"} {
+		for _, settings := range []map[string]string{
+			{"app.p0_media_scan": "on"},
+			{"app.p0_media_scan": "on", "app.current_tenant": ""},
+			{"app.p0_media_scan": "true", "app.current_tenant": a.tenant},
+		} {
+			own, foreign := a.scopedCounts(rel, a.tenant, settings)
+			if foreign != 0 {
+				t.Fatalf("%s with %v: %d foreign rows visible", rel, settings, foreign)
+			}
+			if _, has := settings["app.current_tenant"]; has && settings["app.current_tenant"] == "" && own != 0 {
+				t.Fatalf("%s with an empty tenant: own=%d", rel, own)
+			}
+		}
+	}
+	// The setting alone grants no write either.
+	tx, err := a.app.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `SELECT set_config('app.p0_media_scan', 'on', true)`); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := tx.Exec(t.Context(), `UPDATE p0_media_sessions SET last_error_class = 'scan-write'`); err != nil || tag.RowsAffected() != 0 {
+		t.Fatalf("scan setting allowed a write: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	// Nobody can assume the scanner role, the owner-shaped role included.
+	for _, e := range []*p0Env{a, newP0Env(t, roleOwner)} {
+		if _, err := e.db.Exec(t.Context(), `SET ROLE p0_media_scanner`); err == nil {
+			t.Fatal("SET ROLE p0_media_scanner succeeded")
+		}
+	}
+	// EXECUTE is not public.
+	a.exec(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p010_noexec') THEN CREATE ROLE p010_noexec NOLOGIN; END IF; END $$;
+		GRANT p010_noexec TO CURRENT_USER WITH SET TRUE`)
+	conn, err := a.db.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(t.Context(), `SET ROLE p010_noexec`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(t.Context(), `SELECT * FROM p0_media_work_v1(10)`); err == nil {
+		t.Fatal("role without EXECUTE ran the scan function")
+	}
+	_, _ = conn.Exec(t.Context(), `RESET ROLE`)
 }
 
 // F3: the last positive observation is stored per source, never moves backwards, and is

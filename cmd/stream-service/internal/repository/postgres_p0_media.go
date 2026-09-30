@@ -27,16 +27,16 @@ func NewPostgresP0MediaRepository(db *pgxpool.Pool) *PostgresP0MediaRepository {
 // row-level security on the D5 tables (migration 000046) admits exactly that tenant's rows
 // for both the owner and a non-owner role.
 func (r *PostgresP0MediaRepository) tenantTx(ctx context.Context, tenantID string, fn func(tx pgx.Tx) error) error {
-	return r.scopedTx(ctx, "app.current_tenant", tenantID, fn)
+	return r.scopedTx(ctx, tenantID, fn)
 }
 
-func (r *PostgresP0MediaRepository) scopedTx(ctx context.Context, setting, value string, fn func(tx pgx.Tx) error) error {
+func (r *PostgresP0MediaRepository) scopedTx(ctx context.Context, tenantID string, fn func(tx pgx.Tx) error) error {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `SELECT set_config($1, $2, true)`, setting, value); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenantID); err != nil {
 		return err
 	}
 	if err := fn(tx); err != nil {
@@ -112,37 +112,27 @@ func (r *PostgresP0MediaRepository) LoadRuntimeMedia(ctx context.Context, tenant
 
 // ListMediaWork returns Facebook P0 sessions that need media work: live
 // pipeline stages, and terminal sessions whose media row is not cleaned yet.
-// It is the one cross-tenant read: the transaction-local app.p0_media_scan
-// setting opens the SELECT-only scan policies of migration 000046.
+// It is the one cross-tenant read, served by the SECURITY DEFINER function
+// p0_media_work_v1 (migration 000046), which returns only (tenant_id, session_id) and is
+// executable only by explicitly granted roles. No session setting is involved.
 func (r *PostgresP0MediaRepository) ListMediaWork(ctx context.Context, limit int) ([]domain.MediaWorkItem, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 25
 	}
+	rows, err := r.db.Query(ctx, `SELECT tenant_id::text, session_id::text FROM p0_media_work_v1($1)`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var items []domain.MediaWorkItem
-	err := r.scopedTx(ctx, "app.p0_media_scan", "on", func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT DISTINCT s.tenant_id::text, s.id::text
-			FROM stream_sessions s
-			LEFT JOIN p0_media_sessions m ON m.tenant_id = s.tenant_id AND m.stream_session_id = s.id
-			WHERE s.platform = 'facebook' AND s.catalog_preparation_mode <> 'legacy'
-			  AND (s.status IN ('preparing', 'ready', 'live', 'paused')
-			       OR (s.status IN ('ending', 'failed', 'canceled', 'ended')
-			           AND m.id IS NOT NULL AND m.state NOT IN ('cleaned', 'failed')))
-			LIMIT $1`, limit)
-		if err != nil {
-			return err
+	for rows.Next() {
+		var item domain.MediaWorkItem
+		if err := rows.Scan(&item.TenantID, &item.SessionID); err != nil {
+			return nil, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var item domain.MediaWorkItem
-			if err := rows.Scan(&item.TenantID, &item.SessionID); err != nil {
-				return err
-			}
-			items = append(items, item)
-		}
-		return rows.Err()
-	})
-	return items, err
+		items = append(items, item)
+	}
+	return items, rows.Err()
 }
 
 func (r *PostgresP0MediaRepository) ListMediaSessions(ctx context.Context, tenantID, sessionID string) ([]*domain.P0MediaSession, error) {

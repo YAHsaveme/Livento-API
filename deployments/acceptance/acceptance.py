@@ -253,8 +253,20 @@ def collect(session_ids: list[str], tenant_ids: list[str]) -> dict:
     }
 
 
+def git_dir_args(root: str) -> list[str]:
+    """A Windows-created worktree's .git file holds 'gitdir: D:/...'; map it to /mnt/d/... under WSL."""
+    dot_git = Path(root) / ".git"
+    if dot_git.is_file():
+        target = dot_git.read_text().split("gitdir:", 1)[-1].strip()
+        drive = re.match(r"^([A-Za-z]):[/\\](.*)$", target)
+        if drive and not Path(target).exists():
+            return ["--git-dir", f"/mnt/{drive[1].lower()}/{drive[2]}", "--work-tree", root]
+    return []
+
+
 def git_info(root: str) -> dict:
-    run = lambda *a: subprocess.run(["git", "-C", root, *a], capture_output=True, text=True).stdout.strip()
+    run = lambda *a: subprocess.run(["git", "-c", "core.filemode=false", "-C", root, *git_dir_args(root), *a],
+                                    capture_output=True, text=True).stdout.strip()
     return {"root": root, "sha": run("rev-parse", "HEAD"), "branch": run("rev-parse", "--abbrev-ref", "HEAD"),
             "dirty_files": len(run("status", "--porcelain").splitlines())}
 

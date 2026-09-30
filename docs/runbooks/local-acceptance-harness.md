@@ -32,7 +32,7 @@ deployments/acceptance/run.sh list                # implemented scenarios + TODO
   drives the stream-service Owner API, polls PostgreSQL and the Runtime execution API,
   and writes the evidence.
 
-Evidence goes to `.acceptance-runs/<utc>-<api-sha>/`, which git ignores:
+Evidence goes to `.acceptance-runs/<utc>/`, which git ignores:
 
 | File | Contents |
 |---|---|

@@ -7,7 +7,7 @@
 #   run.sh list                implemented scenarios and TODO hooks per task
 #
 # Env: LIVENTO_RUNTIME_ROOT / LIVENTO_WEB_ROOT (sibling checkouts by default),
-# ACC_EVIDENCE_DIR (default .acceptance-runs/<utc>-<api-sha>), ACC_KEEP=1 keeps the stack.
+# ACC_EVIDENCE_DIR (default .acceptance-runs/<utc>; SHAs are in manifest.json), ACC_KEEP=1 keeps the stack.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -26,7 +26,7 @@ up() { $ACC_COMPOSE up -d --build --wait --wait-timeout 300 "${services[@]}"; }
 down() { $ACC_COMPOSE down -v --remove-orphans; }
 
 test_run() {
-  export ACC_EVIDENCE_DIR="${ACC_EVIDENCE_DIR:-$root/.acceptance-runs/$(date -u +%Y%m%dT%H%M%SZ)-$(git -C "$root" rev-parse --short HEAD)}"
+  export ACC_EVIDENCE_DIR="${ACC_EVIDENCE_DIR:-$root/.acceptance-runs/$(date -u +%Y%m%dT%H%M%SZ)}"
   mkdir -p "$ACC_EVIDENCE_DIR/logs"
   python3 "$here/acceptance.py" manifest
   status=0

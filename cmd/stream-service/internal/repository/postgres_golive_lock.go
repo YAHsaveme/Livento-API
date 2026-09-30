@@ -1,18 +1,39 @@
 package repository
 
-import "context"
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// goLiveLockSlots bounds the dedicated lock connections a replica may hold at
+// once; they live outside the application pool (see WithGoLiveLock).
+var goLiveLockSlots = make(chan struct{}, 8)
 
 // WithGoLiveLock serializes GoLive for one session across stream-service
 // replicas (P0-FB-010 F2). It takes only an advisory lock, never a row lock:
 // the READY -> LIVE transition inside operation locks the session row on its
 // own connection and must not wait on this one.
+//
+// The lock is session-level on a dedicated connection opened OUTSIDE the pool.
+// Holding a pool connection here (the previous transaction-level design) let N
+// concurrent GoLives take N pool connections and then wait for an (N+1)th for
+// operation's own repository calls, a self-deadlock at any small MaxConns.
+// Closing the connection ends the session and releases the lock, so release is
+// guaranteed on every path (return, error, panic, cancelled context).
 func (r *postgresStreamRepo) WithGoLiveLock(ctx context.Context, tenantID, sessionID string, operation func() error) error {
-	tx, err := r.db.Begin(ctx)
+	select {
+	case goLiveLockSlots <- struct{}{}:
+		defer func() { <-goLiveLockSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	conn, err := pgx.ConnectConfig(ctx, r.db.Config().ConnConfig)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, tenantID+":"+sessionID+":golive"); err != nil {
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, tenantID+":"+sessionID+":golive"); err != nil {
 		return err
 	}
 	return operation()

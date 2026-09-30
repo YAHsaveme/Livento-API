@@ -81,11 +81,27 @@ CREATE TRIGGER trg_p0_media_sessions_evidence_once
 BEFORE UPDATE ON p0_media_sessions
 FOR EACH ROW EXECUTE FUNCTION p0_media_sessions_evidence_once();
 
+-- FORCE makes the policies bind the table owner too. The documented deployment connects
+-- every service as the bootstrap/owner role, and an owner otherwise bypasses RLS, which
+-- would make the tenant policies and the D3 view decorative. Every access therefore sets
+-- app.current_tenant (transaction-local), except the one cross-tenant scan below.
 ALTER TABLE p0_media_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE p0_media_sessions FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY p0_media_sessions_tenant_isolation ON p0_media_sessions
     USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+
+-- The media join worker lists work across tenants (ListMediaWork). That is the only
+-- cross-tenant path: a SELECT-only policy opened by a transaction-local setting that
+-- only that query sets. Writes always stay tenant-scoped.
+CREATE POLICY p0_media_sessions_worker_scan ON p0_media_sessions FOR SELECT
+    USING (current_setting('app.p0_media_scan', true) = 'on');
+
+-- Same scan on the session table, narrowed to Facebook, so a non-owner service role
+-- can list work. Additive: the owner already bypasses stream_sessions RLS (not forced there).
+CREATE POLICY stream_sessions_p0_media_scan ON stream_sessions FOR SELECT
+    USING (platform = 'facebook' AND current_setting('app.p0_media_scan', true) = 'on');
 
 CREATE TABLE p0_media_health_intervals (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -132,6 +148,7 @@ BEFORE UPDATE ON p0_media_health_intervals
 FOR EACH ROW EXECUTE FUNCTION p0_media_health_intervals_close_only();
 
 ALTER TABLE p0_media_health_intervals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE p0_media_health_intervals FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY p0_media_health_intervals_tenant_isolation ON p0_media_health_intervals
     USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
@@ -141,7 +158,9 @@ CREATE POLICY p0_media_health_intervals_tenant_isolation ON p0_media_health_inte
 -- health detail, only the correlated first-broadcast identity and the last time
 -- each source was positively observed healthy. security_invoker (PostgreSQL 15+,
 -- production is 16) makes the base table's tenant RLS apply to the reader; without
--- it the view runs as its owner and shows every tenant (F5).
+-- it the view runs as its owner and shows every tenant (F5). Because the base tables are
+-- FORCEd, this also holds when the reader is the table owner: a reader must set
+-- app.current_tenant (as usage-service already does) and sees only that tenant, or nothing.
 CREATE VIEW p0_media_evidence_v1 WITH (security_invoker = true) AS
 SELECT media_evidence_id,
        tenant_id,

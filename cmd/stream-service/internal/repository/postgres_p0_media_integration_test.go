@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 )
@@ -17,15 +18,23 @@ import (
 //
 //	LIVENTO_P010_TEST_DATABASE_URL=postgres://...@127.0.0.1:PORT/livento_p010_test
 //
-// Without it the test SKIPS, and a skip is not evidence.
+// The role must be a non-superuser, non-BYPASSRLS owner of the tables (see newP0Env), and the
+// database must be fresh per run. Without the URL the test SKIPS, and a skip is not evidence.
 type p0Env struct {
 	t                                   *testing.T
-	db                                  *pgxpool.Pool
+	db                                  *pgxpool.Pool // the table-owner role: fixtures for tables that are not FORCEd
+	app                                 *pgxpool.Pool // the pool the repository uses: the owner itself, or a non-owner role
 	repo                                *PostgresP0MediaRepository
+	mode                                string
 	tenant, session, host, config, user string
 }
 
-func newP0Env(t *testing.T) *p0Env {
+const (
+	roleOwner    = "owner"     // the deployed shape: the service connects as the table owner
+	roleNonOwner = "non_owner" // a restricted service role (SET ROLE p010_app)
+)
+
+func p0TestURL(t *testing.T) string {
 	t.Helper()
 	raw := os.Getenv("LIVENTO_P010_TEST_DATABASE_URL")
 	if raw == "" {
@@ -35,12 +44,62 @@ func newP0Env(t *testing.T) *p0Env {
 	if err != nil || (parsed.Hostname() != "127.0.0.1" && parsed.Hostname() != "localhost") || parsed.Path != "/livento_p010_test" {
 		t.Fatal("requires a loopback livento_p010_test database")
 	}
+	return raw
+}
+
+// forEachRole runs body once as the table owner and once as a non-owner role. A superuser or
+// BYPASSRLS role would pass every isolation assertion vacuously, so newP0Env refuses them.
+func forEachRole(t *testing.T, body func(t *testing.T, e *p0Env)) {
+	t.Helper()
+	for _, mode := range []string{roleOwner, roleNonOwner} {
+		t.Run(mode, func(t *testing.T) { body(t, newP0Env(t, mode)) })
+	}
+}
+
+func newP0Env(t *testing.T, mode string) *p0Env {
+	t.Helper()
+	raw := p0TestURL(t)
 	db, err := pgxpool.New(t.Context(), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	e := &p0Env{t: t, db: db, repo: NewPostgresP0MediaRepository(db),
+	var super, bypass, owns, forced bool
+	if err := db.QueryRow(t.Context(), `
+		SELECT r.rolsuper, r.rolbypassrls, c.relowner = r.oid, c.relforcerowsecurity
+		FROM pg_roles r, pg_class c WHERE r.rolname = current_user AND c.relname = 'p0_media_sessions'`).
+		Scan(&super, &bypass, &owns, &forced); err != nil {
+		t.Fatal(err)
+	}
+	if super || bypass || !owns || !forced {
+		t.Fatalf("test role must be the non-superuser, non-BYPASSRLS owner of FORCEd tables: super=%v bypassrls=%v owner=%v forced=%v", super, bypass, owns, forced)
+	}
+	app := db
+	if mode == roleNonOwner {
+		if _, err := db.Exec(t.Context(), `DO $$ BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p010_app') THEN CREATE ROLE p010_app NOLOGIN; END IF; END $$;
+			GRANT p010_app TO CURRENT_USER WITH SET TRUE`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(t.Context(), `
+			GRANT SELECT, INSERT, UPDATE, DELETE ON p0_media_sessions, p0_media_health_intervals TO p010_app;
+			GRANT SELECT ON p0_media_evidence_v1, stream_sessions, ai_runtime_sessions TO p010_app`); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := pgxpool.ParseConfig(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+			_, err := c.Exec(ctx, `SET ROLE p010_app`)
+			return err
+		}
+		if app, err = pgxpool.NewWithConfig(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(app.Close)
+	}
+	e := &p0Env{t: t, db: db, app: app, repo: NewPostgresP0MediaRepository(app), mode: mode,
 		tenant: uuid.NewString(), session: uuid.NewString(), host: uuid.NewString(), config: uuid.NewString(), user: uuid.NewString()}
 	e.exec(`INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')`, e.user, e.user+"@p010.test")
 	e.exec(`INSERT INTO tenants (id, name, slug, created_by) VALUES ($1, 'T', $2, $3)`, e.tenant, "t-"+e.tenant, e.user)
@@ -58,182 +117,203 @@ func (e *p0Env) exec(sql string, args ...any) {
 	}
 }
 
+// tenantExec runs a raw statement on a FORCEd table as the owner with e's tenant set, like the repository does.
+func (e *p0Env) tenantExec(sql string, args ...any) error {
+	e.t.Helper()
+	tx, err := e.db.Begin(e.t.Context())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(e.t.Context(), `SELECT set_config('app.current_tenant', $1, true)`, e.tenant); err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := tx.Exec(e.t.Context(), sql, args...); err != nil {
+		return err
+	}
+	return tx.Commit(e.t.Context())
+}
+
 func (e *p0Env) id(generation string) domain.MediaIdentity {
 	return domain.MediaIdentity{TenantID: e.tenant, StreamSessionID: e.session, RuntimeSessionID: "rt-1", Generation: generation}
 }
 
 func TestP0MediaRepositoryLeaseIdentityAndSave(t *testing.T) {
-	e := newP0Env(t)
-	ctx := context.Background()
-	now := time.Now().UTC()
-	id := e.id(uuid.NewString())
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		now := time.Now().UTC()
+		id := e.id(uuid.NewString())
 
-	row, ok, err := e.repo.ClaimMediaSession(ctx, id, now, time.Minute)
-	if err != nil || !ok || row.State != domain.MediaStatePending || row.Cleanup.Status != domain.MediaCleanupPending {
-		t.Fatalf("claim: %+v ok=%v err=%v", row, ok, err)
-	}
-	// Single-flight: a second worker cannot take an unexpired lease; one row.
-	if _, ok, _ := e.repo.ClaimMediaSession(ctx, id, now, time.Minute); ok {
-		t.Fatal("second worker took the lease")
-	}
-	row.State, row.StateEnteredAt, row.DestinationID, row.EgressID = domain.MediaStateEgressStarting, now, uuid.NewString(), "EG_1"
-	row.Cleanup.Refs["egress"] = "stopped"
-	if err := e.repo.SaveMediaSession(ctx, row, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, _ := e.repo.ClaimMediaSession(ctx, id, now, time.Minute); ok {
-		t.Fatal("checkpoint released the lease")
-	}
-	if err := e.repo.SaveMediaSession(ctx, row, true); err != nil {
-		t.Fatal(err)
-	}
-	again, ok, err := e.repo.ClaimMediaSession(ctx, id, now, time.Minute)
-	if err != nil || !ok || again.EgressID != "EG_1" || again.State != domain.MediaStateEgressStarting || again.Cleanup.Refs["egress"] != "stopped" {
-		t.Fatalf("resume: %+v ok=%v err=%v", again, ok, err)
-	}
-	rows, _ := e.repo.ListMediaSessions(ctx, e.tenant, e.session)
-	if len(rows) != 1 {
-		t.Fatalf("rows = %d, want 1 per identity", len(rows))
-	}
-	// An expired lease can be taken over.
-	if _, ok, _ := e.repo.ClaimMediaSession(ctx, id, now.Add(2*time.Minute), time.Minute); !ok {
-		t.Fatal("expired lease not reclaimable")
-	}
-	// State check constraint.
-	if _, err := e.db.Exec(ctx, `UPDATE p0_media_sessions SET state = 'bogus' WHERE tenant_id = $1`, e.tenant); err == nil {
-		t.Fatal("invalid state accepted")
-	}
+		row, ok, err := e.repo.ClaimMediaSession(ctx, id, now, time.Minute)
+		if err != nil || !ok || row.State != domain.MediaStatePending || row.Cleanup.Status != domain.MediaCleanupPending {
+			t.Fatalf("claim: %+v ok=%v err=%v", row, ok, err)
+		}
+		// Single-flight: a second worker cannot take an unexpired lease; one row.
+		if _, ok, _ := e.repo.ClaimMediaSession(ctx, id, now, time.Minute); ok {
+			t.Fatal("second worker took the lease")
+		}
+		row.State, row.StateEnteredAt, row.DestinationID, row.EgressID = domain.MediaStateEgressStarting, now, uuid.NewString(), "EG_1"
+		row.Cleanup.Refs["egress"] = "stopped"
+		if err := e.repo.SaveMediaSession(ctx, row, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, _ := e.repo.ClaimMediaSession(ctx, id, now, time.Minute); ok {
+			t.Fatal("checkpoint released the lease")
+		}
+		if err := e.repo.SaveMediaSession(ctx, row, true); err != nil {
+			t.Fatal(err)
+		}
+		again, ok, err := e.repo.ClaimMediaSession(ctx, id, now, time.Minute)
+		if err != nil || !ok || again.EgressID != "EG_1" || again.State != domain.MediaStateEgressStarting || again.Cleanup.Refs["egress"] != "stopped" {
+			t.Fatalf("resume: %+v ok=%v err=%v", again, ok, err)
+		}
+		rows, _ := e.repo.ListMediaSessions(ctx, e.tenant, e.session)
+		if len(rows) != 1 {
+			t.Fatalf("rows = %d, want 1 per identity", len(rows))
+		}
+		// An expired lease can be taken over.
+		if _, ok, _ := e.repo.ClaimMediaSession(ctx, id, now.Add(2*time.Minute), time.Minute); !ok {
+			t.Fatal("expired lease not reclaimable")
+		}
+		// State check constraint.
+		if err := e.tenantExec(`UPDATE p0_media_sessions SET state = 'bogus' WHERE tenant_id = $1`, e.tenant); err == nil {
+			t.Fatal("invalid state accepted")
+		}
+	})
 }
 
 func TestP0MediaRepositoryEvidenceIsCreatedOnceAndProjected(t *testing.T) {
-	e := newP0Env(t)
-	ctx := context.Background()
-	id := e.id(uuid.NewString())
-	row, _, _ := e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute)
-	dest := uuid.NewString()
-	row.EgressID, row.DestinationID = "EG_1", dest
-	_ = e.repo.SaveMediaSession(ctx, row, true)
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		id := e.id(uuid.NewString())
+		row, _, _ := e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute)
+		dest := uuid.NewString()
+		row.EgressID, row.DestinationID = "EG_1", dest
+		_ = e.repo.SaveMediaSession(ctx, row, true)
 
-	at := time.Now().UTC().Truncate(time.Microsecond)
-	first, created, err := e.repo.RecordMediaEvidence(ctx, id, "me:abc", "turn-1", "utt-1", at)
-	if err != nil || !created || first.MediaEvidenceID != "me:abc" {
-		t.Fatalf("first: %+v created=%v err=%v", first, created, err)
-	}
-	replay, created, err := e.repo.RecordMediaEvidence(ctx, id, "me:different", "turn-2", "utt-2", at.Add(time.Hour))
-	if err != nil || created || replay.MediaEvidenceID != "me:abc" || replay.OpeningTurnID != "turn-1" {
-		t.Fatalf("replay: %+v created=%v err=%v", replay, created, err)
-	}
-	// The database refuses to rewrite it, and Save never carries it.
-	if _, err := e.db.Exec(ctx, `UPDATE p0_media_sessions SET media_evidence_id = 'me:x' WHERE tenant_id = $1`, e.tenant); err == nil {
-		t.Fatal("evidence rewritten")
-	}
-	// A second identity cannot reuse the evidence id.
-	other, _, _ := e.repo.ClaimMediaSession(ctx, e.id(uuid.NewString()), time.Now(), time.Minute)
-	other.EgressID = "EG_2"
-	_ = e.repo.SaveMediaSession(ctx, other, true)
-	if _, _, err := e.repo.RecordMediaEvidence(ctx, other.MediaIdentity, "me:abc", "t", "u", at); err == nil {
-		t.Fatal("duplicate media_evidence_id accepted")
-	}
-	// A row cannot carry evidence without its correlation.
-	if _, err := e.db.Exec(ctx, `UPDATE p0_media_sessions SET media_evidence_id = 'me:orphan' WHERE id = $1`, other.ID); err == nil {
-		t.Fatal("evidence without correlation accepted")
-	}
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		first, created, err := e.repo.RecordMediaEvidence(ctx, id, "me:"+e.tenant+":abc", "turn-1", "utt-1", at)
+		if err != nil || !created || first.MediaEvidenceID != "me:"+e.tenant+":abc" {
+			t.Fatalf("first: %+v created=%v err=%v", first, created, err)
+		}
+		replay, created, err := e.repo.RecordMediaEvidence(ctx, id, "me:different", "turn-2", "utt-2", at.Add(time.Hour))
+		if err != nil || created || replay.MediaEvidenceID != "me:"+e.tenant+":abc" || replay.OpeningTurnID != "turn-1" {
+			t.Fatalf("replay: %+v created=%v err=%v", replay, created, err)
+		}
+		// The database refuses to rewrite it, and Save never carries it.
+		if err := e.tenantExec(`UPDATE p0_media_sessions SET media_evidence_id = 'me:x' WHERE tenant_id = $1`, e.tenant); err == nil {
+			t.Fatal("evidence rewritten")
+		}
+		// A second identity cannot reuse the evidence id.
+		other, _, _ := e.repo.ClaimMediaSession(ctx, e.id(uuid.NewString()), time.Now(), time.Minute)
+		other.EgressID = "EG_2"
+		_ = e.repo.SaveMediaSession(ctx, other, true)
+		if _, _, err := e.repo.RecordMediaEvidence(ctx, other.MediaIdentity, "me:"+e.tenant+":abc", "t", "u", at); err == nil {
+			t.Fatal("duplicate media_evidence_id accepted")
+		}
+		// A row cannot carry evidence without its correlation.
+		if err := e.tenantExec(`UPDATE p0_media_sessions SET media_evidence_id = 'me:orphan' WHERE id = $1`, other.ID); err == nil {
+			t.Fatal("evidence without correlation accepted")
+		}
 
-	ev, err := e.repo.GetMediaEvidence(ctx, e.tenant, "me:abc")
-	if err != nil || ev.DestinationID != dest || ev.EgressID != "EG_1" || !ev.FirstBroadcastAt.Equal(at) || ev.Identity.Generation != id.Generation {
-		t.Fatalf("projection: %+v err=%v", ev, err)
-	}
-	if _, err := e.repo.GetMediaEvidence(ctx, uuid.NewString(), "me:abc"); err == nil {
-		t.Fatal("evidence readable across tenants")
-	}
+		ev, err := e.repo.GetMediaEvidence(ctx, e.tenant, "me:"+e.tenant+":abc")
+		if err != nil || ev.DestinationID != dest || ev.EgressID != "EG_1" || !ev.FirstBroadcastAt.Equal(at) || ev.Identity.Generation != id.Generation {
+			t.Fatalf("projection: %+v err=%v", ev, err)
+		}
+		if _, err := e.repo.GetMediaEvidence(ctx, uuid.NewString(), "me:"+e.tenant+":abc"); err == nil {
+			t.Fatal("evidence readable across tenants")
+		}
+	})
 }
 
 func TestP0MediaRepositoryIntervalsAreCloseOnce(t *testing.T) {
-	e := newP0Env(t)
-	ctx := context.Background()
-	id := e.id(uuid.NewString())
-	_, _, _ = e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute)
-	start := time.Now().UTC().Truncate(time.Microsecond)
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		id := e.id(uuid.NewString())
+		_, _, _ = e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute)
+		start := time.Now().UTC().Truncate(time.Microsecond)
 
-	for i := 0; i < 3; i++ { // repeated observations keep one open interval
-		if err := e.repo.OpenMediaInterval(ctx, id, domain.MediaSourceMedia, "egress_not_active", start.Add(time.Duration(i)*time.Second)); err != nil {
+		for i := 0; i < 3; i++ { // repeated observations keep one open interval
+			if err := e.repo.OpenMediaInterval(ctx, id, domain.MediaSourceMedia, "egress_not_active", start.Add(time.Duration(i)*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := e.repo.OpenMediaInterval(ctx, id, domain.MediaSourcePlatform, "ingest_unhealthy", start); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := e.repo.OpenMediaInterval(ctx, id, domain.MediaSourcePlatform, "ingest_unhealthy", start); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := e.repo.ListMediaIntervals(ctx, id); len(got) != 2 {
-		t.Fatalf("intervals = %+v", got)
-	}
-	if err := e.repo.CloseMediaInterval(ctx, id, domain.MediaSourceMedia, start.Add(10*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.repo.CloseMediaInterval(ctx, id, domain.MediaSourceMedia, start.Add(20*time.Second)); err != nil { // no open interval: no-op
-		t.Fatal(err)
-	}
-	got, _ := e.repo.ListMediaIntervals(ctx, id)
-	closed := 0
-	for _, i := range got {
-		if i.Source == domain.MediaSourceMedia {
-			if i.EndedAt == nil || !i.EndedAt.Equal(start.Add(10*time.Second)) {
-				t.Fatalf("media interval = %+v", i)
+		if got, _ := e.repo.ListMediaIntervals(ctx, id); len(got) != 2 {
+			t.Fatalf("intervals = %+v", got)
+		}
+		if err := e.repo.CloseMediaInterval(ctx, id, domain.MediaSourceMedia, start.Add(10*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.repo.CloseMediaInterval(ctx, id, domain.MediaSourceMedia, start.Add(20*time.Second)); err != nil { // no open interval: no-op
+			t.Fatal(err)
+		}
+		got, _ := e.repo.ListMediaIntervals(ctx, id)
+		closed := 0
+		for _, i := range got {
+			if i.Source == domain.MediaSourceMedia {
+				if i.EndedAt == nil || !i.EndedAt.Equal(start.Add(10*time.Second)) {
+					t.Fatalf("media interval = %+v", i)
+				}
+				closed++
 			}
-			closed++
 		}
-	}
-	if closed != 1 {
-		t.Fatalf("closed = %d", closed)
-	}
-	// Edits other than closing an open interval once are refused by the database.
-	for _, sql := range []string{
-		`UPDATE p0_media_health_intervals SET ended_at = ended_at + interval '1 second' WHERE source = 'media'`,
-		`UPDATE p0_media_health_intervals SET reason = 'x' WHERE source = 'platform'`,
-		`UPDATE p0_media_health_intervals SET started_at = started_at - interval '1 hour' WHERE source = 'platform'`,
-	} {
-		if _, err := e.db.Exec(ctx, sql); err == nil {
-			t.Fatalf("interval edit accepted: %s", sql)
+		if closed != 1 {
+			t.Fatalf("closed = %d", closed)
 		}
-	}
+		// Edits other than closing an open interval once are refused by the database.
+		for _, sql := range []string{
+			`UPDATE p0_media_health_intervals SET ended_at = ended_at + interval '1 second' WHERE source = 'media'`,
+			`UPDATE p0_media_health_intervals SET reason = 'x' WHERE source = 'platform'`,
+			`UPDATE p0_media_health_intervals SET started_at = started_at - interval '1 hour' WHERE source = 'platform'`,
+		} {
+			if err := e.tenantExec(sql); err == nil {
+				t.Fatalf("interval edit accepted: %s", sql)
+			}
+		}
+	})
 }
 
 func TestP0MediaRepositoryWorkAndClassification(t *testing.T) {
-	e := newP0Env(t)
-	ctx := context.Background()
-	if ok, err := e.repo.IsFacebookP0(ctx, e.tenant, e.session); err != nil || !ok {
-		t.Fatalf("IsFacebookP0 = %v %v", ok, err)
-	}
-	e.exec(`UPDATE stream_sessions SET catalog_preparation_mode = 'legacy' WHERE id = $1`, e.session)
-	if ok, _ := e.repo.IsFacebookP0(ctx, e.tenant, e.session); ok {
-		t.Fatal("legacy session classified P0")
-	}
-	e.exec(`UPDATE stream_sessions SET catalog_preparation_mode = 'merchant_preparation_required' WHERE id = $1`, e.session)
-	has := func() bool {
-		items, err := e.repo.ListMediaWork(ctx, 200)
-		if err != nil {
-			t.Fatal(err)
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		if ok, err := e.repo.IsFacebookP0(ctx, e.tenant, e.session); err != nil || !ok {
+			t.Fatalf("IsFacebookP0 = %v %v", ok, err)
 		}
-		for _, i := range items {
-			if i.SessionID == e.session {
-				return true
+		e.exec(`UPDATE stream_sessions SET catalog_preparation_mode = 'legacy' WHERE id = $1`, e.session)
+		if ok, _ := e.repo.IsFacebookP0(ctx, e.tenant, e.session); ok {
+			t.Fatal("legacy session classified P0")
+		}
+		e.exec(`UPDATE stream_sessions SET catalog_preparation_mode = 'merchant_preparation_required' WHERE id = $1`, e.session)
+		has := func() bool {
+			items, err := e.repo.ListMediaWork(ctx, 200)
+			if err != nil {
+				t.Fatal(err)
 			}
+			for _, i := range items {
+				if i.SessionID == e.session {
+					return true
+				}
+			}
+			return false
 		}
-		return false
-	}
-	if !has() {
-		t.Fatal("preparing Facebook P0 session has no work")
-	}
-	id := e.id(uuid.NewString())
-	row, _, _ := e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute)
-	e.exec(`UPDATE stream_sessions SET status = 'ended' WHERE id = $1`, e.session)
-	if !has() {
-		t.Fatal("ended session with an uncleaned media row has no cleanup work")
-	}
-	row.State, row.StateEnteredAt = domain.MediaStateCleaned, time.Now()
-	_ = e.repo.SaveMediaSession(ctx, row, true)
-	if has() {
-		t.Fatal("cleaned session still has work")
-	}
+		if !has() {
+			t.Fatal("preparing Facebook P0 session has no work")
+		}
+		id := e.id(uuid.NewString())
+		row, _, _ := e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute)
+		e.exec(`UPDATE stream_sessions SET status = 'ended' WHERE id = $1`, e.session)
+		if !has() {
+			t.Fatal("ended session with an uncleaned media row has no cleanup work")
+		}
+		row.State, row.StateEnteredAt = domain.MediaStateCleaned, time.Now()
+		_ = e.repo.SaveMediaSession(ctx, row, true)
+		if has() {
+			t.Fatal("cleaned session still has work")
+		}
+	})
 }
 
 // evidenceRow creates a claimed session with correlated first-broadcast evidence for e's tenant.
@@ -255,62 +335,112 @@ func (e *p0Env) evidenceRow(evidenceID string) domain.MediaIdentity {
 	return id
 }
 
-// F5: the D3 view must apply the reader's tenant RLS. Before the fix (plain owner-privileged
-// view) a tenant-A reader saw tenant B's rows through it while the table hid them.
-func TestP0MediaEvidenceViewHonorsTenantRLS(t *testing.T) {
-	a, b := newP0Env(t), newP0Env(t)
-	a.evidenceRow("me:" + a.tenant)
-	b.evidenceRow("me:" + b.tenant)
-	tx, err := a.db.Begin(t.Context())
+// scopedCounts counts a relation's rows in a transaction that sets only the given settings.
+func (e *p0Env) scopedCounts(rel string, own string, settings map[string]string) (ownN, foreignN int) {
+	e.t.Helper()
+	tx, err := e.app.Begin(e.t.Context())
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }() // role, grants and setting all roll back
-	for _, sql := range []string{
-		`CREATE ROLE p010_usage_ro NOLOGIN`,
-		`GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions TO p010_usage_ro`,
-		`SELECT set_config('app.current_tenant', '` + a.tenant + `', true)`,
-		`SET LOCAL ROLE p010_usage_ro`,
-	} {
-		if _, err := tx.Exec(t.Context(), sql); err != nil {
-			t.Fatalf("%s: %v", sql, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for k, v := range settings {
+		if _, err := tx.Exec(e.t.Context(), `SELECT set_config($1, $2, true)`, k, v); err != nil {
+			e.t.Fatal(err)
 		}
 	}
-	for _, rel := range []string{"p0_media_sessions", "p0_media_evidence_v1"} {
-		var own, foreign int
-		if err := tx.QueryRow(t.Context(), `SELECT count(*) FILTER (WHERE tenant_id = $1), count(*) FILTER (WHERE tenant_id <> $1) FROM `+rel, a.tenant).
-			Scan(&own, &foreign); err != nil {
+	if err := tx.QueryRow(e.t.Context(), `SELECT count(*) FILTER (WHERE tenant_id = $1), count(*) FILTER (WHERE tenant_id <> $1) FROM `+rel, own).
+		Scan(&ownN, &foreignN); err != nil {
+		e.t.Fatal(err)
+	}
+	return ownN, foreignN
+}
+
+// F5: the D3 view and the D5 tables must apply the reader's tenant RLS to the ACTUAL role, and
+// the deployed service role is the table owner, which bypasses plain RLS. Before the fix
+// (ENABLE without FORCE) the owner-mode run saw tenant B's rows through both relations.
+func TestP0MediaEvidenceViewAndTablesHonorTenantRLS(t *testing.T) {
+	forEachRole(t, func(t *testing.T, a *p0Env) {
+		b := newP0Env(t, a.mode)
+		a.evidenceRow("me:" + a.tenant)
+		b.evidenceRow("me:" + b.tenant)
+		for _, rel := range []string{"p0_media_sessions", "p0_media_evidence_v1", "p0_media_health_intervals"} {
+			if own, foreign := a.scopedCounts(rel, a.tenant, map[string]string{"app.current_tenant": a.tenant}); foreign != 0 || (rel != "p0_media_health_intervals" && own != 1) {
+				t.Fatalf("%s as tenant A: own=%d foreign=%d, want 1 and 0", rel, own, foreign)
+			}
+			// No tenant setting fails closed: nothing is visible, not everything.
+			if own, foreign := a.scopedCounts(rel, a.tenant, nil); own+foreign != 0 {
+				t.Fatalf("%s without a tenant: own=%d foreign=%d, want none", rel, own, foreign)
+			}
+		}
+		// The repository read path is tenant-scoped too.
+		if _, err := a.repo.GetMediaEvidence(t.Context(), a.tenant, "me:"+b.tenant); err == nil {
+			t.Fatal("tenant A read tenant B's evidence through the repository")
+		}
+	})
+}
+
+// The media join worker lists work across tenants. That must keep working under FORCE for both
+// roles, through the documented scan setting only, and the scan must not open writes.
+func TestP0MediaWorkScanIsTheOnlyCrossTenantPath(t *testing.T) {
+	forEachRole(t, func(t *testing.T, a *p0Env) {
+		b := newP0Env(t, a.mode)
+		a.evidenceRow("me:" + a.tenant)
+		b.evidenceRow("me:" + b.tenant)
+		items, err := a.repo.ListMediaWork(t.Context(), 200)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if own != 1 || foreign != 0 {
-			t.Fatalf("%s as tenant A: own=%d foreign=%d, want 1 and 0", rel, own, foreign)
+		seen := map[string]bool{}
+		for _, i := range items {
+			seen[i.SessionID] = true
 		}
-	}
+		if !seen[a.session] || !seen[b.session] {
+			t.Fatalf("ListMediaWork missed a tenant under %s role: a=%v b=%v", a.mode, seen[a.session], seen[b.session])
+		}
+		scan := map[string]string{"app.p0_media_scan": "on"}
+		if own, foreign := a.scopedCounts("p0_media_sessions", a.tenant, scan); own != 1 || foreign < 1 {
+			t.Fatalf("scan read: own=%d foreign=%d, want cross-tenant SELECT", own, foreign)
+		}
+		// The scan setting alone grants no write: updates match zero rows.
+		tx, err := a.app.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(t.Context(), `SELECT set_config('app.p0_media_scan', 'on', true)`); err != nil {
+			t.Fatal(err)
+		}
+		tag, err := tx.Exec(t.Context(), `UPDATE p0_media_sessions SET last_error_class = 'scan-write'`)
+		if err != nil || tag.RowsAffected() != 0 {
+			t.Fatalf("scan setting allowed a write: rows=%d err=%v", tag.RowsAffected(), err)
+		}
+	})
 }
 
 // F3: the last positive observation is stored per source, never moves backwards, and is
 // exposed through the D3 read so a consumer can treat a stale value as unknown.
 func TestP0MediaLastObservedOKIsMonotonicAndProjected(t *testing.T) {
-	e := newP0Env(t)
-	ctx := context.Background()
-	id := e.evidenceRow("me:" + e.tenant)
-	t0 := time.Now().UTC().Truncate(time.Microsecond)
-	for _, step := range []struct {
-		source string
-		at     time.Time
-	}{{domain.MediaSourceMedia, t0}, {domain.MediaSourceMedia, t0.Add(-time.Minute)}, {domain.MediaSourcePlatform, t0.Add(5 * time.Second)}} {
-		if err := e.repo.MarkMediaObservedOK(ctx, id, step.source, step.at); err != nil {
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		id := e.evidenceRow("me:" + e.tenant)
+		t0 := time.Now().UTC().Truncate(time.Microsecond)
+		for _, step := range []struct {
+			source string
+			at     time.Time
+		}{{domain.MediaSourceMedia, t0}, {domain.MediaSourceMedia, t0.Add(-time.Minute)}, {domain.MediaSourcePlatform, t0.Add(5 * time.Second)}} {
+			if err := e.repo.MarkMediaObservedOK(ctx, id, step.source, step.at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ev, err := e.repo.GetMediaEvidence(ctx, e.tenant, "me:"+e.tenant)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	ev, err := e.repo.GetMediaEvidence(ctx, e.tenant, "me:"+e.tenant)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ev.MediaLastOKAt == nil || !ev.MediaLastOKAt.Equal(t0) || ev.PlatformLastOKAt == nil || !ev.PlatformLastOKAt.Equal(t0.Add(5*time.Second)) {
-		t.Fatalf("last ok media=%v platform=%v", ev.MediaLastOKAt, ev.PlatformLastOKAt)
-	}
-	if err := e.repo.MarkMediaObservedOK(ctx, id, "bogus", t0); err == nil {
-		t.Fatal("unknown source accepted")
-	}
+		if ev.MediaLastOKAt == nil || !ev.MediaLastOKAt.Equal(t0) || ev.PlatformLastOKAt == nil || !ev.PlatformLastOKAt.Equal(t0.Add(5*time.Second)) {
+			t.Fatalf("last ok media=%v platform=%v", ev.MediaLastOKAt, ev.PlatformLastOKAt)
+		}
+		if err := e.repo.MarkMediaObservedOK(ctx, id, "bogus", t0); err == nil {
+			t.Fatal("unknown source accepted")
+		}
+	})
 }

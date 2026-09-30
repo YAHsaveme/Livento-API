@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"strings"
-	"sync"
 )
 
 func (u *streamUsecase) GetSession(ctx context.Context, tenantID, sessionID string) (*domain.StreamSession, error) {
@@ -162,10 +161,8 @@ func (u *streamUsecase) GoLive(ctx context.Context, tenantID, sessionID, actorID
 	if locker, ok := u.repo.(domain.GoLiveLocker); ok {
 		err = locker.WithGoLiveLock(ctx, tenantID, sessionID, run)
 	} else {
-		// ponytail: process-local mutex map for repos without a DB lock (dev/tests); entries are never freed.
-		m, _ := u.goLiveMu.LoadOrStore(tenantID+":"+sessionID, &sync.Mutex{})
-		m.(*sync.Mutex).Lock()
-		defer m.(*sync.Mutex).Unlock()
+		// Process-local, refcounted per-session mutex for repos without a DB lock (dev/tests).
+		defer u.goLiveMu.lock(tenantID + ":" + sessionID)()
 		err = run()
 	}
 	return session, err

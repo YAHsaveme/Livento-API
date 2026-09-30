@@ -29,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-LABEL = "LOCAL-ONLY: local doubles (Runtime RENDER_BACKEND=mock, LLM_ENGINE=none, TTS_ENGINE=tone); not Facebook or production evidence"
+LABEL = "LOCAL-ONLY: local doubles (Runtime RENDER_BACKEND=mock, LLM_ENGINE=none, TTS_ENGINE=tone, Runtime as host process); not Facebook or production evidence"
 ENV = os.environ
 EVIDENCE = Path(ENV.get("ACC_EVIDENCE_DIR", ".acceptance-runs/adhoc"))
 STREAM_URL = ENV.get("ACC_STREAM_URL", "http://127.0.0.1:28004")

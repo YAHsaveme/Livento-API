@@ -9,9 +9,10 @@
 # Relative paths resolve against the repository root (first compose file).
 #
 # Real: PostgreSQL, Kafka, Redis, migrations, stream-service,
-# ai-connector-service and the Python Runtime backend_service.
-# LOCAL-ONLY doubles (label livento.local-only=true): Runtime renderer=mock,
-# LLM=none (echo), TTS=tone. No LiveKit, no egress, no Facebook/Meta.
+# ai-connector-service. The Python Runtime backend_service runs as a HOST process
+# from a small uv venv (run.sh), not a container: the container image pulls ~10 GB.
+# LOCAL-ONLY doubles: Runtime renderer=mock, LLM=none (echo), TTS=tone.
+# No LiveKit, no egress, no Facebook/Meta.
 # =============================================================================
 
 services:
@@ -56,25 +57,4 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-      runtime:
-        condition: service_healthy
-
-  runtime:
-    build:
-      context: ${LIVENTO_RUNTIME_ROOT:-../ai-livestream-commerce-vn}
-      dockerfile: services/product/backend_service/Dockerfile
-    networks: [livento-network]
-    labels:
-      livento.local-only: "true"
-      livento.doubles: "RENDER_BACKEND=mock LLM_ENGINE=none TTS_ENGINE=tone"
-    environment:
-      APP_ENV: dev
-      RENDER_BACKEND: mock
-      LLM_ENGINE: none
-      TTS_ENGINE: tone
-      SESSION_STORE: memory
-      LIVEKIT_PUBLISH: "false"
-      BACKEND_API_TOKEN: ${AI_RUNTIME_VIEWER_TOKEN:?AI_RUNTIME_VIEWER_TOKEN is required}
-      ADMIN_API_TOKEN: ${AI_RUNTIME_ADMIN_TOKEN:?AI_RUNTIME_ADMIN_TOKEN is required}
-    ports:
-      - "127.0.0.1:${ACC_RUNTIME_PORT:-28800}:8800"
+    

@@ -198,6 +198,8 @@ func (h *LiveKitRuntimeHandler) handleLiveKitError(w http.ResponseWriter, r *htt
 		response.Error(w, r, http.StatusServiceUnavailable, "MEDIA_RUNTIME_UNAVAILABLE", err.Error())
 	case errors.Is(err, domain.ErrDirectOutputSecretsDisabled):
 		response.Error(w, r, http.StatusForbidden, "DIRECT_OUTPUT_SECRETS_DISABLED", err.Error())
+	case errors.Is(err, domain.ErrServerOrchestratedEgress):
+		response.Error(w, r, http.StatusConflict, "SERVER_ORCHESTRATED_EGRESS", err.Error())
 	case errors.Is(err, domain.ErrBroadcastDestinationUnavailable):
 		response.Error(w, r, http.StatusServiceUnavailable, "BROADCAST_DESTINATION_UNAVAILABLE", err.Error())
 	case errors.Is(err, domain.ErrRecordingStorageUnavailable):

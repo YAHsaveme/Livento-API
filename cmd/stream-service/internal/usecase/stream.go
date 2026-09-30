@@ -47,6 +47,9 @@ type Options struct {
 	DefaultMaxDuration   time.Duration
 	StartGracePeriod     time.Duration
 	DefaultListPageLimit int
+	// MediaGate is non-nil only when P0_MEDIA_JOIN_ENABLED is on. It makes
+	// media readiness a precondition of READY and GoLive for Facebook P0.
+	MediaGate domain.MediaGoLiveGate
 }
 
 type realClock struct{}

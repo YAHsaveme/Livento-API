@@ -25,7 +25,7 @@ func (u *streamUsecase) ConfirmRuntimeReady(ctx context.Context, tenantID, sessi
 			"ai_runtime_session_id":  strings.TrimSpace(callback.AISessionID),
 			"ai_runtime_livekit_url": strings.TrimSpace(callback.LiveKitURL),
 		}},
-		readyCheck(callback),
+		u.mediaReadyCheck(readyCheck(callback)),
 	)
 }
 
@@ -78,6 +78,33 @@ func readyCheck(callback domain.RuntimeCallback) domain.ReadinessCheck {
 		return map[string]any{"runtime_generation": generation, "readiness_evidence": readinessEvidenceSource}, nil
 	}
 }
+
+// mediaReadyCheck adds the P0-FB-010 media requirement. With the media join
+// disabled (MediaGate nil) it is the identity, so READY behaves as before.
+// For Facebook P0 the API-produced media readiness for the current generation
+// must be recorded (D6); Owner/Admin MarkReady cannot bypass it.
+func (u *streamUsecase) mediaReadyCheck(inner domain.ReadinessCheck) domain.ReadinessCheck {
+	if u.options.MediaGate == nil {
+		return inner
+	}
+	return requireMediaReadiness(inner)
+}
+
+func requireMediaReadiness(inner domain.ReadinessCheck) domain.ReadinessCheck {
+	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+		evidence, err := inner(from, readiness)
+		if err != nil || !readiness.FacebookP0() {
+			return evidence, err
+		}
+		if _, ok := readiness.MediaReadyGeneration(); !ok {
+			return nil, domain.ErrMediaReadinessRequired
+		}
+		evidence["media_readiness_evidence"] = mediaEvidenceSource
+		return evidence, nil
+	}
+}
+
+const mediaEvidenceSource = "server_verified_media_join"
 
 // goLiveCheck closes the P0 preparing -> live shortcut and re-verifies the
 // evidence, so a runtime stopped after READY cannot be taken live.

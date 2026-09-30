@@ -42,6 +42,11 @@ type LiveKitRuntimeOptions struct {
 	LayoutStorage             storagepkg.Client
 	StudioLayoutBaseURL       string
 	StudioLayoutSigningSecret string
+	// P0-FB-010: sessions classified Facebook P0 accept egress only from the
+	// server-orchestrated media join, and only to the session's own binding.
+	P0Sessions  p0SessionChecker
+	MediaBinder MediaPlatformClient
+	P0Profile   P0EgressProfile
 }
 
 type liveKitRuntimeUsecase struct {
@@ -58,6 +63,9 @@ type liveKitRuntimeUsecase struct {
 	studioLayoutBaseURL       string
 	studioLayoutSigningSecret []byte
 	egressStartMu             sync.Mutex
+	p0Sessions                p0SessionChecker
+	mediaBinder               MediaPlatformClient
+	p0Profile                 P0EgressProfile
 }
 
 func NewLiveKitRuntimeUsecase(sessions domain.StreamRepository, client liveKitRuntimeClient, opts LiveKitRuntimeOptions) domain.LiveKitRuntimeUsecase {
@@ -77,6 +85,9 @@ func NewLiveKitRuntimeUsecase(sessions domain.StreamRepository, client liveKitRu
 		layoutStorage:             opts.LayoutStorage,
 		studioLayoutBaseURL:       strings.TrimSpace(opts.StudioLayoutBaseURL),
 		studioLayoutSigningSecret: []byte(strings.TrimSpace(opts.StudioLayoutSigningSecret)),
+		p0Sessions:                opts.P0Sessions,
+		mediaBinder:               opts.MediaBinder,
+		p0Profile:                 opts.P0Profile.withDefaults(),
 	}
 }
 
@@ -179,8 +190,12 @@ func (u *liveKitRuntimeUsecase) CreateToken(ctx context.Context, tenantID, sessi
 }
 
 func (u *liveKitRuntimeUsecase) StartEgress(ctx context.Context, tenantID, sessionID, actorID string, req domain.LiveKitStartEgressRequest) (*domain.LiveKitEgressInfo, error) {
+	return u.startEgress(ctx, tenantID, sessionID, actorID, req, nil)
+}
+
+func (u *liveKitRuntimeUsecase) startEgress(ctx context.Context, tenantID, sessionID, actorID string, req domain.LiveKitStartEgressRequest, p0 *p0EgressCall) (*domain.LiveKitEgressInfo, error) {
 	operation := func() (*domain.LiveKitEgressInfo, error) {
-		return u.startEgressLocked(ctx, tenantID, sessionID, actorID, req)
+		return u.startEgressLocked(ctx, tenantID, sessionID, actorID, req, p0)
 	}
 	if locker, ok := u.sessions.(domain.LiveKitEgressStartLocker); ok {
 		return locker.WithEgressStartLock(ctx, tenantID, sessionID, operation)
@@ -192,13 +207,16 @@ func (u *liveKitRuntimeUsecase) StartEgress(ctx context.Context, tenantID, sessi
 	return operation()
 }
 
-func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID, sessionID, actorID string, req domain.LiveKitStartEgressRequest) (*domain.LiveKitEgressInfo, error) {
+func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID, sessionID, actorID string, req domain.LiveKitStartEgressRequest, p0 *p0EgressCall) (*domain.LiveKitEgressInfo, error) {
 	session, err := u.loadRuntimeSession(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	if !egressAllowed(session.Status) {
 		return nil, fmt.Errorf("%w: egress can start only when session is preparing, ready, live, or paused", domain.ErrInvalidStatusTransition)
+	}
+	if err := u.enforceP0Egress(ctx, session, req, p0); err != nil {
+		return nil, err
 	}
 	if !u.allowDirectOutputSecrets && containsDirectOutputSecrets(req) {
 		return nil, domain.ErrDirectOutputSecretsDisabled
@@ -254,9 +272,12 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 		}
 		return response, nil
 	}
-	customBaseURL, err := u.managedStudioLayoutURL(ctx, session)
-	if err != nil {
-		return nil, err
+	customBaseURL := ""
+	if p0 == nil {
+		customBaseURL, err = u.managedStudioLayoutURL(ctx, session)
+		if err != nil {
+			return nil, err
+		}
 	}
 	options := liventoLiveKit.EgressOptions{
 		RoomName:      roomName,
@@ -270,6 +291,9 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 		ImageOutput:   mapImageOutput(req.ImageOutput),
 	}
 	options.EncodingPreset, options.VideoWidth, options.VideoHeight = studioEgressEncoding(studioCanvasFormat(session.Metadata))
+	if p0 != nil {
+		u.p0Profile.apply(&options, studioCanvasFormat(session.Metadata))
+	}
 
 	info, err := u.runtimeClient().StartRoomCompositeEgress(ctx, options)
 	if err != nil {

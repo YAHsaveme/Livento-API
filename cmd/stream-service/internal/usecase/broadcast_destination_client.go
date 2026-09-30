@@ -67,13 +67,22 @@ func (c *BroadcastDestinationClient) ResolveBroadcastDestinationURLs(
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 		return nil, fmt.Errorf("%w: resolver returned HTTP %d", domain.ErrBroadcastDestinationUnavailable, res.StatusCode)
 	}
+	type destinationList []struct {
+		URL string `json:"url"`
+	}
+	// The platform-connector answers in the standard {success, data} envelope;
+	// a bare {destinations} body is accepted for older deployments.
 	var payload struct {
-		Destinations []struct {
-			URL string `json:"url"`
-		} `json:"destinations"`
+		Destinations destinationList `json:"destinations"`
+		Data         struct {
+			Destinations destinationList `json:"destinations"`
+		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&payload); err != nil {
 		return nil, fmt.Errorf("%w: invalid resolver response", domain.ErrBroadcastDestinationUnavailable)
+	}
+	if len(payload.Destinations) == 0 {
+		payload.Destinations = payload.Data.Destinations
 	}
 	if len(payload.Destinations) != len(ids) {
 		return nil, fmt.Errorf("%w: resolver returned an incomplete destination set", domain.ErrBroadcastDestinationUnavailable)

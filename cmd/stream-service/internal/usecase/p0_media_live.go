@@ -1,0 +1,336 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/livento/livento/cmd/stream-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
+)
+
+var _ domain.MediaGoLiveGate = (*P0MediaJoin)(nil)
+
+// Applies reports whether P0 media rules govern this session's READY/GoLive.
+func (j *P0MediaJoin) Applies(ctx context.Context, tenantID, sessionID string) (bool, error) {
+	if j == nil || !j.cfg.Enabled {
+		return false, nil
+	}
+	return j.repo.IsFacebookP0(ctx, tenantID, sessionID)
+}
+
+// currentRow returns the media row of the current bound generation, leased.
+func (j *P0MediaJoin) currentRow(ctx context.Context, tenantID, sessionID string) (*domain.P0MediaSession, domain.RuntimeMediaInfo, error) {
+	rt, ok, err := j.repo.LoadRuntimeMedia(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, rt, err
+	}
+	generation, bound := "", false
+	if ok {
+		generation, bound = executioncontract.MediaReadyGeneration(rt.RowID, rt.Status, rt.RuntimeSessionID, rt.Metadata)
+	}
+	if !bound {
+		return nil, rt, domain.ErrMediaReadinessRequired
+	}
+	row, claimed, err := j.repo.ClaimMediaSession(ctx, domain.MediaIdentity{
+		TenantID: tenantID, StreamSessionID: sessionID, RuntimeSessionID: rt.RuntimeSessionID, Generation: generation,
+	}, j.clock.Now(), j.cfg.Lease)
+	if err != nil {
+		return nil, rt, err
+	}
+	if !claimed {
+		return nil, rt, fmt.Errorf("%w: media join is busy", domain.ErrMediaRecheckFailed)
+	}
+	switch row.State {
+	case domain.MediaStateReady, domain.MediaStatePublished, domain.MediaStateBroadcastEvidenced:
+		return row, rt, nil
+	}
+	_ = j.repo.SaveMediaSession(context.WithoutCancel(ctx), row, true)
+	return nil, rt, domain.ErrMediaReadinessRequired
+}
+
+// recheck is the fresh GoLive observation: avatar present, egress ACTIVE,
+// ingest acceptable and the binding still this session's unpublished (or
+// already published) Live. A transport failure is a failed re-check.
+func (j *P0MediaJoin) recheck(ctx context.Context, row *domain.P0MediaSession, rt domain.RuntimeMediaInfo) string {
+	if !sameLiveKitHost(rt.LiveKitURL, j.cfg.LiveKitHost) {
+		return "LIVEKIT_DEPLOYMENT_MISMATCH"
+	}
+	source, reason, err := j.observeAvatar(ctx, row.RoomName)
+	if err != nil {
+		return "livekit_unavailable"
+	}
+	if reason != "" {
+		return reason
+	}
+	if source != row.SourceID {
+		return "source_changed"
+	}
+	state, err := j.egressState(ctx, row)
+	if err != nil {
+		return "livekit_unavailable"
+	}
+	if state != egressActive {
+		return "egress_not_active"
+	}
+	binding, err := j.platform.LiveBinding(ctx, row.TenantID, row.StreamSessionID)
+	if err != nil || binding.DestinationID != row.DestinationID {
+		return "binding_not_bound"
+	}
+	health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
+	if err != nil {
+		return "ingest_unavailable"
+	}
+	if !j.ingestAcceptable(health) {
+		return "ingest_unhealthy"
+	}
+	return ""
+}
+
+// PrepareGoLive re-checks media, publishes the Live and confirms it is LIVE
+// (M1). Any failure before publish leaves the Live unpublished and the session
+// READY; the caller runs FaultCleanup if the READY -> live transition fails.
+func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID string) error {
+	row, rt, err := j.currentRow(ctx, tenantID, sessionID)
+	if err != nil {
+		return err
+	}
+	if reason := j.recheck(ctx, row, rt); reason != "" {
+		j.blocker(row, "recheck_"+reason)
+		_ = j.hold(ctx, row, nil)
+		return fmt.Errorf("%w: %s", domain.ErrMediaRecheckFailed, reason)
+	}
+	if row.LiveConfirmedAt != nil {
+		// A replayed GoLive after a crash: the Live is already confirmed.
+		return j.hold(ctx, row, nil)
+	}
+	now := j.clock.Now()
+	// Recorded before the call: an ambiguous publish must still be ended.
+	row.PublishRequestedAt = &now
+	if err := j.repo.SaveMediaSession(context.WithoutCancel(ctx), row, false); err != nil {
+		return j.hold(ctx, row, err)
+	}
+	binding, err := j.platform.Publish(ctx, tenantID, sessionID)
+	if err != nil {
+		j.blocker(row, "publish_failed")
+		_ = j.hold(ctx, row, nil)
+		return fmt.Errorf("%w: %s", domain.ErrMediaPublishFailed, errClass(err))
+	}
+	if binding.State != domain.MediaPlatformBindingPublished {
+		// Accepted but not confirmed LIVE: do not leave a possibly visible Live.
+		_, _ = j.platform.End(context.WithoutCancel(ctx), tenantID, sessionID)
+		j.blocker(row, "publish_unconfirmed")
+		_ = j.hold(ctx, row, nil)
+		return fmt.Errorf("%w: not confirmed LIVE", domain.ErrMediaPublishFailed)
+	}
+	confirmed := j.clock.Now()
+	row.LiveConfirmedAt = &confirmed
+	j.setState(row, domain.MediaStatePublished)
+	return j.hold(ctx, row, nil)
+}
+
+// FaultCleanup runs when publish succeeded but ready -> live did not: stop
+// egress, end the Live and audit. The business outcome is not rewritten.
+func (j *P0MediaJoin) FaultCleanup(ctx context.Context, tenantID, sessionID, reason string) {
+	rows, err := j.repo.ListMediaSessions(ctx, tenantID, sessionID)
+	if err != nil {
+		j.logger.Error("p0 media fault cleanup: list failed", "stream_session_id", sessionID, "error_class", errClass(err))
+		return
+	}
+	for _, row := range rows {
+		if row.State.Terminal() {
+			continue
+		}
+		j.logger.Warn("p0 media fault cleanup", "stream_session_id", sessionID, "generation", row.Generation, "reason", reason)
+		if err := j.cleanup(context.WithoutCancel(ctx), row.MediaIdentity, "fault_"+reason); err != nil {
+			j.logger.Error("p0 media fault cleanup incomplete", "stream_session_id", sessionID, "error_class", errClass(err))
+		}
+	}
+}
+
+// monitor watches a live session: it appends unusable intervals from egress,
+// ingest and avatar observations and submits first_ai_broadcast once.
+func (j *P0MediaJoin) monitor(ctx context.Context, session *domain.StreamSession, rt domain.RuntimeMediaInfo, generation string) error {
+	row, ok, err := j.repo.ClaimMediaSession(ctx, j.identity(session, rt, generation), j.clock.Now(), j.cfg.Lease)
+	if err != nil || !ok {
+		return err
+	}
+	if row.State != domain.MediaStatePublished && row.State != domain.MediaStateBroadcastEvidenced {
+		return j.hold(ctx, row, nil)
+	}
+	now := j.clock.Now()
+	mediaOK := j.observeMedia(ctx, row, now)
+	j.observePlatform(ctx, row, now)
+	if row.State == domain.MediaStatePublished && row.MediaEvidenceID == "" {
+		j.firstBroadcast(ctx, row, mediaOK)
+	}
+	return j.hold(ctx, row, nil)
+}
+
+// observeMedia returns whether the media path is known to be healthy. An
+// unknown observation (transport error) changes nothing.
+func (j *P0MediaJoin) observeMedia(ctx context.Context, row *domain.P0MediaSession, now time.Time) bool {
+	_, reason, avatarErr := j.observeAvatar(ctx, row.RoomName)
+	state, egressErr := j.egressState(ctx, row)
+	switch {
+	case avatarErr == nil && reason != "":
+		_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, "avatar_"+reason, now)
+		return false
+	case egressErr == nil && state != egressActive:
+		_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, "egress_not_active", now)
+		return false
+	case avatarErr == nil && egressErr == nil:
+		_ = j.repo.CloseMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, now)
+		return true
+	}
+	return false
+}
+
+func (j *P0MediaJoin) observePlatform(ctx context.Context, row *domain.P0MediaSession, now time.Time) {
+	health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
+	if err != nil {
+		return
+	}
+	if j.ingestAcceptable(health) {
+		_ = j.repo.CloseMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, now)
+		return
+	}
+	_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, "ingest_unhealthy", now)
+}
+
+// firstBroadcast correlates the Runtime opening receipt with the confirmed
+// Live and egress (D2). The Runtime cross-checks the receipt itself; the
+// evidence row is stored only after the Runtime accepts it.
+func (j *P0MediaJoin) firstBroadcast(ctx context.Context, row *domain.P0MediaSession, mediaOK bool) {
+	if row.LiveConfirmedAt == nil {
+		return
+	}
+	view, err := j.runtime.GetExecution(ctx, row.TenantID, row.StreamSessionID)
+	if err != nil {
+		return
+	}
+	opening := view.Opening
+	if view.Identity.Generation != row.Generation || view.Identity.RuntimeSessionID != row.RuntimeSessionID ||
+		view.ReadinessID != row.ReadinessID || opening == nil || opening.PlaybackStartedAt == nil ||
+		opening.OpeningTurnID == "" || opening.OpeningTurnID != view.OpeningTurnID || opening.MediaUtteranceID == "" || !mediaOK {
+		if j.clock.Now().Sub(*row.LiveConfirmedAt) > j.cfg.OpeningPlaybackBound {
+			// Alert only: no evidence means no billing start; 010 does not fail the session.
+			j.blocker(row, "opening_playback_missing")
+		}
+		return
+	}
+	firstBroadcastAt := *opening.PlaybackStartedAt
+	if row.LiveConfirmedAt.After(firstBroadcastAt) {
+		firstBroadcastAt = *row.LiveConfirmedAt
+	}
+	id := executioncontract.MediaEvidenceID(identityOf(row), row.EgressID, opening.OpeningTurnID, opening.MediaUtteranceID)
+	err = j.runtime.SubmitFirstBroadcast(ctx, row.TenantID, row.StreamSessionID, domain.FirstBroadcastEvidence{
+		ExpectedGeneration: row.Generation, ReadinessID: row.ReadinessID, DestinationID: row.DestinationID, SourceID: row.SourceID,
+		OpeningTurnID: opening.OpeningTurnID, MediaUtteranceID: opening.MediaUtteranceID, MediaEvidenceID: id, OccurredAt: firstBroadcastAt,
+	})
+	if err != nil {
+		var rejected *domain.MediaEvidenceError
+		switch {
+		case errors.As(err, &rejected) && rejected.Code == "already_live" && view.FirstPlayableEvidenceID == id:
+			// A replay after a lost response: same identity, store it once.
+		case errors.As(err, &rejected):
+			j.blocker(row, "evidence_"+rejected.Code)
+			return
+		default:
+			j.blocker(row, "runtime_unavailable")
+			return
+		}
+	}
+	stored, _, err := j.repo.RecordMediaEvidence(ctx, row.MediaIdentity, id, opening.OpeningTurnID, opening.MediaUtteranceID, firstBroadcastAt)
+	if err != nil {
+		j.blocker(row, "persist_failed")
+		return
+	}
+	row.MediaEvidenceID, row.OpeningTurnID, row.MediaUtteranceID, row.FirstBroadcastAt =
+		stored.MediaEvidenceID, stored.OpeningTurnID, stored.MediaUtteranceID, stored.FirstBroadcastAt
+	j.setState(row, domain.MediaStateBroadcastEvidenced)
+}
+
+// ---- cleanup ----
+
+const (
+	refDelegatedMedia = "delegated:ai-connector-lifecycle"
+	refDelegatedRoom  = "delegated:terminate-session"
+)
+
+// cleanup stops egress, ends the Facebook Live (only if a publish was ever
+// requested) and records each result in cleanup.refs. Every step is idempotent
+// and bounded; a failure never rewrites the business outcome (C-TERMINAL-001).
+func (j *P0MediaJoin) cleanup(ctx context.Context, id domain.MediaIdentity, reason string) error {
+	row, ok, err := j.repo.ClaimMediaSession(ctx, id, j.clock.Now(), j.cfg.Lease)
+	if err != nil || !ok {
+		return err
+	}
+	if row.State.Terminal() {
+		return j.hold(ctx, row, nil)
+	}
+	j.setState(row, domain.MediaStateCleaning)
+	c := &row.Cleanup
+	if c.Refs == nil {
+		c.Refs = map[string]string{}
+	}
+	c.Attempts++
+	var stepErrs []error
+	if !doneRef(c.Refs["egress"]) {
+		switch {
+		case row.EgressID == "":
+			c.Refs["egress"] = "absent"
+		default:
+			if _, err := j.lk.StopEgress(ctx, row.EgressID); err != nil && !benignEgressStop(err) {
+				c.Refs["egress"] = "error"
+				stepErrs = append(stepErrs, fmt.Errorf("stop egress: %s", errClass(err)))
+			} else {
+				c.Refs["egress"] = "stopped"
+			}
+		}
+	}
+	if !doneRef(c.Refs["platform_live"]) {
+		switch {
+		case row.PublishRequestedAt == nil:
+			c.Refs["platform_live"] = "not_published"
+		default:
+			if _, err := j.platform.End(ctx, row.TenantID, row.StreamSessionID); err != nil {
+				c.Refs["platform_live"] = "error"
+				stepErrs = append(stepErrs, fmt.Errorf("end platform live: %s", errClass(err)))
+			} else {
+				c.Refs["platform_live"] = "ended"
+			}
+		}
+	}
+	c.Refs["media"], c.Refs["livekit_room"] = refDelegatedMedia, refDelegatedRoom
+	now := j.clock.Now()
+	_ = j.repo.CloseMediaInterval(ctx, id, domain.MediaSourceMedia, now)
+	_ = j.repo.CloseMediaInterval(ctx, id, domain.MediaSourcePlatform, now)
+	switch {
+	case len(stepErrs) == 0:
+		c.Status, c.LastErrorClass = domain.MediaCleanupDone, ""
+		row.LastErrorClass = strings.TrimSpace(reason)
+		j.setState(row, domain.MediaStateCleaned)
+		row.LastErrorClass = ""
+	case c.Attempts >= j.cfg.MaxCleanupAttempts:
+		c.Status, c.LastErrorClass = domain.MediaCleanupFailed, "cleanup_failed"
+		j.setState(row, domain.MediaStateFailed)
+		row.LastErrorClass = "cleanup_failed"
+		j.logger.Error("p0 media cleanup failed", "stream_session_id", row.StreamSessionID, "attempts", c.Attempts)
+	default:
+		c.LastErrorClass = "cleanup_retry"
+	}
+	return j.hold(ctx, row, errors.Join(stepErrs...))
+}
+
+func doneRef(value string) bool {
+	return value == "stopped" || value == "absent" || value == "ended" || value == "not_published"
+}
+
+func benignEgressStop(err error) bool {
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "not found") || strings.Contains(text, "not_found") ||
+		strings.Contains(text, "already") || strings.Contains(text, "egress_complete") || strings.Contains(text, "ended")
+}

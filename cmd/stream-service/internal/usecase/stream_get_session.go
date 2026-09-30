@@ -142,22 +142,68 @@ func (u *streamUsecase) MarkReady(ctx context.Context, tenantID, sessionID, acto
 		defaultReason(req.Reason, "runtime_ready"),
 		domain.EventSessionReady,
 		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
-		readyCheck(domain.RuntimeCallback{}),
+		u.mediaReadyCheck(readyCheck(domain.RuntimeCallback{})),
 	)
 }
 
 func (u *streamUsecase) GoLive(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
 	now := u.clock.Now()
-	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusLive, actorID,
+	externalSessionID := strings.TrimSpace(req.ExternalSessionID)
+	check := domain.ReadinessCheck(goLiveCheck)
+	gated, err := u.prepareMediaGoLive(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if gated {
+		// The Live id is server-owned (009 binding); a client value is never used.
+		externalSessionID = ""
+		check = requireMediaReadiness(goLiveCheck)
+	}
+	session, err := u.readinessTransition(ctx, tenantID, sessionID, domain.StatusLive, actorID,
 		defaultReason(req.Reason, "live_started"),
 		domain.EventSessionStarted,
 		domain.StatusPatch{
-			ExternalSessionID: strings.TrimSpace(req.ExternalSessionID),
+			ExternalSessionID: externalSessionID,
 			ActualStartAt:     &now,
 			Metadata:          cloneMetadata(req.Metadata),
 		},
-		goLiveCheck,
+		check,
 	)
+	if err != nil && gated {
+		// Publish succeeded but ready -> live did not: stop egress, end the Live, audit.
+		u.options.MediaGate.FaultCleanup(ctx, tenantID, sessionID, "golive_transition_failed")
+		if current, getErr := u.repo.GetSession(ctx, tenantID, sessionID); getErr == nil {
+			u.publish(ctx, eventMediaFaultCleanup, current, actorID, "golive_transition_failed", nil)
+		}
+	}
+	return session, err
+}
+
+const eventMediaFaultCleanup = "stream.session.media_fault_cleanup"
+
+// prepareMediaGoLive runs the fresh media re-check and the server-side
+// publish for Facebook P0 sessions when the media join is enabled. The session
+// must already be READY, so an illegal GoLive never publishes a Live.
+func (u *streamUsecase) prepareMediaGoLive(ctx context.Context, tenantID, sessionID string) (bool, error) {
+	gate := u.options.MediaGate
+	if gate == nil {
+		return false, nil
+	}
+	applies, err := gate.Applies(ctx, tenantID, sessionID)
+	if err != nil || !applies {
+		return false, err
+	}
+	current, err := u.repo.GetSession(ctx, tenantID, sessionID)
+	if err != nil {
+		return false, err
+	}
+	if err := requireFrom(current.Status, domain.StatusReady); err != nil {
+		return false, err
+	}
+	if err := gate.PrepareGoLive(ctx, tenantID, sessionID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (u *streamUsecase) PauseSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {

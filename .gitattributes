@@ -6,3 +6,5 @@ Dockerfile text eol=lf
 *.conf text eol=lf
 Caddyfile text eol=lf
 *.go text eol=lf
+# Shared Go/Python terminal fixture: byte-identical copy, LF pinned (P0-FB-019).
+pkg/executioncontract/testdata/*.json text eol=lf

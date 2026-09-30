@@ -154,3 +154,21 @@ func cloneStringMap(in map[string]string) map[string]string {
 	}
 	return out
 }
+
+// ListParticipants returns the participants currently in a room, including the
+// tracks each one publishes. The media join uses it to prove exactly which
+// participant supplies the egress composite.
+func (c *Client) ListParticipants(ctx context.Context, room string) ([]*lkproto.ParticipantInfo, error) {
+	if c.RoomService == nil {
+		return nil, ErrClientNotInit
+	}
+	room = strings.TrimSpace(room)
+	if room == "" {
+		return nil, fmt.Errorf("%w: room name is required", ErrInvalidRoomRequest)
+	}
+	res, err := c.RoomService.ListParticipants(ctx, &lkproto.ListParticipantsRequest{Room: room})
+	if err != nil {
+		return nil, err
+	}
+	return res.Participants, nil
+}

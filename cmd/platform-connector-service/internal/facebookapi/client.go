@@ -239,6 +239,54 @@ func (c *Client) GetPageLiveVideo(ctx context.Context, accessToken, pageID, live
 	return nil, ErrLiveVideoNotFound
 }
 
+// LiveVideoHealth is the ingest health of one Live Video. StreamHealth is the
+// provider value as reported (semantics are M3); the stream URL is never read.
+type LiveVideoHealth struct {
+	ID           string
+	Status       string
+	StreamHealth string
+}
+
+// GetLiveVideoHealth reads id,status,ingest_streams{stream_health}. When
+// several ingest streams exist the first reported health is returned; no
+// stream reports an empty health.
+func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoID string) (*LiveVideoHealth, error) {
+	accessToken, liveVideoID = strings.TrimSpace(accessToken), strings.TrimSpace(liveVideoID)
+	if accessToken == "" {
+		return nil, ErrAccessTokenRequired
+	}
+	if liveVideoID == "" {
+		return nil, errors.New("facebook live video id is required")
+	}
+	endpoint := *c.baseURL
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + url.PathEscape(liveVideoID)
+	endpoint.RawQuery = url.Values{"fields": {"id,status,ingest_streams{stream_health}"}}.Encode()
+	body, err := c.do(ctx, http.MethodGet, endpoint, accessToken, nil)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		ID            string `json:"id"`
+		Status        string `json:"status"`
+		IngestStreams struct {
+			Data []struct {
+				StreamHealth string `json:"stream_health"`
+			} `json:"data"`
+		} `json:"ingest_streams"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, errors.New("decode Facebook live health response")
+	}
+	health := &LiveVideoHealth{ID: strings.TrimSpace(payload.ID), Status: strings.TrimSpace(payload.Status)}
+	for _, stream := range payload.IngestStreams.Data {
+		if value := strings.TrimSpace(stream.StreamHealth); value != "" {
+			health.StreamHealth = value
+			break
+		}
+	}
+	return health, nil
+}
+
 func (c *Client) PublishLiveVideo(ctx context.Context, accessToken, liveVideoID string) error {
 	_, err := c.liveVideoRequest(ctx, http.MethodPost, strings.TrimSpace(liveVideoID), accessToken, url.Values{"status": {"LIVE_NOW"}})
 	return err

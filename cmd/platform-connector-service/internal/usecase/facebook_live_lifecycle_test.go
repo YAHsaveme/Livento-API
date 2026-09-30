@@ -452,7 +452,7 @@ func newTestFacebookLiveLifecycle() (*FacebookLiveLifecycle, *fakeFacebookLiveBi
 	connection := &domain.PlatformConnection{ID: "connection-a", TenantID: "tenant-a", Platform: domain.PlatformFacebook, ExternalAccountID: "page-a", Status: domain.ConnectionStatusActive, TokenExpiresAt: ptrTime(now.Add(time.Hour)), Metadata: map[string]any{"facebook_authorization": map[string]any{"source": "graph_user_permissions", "checked_at": now.Format(time.RFC3339), "permissions": map[string]any{"pages_manage_posts": "granted"}}}}
 	policy := NewFacebookLiveAccessPolicy(FacebookLiveAccessPolicyConfig{Mode: "DEVELOPMENT_TEST", AppID: "app-a", Environment: "test", RequiredPermissions: []string{"pages_manage_posts"}, DevelopmentAllowlist: []FacebookDevelopmentAsset{{TenantID: "tenant-a", ConnectionID: "connection-a", PageID: "page-a", AppID: "app-a", Environment: "test"}}})
 	repo := &fakeFacebookLiveBindingRepository{}
-	api := &fakeFacebookLifecycleAPI{pageID: "page-a", live: facebookapi.LiveVideo{ID: "live-a", Status: "UNPUBLISHED", SecureStreamURL: "rtmps://destination.invalid/opaque"}}
+	api := &fakeFacebookLifecycleAPI{pageID: "page-a", live: facebookapi.LiveVideo{ID: "live-a", Status: "UNPUBLISHED", SecureStreamURL: "rtmps://live-api-s.facebook.com:443/rtmp/opaque"}}
 	return NewFacebookLiveLifecycle(repo, &fakeFacebookLiveConnections{connection: connection}, &fakeFacebookLiveConnections{connection: connection}, api, policy, facebookLiveTestClock{now: now}), repo, api
 }
 func ptrTime(value time.Time) *time.Time { return &value }

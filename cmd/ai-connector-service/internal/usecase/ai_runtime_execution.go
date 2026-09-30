@@ -94,6 +94,10 @@ func (u *aiRuntimeControlUsecase) RequestExecutionCommand(ctx context.Context, t
 	if err != nil {
 		return executioncontract.CommandOutcome{}, false, err
 	}
+	// Per-session gate: a TikTok/legacy or unmarked session has no rescue commands.
+	if !u.p0RescueActive(ctx, tenantID, streamSessionID, session) {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: rescue commands are not enabled for this session", domain.ErrAIRuntimeInvalidTransition)
+	}
 	pinned := identity
 	pinned.Generation = expectedGeneration
 	// Postgres keeps microseconds; the bound intent must compare equal on retry.

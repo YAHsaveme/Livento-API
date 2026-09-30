@@ -32,11 +32,13 @@ func (r RuntimeReadiness) Legacy() bool {
 	return r.CatalogPreparationMode == "legacy"
 }
 
-// RescueP0 reports a Facebook P0 stream with the rescue switch on. Only such
-// streams get the P0 rescue behavior (business pause rejected, emergency stop
-// ends instead of failing); everything else, including TikTok, is legacy.
+// RescueP0 reports a Facebook P0 stream whose Runtime session was marked
+// rescue-enabled at start (ai-connector, switch on then). Only such streams get
+// the P0 rescue behavior; everything else, including TikTok, is legacy. The
+// live switch is deliberately not read: the per-session marker is the one gate.
 func (r RuntimeReadiness) RescueP0() bool {
-	return !r.Legacy() && r.Platform == "facebook" && executioncontract.RescueCommandsEnabled()
+	marked, _ := r.RuntimeMetadata["execution_rescue"].(bool)
+	return !r.Legacy() && r.Platform == "facebook" && marked
 }
 
 // BoundGeneration returns the current execution generation when approved

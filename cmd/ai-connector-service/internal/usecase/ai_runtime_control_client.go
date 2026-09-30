@@ -145,13 +145,13 @@ func (c *HTTPAIRuntimeClient) StartRuntimeSession(ctx context.Context, avatarID 
 
 // StartRuntimeExecution sends the Livento-owned identity before runtime work
 // begins. A legacy runtime cannot silently accept a P0 start.
-func (c *HTTPAIRuntimeClient) StartRuntimeExecution(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity) (AIRuntimeProviderSessionStart, error) {
+func (c *HTTPAIRuntimeClient) StartRuntimeExecution(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity, rescue bool) (AIRuntimeProviderSessionStart, error) {
 	var response AIRuntimeProviderSessionStart
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", map[string]any{
 		"avatar_id": emptyStringAsNil(avatarID), "is_sandbox": isSandbox,
 		"execution_contract": executioncontract.Version,
 		"tenant_id":          identity.TenantID, "business_session_id": identity.BusinessSessionID,
-		"generation": identity.Generation,
+		"generation": identity.Generation, "rescue_commands": rescue,
 	}, &response, runtimeAuthViewer, "", "")
 	if err != nil {
 		return AIRuntimeProviderSessionStart{}, err

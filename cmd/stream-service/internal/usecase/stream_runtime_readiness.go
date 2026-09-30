@@ -82,8 +82,14 @@ func pauseCheck(from domain.StreamStatus, readiness domain.RuntimeReadiness) (ma
 // errLegacyEmergencyStop routes a legacy stream to the unchanged FAILED path.
 var errLegacyEmergencyStop = errors.New("legacy emergency stop")
 
+// ErrEmergencyStopUseCommand: a live rescue-enabled stream is ended only by the
+// audited Runtime emergency_end command; this route would be untracked.
+var ErrEmergencyStopUseCommand = fmt.Errorf("%w: use_execution_command: use the emergency_end execution command for live P0 sessions", domain.ErrInvalidStatusTransition)
+
 // p0EmergencyStop ends a P0 stream as ending(merchant_emergency_end), never
-// failed; legacy streams return errLegacyEmergencyStop.
+// failed. Once live or paused the legacy route is refused (fail closed); only a
+// pre-live stream, which has no speech to hard-cancel, may end here. Legacy
+// streams return errLegacyEmergencyStop.
 func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID, actorID string, metadata map[string]any) (*domain.StreamSession, error) {
 	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, actorID,
 		string(executioncontract.ReasonMerchantEmergencyEnd),
@@ -93,7 +99,10 @@ func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID
 			if !readiness.RescueP0() {
 				return nil, errLegacyEmergencyStop
 			}
-			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused)
+			if from == domain.StatusLive || from == domain.StatusPaused {
+				return nil, ErrEmergencyStopUseCommand
+			}
+			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady)
 		},
 	)
 }

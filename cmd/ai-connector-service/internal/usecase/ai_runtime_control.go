@@ -140,6 +140,10 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		req.ExecutionContract = executioncontract.Version
 	}
 	p0Execution := req.ExecutionContract != ""
+	// The per-session rescue marker (F1): set only for a Facebook P0 session
+	// while the switch is on. Runtime, stream-service and the legacy-route
+	// guards all read this one marker, never the live switch or a global.
+	rescue := p0Execution && executioncontract.RescueCommandsEnabled() && strings.EqualFold(binding.Platform, "facebook")
 	if p0Execution {
 		if req.ExecutionContract != executioncontract.Version {
 			return nil, fmt.Errorf("%w: unsupported execution contract", domain.ErrAIRuntimeInvalidTransition)
@@ -153,7 +157,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			return nil, fmt.Errorf("%w: incompatible runtime capabilities", domain.ErrAIRuntimeUnavailable)
 		}
 		if _, ok := u.runtime().(interface {
-			StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity) (AIRuntimeProviderSessionStart, error)
+			StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
 		}); !ok {
 			return nil, fmt.Errorf("%w: execution identity transport unavailable", domain.ErrAIRuntimeUnavailable)
 		}
@@ -296,11 +300,11 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		var startErr error
 		if p0Execution {
 			starter := u.runtime().(interface {
-				StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity) (AIRuntimeProviderSessionStart, error)
+				StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
 			})
 			started, startErr = starter.StartRuntimeExecution(ctx, avatarID, isSandbox, executioncontract.Identity{
 				TenantID: tenantID, BusinessSessionID: streamSessionID, Generation: record.ID,
-			})
+			}, rescue)
 		} else {
 			started, startErr = u.runtime().StartRuntimeSession(ctx, avatarID, isSandbox)
 		}
@@ -347,7 +351,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		RuntimeSessionID: primaryMember.RuntimeSessionID,
 		Mode:             primaryMember.Mode,
 		LiveKitURL:       primaryMember.LiveKitURL,
-		MetadataPatch: map[string]any{"runtime_members": startedMembers, "execution_contract": req.ExecutionContract, "execution_generation": func() string {
+		MetadataPatch: map[string]any{"runtime_members": startedMembers, "execution_contract": req.ExecutionContract, "execution_rescue": rescue, "execution_generation": func() string {
 			if p0Execution {
 				return record.ID
 			}

@@ -164,7 +164,7 @@ func rescueFixture(t *testing.T, available ...string) (*aiRuntimeControlUsecase,
 	repo := &memoryCommandRepo{memoryRuntimeControlRepo: &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{
 		TenantID: id.TenantID, StreamSessionID: id.BusinessSessionID, RuntimeSessionID: id.RuntimeSessionID,
 		Status: domain.AIRuntimeSessionStatusActive, CreatedAt: time.Now().UTC(),
-		Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_generation": id.Generation},
+		Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_rescue": true, "execution_generation": id.Generation},
 	}}, records: map[string]*domain.AIRuntimeExecutionCommandRecord{}}
 	repo.binding = &domain.AIRuntimeStreamBinding{TenantID: id.TenantID, StreamSessionID: id.BusinessSessionID, Platform: "facebook"}
 	runtime := &rescueRuntime{DummyAIRuntime: NewDummyAIRuntime(nil), outcomes: map[string]executioncontract.CommandOutcome{},
@@ -327,16 +327,21 @@ func TestRescueGetExecutionReconcilesEndingForAppliedEnd(t *testing.T) {
 	}
 }
 
-// F1: with the switch off (default), or on a non-Facebook stream, a P0-classified
-// session keeps the legacy interrupt/stop behavior.
-func TestRescueLegacyFacadeUnchangedWhenSwitchOffOrNotFacebook(t *testing.T) {
+// F1: an unmarked session (switch was off at start) or a non-Facebook stream
+// keeps the legacy interrupt/stop, and gets no rescue commands, even with the
+// switch on now.
+func TestRescueLegacyFacadeUnchangedWhenUnmarkedOrNotFacebook(t *testing.T) {
 	for name, tc := range map[string]struct {
-		env, platform string
-	}{"switch off": {"", "facebook"}, "tiktok": {"1", "tiktok"}} {
+		marked   bool
+		platform string
+	}{"unmarked": {false, "facebook"}, "tiktok": {true, "tiktok"}} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv(executioncontract.RescueSwitchEnv, tc.env)
+			t.Setenv(executioncontract.RescueSwitchEnv, "1")
 			control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
 			repo.binding.Platform = tc.platform
+			if !tc.marked {
+				delete(repo.session.Metadata, "execution_rescue")
+			}
 			if err := control.Interrupt(context.Background(), id.TenantID, id.BusinessSessionID); err != nil || runtime.interrupts != 1 {
 				t.Fatalf("legacy interrupt: %v", err)
 			}
@@ -345,6 +350,10 @@ func TestRescueLegacyFacadeUnchangedWhenSwitchOffOrNotFacebook(t *testing.T) {
 				if err := control.GuardLegacyStop(context.Background(), id.TenantID, id.BusinessSessionID); err != nil {
 					t.Fatalf("%s: legacy stop guarded: %v", phase, err)
 				}
+			}
+			_, _, err := control.RequestExecutionCommand(context.Background(), id.TenantID, id.BusinessSessionID, "owner-1", "hold-1", executioncontract.Hold, time.Now(), id.Generation)
+			if !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) || len(repo.records) != 0 {
+				t.Fatalf("rescue command must be refused with no record: %v records=%d", err, len(repo.records))
 			}
 		})
 	}

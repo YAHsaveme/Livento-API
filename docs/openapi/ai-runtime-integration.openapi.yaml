@@ -126,8 +126,10 @@ paths:
         `held`. A stale expected_generation is recorded as rejected/stale_generation
         and never reaches the Runtime. Reusing a command_id with another intent
         returns 409 DUPLICATE_COMMAND_CONFLICT; the same intent replays the recorded
-        outcome. A command the Runtime does not advertise (LIVENTO_P0_RESCUE_COMMANDS
-        off) is rejected unsupported_capability. Note: `end` at P0 ends the session
+        outcome. Rescue commands exist only for a session marked rescue-enabled at start
+        (Facebook P0 with LIVENTO_P0_RESCUE_COMMANDS on then; the API refuses others
+        with 409 and the Runtime never advertises command.* for them). A command the
+        Runtime does not advertise is rejected unsupported_capability. Note: `end` at P0 ends the session
         immediately with no spoken closing (open product decision F4).
       parameters:
         - $ref: "#/components/parameters/TenantID"
@@ -138,6 +140,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [command]
               oneOf:
                 - required: [tenant_id, business_session_id, runtime_session_id, generation]
@@ -161,7 +164,7 @@ paths:
                   description: Generation the operator was shown; required for rescue commands.
       responses:
         "200":
-          $ref: "#/components/responses/ObjectResponse"
+          $ref: "#/components/responses/ExecutionCommandResponse"
         "400":
           $ref: "#/components/responses/ErrorResponse"
         "409":
@@ -712,6 +715,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/AvatarListEnvelope"
+    ExecutionCommandResponse:
+      description: Recorded command outcome; only outcome.status=applied is operator success
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ExecutionCommandEnvelope"
     ObjectResponse:
       description: Successful operation
       content:
@@ -1218,6 +1227,42 @@ components:
               type: boolean
         request_id:
           type: string
+    ExecutionCommandEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data:
+          type: object
+          required: [outcome, replayed]
+          properties:
+            outcome: { $ref: "#/components/schemas/CommandOutcome" }
+            replayed: { type: boolean }
+        request_id: { type: string }
+    CommandOutcome:
+      type: object
+      required: [tenant_id, business_session_id, runtime_session_id, generation, command_id, command, actor_id, requested_at, status, result_at]
+      properties:
+        tenant_id: { type: string }
+        business_session_id: { type: string }
+        runtime_session_id: { type: string }
+        generation: { type: string }
+        command_id: { type: string }
+        command: { type: string, enum: [start, hold, resume, interrupt, end, emergency_end] }
+        actor_id: { type: string }
+        requested_at: { type: string, format: date-time }
+        status: { type: string, enum: [accepted, applied, rejected] }
+        reason_code: { type: string }
+        result_at: { type: string, format: date-time }
+        sequence: { type: integer, minimum: 1 }
+        opening_turn_id: { type: string }
+        effect:
+          type: string
+          enum: [held_at_safe_boundary, resumed, speech_cancelled, closing_started, ending_started]
+          description: Present only when status is applied (rescue commands).
+        held:
+          type: boolean
+          description: Post-command AI Hold flag; never business pause.
     ObjectEnvelope:
       type: object
       required: [success, data]

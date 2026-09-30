@@ -290,11 +290,32 @@ Không xóa hoặc chỉnh sửa source/data của AI runtime trong quy trình r
 
 ## P0 rescue commands (P0-FB-016)
 
-`LIVENTO_P0_RESCUE_COMMANDS` (default off) is one switch read by ai-connector-service,
-stream-service and the AI Runtime. While off, nothing changes for any stream. Enable order:
-API (migration 000045 first) -> Runtime with the switch off -> Web -> flip the switch on all
-three backends together. When on, only Facebook P0 sessions change: legacy interrupt and
-in-flight stop return `USE_EXECUTION_COMMAND`, business pause is rejected, and emergency
-stop ends (never fails) the stream. TikTok and legacy streams are untouched. Note: End
-ends the session immediately with no spoken closing (open product decision). Rollback:
-unset the switch.
+`LIVENTO_P0_RESCUE_COMMANDS` (default off) is read only when a session **starts**: by
+ai-connector-service (which decides) and by the AI Runtime (which must agree). The
+per-session rescue marker is the single gate afterwards. ai-connector sets it only for a
+Facebook P0 session with the switch on, sends `rescue_commands` to the Runtime and stores
+`execution_rescue` in the runtime session metadata. Runtime stores `p0_rescue` only if its
+own switch is also on. Everything downstream reads the marker, never the live switch:
+Runtime capabilities (`GET .../execution` advertises `command.*` per session), the Runtime
+command endpoint and legacy-interrupt guard, the API command endpoint and legacy
+interrupt/stop guard, stream-service (business pause, emergency stop) and Web.
+Unmarked sessions (TikTok, legacy, started while off) never see any new behavior, and
+flipping the switch does not change a running session.
+
+Partial deployment fails closed: API on / Runtime off marks the session but the Runtime
+advertises nothing, so commands are rejected `unsupported_capability` and the untracked
+legacy interrupt/stop stay refused (operate via Stop before live); API off / Runtime on
+never marks a session, so nothing is advertised.
+
+When marked: legacy interrupt and in-flight stop return `USE_EXECUTION_COMMAND`; business
+pause is rejected; the business `/emergency-stop` is refused for a live or paused stream
+(use the `emergency_end` command) and only ends a pre-live stream. Enable order: API
+(migration 000045 first) -> Runtime -> Web -> flip the switch on both backends, then
+start new sessions. End ends the session immediately with no spoken closing (approved
+closing is deferred; C-RESCUE-CMD-001 amendment recorded by Main Management). Rollback:
+unset the switch; new sessions start unmarked.
+
+End recovery: the Runtime completes a lost `closing -> ending` on the next execution
+read; the API reconciles a lost End watcher on the next `GetExecution`. There is no
+API startup scan for pending Ends: that is a P0-FB-019 dependency (durable terminal
+reconciliation).

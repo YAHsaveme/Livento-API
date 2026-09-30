@@ -179,6 +179,7 @@ type p0RuntimeProvider struct {
 	*trackingRuntimeProvider
 	capabilities domain.AIRuntimeCapabilities
 	identity     executioncontract.Identity
+	rescue       bool
 	state        executioncontract.State
 }
 
@@ -186,8 +187,8 @@ func (p *p0RuntimeProvider) Readiness(context.Context) (domain.AIRuntimeHealth, 
 	return domain.AIRuntimeHealth{OK: true, Capabilities: p.capabilities}, nil
 }
 
-func (p *p0RuntimeProvider) StartRuntimeExecution(ctx context.Context, avatarID string, sandbox bool, identity executioncontract.Identity) (AIRuntimeProviderSessionStart, error) {
-	p.identity = identity
+func (p *p0RuntimeProvider) StartRuntimeExecution(ctx context.Context, avatarID string, sandbox bool, identity executioncontract.Identity, rescue bool) (AIRuntimeProviderSessionStart, error) {
+	p.identity, p.rescue = identity, rescue
 	return p.trackingRuntimeProvider.StartRuntimeSession(ctx, avatarID, sandbox)
 }
 
@@ -228,6 +229,32 @@ func TestP0StartCapabilityGateAndGeneration(t *testing.T) {
 	}
 	if _, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{}); !errors.Is(err, domain.ErrAIRuntimeIdempotency) {
 		t.Fatalf("legacy/P0 idempotency collision: %v", err)
+	}
+}
+
+// F1: the per-session rescue marker is set at start only for a Facebook P0
+// session with the switch on, and is what Runtime and the API both honor.
+func TestP0StartMarksRescueOnlyForFacebookWithSwitchOn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env, platform string
+		want          bool
+	}{"facebook on": {"1", "facebook", true}, "facebook off": {"", "facebook", false}, "tiktok on": {"1", "tiktok", false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(executioncontract.RescueSwitchEnv, tc.env)
+			repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+				TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing", Platform: tc.platform,
+			}}
+			provider := &p0RuntimeProvider{trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)},
+				capabilities: domain.AIRuntimeCapabilities{Version: executioncontract.Version, Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1"}}}
+			control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+			started, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{ExecutionContract: executioncontract.Version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if provider.rescue != tc.want || started.Session.Metadata["execution_rescue"] != tc.want {
+				t.Fatalf("rescue sent=%v metadata=%v want %v", provider.rescue, started.Session.Metadata["execution_rescue"], tc.want)
+			}
+		})
 	}
 }
 

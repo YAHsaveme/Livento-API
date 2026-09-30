@@ -37,11 +37,12 @@ func (u *aiRuntimeControlUsecase) Interrupt(ctx context.Context, tenantID, strea
 	return u.runtime().Interrupt(ctx, session.RuntimeSessionID)
 }
 
-// p0RescueActive: the P0 rescue routing applies only when the shared
-// LIVENTO_P0_RESCUE_COMMANDS switch is on AND the session is a Facebook P0
-// execution session. Off (default) or any other platform keeps legacy behavior.
+// p0RescueActive: the P0 rescue routing applies only to a session that was
+// marked rescue-enabled at start (Facebook P0 with LIVENTO_P0_RESCUE_COMMANDS
+// on then). Unmarked sessions, other platforms and pre-switch sessions keep
+// the legacy behavior; the live switch is deliberately not re-read.
 func (u *aiRuntimeControlUsecase) p0RescueActive(ctx context.Context, tenantID, streamSessionID string, session *domain.AIRuntimeSession) bool {
-	if !executioncontract.RescueCommandsEnabled() || session == nil || session.Metadata["execution_contract"] != executioncontract.Version {
+	if session == nil || session.Metadata["execution_contract"] != executioncontract.Version || session.Metadata["execution_rescue"] != true {
 		return false
 	}
 	binding, err := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)

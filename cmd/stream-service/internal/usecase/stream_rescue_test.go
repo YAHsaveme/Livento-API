@@ -71,14 +71,22 @@ func TestEndFromExecutionAlreadyEndingIsNotAReplayedTransition(t *testing.T) {
 	}
 }
 
-// F1: switch off (default) or a non-Facebook stream leaves pause and emergency
-// stop exactly as legacy, even when the stream is P0-classified.
-func TestP0RescueRoutingOffOrTikTokKeepsLegacyPauseAndEmergencyStop(t *testing.T) {
-	for name, tc := range map[string]struct{ env, platform string }{"switch off": {"", "facebook"}, "tiktok": {"1", "tiktok"}} {
+// rescueReadiness is a Facebook P0 stream whose Runtime session was marked
+// rescue-enabled at start (the one per-session gate).
+func rescueReadiness() domain.RuntimeReadiness {
+	r := p0Readiness(true)
+	r.RuntimeMetadata["execution_rescue"] = true
+	return r
+}
+
+// F1: an unmarked session (switch was off at start) or a non-Facebook stream
+// keeps pause and emergency stop exactly as legacy, even when P0-classified.
+func TestP0RescueRoutingUnmarkedOrTikTokKeepsLegacyPauseAndEmergencyStop(t *testing.T) {
+	tiktok := rescueReadiness()
+	tiktok.Platform = "tiktok"
+	for name, readiness := range map[string]domain.RuntimeReadiness{"unmarked facebook": p0Readiness(true), "tiktok": tiktok} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("LIVENTO_P0_RESCUE_COMMANDS", tc.env)
-			readiness := p0Readiness(true)
-			readiness.Platform = tc.platform
+			t.Setenv("LIVENTO_P0_RESCUE_COMMANDS", "1") // the live switch must not matter
 			_, _, _, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
 			if paused, err := uc.PauseSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.TransitionRequest{}); err != nil || paused.Status != domain.StatusPaused {
 				t.Fatalf("pause: %+v %v", paused, err)
@@ -93,8 +101,7 @@ func TestP0RescueRoutingOffOrTikTokKeepsLegacyPauseAndEmergencyStop(t *testing.T
 }
 
 func TestP0BusinessPauseRejectedLegacyPauseUnchanged(t *testing.T) {
-	t.Setenv("LIVENTO_P0_RESCUE_COMMANDS", "1")
-	repo, publisher, _, uc, session := newRescueUsecase(t, p0Readiness(true), domain.StatusLive)
+	repo, publisher, _, uc, session := newRescueUsecase(t, rescueReadiness(), domain.StatusLive)
 	if _, err := uc.PauseSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.TransitionRequest{}); !errors.Is(err, ErrBusinessPauseUnavailable) {
 		t.Fatalf("P0 pause: %v", err)
 	}
@@ -108,13 +115,21 @@ func TestP0BusinessPauseRejectedLegacyPauseUnchanged(t *testing.T) {
 	}
 }
 
-func TestP0EmergencyStopEndsNeverFailsLegacyStillFails(t *testing.T) {
-	t.Setenv("LIVENTO_P0_RESCUE_COMMANDS", "1")
+// F2: the untracked business emergency-stop is refused for a live rescue P0
+// session (fail closed); a pre-live one has nothing to hard-cancel and ends.
+func TestP0EmergencyStopRefusedWhenLiveEndsWhenPreLiveLegacyStillFails(t *testing.T) {
 	req := domain.EmergencyStopSessionRequest{Reason: "operator emergency"}
-	_, publisher, _, uc, session := newRescueUsecase(t, p0Readiness(true), domain.StatusLive)
+	for _, from := range []domain.StreamStatus{domain.StatusLive, domain.StatusPaused} {
+		repo, publisher, engine, uc, session := newRescueUsecase(t, rescueReadiness(), from)
+		_, err := uc.EmergencyStop(context.Background(), session.TenantID, session.ID, "owner-1", req)
+		if !errors.Is(err, ErrEmergencyStopUseCommand) || repo.sessions[session.ID].Status != from || len(publisher.events) != 0 || len(engine.terminated) != 0 {
+			t.Fatalf("%s: %v status=%s events=%d", from, err, repo.sessions[session.ID].Status, len(publisher.events))
+		}
+	}
+	_, publisher, _, uc, session := newRescueUsecase(t, rescueReadiness(), domain.StatusReady)
 	stopped, err := uc.EmergencyStop(context.Background(), session.TenantID, session.ID, "owner-1", req)
 	if err != nil || stopped.Status != domain.StatusEnding || stopped.FailureReason != "" || lastEvent(publisher) != domain.EventSessionStopRequested {
-		t.Fatalf("P0 emergency: %+v %v", stopped, err)
+		t.Fatalf("P0 pre-live emergency: %+v %v", stopped, err)
 	}
 	again, err := uc.EmergencyStop(context.Background(), session.TenantID, session.ID, "owner-1", req)
 	if err != nil || again.Status != domain.StatusEnding {

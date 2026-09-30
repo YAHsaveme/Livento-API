@@ -60,10 +60,10 @@ func (r *postgresStreamRepo) TransitionWithRuntimeReadiness(ctx context.Context,
 func loadRuntimeReadiness(ctx context.Context, tx pgx.Tx, tenantID, sessionID string) (domain.RuntimeReadiness, error) {
 	var readiness domain.RuntimeReadiness
 	if err := tx.QueryRow(ctx, `
-		SELECT catalog_preparation_mode
+		SELECT catalog_preparation_mode, platform
 		FROM stream_sessions
 		WHERE tenant_id = $1 AND id = $2
-	`, tenantID, sessionID).Scan(&readiness.CatalogPreparationMode); err != nil {
+	`, tenantID, sessionID).Scan(&readiness.CatalogPreparationMode, &readiness.Platform); err != nil {
 		return readiness, fmt.Errorf("load stream catalog preparation mode: %w", err)
 	}
 	var metadata []byte

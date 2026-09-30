@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -165,6 +166,7 @@ func rescueFixture(t *testing.T, available ...string) (*aiRuntimeControlUsecase,
 		Status: domain.AIRuntimeSessionStatusActive, CreatedAt: time.Now().UTC(),
 		Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_generation": id.Generation},
 	}}, records: map[string]*domain.AIRuntimeExecutionCommandRecord{}}
+	repo.binding = &domain.AIRuntimeStreamBinding{TenantID: id.TenantID, StreamSessionID: id.BusinessSessionID, Platform: "facebook"}
 	runtime := &rescueRuntime{DummyAIRuntime: NewDummyAIRuntime(nil), outcomes: map[string]executioncontract.CommandOutcome{},
 		caps:  executioncontract.Capabilities{Version: executioncontract.Version, Available: available},
 		state: executioncontract.State{Identity: id, Phase: executioncontract.Selling, RuntimeReady: true, Sequence: 2},
@@ -211,6 +213,16 @@ func TestRescueRuntimeConflictSurfacesAsConflict(t *testing.T) {
 	runtime.outcomes["cmd-1"] = executioncontract.CommandOutcome{CommandRequest: executioncontract.CommandRequest{Identity: id, CommandID: "cmd-1", Command: executioncontract.Hold}}
 	if _, _, err := send(control, id, "cmd-1", executioncontract.Interrupt, id.Generation); !errors.Is(err, domain.ErrExecutionCommandConflict) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRescueOversizedExpectedGenerationRejectedBeforeAnyRecord(t *testing.T) {
+	control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
+	if _, _, err := send(control, id, "cmd-long", executioncontract.Hold, strings.Repeat("g", 129)); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("oversized expected_generation: %v", err)
+	}
+	if len(repo.records) != 0 || runtime.callCount() != 0 {
+		t.Fatalf("oversized value must not create a record or reach the Runtime: %d %d", len(repo.records), runtime.callCount())
 	}
 }
 
@@ -315,7 +327,31 @@ func TestRescueGetExecutionReconcilesEndingForAppliedEnd(t *testing.T) {
 	}
 }
 
+// F1: with the switch off (default), or on a non-Facebook stream, a P0-classified
+// session keeps the legacy interrupt/stop behavior.
+func TestRescueLegacyFacadeUnchangedWhenSwitchOffOrNotFacebook(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env, platform string
+	}{"switch off": {"", "facebook"}, "tiktok": {"1", "tiktok"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(executioncontract.RescueSwitchEnv, tc.env)
+			control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
+			repo.binding.Platform = tc.platform
+			if err := control.Interrupt(context.Background(), id.TenantID, id.BusinessSessionID); err != nil || runtime.interrupts != 1 {
+				t.Fatalf("legacy interrupt: %v", err)
+			}
+			for _, phase := range []executioncontract.Phase{executioncontract.Warming, executioncontract.Selling, executioncontract.Closing} {
+				runtime.setPhase(phase)
+				if err := control.GuardLegacyStop(context.Background(), id.TenantID, id.BusinessSessionID); err != nil {
+					t.Fatalf("%s: legacy stop guarded: %v", phase, err)
+				}
+			}
+		})
+	}
+}
+
 func TestRescueLegacyInterruptAndStopOnP0UseExecutionCommand(t *testing.T) {
+	t.Setenv(executioncontract.RescueSwitchEnv, "1")
 	control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
 	if err := control.Interrupt(context.Background(), id.TenantID, id.BusinessSessionID); !errors.Is(err, domain.ErrUseExecutionCommand) || runtime.interrupts != 0 {
 		t.Fatalf("P0 legacy interrupt: %v", err)

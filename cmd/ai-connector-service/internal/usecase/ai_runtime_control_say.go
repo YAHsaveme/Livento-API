@@ -29,11 +29,23 @@ func (u *aiRuntimeControlUsecase) Interrupt(ctx context.Context, tenantID, strea
 	if err != nil {
 		return err
 	}
-	// A P0 interrupt must be an audited execution command with applied truth.
-	if session.Metadata["execution_contract"] == executioncontract.Version {
+	// A P0 interrupt must be an audited execution command with applied truth,
+	// but only once the rescue switch is on for a Facebook P0 session.
+	if u.p0RescueActive(ctx, tenantID, streamSessionID, session) {
 		return domain.ErrUseExecutionCommand
 	}
 	return u.runtime().Interrupt(ctx, session.RuntimeSessionID)
+}
+
+// p0RescueActive: the P0 rescue routing applies only when the shared
+// LIVENTO_P0_RESCUE_COMMANDS switch is on AND the session is a Facebook P0
+// execution session. Off (default) or any other platform keeps legacy behavior.
+func (u *aiRuntimeControlUsecase) p0RescueActive(ctx context.Context, tenantID, streamSessionID string, session *domain.AIRuntimeSession) bool {
+	if !executioncontract.RescueCommandsEnabled() || session == nil || session.Metadata["execution_contract"] != executioncontract.Version {
+		return false
+	}
+	binding, err := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+	return err == nil && binding != nil && strings.EqualFold(binding.Platform, "facebook")
 }
 
 // GuardLegacyStop is used only by the tenant facade /stop. On a P0 session it
@@ -42,8 +54,8 @@ func (u *aiRuntimeControlUsecase) Interrupt(ctx context.Context, tenantID, strea
 // guarded.
 func (u *aiRuntimeControlUsecase) GuardLegacyStop(ctx context.Context, tenantID, streamSessionID string) error {
 	session, err := u.GetSession(ctx, tenantID, streamSessionID)
-	if err != nil || session.Metadata["execution_contract"] != executioncontract.Version {
-		return nil // legacy session, or Stop reports the lookup error itself
+	if err != nil || !u.p0RescueActive(ctx, tenantID, streamSessionID, session) {
+		return nil // legacy/off/non-Facebook session, or Stop reports the lookup error itself
 	}
 	state, _, err := u.GetExecution(ctx, tenantID, streamSessionID)
 	if err != nil {

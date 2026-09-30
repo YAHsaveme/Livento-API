@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/executioncontract"
@@ -58,6 +59,10 @@ func (u *aiRuntimeControlUsecase) GetExecution(ctx context.Context, tenantID, st
 	return state, capabilities, nil
 }
 
+// maxExpectedGenerationLength bounds caller-supplied ids before they reach a
+// VARCHAR(255) column or create a permanent stale-generation row.
+const maxExpectedGenerationLength = 128
+
 // RequestExecutionCommand applies one C-RESCUE-CMD-001 rescue command. The
 // caller pins the generation it saw; the durable record is claimed before the
 // Runtime call and answers every retry of the same command_id.
@@ -68,6 +73,9 @@ func (u *aiRuntimeControlUsecase) RequestExecutionCommand(ctx context.Context, t
 	actorID, commandID, expectedGeneration = strings.TrimSpace(actorID), strings.TrimSpace(commandID), strings.TrimSpace(expectedGeneration)
 	if actorID == "" || commandID == "" || expectedGeneration == "" || requestedAt.IsZero() {
 		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: actor, command_id, requested_at and expected_generation are required", domain.ErrValidation)
+	}
+	if utf8.RuneCountInString(expectedGeneration) > maxExpectedGenerationLength || utf8.RuneCountInString(commandID) > maxExpectedGenerationLength {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: command_id and expected_generation must be at most %d characters", domain.ErrValidation, maxExpectedGenerationLength)
 	}
 	store, ok := u.sessions.(domain.AIRuntimeExecutionCommandRepository)
 	if !ok {

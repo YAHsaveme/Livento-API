@@ -287,3 +287,14 @@ cho tới khi account/workflow thật đã được chấp thuận.
 5. Chỉ chạy migration down khi không còn code nào đọc mapping.
 
 Không xóa hoặc chỉnh sửa source/data của AI runtime trong quy trình rollback này.
+
+## P0 rescue commands (P0-FB-016)
+
+`LIVENTO_P0_RESCUE_COMMANDS` (default off) is one switch read by ai-connector-service,
+stream-service and the AI Runtime. While off, nothing changes for any stream. Enable order:
+API (migration 000045 first) -> Runtime with the switch off -> Web -> flip the switch on all
+three backends together. When on, only Facebook P0 sessions change: legacy interrupt and
+in-flight stop return `USE_EXECUTION_COMMAND`, business pause is rejected, and emergency
+stop ends (never fails) the stream. TikTok and legacy streams are untouched. Note: End
+ends the session immediately with no spoken closing (open product decision). Rollback:
+unset the switch.

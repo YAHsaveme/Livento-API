@@ -19,6 +19,7 @@ var (
 // row lock. No field comes from a client or callback payload.
 type RuntimeReadiness struct {
 	CatalogPreparationMode string
+	Platform               string
 	RuntimeID              string
 	RuntimeStatus          string
 	RuntimeSessionID       string
@@ -29,6 +30,13 @@ type RuntimeReadiness struct {
 // including an unknown one, is gated as P0.
 func (r RuntimeReadiness) Legacy() bool {
 	return r.CatalogPreparationMode == "legacy"
+}
+
+// RescueP0 reports a Facebook P0 stream with the rescue switch on. Only such
+// streams get the P0 rescue behavior (business pause rejected, emergency stop
+// ends instead of failing); everything else, including TikTok, is legacy.
+func (r RuntimeReadiness) RescueP0() bool {
+	return !r.Legacy() && r.Platform == "facebook" && executioncontract.RescueCommandsEnabled()
 }
 
 // BoundGeneration returns the current execution generation when approved

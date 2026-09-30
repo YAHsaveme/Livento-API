@@ -71,7 +71,29 @@ func TestEndFromExecutionAlreadyEndingIsNotAReplayedTransition(t *testing.T) {
 	}
 }
 
+// F1: switch off (default) or a non-Facebook stream leaves pause and emergency
+// stop exactly as legacy, even when the stream is P0-classified.
+func TestP0RescueRoutingOffOrTikTokKeepsLegacyPauseAndEmergencyStop(t *testing.T) {
+	for name, tc := range map[string]struct{ env, platform string }{"switch off": {"", "facebook"}, "tiktok": {"1", "tiktok"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("LIVENTO_P0_RESCUE_COMMANDS", tc.env)
+			readiness := p0Readiness(true)
+			readiness.Platform = tc.platform
+			_, _, _, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
+			if paused, err := uc.PauseSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.TransitionRequest{}); err != nil || paused.Status != domain.StatusPaused {
+				t.Fatalf("pause: %+v %v", paused, err)
+			}
+			_, _, engine, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
+			failed, err := uc.EmergencyStop(context.Background(), session.TenantID, session.ID, "owner-1", domain.EmergencyStopSessionRequest{Reason: "x"})
+			if err != nil || failed.Status != domain.StatusFailed || len(engine.terminated) != 1 {
+				t.Fatalf("emergency: %+v %v", failed, err)
+			}
+		})
+	}
+}
+
 func TestP0BusinessPauseRejectedLegacyPauseUnchanged(t *testing.T) {
+	t.Setenv("LIVENTO_P0_RESCUE_COMMANDS", "1")
 	repo, publisher, _, uc, session := newRescueUsecase(t, p0Readiness(true), domain.StatusLive)
 	if _, err := uc.PauseSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.TransitionRequest{}); !errors.Is(err, ErrBusinessPauseUnavailable) {
 		t.Fatalf("P0 pause: %v", err)
@@ -87,6 +109,7 @@ func TestP0BusinessPauseRejectedLegacyPauseUnchanged(t *testing.T) {
 }
 
 func TestP0EmergencyStopEndsNeverFailsLegacyStillFails(t *testing.T) {
+	t.Setenv("LIVENTO_P0_RESCUE_COMMANDS", "1")
 	req := domain.EmergencyStopSessionRequest{Reason: "operator emergency"}
 	_, publisher, _, uc, session := newRescueUsecase(t, p0Readiness(true), domain.StatusLive)
 	stopped, err := uc.EmergencyStop(context.Background(), session.TenantID, session.ID, "owner-1", req)

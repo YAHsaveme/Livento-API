@@ -73,7 +73,7 @@ func (u *streamUsecase) EndFromExecution(ctx context.Context, tenantID, sessionI
 var ErrBusinessPauseUnavailable = fmt.Errorf("%w: business pause is not available for P0 sessions; use AI Hold", domain.ErrInvalidStatusTransition)
 
 func pauseCheck(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
-	if !readiness.Legacy() {
+	if readiness.RescueP0() {
 		return nil, ErrBusinessPauseUnavailable
 	}
 	return nil, requireFrom(from, domain.StatusLive)
@@ -90,7 +90,7 @@ func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID
 		domain.EventSessionStopRequested,
 		domain.StatusPatch{Metadata: metadata},
 		func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
-			if readiness.Legacy() {
+			if !readiness.RescueP0() {
 				return nil, errLegacyEmergencyStop
 			}
 			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused)

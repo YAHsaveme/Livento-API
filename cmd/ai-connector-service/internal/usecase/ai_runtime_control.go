@@ -48,6 +48,9 @@ type AIRuntimeControlOptions struct {
 	Observer    RuntimeSessionObserver
 	BudgetGuard *BudgetGuard
 	Logger      *slog.Logger
+	// RequireLiveForFacebookP0 (P0_MEDIA_JOIN_ENABLED) makes autonomous start
+	// for Facebook P0 wait for business status live (P0-FB-010, FLAG-010-3).
+	RequireLiveForFacebookP0 bool
 }
 
 type aiRuntimeControlUsecase struct {
@@ -58,6 +61,8 @@ type aiRuntimeControlUsecase struct {
 	observer RuntimeSessionObserver
 	budget   *BudgetGuard
 	logger   *slog.Logger
+
+	requireLiveFacebook bool
 }
 
 func NewAIRuntimeControlUsecase(
@@ -83,6 +88,8 @@ func NewAIRuntimeControlUsecase(
 		observer: opts.Observer,
 		budget:   opts.BudgetGuard,
 		logger:   opts.Logger,
+
+		requireLiveFacebook: opts.RequireLiveForFacebookP0,
 	}
 }
 

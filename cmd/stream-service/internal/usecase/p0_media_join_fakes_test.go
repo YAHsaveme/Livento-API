@@ -323,7 +323,8 @@ type fakeRuntime struct {
 	mu             sync.Mutex
 	view           domain.MediaExecutionView
 	getErr         error
-	readyCalls     int
+	readyCalls     int // new applications only; replays are idempotent
+	submitCalls    int
 	broadcastCalls int
 	readyErr       error
 	broadcastErr   error
@@ -339,13 +340,17 @@ func (f *fakeRuntime) GetExecution(context.Context, string, string) (domain.Medi
 func (f *fakeRuntime) SubmitRuntimeReady(_ context.Context, _, _ string, e domain.RuntimeReadyEvidence) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.readyCalls++
+	f.submitCalls++
 	if f.readyErr != nil {
 		return f.readyErr
 	}
 	if e.ExpectedGeneration != f.view.Identity.Generation {
 		return &domain.MediaEvidenceError{Code: "stale_generation"}
 	}
+	if f.view.RuntimeReady && f.view.ReadinessID == e.ReadinessID {
+		return nil
+	}
+	f.readyCalls++
 	f.lastReady = e
 	f.view.RuntimeReady, f.view.ReadinessID = true, e.ReadinessID
 	return nil

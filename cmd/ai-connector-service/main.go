@@ -131,6 +131,8 @@ func main() {
 		Logger:      logger,
 		Observer:    runtimeObserver,
 		BudgetGuard: budgetGuard,
+
+		RequireLiveForFacebookP0: getEnvBool("P0_MEDIA_JOIN_ENABLED", false),
 	})
 	runtimeAvatarUsecase := usecase.NewAIRuntimeAvatarUsecase(aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
 		Logger: logger,

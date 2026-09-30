@@ -344,26 +344,24 @@ func (j *P0MediaJoin) stepReady(ctx context.Context, session *domain.StreamSessi
 		j.blocker(row, "stale_generation")
 		return
 	}
-	switch {
-	case view.RuntimeReady && view.ReadinessID == row.ReadinessID:
-		// Already applied by an earlier attempt or a replayed trigger.
-	case view.RuntimeReady:
+	if view.RuntimeReady && view.ReadinessID != row.ReadinessID {
 		j.blocker(row, "readiness_conflict")
 		return
-	default:
-		evidence := domain.RuntimeReadyEvidence{
-			ExpectedGeneration: row.Generation, ReadinessID: row.ReadinessID, DestinationID: row.DestinationID,
-			SourceID: row.SourceID, EgressID: row.EgressID, MediaReady: true, PlatformReady: true, OccurredAt: j.clock.Now(),
+	}
+	// Submit is idempotent in ai-connector: a replay re-records the D6 metadata
+	// without a second Runtime write, so a lost merge heals on retry.
+	evidence := domain.RuntimeReadyEvidence{
+		ExpectedGeneration: row.Generation, ReadinessID: row.ReadinessID, DestinationID: row.DestinationID,
+		SourceID: row.SourceID, EgressID: row.EgressID, MediaReady: true, PlatformReady: true, OccurredAt: j.clock.Now(),
+	}
+	if err := j.runtime.SubmitRuntimeReady(ctx, row.TenantID, row.StreamSessionID, evidence); err != nil {
+		var rejected *domain.MediaEvidenceError
+		if errors.As(err, &rejected) {
+			j.blocker(row, "evidence_"+rejected.Code)
+		} else {
+			j.blocker(row, "runtime_unavailable")
 		}
-		if err := j.runtime.SubmitRuntimeReady(ctx, row.TenantID, row.StreamSessionID, evidence); err != nil {
-			var rejected *domain.MediaEvidenceError
-			if errors.As(err, &rejected) {
-				j.blocker(row, "evidence_"+rejected.Code)
-			} else {
-				j.blocker(row, "runtime_unavailable")
-			}
-			return
-		}
+		return
 	}
 	if row.ReadinessRecordedAt == nil {
 		now := j.clock.Now()

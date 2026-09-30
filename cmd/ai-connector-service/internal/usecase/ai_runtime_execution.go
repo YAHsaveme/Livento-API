@@ -90,6 +90,9 @@ func (u *aiRuntimeControlUsecase) RequestAutonomousStart(ctx context.Context, te
 	if identity != expected || session.Status != domain.AIRuntimeSessionStatusActive || session.CreatedAt.IsZero() {
 		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: stale or inactive execution", domain.ErrAIRuntimeInvalidTransition)
 	}
+	if err := u.requireLiveForFacebookP0(ctx, tenantID, streamSessionID); err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
 	client, ok := u.runtime().(RuntimeExecutionClient)
 	if !ok {
 		return executioncontract.CommandOutcome{}, false, domain.ErrAIRuntimeUnavailable

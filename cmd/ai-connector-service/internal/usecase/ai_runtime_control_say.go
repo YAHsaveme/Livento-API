@@ -29,7 +29,31 @@ func (u *aiRuntimeControlUsecase) Interrupt(ctx context.Context, tenantID, strea
 	if err != nil {
 		return err
 	}
+	// A P0 interrupt must be an audited execution command with applied truth.
+	if session.Metadata["execution_contract"] == executioncontract.Version {
+		return domain.ErrUseExecutionCommand
+	}
 	return u.runtime().Interrupt(ctx, session.RuntimeSessionID)
+}
+
+// GuardLegacyStop is used only by the tenant facade /stop. On a P0 session it
+// allows pre-live and post-end cleanup but refuses an untracked stop of live
+// speech (or when the phase cannot be read). Internal lifecycle Stop is not
+// guarded.
+func (u *aiRuntimeControlUsecase) GuardLegacyStop(ctx context.Context, tenantID, streamSessionID string) error {
+	session, err := u.GetSession(ctx, tenantID, streamSessionID)
+	if err != nil || session.Metadata["execution_contract"] != executioncontract.Version {
+		return nil // legacy session, or Stop reports the lookup error itself
+	}
+	state, _, err := u.GetExecution(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return domain.ErrUseExecutionCommand
+	}
+	switch state.Phase {
+	case executioncontract.Preparing, executioncontract.Ready, executioncontract.Ending, executioncontract.Ended, executioncontract.Failed:
+		return nil
+	}
+	return domain.ErrUseExecutionCommand
 }
 
 func (u *aiRuntimeControlUsecase) Stop(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error) {

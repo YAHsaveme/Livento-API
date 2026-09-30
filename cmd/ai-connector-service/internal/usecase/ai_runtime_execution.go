@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -45,32 +46,172 @@ func (u *aiRuntimeControlUsecase) GetExecution(ctx context.Context, tenantID, st
 	if state.Identity != identity {
 		return executioncontract.State{}, capabilities, fmt.Errorf("%w: stale execution generation", domain.ErrAIRuntimeInvalidTransition)
 	}
+	// Reconcile a lost End watcher: Runtime ENDING for an audited applied
+	// End/Emergency End drives the business stream to ending (idempotent).
+	if state.Phase == executioncontract.Ending || state.Phase == executioncontract.Ended {
+		if store, ok := u.sessions.(domain.AIRuntimeExecutionCommandRepository); ok {
+			if record, findErr := store.FindAppliedTerminalCommand(ctx, identity); findErr == nil && record != nil {
+				u.notifyExecutionEnding(ctx, identity, record.Request.Command)
+			}
+		}
+	}
 	return state, capabilities, nil
 }
 
-func (u *aiRuntimeControlUsecase) RequestExecutionCommand(ctx context.Context, tenantID, streamSessionID, actorID, commandID string, command executioncontract.Command, requestedAt time.Time) (executioncontract.CommandOutcome, bool, error) {
-	if command == executioncontract.Start {
-		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: start requires expected execution identity", domain.ErrValidation)
+// RequestExecutionCommand applies one C-RESCUE-CMD-001 rescue command. The
+// caller pins the generation it saw; the durable record is claimed before the
+// Runtime call and answers every retry of the same command_id.
+func (u *aiRuntimeControlUsecase) RequestExecutionCommand(ctx context.Context, tenantID, streamSessionID, actorID, commandID string, command executioncontract.Command, requestedAt time.Time, expectedGeneration string) (executioncontract.CommandOutcome, bool, error) {
+	if !executioncontract.RescueCommand(command) {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: unsupported execution command", domain.ErrValidation)
 	}
-	state, _, err := u.GetExecution(ctx, tenantID, streamSessionID)
-	if err != nil {
-		return executioncontract.CommandOutcome{}, false, err
+	actorID, commandID, expectedGeneration = strings.TrimSpace(actorID), strings.TrimSpace(commandID), strings.TrimSpace(expectedGeneration)
+	if actorID == "" || commandID == "" || expectedGeneration == "" || requestedAt.IsZero() {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: actor, command_id, requested_at and expected_generation are required", domain.ErrValidation)
 	}
-	if requestedAt.IsZero() {
-		requestedAt = time.Now().UTC()
-	}
-	req := executioncontract.CommandRequest{
-		Identity: state.Identity, CommandID: strings.TrimSpace(commandID), Command: command,
-		ActorID: strings.TrimSpace(actorID), RequestedAt: requestedAt,
-	}
-	if req.ActorID == "" {
-		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: actor required", domain.ErrValidation)
+	store, ok := u.sessions.(domain.AIRuntimeExecutionCommandRepository)
+	if !ok {
+		// No durable audit, no command: never apply an unrecorded effect.
+		return executioncontract.CommandOutcome{}, false, domain.ErrAIRuntimeUnavailable
 	}
 	client, ok := u.runtime().(RuntimeExecutionClient)
 	if !ok {
 		return executioncontract.CommandOutcome{}, false, domain.ErrAIRuntimeUnavailable
 	}
-	return client.RequestExecutionCommand(ctx, state.RuntimeSessionID, req)
+	session, err := u.GetSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	identity, err := executionIdentity(session)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	pinned := identity
+	pinned.Generation = expectedGeneration
+	// Postgres keeps microseconds; the bound intent must compare equal on retry.
+	req := executioncontract.CommandRequest{Identity: pinned, CommandID: commandID, Command: command, ActorID: actorID, RequestedAt: requestedAt.UTC().Truncate(time.Microsecond)}
+	record, err := store.ClaimExecutionCommand(ctx, req)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	if !record.SameIntent(req) {
+		return executioncontract.CommandOutcome{}, false, domain.ErrExecutionCommandConflict
+	}
+	if record.Outcome != nil {
+		if err := store.MarkExecutionCommandReplayed(ctx, req.Identity, req.CommandID); err != nil {
+			u.logger.Warn("execution command replay count not recorded", "command_id", req.CommandID, "error", err)
+		}
+		u.coupleBusinessState(ctx, client, *record.Outcome, true)
+		return *record.Outcome, true, nil
+	}
+	if pinned != identity {
+		// A stale browser cannot reach the current execution.
+		outcome := executioncontract.CommandOutcome{CommandRequest: req, Status: "rejected", ReasonCode: executioncontract.ReasonStaleGeneration, ResultAt: u.clock()}
+		return u.recordOutcome(ctx, store, outcome, false)
+	}
+	outcome, replayed, err := client.RequestExecutionCommand(ctx, identity.RuntimeSessionID, req)
+	if err != nil {
+		var runtimeErr *AIRuntimeHTTPError
+		if errors.As(err, &runtimeErr) && runtimeErr.StatusCode == 409 && strings.Contains(runtimeErr.Detail, string(executioncontract.ReasonDuplicateCommandConflict)) {
+			return executioncontract.CommandOutcome{}, false, domain.ErrExecutionCommandConflict
+		}
+		// Unknown result: the row stays pending and a retry re-asks the Runtime.
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	if outcome.CommandRequest.Identity != req.Identity || outcome.CommandID != req.CommandID || outcome.Command != req.Command {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: uncorrelated command outcome", domain.ErrAIRuntimeUnavailable)
+	}
+	if outcome.Status != "applied" && outcome.Status != "rejected" {
+		// accepted is never operator success and never a final record.
+		return outcome, replayed, nil
+	}
+	if outcome.Status == "applied" && outcome.Effect != executioncontract.RescueEffects[command] {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: applied outcome without its contract effect", domain.ErrAIRuntimeUnavailable)
+	}
+	recorded, _, err := u.recordOutcome(ctx, store, outcome, replayed)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	u.coupleBusinessState(ctx, client, recorded, false)
+	return recorded, replayed, nil
+}
+
+func (u *aiRuntimeControlUsecase) recordOutcome(ctx context.Context, store domain.AIRuntimeExecutionCommandRepository, outcome executioncontract.CommandOutcome, replayed bool) (executioncontract.CommandOutcome, bool, error) {
+	record, err := store.RecordExecutionCommandOutcome(context.WithoutCancel(ctx), outcome, replayed)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	if record.Outcome == nil {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: command outcome not recorded", domain.ErrAIRuntimeUnavailable)
+	}
+	// A concurrent retry may have recorded first; the first record wins.
+	return *record.Outcome, replayed, nil
+}
+
+// endingWatchLimit bounds the post-End watcher; ponytail: the watcher is lost
+// on restart and GetExecution reconciliation covers it until 019/020 add
+// durable terminal reconciliation.
+var endingWatchLimit, endingWatchInterval = 10 * time.Minute, time.Second
+
+// coupleBusinessState moves the business stream to ending only on Runtime
+// ending evidence (C-RESCUE-CMD-001). Hold, Resume and Interrupt have none.
+func (u *aiRuntimeControlUsecase) coupleBusinessState(ctx context.Context, client RuntimeExecutionClient, outcome executioncontract.CommandOutcome, replayed bool) {
+	if outcome.Status != "applied" || u.executionEnding == nil {
+		return
+	}
+	identity := outcome.CommandRequest.Identity
+	switch outcome.Command {
+	case executioncontract.EmergencyEnd:
+		u.notifyExecutionEnding(ctx, identity, outcome.Command)
+	case executioncontract.End:
+		if replayed {
+			if state, _, err := client.GetExecution(ctx, identity.RuntimeSessionID); err == nil && state.Identity == identity &&
+				(state.Phase == executioncontract.Ending || state.Phase == executioncontract.Ended) {
+				u.notifyExecutionEnding(ctx, identity, outcome.Command)
+			}
+			return
+		}
+		go u.watchEnding(context.WithoutCancel(ctx), client, identity)
+	}
+}
+
+func (u *aiRuntimeControlUsecase) watchEnding(ctx context.Context, client RuntimeExecutionClient, identity executioncontract.Identity) {
+	ctx, cancel := context.WithTimeout(ctx, endingWatchLimit)
+	defer cancel()
+	ticker := time.NewTicker(endingWatchInterval)
+	defer ticker.Stop()
+	for {
+		state, _, err := client.GetExecution(ctx, identity.RuntimeSessionID)
+		switch {
+		case err == nil && state.Identity != identity, err == nil && state.Phase == executioncontract.Failed:
+			return
+		case err == nil && (state.Phase == executioncontract.Ending || state.Phase == executioncontract.Ended):
+			u.notifyExecutionEnding(ctx, identity, executioncontract.End)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			u.logger.Warn("execution ending not observed before watcher limit", "stream_session_id", identity.BusinessSessionID)
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (u *aiRuntimeControlUsecase) notifyExecutionEnding(ctx context.Context, identity executioncontract.Identity, command executioncontract.Command) {
+	if u.executionEnding == nil {
+		return
+	}
+	reason := executioncontract.ReasonNormalEnd
+	if command == executioncontract.EmergencyEnd {
+		reason = executioncontract.ReasonMerchantEmergencyEnd
+	}
+	err := u.executionEnding.MarkExecutionEnding(context.WithoutCancel(ctx), StreamExecutionEndingNotification{
+		TenantID: identity.TenantID, StreamSessionID: identity.BusinessSessionID, Generation: identity.Generation, Reason: string(reason),
+	})
+	if err != nil {
+		u.logger.Warn("stream execution-ending notification failed", "stream_session_id", identity.BusinessSessionID, "error", err)
+	}
 }
 
 // RequestAutonomousStart uses the existing command transport. The caller must

@@ -296,6 +296,23 @@ func (n *HTTPStreamRuntimeNotifier) MarkRuntimeFailed(ctx context.Context, req S
 	return n.post(ctx, "/internal/ai/runtime-failed", req)
 }
 
+// StreamExecutionEndingNotification reports Runtime ENDING after an applied
+// End or Emergency End for the named generation (C-RESCUE-CMD-001).
+type StreamExecutionEndingNotification struct {
+	TenantID        string `json:"tenant_id"`
+	StreamSessionID string `json:"stream_session_id"`
+	Generation      string `json:"generation"`
+	Reason          string `json:"reason"`
+}
+
+type StreamExecutionEndingNotifier interface {
+	MarkExecutionEnding(ctx context.Context, req StreamExecutionEndingNotification) error
+}
+
+func (n *HTTPStreamRuntimeNotifier) MarkExecutionEnding(ctx context.Context, req StreamExecutionEndingNotification) error {
+	return n.post(ctx, "/internal/ai/execution-ending", req)
+}
+
 func (n *HTTPStreamRuntimeNotifier) post(ctx context.Context, path string, payload any) error {
 	if n == nil || n.baseURL == "" {
 		return fmt.Errorf("stream service URL is not configured")

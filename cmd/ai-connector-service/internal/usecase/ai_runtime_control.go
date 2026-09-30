@@ -48,16 +48,20 @@ type AIRuntimeControlOptions struct {
 	Observer    RuntimeSessionObserver
 	BudgetGuard *BudgetGuard
 	Logger      *slog.Logger
+	// ExecutionEnding moves a P0 business stream to ending on Runtime ending
+	// evidence after an applied End/Emergency End (C-RESCUE-CMD-001).
+	ExecutionEnding StreamExecutionEndingNotifier
 }
 
 type aiRuntimeControlUsecase struct {
-	sessions domain.AIRuntimeSessionRepository
-	avatars  domain.AIRuntimeAvatarRepository
-	provider AIRuntimeProviderClient
-	clock    func() time.Time
-	observer RuntimeSessionObserver
-	budget   *BudgetGuard
-	logger   *slog.Logger
+	sessions        domain.AIRuntimeSessionRepository
+	avatars         domain.AIRuntimeAvatarRepository
+	provider        AIRuntimeProviderClient
+	clock           func() time.Time
+	observer        RuntimeSessionObserver
+	budget          *BudgetGuard
+	logger          *slog.Logger
+	executionEnding StreamExecutionEndingNotifier
 }
 
 func NewAIRuntimeControlUsecase(
@@ -76,13 +80,14 @@ func NewAIRuntimeControlUsecase(
 		opts.Logger = slog.Default()
 	}
 	return &aiRuntimeControlUsecase{
-		sessions: sessions,
-		avatars:  avatars,
-		provider: provider,
-		clock:    opts.Clock,
-		observer: opts.Observer,
-		budget:   opts.BudgetGuard,
-		logger:   opts.Logger,
+		sessions:        sessions,
+		avatars:         avatars,
+		provider:        provider,
+		clock:           opts.Clock,
+		observer:        opts.Observer,
+		budget:          opts.BudgetGuard,
+		logger:          opts.Logger,
+		executionEnding: opts.ExecutionEnding,
 	}
 }
 

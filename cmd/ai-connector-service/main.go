@@ -127,11 +127,15 @@ func main() {
 	})
 	runtimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
 	defer closeRuntimeObserver()
-	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
+	runtimeControlOptions := usecase.AIRuntimeControlOptions{
 		Logger:      logger,
 		Observer:    runtimeObserver,
 		BudgetGuard: budgetGuard,
-	})
+	}
+	if ending := newStreamRuntimeNotifier(streamServiceURL); ending != nil {
+		runtimeControlOptions.ExecutionEnding = ending
+	}
+	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, runtimeControlOptions)
 	runtimeAvatarUsecase := usecase.NewAIRuntimeAvatarUsecase(aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
 		Logger: logger,
 	})

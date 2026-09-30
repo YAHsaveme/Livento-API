@@ -49,6 +49,10 @@ const (
 	ReasonRejectedCommand       ReasonCode = "rejected_command"
 	ReasonAppliedCommand        ReasonCode = "applied_command"
 	ReasonRuntimeNotReady       ReasonCode = "runtime_not_ready"
+	// C-RESCUE-CMD-001 alignment: a reused command_id with another intent,
+	// and a legacy control route used on a P0 session.
+	ReasonDuplicateCommandConflict ReasonCode = "duplicate_command_conflict"
+	ReasonUseExecutionCommand      ReasonCode = "use_execution_command"
 )
 
 type Identity struct {
@@ -133,6 +137,17 @@ type State struct {
 	StartCommandID          string          `json:"start_command_id,omitempty"`
 	OpeningTurnID           string          `json:"opening_turn_id,omitempty"`
 	FirstPlayableEvidenceID string          `json:"first_playable_evidence_id,omitempty"`
+	Hold                    *HoldState      `json:"hold,omitempty"`
+}
+
+// HoldState is the C-RESCUE-CMD-001 orthogonal AI Hold flag. It is not a
+// Phase and never maps to business paused.
+type HoldState struct {
+	Held             bool       `json:"held"`
+	HoldCommandID    string     `json:"hold_command_id,omitempty"`
+	HeldAt           *time.Time `json:"held_at,omitempty"`
+	ResumedCommandID string     `json:"resumed_command_id,omitempty"`
+	ResumedAt        *time.Time `json:"resumed_at,omitempty"`
 }
 
 // LegacyRuntimePhaseHint is deliberately conservative. An active provider
@@ -253,6 +268,27 @@ type CommandOutcome struct {
 	ResultAt      time.Time  `json:"result_at"`
 	Sequence      uint64     `json:"sequence,omitempty"`
 	OpeningTurnID string     `json:"opening_turn_id,omitempty"`
+	// Effect is present only when Status is applied (C-RESCUE-CMD-001).
+	Effect string `json:"effect,omitempty"`
+	// Held reports the post-command Hold flag.
+	Held *bool `json:"held,omitempty"`
+}
+
+// RescueEffects is the applied effect of each rescue command
+// (C-RESCUE-CMD-001 validity table).
+var RescueEffects = map[Command]string{
+	Hold:         "held_at_safe_boundary",
+	Resume:       "resumed",
+	Interrupt:    "speech_cancelled",
+	End:          "closing_started",
+	EmergencyEnd: "ending_started",
+}
+
+// RescueCommand reports a command whose outcome is applied or rejected
+// synchronously; accepted is never operator success.
+func RescueCommand(c Command) bool {
+	_, ok := RescueEffects[c]
+	return ok
 }
 
 func ValidateCommand(state State, req CommandRequest, capabilities Capabilities) ReasonCode {

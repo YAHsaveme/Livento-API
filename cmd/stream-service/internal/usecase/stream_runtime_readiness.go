@@ -2,11 +2,13 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 // C-SESSION-PREP-001 readiness gate. Legacy-classified sessions keep their
@@ -37,6 +39,62 @@ func (u *streamUsecase) FailFromRuntime(ctx context.Context, tenantID, sessionID
 		domain.EventSessionFailed,
 		domain.StatusPatch{FailureReason: reason, ActualEndAt: &now, Metadata: map[string]any{"source": "ai-runtime"}},
 		runtimeFailedCheck(strings.TrimSpace(callback.Generation)),
+	)
+}
+
+// EndFromExecution moves a P0 stream to ending only when ai-connector reports
+// Runtime ENDING after an applied End/Emergency End for the current
+// generation (C-RESCUE-CMD-001). stop_requested lets the lifecycle consumer
+// tear the Runtime down. Durable ended is P0-FB-019's.
+func (u *streamUsecase) EndFromExecution(ctx context.Context, tenantID, sessionID string, callback domain.RuntimeCallback) (*domain.StreamSession, error) {
+	reason := strings.TrimSpace(callback.Reason)
+	if !executioncontract.ExecutionEndingReasons[executioncontract.ReasonCode(reason)] {
+		return nil, fmt.Errorf("%w: unsupported execution ending reason %q", domain.ErrValidation, reason)
+	}
+	generation := strings.TrimSpace(callback.Generation)
+	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, runtimeCallbackActor,
+		reason,
+		domain.EventSessionStopRequested,
+		domain.StatusPatch{Metadata: map[string]any{"source": "ai-runtime-execution", "execution_ending_reason": reason}},
+		func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+			if readiness.Legacy() {
+				return nil, fmt.Errorf("%w: legacy stream has no execution contract", domain.ErrInvalidStatusTransition)
+			}
+			if generation == "" || generation != readiness.RuntimeID {
+				return nil, domain.ErrStaleRuntimeGeneration
+			}
+			return map[string]any{"runtime_generation": generation}, requireFrom(from, domain.StatusLive, domain.StatusPaused)
+		},
+	)
+}
+
+// ErrBusinessPauseUnavailable: FLAG-016-1 default. AI Hold is not business
+// pause, and business pause has no AI meaning for a P0 stream.
+var ErrBusinessPauseUnavailable = fmt.Errorf("%w: business pause is not available for P0 sessions; use AI Hold", domain.ErrInvalidStatusTransition)
+
+func pauseCheck(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+	if !readiness.Legacy() {
+		return nil, ErrBusinessPauseUnavailable
+	}
+	return nil, requireFrom(from, domain.StatusLive)
+}
+
+// errLegacyEmergencyStop routes a legacy stream to the unchanged FAILED path.
+var errLegacyEmergencyStop = errors.New("legacy emergency stop")
+
+// p0EmergencyStop ends a P0 stream as ending(merchant_emergency_end), never
+// failed; legacy streams return errLegacyEmergencyStop.
+func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID, actorID string, metadata map[string]any) (*domain.StreamSession, error) {
+	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, actorID,
+		string(executioncontract.ReasonMerchantEmergencyEnd),
+		domain.EventSessionStopRequested,
+		domain.StatusPatch{Metadata: metadata},
+		func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+			if readiness.Legacy() {
+				return nil, errLegacyEmergencyStop
+			}
+			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused)
+		},
 	)
 }
 

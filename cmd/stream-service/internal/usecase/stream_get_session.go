@@ -161,13 +161,14 @@ func (u *streamUsecase) GoLive(ctx context.Context, tenantID, sessionID, actorID
 }
 
 func (u *streamUsecase) PauseSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusLive},
+	// P0-FB-016 / FLAG-016-1: P0 streams reject business pause; legacy unchanged.
+	return u.readinessTransition(ctx, tenantID, sessionID,
 		domain.StatusPaused,
 		actorID,
 		defaultReason(req.Reason, "paused_by_operator"),
 		domain.EventSessionPaused,
 		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
+		pauseCheck,
 	)
 }
 
@@ -267,6 +268,20 @@ func (u *streamUsecase) EmergencyStop(ctx context.Context, tenantID, sessionID, 
 
 	if session.Status.Terminal() && !(session.Status == domain.StatusFailed && session.FailureReason == reasonEmergencyStop) {
 		return nil, domain.ErrTerminalSession
+	}
+
+	// P0-FB-016: a P0 stream ends as ending(merchant_emergency_end), never
+	// failed; the lifecycle consumer tears the Runtime down on stop_requested.
+	p0, err := u.p0EmergencyStop(ctx, tenantID, sessionID, actorID, emergencyStopMetadata(req.Metadata, map[string]any{
+		"reason": reason, "severity": severity, "source": source, "actor_id": strings.TrimSpace(actorID),
+		"requested_at": now, "session_status_before": session.Status,
+		"correlation_id": strings.TrimSpace(req.CorrelationID), "idempotency_key": strings.TrimSpace(req.IdempotencyKey),
+	}))
+	if !errors.Is(err, errLegacyEmergencyStop) {
+		if err != nil && session.Status == domain.StatusEnding && errors.Is(err, domain.ErrInvalidStatusTransition) {
+			return session, nil // already ending: idempotent
+		}
+		return p0, err
 	}
 
 	runtimeResult := u.terminateRuntimeWithResult(ctx, tenantID, sessionID)

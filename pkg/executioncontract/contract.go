@@ -284,6 +284,14 @@ var RescueEffects = map[Command]string{
 	EmergencyEnd: "ending_started",
 }
 
+// ExecutionEndingReasons are the reasons that may drive a P0 business stream
+// to ending on Runtime ENDING evidence. It is the single place to extend
+// (e.g. a system-originated end reason) without a schema change.
+var ExecutionEndingReasons = map[ReasonCode]bool{
+	ReasonNormalEnd:            true,
+	ReasonMerchantEmergencyEnd: true,
+}
+
 // RescueCommand reports a command whose outcome is applied or rejected
 // synchronously; accepted is never operator success.
 func RescueCommand(c Command) bool {

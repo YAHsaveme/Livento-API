@@ -147,13 +147,16 @@ func main() {
 		CreateRunPlan:      getEnvBool("AI_RUNTIME_AUTO_CREATE_PLAN", true),
 		SessionRepo:        aiRuntimeRepo,
 	})
+	merchantPreparationOptions := usecase.MerchantPreparationOptions{
+		MaxProducts:        getEnvInt("AI_RUNTIME_CATALOG_MAX_PRODUCTS", 20),
+		ClaimsPerProduct:   getEnvInt("AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT", 8),
+		VariantsPerProduct: getEnvInt("AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT", 20),
+	}
+	if readiness := newStreamRuntimeNotifier(streamServiceURL); readiness != nil {
+		merchantPreparationOptions.Readiness = readiness
+	}
 	merchantPreparation := usecase.NewMerchantPreparationManager(
-		aiContextRepo, runtimeControlUsecase, aiRuntimeRepo, aiRuntime,
-		usecase.MerchantPreparationOptions{
-			MaxProducts:        getEnvInt("AI_RUNTIME_CATALOG_MAX_PRODUCTS", 20),
-			ClaimsPerProduct:   getEnvInt("AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT", 8),
-			VariantsPerProduct: getEnvInt("AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT", 20),
-		},
+		aiContextRepo, runtimeControlUsecase, aiRuntimeRepo, aiRuntime, merchantPreparationOptions,
 	)
 
 	// 5. Initialize Delivery (HTTP)
@@ -179,7 +182,7 @@ func main() {
 	)
 	chatConsumers := startChatConsumers(ctx, liveChatUsecase, logger)
 	defer closeChatConsumers(chatConsumers, logger)
-	runtimeLifecycleConsumers := startRuntimeLifecycleConsumers(ctx, runtimeControlUsecase, runtimeCatalogPreparer, streamServiceURL, logger)
+	runtimeLifecycleConsumers := startRuntimeLifecycleConsumers(ctx, runtimeControlUsecase, runtimeCatalogPreparer, aiRuntimeRepo, streamServiceURL, logger)
 	defer closeChatConsumers(runtimeLifecycleConsumers, logger)
 
 	// 6. Setup Router
@@ -668,10 +671,25 @@ func consumerGroupsReady(groups ...[]*eventbus.Consumer) error {
 	return nil
 }
 
+// newStreamRuntimeNotifier returns nil unless both the stream-service URL and
+// its internal callback secret are configured.
+func newStreamRuntimeNotifier(streamServiceURL string) *usecase.HTTPStreamRuntimeNotifier {
+	secret := strings.TrimSpace(os.Getenv("STREAM_SERVICE_WEBHOOK_SECRET"))
+	if strings.TrimSpace(streamServiceURL) == "" || secret == "" {
+		return nil
+	}
+	return usecase.NewHTTPStreamRuntimeNotifier(
+		streamServiceURL,
+		secret,
+		config.GetEnvDuration("STREAM_SERVICE_RUNTIME_TIMEOUT", 10*time.Second),
+	)
+}
+
 func startRuntimeLifecycleConsumers(
 	ctx context.Context,
 	control domain.AIRuntimeControlUsecase,
 	catalogPreparer usecase.RuntimeCatalogPreparer,
+	sessions domain.AIRuntimeSessionRepository,
 	streamServiceURL string,
 	logger *slog.Logger,
 ) []*eventbus.Consumer {
@@ -683,22 +701,18 @@ func startRuntimeLifecycleConsumers(
 		logger.Warn("AI runtime lifecycle consumer disabled without STREAM_SERVICE_URL")
 		return nil
 	}
-	streamServiceSecret := strings.TrimSpace(os.Getenv("STREAM_SERVICE_WEBHOOK_SECRET"))
-	if streamServiceSecret == "" {
+	notifier := newStreamRuntimeNotifier(streamServiceURL)
+	if notifier == nil {
 		logger.Error("AI runtime lifecycle consumer disabled without STREAM_SERVICE_WEBHOOK_SECRET")
 		if strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") {
 			os.Exit(1)
 		}
 		return nil
 	}
-	notifier := usecase.NewHTTPStreamRuntimeNotifier(
-		streamServiceURL,
-		streamServiceSecret,
-		config.GetEnvDuration("STREAM_SERVICE_RUNTIME_TIMEOUT", 10*time.Second),
-	)
 	handler := usecase.NewRuntimeLifecycleConsumer(control, notifier, usecase.RuntimeLifecycleOptions{
 		IsSandbox:       getEnvBool("AI_RUNTIME_SESSION_SANDBOX", !strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production")),
 		CatalogPreparer: catalogPreparer,
+		Sessions:        sessions,
 		Logger:          logger,
 	})
 	kafkaCfg := config.LoadKafkaConfig()

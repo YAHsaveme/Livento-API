@@ -55,7 +55,8 @@ runtime_up() {
   # Base deps only: the `director` extra (sentence-transformers/torch) is deliberately not installed.
   (cd "$runtime_src/backend_service" && UV_PYTHON_INSTALL_DIR="$ACC_HOME/py" UV_CACHE_DIR="$ACC_HOME/uvcache"     UV_PROJECT_ENVIRONMENT="$ACC_HOME/runtime-venv" "$UV" sync --frozen --python 3.11 -q)
   runtime_down
-  (cd "$runtime_src/backend_service" &&     PYTHONPATH=src:../llm_service/src:../tts_service/src:../avatar_service/src     APP_ENV=dev RENDER_BACKEND=mock LLM_ENGINE=none TTS_ENGINE=tone SESSION_STORE=memory LIVEKIT_PUBLISH=false     BACKEND_API_TOKEN="$AI_RUNTIME_VIEWER_TOKEN" ADMIN_API_TOKEN="$AI_RUNTIME_ADMIN_TOKEN"     nohup "$ACC_HOME/runtime-venv/bin/python" -m uvicorn backend.main:app --host 0.0.0.0 --port "${ACC_RUNTIME_PORT:-28800}"     > "$ACC_HOME/runtime.log" 2>&1 & echo $! > "$runtime_pid")
+  # `;` not `&&`: the `&` below must background python itself so $! is its pid (killable by runtime_down).
+  (cd "$runtime_src/backend_service";     PYTHONPATH=src:../llm_service/src:../tts_service/src:../avatar_service/src     APP_ENV=dev RENDER_BACKEND=mock LLM_ENGINE=none TTS_ENGINE=tone SESSION_STORE=memory LIVEKIT_PUBLISH=false     BACKEND_API_TOKEN="$AI_RUNTIME_VIEWER_TOKEN" ADMIN_API_TOKEN="$AI_RUNTIME_ADMIN_TOKEN"     nohup "$ACC_HOME/runtime-venv/bin/python" -m uvicorn backend.main:app --host 0.0.0.0 --port "${ACC_RUNTIME_PORT:-28800}"     > "$ACC_HOME/runtime.log" 2>&1 & echo $! > "$runtime_pid")
   for _ in $(seq 1 60); do
     curl -fs "http://127.0.0.1:${ACC_RUNTIME_PORT:-28800}/api/v1/health/live" >/dev/null && return 0
     sleep 1

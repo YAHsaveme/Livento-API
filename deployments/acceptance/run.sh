@@ -36,6 +36,11 @@ topics=(stream.session.created stream.session.scheduled stream.session.prepare_r
 
 ACC_HOME="${ACC_HOME:-$HOME/.cache/livento-acceptance}"
 UV="${UV:-$(command -v uv || echo "$ACC_HOME/bin/uv")}"
+if [ ! -x "$UV" ]; then  # standalone uv binary (~20 MB); WSL images often lack pip/venv
+  mkdir -p "$ACC_HOME/bin"
+  curl -fsSL https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz     | tar -xz -C "$ACC_HOME/bin" --strip-components=1
+  UV="$ACC_HOME/bin/uv"
+fi
 runtime_src="$ACC_HOME/runtime-src/services/product"
 runtime_pid="$ACC_HOME/runtime.pid"
 

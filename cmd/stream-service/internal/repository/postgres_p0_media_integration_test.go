@@ -85,7 +85,7 @@ func newP0Env(t *testing.T, mode string) *p0Env {
 			GRANT SELECT, INSERT, UPDATE, DELETE ON p0_media_sessions, p0_media_health_intervals TO p010_app;
 			GRANT SELECT, INSERT, UPDATE ON session_egress_ledger TO p010_app;
 			GRANT SELECT ON p0_media_evidence_v1, stream_sessions, ai_runtime_sessions TO p010_app;
-			GRANT EXECUTE ON FUNCTION p0_media_work_v1(integer) TO p010_app`); err != nil {
+			GRANT EXECUTE ON FUNCTION p0_media_work_v1(integer), p0_egress_due_v1(integer) TO p010_app`); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := pgxpool.ParseConfig(raw)
@@ -520,6 +520,7 @@ func TestP0MediaEvidenceViewReadableWithDocumentedUsageGrants(t *testing.T) {
 		err = tx.QueryRow(t.Context(), `SELECT count(*) FROM p0_media_evidence_v1`).Scan(&n)
 		return n, err
 	}
+	e.exec(`REVOKE ALL ON p0_media_evidence_v1, p0_media_sessions FROM p010_usage`) // rerunnable on a reused database
 	e.exec(`GRANT SELECT ON p0_media_evidence_v1 TO p010_usage`)
 	if _, err := read(); err == nil {
 		t.Fatal("view alone was enough; the runbook's base-table column grant would be unnecessary")

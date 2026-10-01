@@ -2,75 +2,149 @@ package repository
 
 import (
 	"context"
+	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 )
 
-// Durable egress ledger (migration 000046, table session_egress_ledger). See usecase/egress_guard.go.
+// Durable egress ledger (migration 000046, table session_egress_ledger; see usecase/egress_guard.go).
+// The table has FORCEd tenant RLS: every method runs in a transaction that sets app.current_tenant,
+// so it works as the table owner and as a non-owner role, and one tenant's call can neither read
+// nor change another tenant's rows. The reconciler's cross-tenant list is the definer function
+// p0_egress_due_v1. All times are database times.
+
+const intentPrefix = "pending:"
+
+func (r *postgresStreamRepo) ledgerTx(ctx context.Context, tenantID string, fn func(tx pgx.Tx) error) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenantID); err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// RecordEgressIntent writes the row that exists BEFORE LiveKit is called.
+func (r *postgresStreamRepo) RecordEgressIntent(ctx context.Context, tenantID, sessionID, intentID string) error {
+	return r.ledgerTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO session_egress_ledger (tenant_id, stream_session_id, egress_id, state)
+			VALUES ($1, $2, $3, 'starting') ON CONFLICT DO NOTHING`, tenantID, sessionID, intentPrefix+intentID)
+		return err
+	})
+}
+
+// ResolveEgressIntent closes the intent row once the real row (or a clean failure) is known.
+func (r *postgresStreamRepo) ResolveEgressIntent(ctx context.Context, tenantID, sessionID, intentID string) error {
+	return r.ledgerTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE session_egress_ledger SET state = 'stopped', updated_at = now()
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND egress_id = $3`, tenantID, sessionID, intentPrefix+intentID)
+		return err
+	})
+}
 
 func (r *postgresStreamRepo) RecordEgressStarted(ctx context.Context, tenantID, sessionID, egressID string) error {
-	_, err := r.db.Exec(ctx, `
-		INSERT INTO session_egress_ledger (tenant_id, stream_session_id, egress_id)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (tenant_id, stream_session_id, egress_id) DO UPDATE
-		SET state = CASE WHEN session_egress_ledger.state = 'stopped' THEN 'started' ELSE session_egress_ledger.state END,
-		    next_attempt_at = CASE WHEN session_egress_ledger.state = 'stopped' THEN now() ELSE session_egress_ledger.next_attempt_at END`,
-		tenantID, sessionID, egressID)
-	return err
+	return r.ledgerTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO session_egress_ledger (tenant_id, stream_session_id, egress_id)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (tenant_id, stream_session_id, egress_id) DO UPDATE
+			SET state = CASE WHEN session_egress_ledger.state = 'stopped' THEN 'started' ELSE session_egress_ledger.state END,
+			    next_attempt_at = CASE WHEN session_egress_ledger.state = 'stopped' THEN now() ELSE session_egress_ledger.next_attempt_at END`,
+			tenantID, sessionID, egressID)
+		return err
+	})
 }
 
 func (r *postgresStreamRepo) ActiveEgressRecords(ctx context.Context, tenantID, sessionID string) ([]string, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT egress_id FROM session_egress_ledger
-		WHERE tenant_id = $1 AND stream_session_id = $2 AND state <> 'stopped' ORDER BY created_at, egress_id`, tenantID, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+	err := r.ledgerTx(ctx, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT egress_id FROM session_egress_ledger
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND state <> 'stopped' ORDER BY created_at, egress_id`, tenantID, sessionID)
+		if err != nil {
+			return err
 		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	})
+	return ids, err
 }
 
+// MarkEgressStopped closes every open row of the session (used when egress was seen and stopped).
 func (r *postgresStreamRepo) MarkEgressStopped(ctx context.Context, tenantID, sessionID string) error {
-	_, err := r.db.Exec(ctx, `
-		UPDATE session_egress_ledger SET state = 'stopped', last_error = '', updated_at = now()
-		WHERE tenant_id = $1 AND stream_session_id = $2 AND state <> 'stopped'`, tenantID, sessionID)
-	return err
+	return r.ledgerTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE session_egress_ledger SET state = 'stopped', last_error = '', updated_at = now()
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND state <> 'stopped'`, tenantID, sessionID)
+		return err
+	})
+}
+
+// SettleEgressRecords handles a cleanup whose LiveKit listing was EMPTY. One empty listing proves
+// nothing (eventual consistency, an egress whose start response was lost), so rows close only when
+// the session is terminal AND the row is older than the settle delay; every other row is re-checked
+// after the delay.
+func (r *postgresStreamRepo) SettleEgressRecords(ctx context.Context, tenantID, sessionID string, settle time.Duration) error {
+	return r.ledgerTx(ctx, tenantID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE session_egress_ledger l SET state = 'stopped', last_error = '', updated_at = now()
+			WHERE l.tenant_id = $1 AND l.stream_session_id = $2 AND l.state <> 'stopped'
+			  AND l.created_at <= now() - $3 * interval '1 second'
+			  AND EXISTS (SELECT 1 FROM stream_sessions s WHERE s.tenant_id = l.tenant_id AND s.id = l.stream_session_id
+			              AND s.status IN ('ended', 'failed', 'canceled'))`, tenantID, sessionID, settle.Seconds()); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE session_egress_ledger SET next_attempt_at = now() + $3 * interval '1 second', updated_at = now()
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND state <> 'stopped'`, tenantID, sessionID, settle.Seconds())
+		return err
+	})
 }
 
 // MarkEgressStopPending doubles the delay after every failure (30 s, 60 s, ... capped at 10 min).
 func (r *postgresStreamRepo) MarkEgressStopPending(ctx context.Context, tenantID, sessionID, lastError string) error {
-	if len(lastError) > 500 {
-		lastError = lastError[:500]
-	}
-	_, err := r.db.Exec(ctx, `
-		UPDATE session_egress_ledger
-		SET state = 'stop_pending', attempts = attempts + 1, last_error = $3, updated_at = now(),
-		    next_attempt_at = now() + LEAST(interval '30 seconds' * power(2, LEAST(attempts, 5)), interval '10 minutes')
-		WHERE tenant_id = $1 AND stream_session_id = $2 AND state <> 'stopped'`, tenantID, sessionID, lastError)
-	return err
+	lastError = truncateRunes(lastError, 500)
+	return r.ledgerTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE session_egress_ledger
+			SET state = 'stop_pending', attempts = attempts + 1, last_error = $3, updated_at = now(),
+			    next_attempt_at = now() + LEAST(interval '30 seconds' * power(2, LEAST(attempts, 5)), interval '10 minutes')
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND state <> 'stopped'`, tenantID, sessionID, lastError)
+		return err
+	})
 }
 
-// ListTerminalEgressToReconcile skips sessions that became terminal in the last 10 s so it does not
-// race the inline cleanup of the transition that is committing them.
-func (r *postgresStreamRepo) ListTerminalEgressToReconcile(ctx context.Context, now time.Time, limit int) ([]domain.EgressCleanupItem, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT l.tenant_id::text, l.stream_session_id::text
-		FROM session_egress_ledger l
-		JOIN stream_sessions s ON s.tenant_id = l.tenant_id AND s.id = l.stream_session_id
-		WHERE l.state <> 'stopped' AND l.next_attempt_at <= $1
-		  AND s.status IN ('ended', 'failed', 'canceled') AND s.updated_at <= $1 - interval '10 seconds'
-		GROUP BY l.tenant_id, l.stream_session_id
-		ORDER BY min(l.next_attempt_at), l.stream_session_id
-		LIMIT $2`, now, limit)
+func truncateRunes(s string, n int) string {
+	s = strings.ToValidUTF8(s, "")
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
+}
+
+// ListTerminalEgressToReconcile reads through the scoped definer function p0_egress_due_v1 (due rows of
+// terminal sessions, database time, EXECUTE granted only to the worker role). `now` is not used: due
+// and backoff times are all database time.
+func (r *postgresStreamRepo) ListTerminalEgressToReconcile(ctx context.Context, _ time.Time, limit int) ([]domain.EgressCleanupItem, error) {
+	rows, err := r.db.Query(ctx, `SELECT tenant_id::text, session_id::text FROM p0_egress_due_v1($1)`, limit)
 	if err != nil {
 		return nil, err
 	}

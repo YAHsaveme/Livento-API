@@ -52,7 +52,7 @@ func (u *streamUsecase) readinessTransition(ctx context.Context, tenantID, sessi
 	}
 	u.publish(ctx, eventType, session, actorID, reason, patch.Metadata)
 	if egressCleanupStatus(to) {
-		u.afterTerminalCommit(ctx, tenantID, sessionID, false)
+		u.afterTerminalCommit(ctx, tenantID, sessionID, false, false)
 	}
 	return session, nil
 }

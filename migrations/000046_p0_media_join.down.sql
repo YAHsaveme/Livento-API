@@ -1,3 +1,4 @@
+DROP FUNCTION IF EXISTS p0_egress_due_v1(integer);
 DROP TABLE IF EXISTS session_egress_ledger;
 DROP FUNCTION IF EXISTS p0_media_work_v1(integer);
 DROP POLICY IF EXISTS stream_sessions_p0_media_scanner_select ON stream_sessions;
@@ -17,7 +18,7 @@ DECLARE
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = scanner) THEN
         BEGIN
-            EXECUTE format('REVOKE SELECT (id, tenant_id, platform, status, catalog_preparation_mode, created_at) ON public.stream_sessions FROM %I', scanner);
+            EXECUTE format('REVOKE SELECT (id, tenant_id, platform, status, catalog_preparation_mode, created_at, updated_at) ON public.stream_sessions FROM %I', scanner);
             EXECUTE format('DROP ROLE %I', scanner);
         EXCEPTION WHEN OTHERS THEN
             RAISE NOTICE 'role % kept: %', scanner, SQLERRM;

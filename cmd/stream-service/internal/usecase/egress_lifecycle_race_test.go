@@ -18,6 +18,7 @@ type ledgerRow struct {
 	state    string
 	attempts int
 	next     time.Time
+	created  time.Time
 }
 
 // lockingRepo gives memoryRepo what the PostgreSQL repository has: a per-session egress lock whose
@@ -25,11 +26,12 @@ type ledgerRow struct {
 // ledger, and a mutex around the maps the racing goroutines touch.
 type lockingRepo struct {
 	*memoryRepo
-	mu        sync.Mutex
-	semMu     sync.Mutex
-	sems      map[string]chan struct{}
-	ledger    map[string]*ledgerRow // key tenant|session|egress
-	lockCalls atomic.Int32
+	mu                     sync.Mutex
+	semMu                  sync.Mutex
+	sems                   map[string]chan struct{}
+	ledger                 map[string]*ledgerRow // key tenant|session|egress
+	lockCalls              atomic.Int32
+	failIntent, failRecord atomic.Bool // simulate ledger write failures
 }
 
 func newLockingRepo() *lockingRepo {
@@ -114,11 +116,51 @@ func (r *lockingRepo) WithEgressStartLock(ctx context.Context, tenantID, session
 }
 
 func (r *lockingRepo) RecordEgressStarted(_ context.Context, t, s, id string) error {
+	if r.failRecord.Load() {
+		return errors.New("ledger unavailable")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k := t + "|" + s + "|" + id
 	if r.ledger[k] == nil || r.ledger[k].state == "stopped" {
-		r.ledger[k] = &ledgerRow{state: "started"}
+		r.ledger[k] = &ledgerRow{state: "started", created: time.Now()}
+	}
+	return nil
+}
+
+func (r *lockingRepo) RecordEgressIntent(_ context.Context, t, s, intent string) error {
+	if r.failIntent.Load() {
+		return errors.New("ledger unavailable")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ledger[t+"|"+s+"|pending:"+intent] = &ledgerRow{state: "starting", created: time.Now()}
+	return nil
+}
+
+func (r *lockingRepo) ResolveEgressIntent(_ context.Context, t, s, intent string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if row := r.ledger[t+"|"+s+"|pending:"+intent]; row != nil {
+		row.state = "stopped"
+	}
+	return nil
+}
+
+// SettleEgressRecords mirrors the PostgreSQL rule: close only terminal sessions' rows older than settle.
+func (r *lockingRepo) SettleEgressRecords(_ context.Context, t, s string, settle time.Duration) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess := r.memoryRepo.sessions[s]
+	for k, row := range r.ledger {
+		if !strings.HasPrefix(k, t+"|"+s+"|") || row.state == "stopped" {
+			continue
+		}
+		if sess != nil && sess.Status.Terminal() && time.Since(row.created) >= settle {
+			row.state = "stopped"
+		} else {
+			row.next = time.Now().Add(settle)
+		}
 	}
 	return nil
 }
@@ -158,12 +200,13 @@ func (r *lockingRepo) MarkEgressStopPending(_ context.Context, t, s, _ string) e
 	return nil
 }
 
+// ledgerState returns "stopped" when every row is stopped, otherwise the state of an open row.
 func (r *lockingRepo) ledgerState(t, s string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state := ""
 	for k, row := range r.ledger {
-		if strings.HasPrefix(k, t+"|"+s+"|") {
+		if strings.HasPrefix(k, t+"|"+s+"|") && (state == "" || row.state != "stopped") {
 			state = row.state
 		}
 	}
@@ -190,15 +233,17 @@ func (r *lockingRepo) ListTerminalEgressToReconcile(_ context.Context, now time.
 // egressWorld is a LiveKit fake that tracks which egress is active, and doubles as the stream engine.
 type egressWorld struct {
 	fakeLiveKitClient
-	mu          sync.Mutex
-	active      map[string]bool
-	stopped     []string
-	stopErr     error
-	hangStop    bool
-	onStart     func()
-	stopActive  atomic.Int32
-	terminated  atomic.Int32
-	stopAttempt atomic.Int32
+	mu             sync.Mutex
+	active         map[string]bool
+	stopped        []string
+	stopErr        error
+	hangStop       bool
+	loseResponse   bool
+	listAfterStart []*lkproto.EgressInfo // what ListEgress returns once a start was attempted
+	onStart        func()
+	stopActive     atomic.Int32
+	terminated     atomic.Int32
+	stopAttempt    atomic.Int32
 }
 
 func newEgressWorld() *egressWorld { return &egressWorld{active: map[string]bool{}} }
@@ -210,6 +255,9 @@ func (w *egressWorld) StartRoomCompositeEgress(ctx context.Context, req liventoL
 	w.mu.Unlock()
 	if w.onStart != nil {
 		w.onStart()
+	}
+	if w.loseResponse {
+		return nil, errors.New("response lost")
 	}
 	return info, err
 }
@@ -246,20 +294,22 @@ func (w *egressWorld) setStopErr(err error) {
 	w.mu.Unlock()
 }
 
-func (w *egressWorld) StopActiveEgress(ctx context.Context, _, _ string) error {
+func (w *egressWorld) StopActiveEgress(ctx context.Context, _, _ string) (int, error) {
 	w.stopActive.Add(1)
 	var errs []error
-	for _, id := range w.activeIDs() {
+	ids := w.activeIDs()
+	for _, id := range ids {
 		if _, err := w.StopEgress(ctx, id); err != nil {
 			errs = append(errs, errors.New("stop egress "+id+": "+err.Error()))
 		}
 	}
-	return errors.Join(errs...)
+	return len(ids), errors.Join(errs...)
 }
 
 func (w *egressWorld) TerminateSession(ctx context.Context, t, s string) error {
 	w.terminated.Add(1)
-	return w.StopActiveEgress(ctx, t, s)
+	_, err := w.StopActiveEgress(ctx, t, s)
+	return err
 }
 
 type raceEnv struct {
@@ -442,4 +492,11 @@ func TestEveryTerminalPathRunsTheEgressCleanup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (w *egressWorld) ListEgress(ctx context.Context, req liventoLiveKit.EgressListOptions) ([]*lkproto.EgressInfo, error) {
+	if w.listAfterStart != nil && w.startCalls > 0 {
+		return w.listAfterStart, nil
+	}
+	return w.fakeLiveKitClient.ListEgress(ctx, req)
 }

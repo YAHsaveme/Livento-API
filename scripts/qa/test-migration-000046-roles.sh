@@ -24,11 +24,22 @@ checks() { # <db>: the per-database scanner role owns the function, PUBLIC has n
   [[ "$acl" != *"{="* && "$acl" != *",="* ]] || { echo "FAIL PUBLIC EXECUTE: $acl"; return 1; }
   pol=$(q -d "$1" -c "select count(*) from pg_policy where polname='stream_sessions_p0_media_scan'")
   [[ "$pol" == 0 ]] || { echo "FAIL old policy present"; return 1; }
+  # the egress ledger: FORCEd RLS with a tenant policy, scoped definer function owned by the scanner role
+  [[ "$(q -d "$1" -c "select relrowsecurity and relforcerowsecurity from pg_class where relname='session_egress_ledger'")" == t ]] || { echo "FAIL ledger RLS not forced"; return 1; }
+  [[ "$(q -d "$1" -c "select count(*) from pg_policy where polrelid='session_egress_ledger'::regclass and polname='session_egress_ledger_tenant_isolation'")" == 1 ]] || { echo "FAIL ledger tenant policy"; return 1; }
+  [[ "$(q -d "$1" -c "select proowner::regrole from pg_proc where proname='p0_egress_due_v1'")" == "$owner" ]] || { echo "FAIL due function owner"; return 1; }
+  acl=$(q -d "$1" -c "select proacl from pg_proc where proname='p0_egress_due_v1'")
+  [[ "$acl" != *"{="* && "$acl" != *",="* ]] || { echo "FAIL PUBLIC EXECUTE on due function: $acl"; return 1; }
 }
 cleanup() {
-  for d in r46_a r46_b r46_c r46-col-a r46_col_a "$LONGDB"; do q -d postgres -c "drop database if exists \"$d\" with (force)" >/dev/null 2>&1 || true; done
+  local d r
+  for d in r46_a r46_b r46_c r46-col-a r46_col_a "$LONGDB"; do
+    [[ -n "$d" ]] || continue
+    r=$(role_of "$d" 2>/dev/null || true)
+    q -d postgres -c "drop database if exists \"$d\" with (force)" >/dev/null 2>&1 || true
+    [[ -z "$r" ]] || q -d postgres -c "drop role if exists $r" >/dev/null 2>&1 || true
+  done
   for r in r46_m1 r46_m2 r46_su; do q -d postgres -c "drop role if exists $r" >/dev/null 2>&1 || true; done
-  q -d postgres -Atc "select rolname from pg_roles where rolname like 'p0_media_scanner_%'" | while read -r r; do q -d postgres -c "drop role $r" >/dev/null 2>&1 || true; done
 }
 LONGDB=r46_$(printf 'x%.0s' $(seq 1 59))   # 63 characters
 trap cleanup EXIT

@@ -96,7 +96,11 @@ func (r *Runner) tick(ctx context.Context) {
 
 	// Guarantees "no egress outlives a terminal session" even if an inline stop failed, a client
 	// disconnected or the process crashed between the commit and the stop.
-	if n, err := r.usecase.ReconcileTerminalEgress(tickCtx, r.cfg.BatchSize); err != nil {
+	// Its own budget, derived from the process context and not from the sweepers' tickCtx: a hung
+	// LiveKit that ate the sweepers' budget must not starve the reconciler (or the other way round).
+	reconcileCtx, reconcileCancel := context.WithTimeout(ctx, minDuration(r.cfg.PollInterval, 30*time.Second))
+	defer reconcileCancel()
+	if n, err := r.usecase.ReconcileTerminalEgress(reconcileCtx, r.cfg.BatchSize); err != nil {
 		r.logger.Error("stream scheduler egress reconcile failed", "error", err)
 	} else if n > 0 {
 		r.logger.Info("stream scheduler stopped leftover egress of terminal sessions", "sessions", n)

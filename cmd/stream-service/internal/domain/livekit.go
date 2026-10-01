@@ -282,14 +282,22 @@ type GoLiveLocker interface {
 // under the egress lock). It lets terminal-session cleanup skip sessions that never had an egress,
 // carries the `stop_pending` marker when a stop failed, and feeds the reconciler.
 type EgressLedger interface {
+	// RecordEgressIntent writes the row that exists BEFORE LiveKit is called (state starting).
+	RecordEgressIntent(ctx context.Context, tenantID, sessionID, intentID string) error
+	// ResolveEgressIntent closes the intent row once the real row (or a clean failure) is known.
+	ResolveEgressIntent(ctx context.Context, tenantID, sessionID, intentID string) error
 	RecordEgressStarted(ctx context.Context, tenantID, sessionID, egressID string) error
-	// ActiveEgressRecords returns the egress ids of the session that are not stopped.
+	// ActiveEgressRecords returns the ids of the session's rows that are not stopped (including intents).
 	ActiveEgressRecords(ctx context.Context, tenantID, sessionID string) ([]string, error)
+	// MarkEgressStopped closes every open row (egress was seen and stopped).
 	MarkEgressStopped(ctx context.Context, tenantID, sessionID string) error
+	// SettleEgressRecords handles a cleanup whose LiveKit listing was empty: rows close only when the
+	// session is terminal and the row is older than settle; the rest are re-checked after settle.
+	SettleEgressRecords(ctx context.Context, tenantID, sessionID string, settle time.Duration) error
 	// MarkEgressStopPending records a failed stop (attempts+1, exponential backoff before the next try).
 	MarkEgressStopPending(ctx context.Context, tenantID, sessionID, lastError string) error
-	// ListTerminalEgressToReconcile returns terminal sessions that still carry non-stopped egress
-	// records whose next attempt is due, oldest due first.
+	// ListTerminalEgressToReconcile returns terminal sessions that still carry non-stopped rows whose
+	// next attempt is due, oldest due first. (`now` serves test doubles; PostgreSQL uses database time.)
 	ListTerminalEgressToReconcile(ctx context.Context, now time.Time, limit int) ([]EgressCleanupItem, error)
 }
 

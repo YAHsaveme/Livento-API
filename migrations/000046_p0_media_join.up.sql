@@ -92,6 +92,36 @@ CREATE POLICY p0_media_sessions_tenant_isolation ON p0_media_sessions
     USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
 
+-- Durable egress ledger (rounds 5 and 6): one row per egress start, written by the egress start under
+-- the per-session egress lock. An INTENT row (state 'starting', egress_id 'pending:<key>') is written
+-- BEFORE LiveKit is called, so a crash or a lost response cannot leave an egress without a row; it is
+-- replaced by the real row (state 'started') after the start. Terminal-session cleanup skips only
+-- sessions with no non-stopped row, a failed stop is recorded stop_pending (attempts, backoff), and the
+-- scheduler reconciler retries rows of terminal sessions. Internal ops table: no URL or key.
+-- Like every other table here: FORCEd tenant RLS (every repository call sets app.current_tenant);
+-- the reconciler's one cross-tenant read is the definer function p0_egress_due_v1 below.
+CREATE TABLE session_egress_ledger (
+    tenant_id UUID NOT NULL,
+    stream_session_id UUID NOT NULL,
+    egress_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'started',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, stream_session_id, egress_id),
+    FOREIGN KEY (tenant_id, stream_session_id) REFERENCES stream_sessions (tenant_id, id) ON DELETE CASCADE,
+    CONSTRAINT session_egress_ledger_state_check CHECK (state IN ('starting', 'started', 'stop_pending', 'stopped'))
+);
+CREATE INDEX idx_session_egress_ledger_due ON session_egress_ledger (next_attempt_at) WHERE state <> 'stopped';
+
+ALTER TABLE session_egress_ledger ENABLE ROW LEVEL SECURITY;
+ALTER TABLE session_egress_ledger FORCE ROW LEVEL SECURITY;
+CREATE POLICY session_egress_ledger_tenant_isolation ON session_egress_ledger
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+
 -- The media join worker lists work across tenants (ListMediaWork). There is NO policy opened by a
 -- session setting: any role that can run SQL can SET a custom GUC, so a setting-gated policy is
 -- no isolation at all (round-3 HIGH). The only cross-tenant path is the SECURITY DEFINER function
@@ -123,10 +153,12 @@ BEGIN
             quote_ident(scanner), quote_ident(migrator), quote_ident(scanner), quote_ident(migrator), quote_ident(scanner);
     END;
 
-    EXECUTE format('GRANT SELECT (id, tenant_id, platform, status, catalog_preparation_mode, created_at) ON public.stream_sessions TO %I', scanner);
+    EXECUTE format('GRANT SELECT (id, tenant_id, platform, status, catalog_preparation_mode, created_at, updated_at) ON public.stream_sessions TO %I', scanner);
+    EXECUTE format('GRANT SELECT (tenant_id, stream_session_id, state, next_attempt_at) ON public.session_egress_ledger TO %I', scanner);
     EXECUTE format('GRANT SELECT (id, tenant_id, stream_session_id, state, updated_at) ON public.p0_media_sessions TO %I', scanner);
     EXECUTE format('CREATE POLICY p0_media_sessions_scanner_select ON public.p0_media_sessions FOR SELECT TO %I USING (true)', scanner);
-    EXECUTE format('CREATE POLICY stream_sessions_p0_media_scanner_select ON public.stream_sessions FOR SELECT TO %I USING (platform = ''facebook'')', scanner);
+    EXECUTE format('CREATE POLICY stream_sessions_p0_media_scanner_select ON public.stream_sessions FOR SELECT TO %I USING (platform = ''facebook'' OR status IN (''ended'', ''failed'', ''canceled''))', scanner);
+    EXECUTE format('CREATE POLICY session_egress_ledger_scanner_select ON public.session_egress_ledger FOR SELECT TO %I USING (true)', scanner);
 
     -- Fair rotation: least recently touched first (a claim bumps p0_media_sessions.updated_at, and
     -- sessions without a media row sort first), so a batch smaller than the backlog cannot starve.
@@ -146,14 +178,33 @@ BEGIN
         ORDER BY COALESCE(max(m.updated_at), '-infinity'::timestamptz), min(s.created_at), s.id
         LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 200)
     $fn$;
+    -- The reconciler's cross-tenant read: due, non-stopped ledger rows of terminal sessions (not in the
+    -- last 10 s), oldest due first. Database time throughout. Returns only (tenant_id, session_id).
+    CREATE FUNCTION public.p0_egress_due_v1(p_limit integer)
+    RETURNS TABLE (tenant_id uuid, session_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, pg_temp
+    AS $fn$
+        SELECT l.tenant_id, l.stream_session_id
+        FROM public.session_egress_ledger l
+        JOIN public.stream_sessions s ON s.tenant_id = l.tenant_id AND s.id = l.stream_session_id
+        WHERE l.state <> 'stopped' AND l.next_attempt_at <= now()
+          AND s.status IN ('ended', 'failed', 'canceled') AND s.updated_at <= now() - interval '10 seconds'
+        GROUP BY l.tenant_id, l.stream_session_id
+        ORDER BY min(l.next_attempt_at), l.stream_session_id
+        LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 200)
+    $fn$;
+    REVOKE ALL ON FUNCTION public.p0_egress_due_v1(integer) FROM PUBLIC;
     REVOKE ALL ON FUNCTION public.p0_media_work_v1(integer) FROM PUBLIC;
     EXECUTE format('GRANT CREATE ON SCHEMA public TO %I', scanner);  -- required to receive ownership (PostgreSQL 15+)
     EXECUTE format('ALTER FUNCTION public.p0_media_work_v1(integer) OWNER TO %I', scanner);
+    EXECUTE format('ALTER FUNCTION public.p0_egress_due_v1(integer) OWNER TO %I', scanner);
     EXECUTE format('REVOKE CREATE ON SCHEMA public FROM %I', scanner);
     -- The owner change discards the old owner's ACL entry, so the migration role (the service role in
     -- an owner-shaped deployment) gets EXECUTE, with grant option for worker roles, as the new owner.
     EXECUTE format('SET ROLE %I', scanner);
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.p0_media_work_v1(integer) TO %I WITH GRANT OPTION', migrator);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION public.p0_egress_due_v1(integer) TO %I WITH GRANT OPTION', migrator);
     RESET ROLE;
     -- Drop the temporary SET-able membership. A creating CREATEROLE role keeps the ADMIN OPTION that
     -- PostgreSQL gave it at CREATE ROLE (it cannot be revoked without a superuser); see the runbook.
@@ -239,23 +290,3 @@ COMMENT ON TABLE p0_media_sessions IS
     'P0-FB-010 D5: one server-owned media join per Facebook P0 execution generation. No stream key or URL is stored.';
 COMMENT ON TABLE p0_media_health_intervals IS
     'P0-FB-010 D5: API-owned media/platform unusable intervals (FLAG-010-1); close-once.';
-
--- Durable egress ledger (round 5): one row per egress started for a session, written by the egress
--- start under the per-session egress lock. Terminal-session cleanup skips sessions without a row,
--- a failed stop is recorded as stop_pending (attempts, backoff), and the scheduler reconciler
--- retries rows of terminal sessions until the egress is stopped. Internal ops table: no URL or key.
-CREATE TABLE session_egress_ledger (
-    tenant_id UUID NOT NULL,
-    stream_session_id UUID NOT NULL,
-    egress_id TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'started',
-    attempts INTEGER NOT NULL DEFAULT 0,
-    last_error TEXT NOT NULL DEFAULT '',
-    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (tenant_id, stream_session_id, egress_id),
-    FOREIGN KEY (tenant_id, stream_session_id) REFERENCES stream_sessions (tenant_id, id) ON DELETE CASCADE,
-    CONSTRAINT session_egress_ledger_state_check CHECK (state IN ('started', 'stop_pending', 'stopped'))
-);
-CREATE INDEX idx_session_egress_ledger_due ON session_egress_ledger (next_attempt_at) WHERE state <> 'stopped';

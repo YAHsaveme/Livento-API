@@ -6,47 +6,101 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"github.com/livento/livento/cmd/stream-service/internal/usecase"
 )
 
+// ledgerTx runs fn on the OWNER pool in a transaction with the tenant of e set (the table is FORCEd).
+func (e *p0Env) ledgerTx(fn func(tx pgx.Tx) error) error {
+	tx, err := e.db.Begin(e.t.Context())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(e.t.Context(), `SELECT set_config('app.current_tenant', $1, true)`, e.tenant); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(e.t.Context())
+}
+
 // Durable egress ledger (migration 000046) on real PostgreSQL, as the table owner and as a
-// non-owner role: record, list active, stop_pending with backoff, stopped.
-func TestEgressLedgerRecordPendingBackoffAndStopped(t *testing.T) {
+// non-owner role: intent, real row, stop_pending with backoff, settle rule, stopped.
+func TestEgressLedgerIntentPendingBackoffSettleAndStopped(t *testing.T) {
 	forEachRole(t, func(t *testing.T, e *p0Env) {
 		ctx := context.Background()
 		repo := &postgresStreamRepo{db: e.app}
 		if ids, err := repo.ActiveEgressRecords(ctx, e.tenant, e.session); err != nil || len(ids) != 0 {
 			t.Fatalf("fresh session: %v %v", ids, err)
 		}
+		// The intent row exists before LiveKit is called; the real row replaces it.
+		if err := repo.RecordEgressIntent(ctx, e.tenant, e.session, "k1"); err != nil {
+			t.Fatal(err)
+		}
+		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 || ids[0] != "pending:k1" {
+			t.Fatalf("active after intent = %v", ids)
+		}
 		for range 2 { // idempotent
 			if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_1"); err != nil {
 				t.Fatal(err)
 			}
 		}
+		if err := repo.ResolveEgressIntent(ctx, e.tenant, e.session, "k1"); err != nil {
+			t.Fatal(err)
+		}
 		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 || ids[0] != "EG_1" {
 			t.Fatalf("active = %v", ids)
 		}
-		if err := repo.MarkEgressStopPending(ctx, e.tenant, e.session, "livekit unavailable"); err != nil {
+		// An error text with invalid UTF-8 must not make the update fail.
+		if err := repo.MarkEgressStopPending(ctx, e.tenant, e.session, "livekit unavailable \xe2\x82"); err != nil {
 			t.Fatal(err)
 		}
 		var state string
 		var attempts int
-		var wait time.Duration
 		var seconds float64
-		if err := e.db.QueryRow(ctx, `SELECT state, attempts, extract(epoch FROM next_attempt_at - now())
-			FROM session_egress_ledger WHERE stream_session_id = $1`, e.session).Scan(&state, &attempts, &seconds); err != nil {
-			t.Fatal(err)
+		read := func() {
+			if err := e.ledgerTx(func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `SELECT state, attempts, extract(epoch FROM next_attempt_at - now())
+					FROM session_egress_ledger WHERE stream_session_id = $1 AND egress_id = 'EG_1'`, e.session).Scan(&state, &attempts, &seconds)
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}
-		wait = time.Duration(seconds * float64(time.Second))
-		if state != "stop_pending" || attempts != 1 || wait < 20*time.Second || wait > 40*time.Second {
-			t.Fatalf("pending row: state=%s attempts=%d next in %s, want stop_pending/1/~30s", state, attempts, wait)
+		read()
+		if state != "stop_pending" || attempts != 1 || seconds < 20 || seconds > 40 {
+			t.Fatalf("pending row: state=%s attempts=%d next in %.0fs, want stop_pending/1/~30s", state, attempts, seconds)
 		}
 		if err := repo.MarkEgressStopPending(ctx, e.tenant, e.session, "again"); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.db.QueryRow(ctx, `SELECT extract(epoch FROM next_attempt_at - now()) FROM session_egress_ledger WHERE stream_session_id = $1`, e.session).Scan(&seconds); err != nil || seconds < 50 {
-			t.Fatalf("second failure backs off %.0fs, want ~60s (%v)", seconds, err)
+		if read(); seconds < 50 {
+			t.Fatalf("second failure backs off %.0fs, want ~60s", seconds)
+		}
+		// Settle: an empty listing must not close a young row, nor any row of a live session.
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 {
+			t.Fatalf("settle closed a row of a live session: %v", ids)
+		}
+		e.exec(`UPDATE stream_sessions SET status = 'ended' WHERE id = $1`, e.session)
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 {
+			t.Fatalf("settle closed a terminal session's row younger than the settle delay: %v", ids)
+		}
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, 0); err != nil {
+			t.Fatal(err)
+		}
+		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 0 {
+			t.Fatalf("settle did not close a terminal session's old row: %v", ids)
+		}
+		if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_2"); err != nil {
+			t.Fatal(err)
 		}
 		if err := repo.MarkEgressStopped(ctx, e.tenant, e.session); err != nil {
 			t.Fatal(err)
@@ -57,60 +111,140 @@ func TestEgressLedgerRecordPendingBackoffAndStopped(t *testing.T) {
 	})
 }
 
-// The reconciler's query: terminal sessions only, past the 10 s grace, due rows only, one item per session.
-func TestEgressLedgerListsOnlyDueTerminalSessions(t *testing.T) {
-	e := newP0Env(t, roleOwner)
-	ctx := context.Background()
-	repo := &postgresStreamRepo{db: e.db}
-	if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_2"); err != nil {
-		t.Fatal(err)
-	}
-	has := func(now time.Time) bool {
-		items, err := repo.ListTerminalEgressToReconcile(ctx, now, 200)
+// The reconciler's cross-tenant query is the definer function p0_egress_due_v1: terminal sessions
+// only, past the 10 s grace, due rows only, one item per session, database time; it works for the
+// owner and for a non-owner role that was granted EXECUTE.
+func TestEgressDueFunctionListsOnlyDueTerminalSessionsForBothRoles(t *testing.T) {
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		repo := &postgresStreamRepo{db: e.app}
+		for _, id := range []string{"EG_1", "EG_2"} {
+			if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		has := func() bool {
+			items, err := repo.ListTerminalEgressToReconcile(ctx, time.Time{}, 200)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, i := range items {
+				if i.SessionID == e.session && i.TenantID == e.tenant {
+					n++
+				}
+			}
+			if n > 1 {
+				t.Fatalf("session listed %d times", n)
+			}
+			return n == 1
+		}
+		if has() {
+			t.Fatal("a preparing session was listed")
+		}
+		e.exec(`ALTER TABLE stream_sessions DISABLE TRIGGER USER`) // updated_at is trigger-managed
+		defer e.exec(`ALTER TABLE stream_sessions ENABLE TRIGGER USER`)
+		e.exec(`UPDATE stream_sessions SET status = 'ended', updated_at = now() WHERE id = $1`, e.session)
+		if has() {
+			t.Fatal("a session that ended just now was listed (inline cleanup may still be running)")
+		}
+		e.exec(`UPDATE stream_sessions SET updated_at = now() - interval '1 minute' WHERE id = $1`, e.session)
+		if !has() {
+			t.Fatal("an ended session with started egress was not listed")
+		}
+		if err := repo.MarkEgressStopPending(ctx, e.tenant, e.session, "x"); err != nil {
+			t.Fatal(err)
+		}
+		if has() {
+			t.Fatal("a session inside its backoff window was listed (tight loop)")
+		}
+		if err := e.ledgerTx(func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `UPDATE session_egress_ledger SET next_attempt_at = now() - interval '1 second' WHERE stream_session_id = $1`, e.session)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !has() {
+			t.Fatal("a due pending session was not listed")
+		}
+		if err := repo.MarkEgressStopped(ctx, e.tenant, e.session); err != nil {
+			t.Fatal(err)
+		}
+		if has() {
+			t.Fatal("a stopped session was listed")
+		}
+	})
+}
+
+// Review 3 F2: the ledger is as tenant-isolated as every other table of the migration. A role that
+// holds the documented grants cannot read or change another tenant's rows with no tenant, a wrong
+// tenant, or the old scan setting; it cannot assume the scanner role; the cross-tenant reconciler
+// list works only through the function, which needs EXECUTE.
+func TestEgressLedgerTenantIsolationForBothRoles(t *testing.T) {
+	forEachRole(t, func(t *testing.T, a *p0Env) {
+		b := newP0Env(t, a.mode)
+		ctx := context.Background()
+		for _, e := range []*p0Env{a, b} {
+			if err := (&postgresStreamRepo{db: e.app}).RecordEgressStarted(ctx, e.tenant, e.session, "EG_"+e.tenant[:8]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, settings := range []map[string]string{
+			{"app.current_tenant": a.tenant},
+			nil,
+			{"app.current_tenant": ""},
+			{"app.p0_media_scan": "on"},
+			{"app.p0_media_scan": "on", "app.current_tenant": a.tenant},
+		} {
+			own, foreign := a.scopedCounts("session_egress_ledger", a.tenant, settings)
+			wantOwn := 0
+			if settings["app.current_tenant"] == a.tenant {
+				wantOwn = 1
+			}
+			if foreign != 0 || own != wantOwn {
+				t.Fatalf("settings %v: own=%d foreign=%d, want %d and 0", settings, own, foreign, wantOwn)
+			}
+		}
+		// A write under A's tenant cannot touch B's rows (0 rows affected, not an error).
+		tx, err := a.app.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		n := 0
-		for _, i := range items {
-			if i.SessionID == e.session {
-				n++
-			}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, a.tenant); err != nil {
+			t.Fatal(err)
 		}
-		if n > 1 {
-			t.Fatalf("session listed %d times", n)
+		tag, err := tx.Exec(ctx, `UPDATE session_egress_ledger SET state = 'stopped' WHERE tenant_id = $1`, b.tenant)
+		if err != nil || tag.RowsAffected() != 0 {
+			t.Fatalf("cross-tenant update: rows=%d err=%v", tag.RowsAffected(), err)
 		}
-		return n == 1
-	}
-	soon, later := time.Now(), time.Now().Add(time.Minute) // stream_sessions.updated_at is trigger-managed
-	if has(later) {
-		t.Fatal("a preparing session was listed")
-	}
-	e.exec(`UPDATE stream_sessions SET status = 'ended', updated_at = now() WHERE id = $1`, e.session)
-	if has(soon) {
-		t.Fatal("a session that ended just now was listed (inline cleanup may still be running)")
-	}
-	if !has(later) {
-		t.Fatal("an ended session with started egress was not listed")
-	}
-	if err := repo.MarkEgressStopPending(ctx, e.tenant, e.session, "x"); err != nil {
-		t.Fatal(err)
-	}
-	if has(soon.Add(20 * time.Second)) {
-		t.Fatal("a session inside its backoff window was listed (tight loop)")
-	}
-	e.exec(`UPDATE session_egress_ledger SET next_attempt_at = now() - interval '1 second' WHERE stream_session_id = $1`, e.session)
-	if !has(later) {
-		t.Fatal("a due pending session was not listed")
-	}
-	if err := repo.MarkEgressStopped(ctx, e.tenant, e.session); err != nil {
-		t.Fatal(err)
-	}
-	if has(later) {
-		t.Fatal("a stopped session was listed")
-	}
+		if _, err := tx.Exec(ctx, `INSERT INTO session_egress_ledger (tenant_id, stream_session_id, egress_id) VALUES ($1, $2, 'forged')`, b.tenant, b.session); err == nil {
+			t.Fatal("inserted a row for another tenant")
+		}
+		_ = tx.Rollback(ctx)
+		// Nobody can assume the scanner role, and the due-list function needs EXECUTE.
+		var scanner string
+		if err := a.db.QueryRow(ctx, `SELECT proowner::regrole::text FROM pg_proc WHERE proname = 'p0_egress_due_v1'`).Scan(&scanner); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.app.Exec(ctx, `SET ROLE `+scanner); err == nil {
+			t.Fatalf("SET ROLE %s succeeded", scanner)
+		}
+		a.exec(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p010_noexec') THEN CREATE ROLE p010_noexec NOLOGIN; END IF; END $$;
+			GRANT p010_noexec TO CURRENT_USER WITH SET TRUE`)
+		conn, err := a.db.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Release()
+		if _, err := conn.Exec(ctx, `SET ROLE p010_noexec`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, `SELECT * FROM p0_egress_due_v1(10)`); err == nil {
+			t.Fatal("role without EXECUTE ran the due-list function")
+		}
+		_, _ = conn.Exec(ctx, `RESET ROLE`)
+	})
 }
 
 type pgEngine struct {
@@ -130,15 +264,17 @@ func (g *pgEngine) count() int {
 	return len(g.active)
 }
 
-func (g *pgEngine) StopActiveEgress(context.Context, string, string) error {
+func (g *pgEngine) StopActiveEgress(context.Context, string, string) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	n := len(g.active)
 	clear(g.active)
-	return nil
+	return n, nil
 }
 
 func (g *pgEngine) TerminateSession(ctx context.Context, t, s string) error {
-	return g.StopActiveEgress(ctx, t, s)
+	_, err := g.StopActiveEgress(ctx, t, s)
+	return err
 }
 
 type nopPublisher struct{}
@@ -149,8 +285,7 @@ func (nopPublisher) PublishSessionEvent(context.Context, domain.StreamLifecycleE
 
 // Review 2 F3 on the REAL PostgreSQL lock (pg_advisory_lock honours its context): the request that
 // cancels a session ends while an egress start still holds the lock. The cleanup waits on its own
-// context, so the egress is stopped and the call succeeds. With the request context for the lock
-// wait (the earlier design) the stop was skipped and the egress leaked.
+// context, so the egress is stopped and the call succeeds.
 func TestCancelWithEndedRequestContextStillStopsEgressUnderRealLock(t *testing.T) {
 	e := newP0Env(t, roleOwner)
 	repo, _ := smallPoolRepo(t, 4)

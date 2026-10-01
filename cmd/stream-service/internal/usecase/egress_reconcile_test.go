@@ -16,7 +16,9 @@ import (
 
 // Static guard for the choke point: every use-case function that commits a session transition or a
 // scheduler claim must call afterTerminalCommit / terminateRuntime / cleanupEgress, so a new terminal
-// path cannot be added without the egress cleanup.
+// path cannot be added without the egress cleanup. The call must come after the commit in source
+// order; that it is reachable and effective is shown by TestEveryTerminalPathRunsTheEgressCleanup,
+// which drives every entry point (this scan alone cannot see dead code).
 func TestTerminalTransitionCallSitesUseTheCleanupChokePoint(t *testing.T) {
 	committers := map[string]bool{
 		"TransitionSession": true, "TransitionWithRuntimeReadiness": true,
@@ -41,15 +43,15 @@ func TestTerminalTransitionCallSitesUseTheCleanupChokePoint(t *testing.T) {
 			if !ok || fn.Body == nil {
 				continue
 			}
-			commits, cleans := "", false
+			commits, firstCommit, lastCleanup := "", token.NoPos, token.NoPos
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				if call, ok := n.(*ast.CallExpr); ok {
 					if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-						if committers[sel.Sel.Name] {
-							commits = sel.Sel.Name
+						if committers[sel.Sel.Name] && (firstCommit == token.NoPos || call.Pos() < firstCommit) {
+							commits, firstCommit = sel.Sel.Name, call.Pos()
 						}
-						if cleanup[sel.Sel.Name] {
-							cleans = true
+						if cleanup[sel.Sel.Name] && call.Pos() > lastCleanup {
+							lastCleanup = call.Pos()
 						}
 					}
 				}
@@ -57,8 +59,10 @@ func TestTerminalTransitionCallSitesUseTheCleanupChokePoint(t *testing.T) {
 			})
 			if commits != "" {
 				checked++
-				if !cleans {
-					t.Errorf("%s (%s) commits a session transition via %s without the egress cleanup choke point", fn.Name.Name, entry.Name(), commits)
+				// The cleanup must follow the commit in source order (a call before the commit, or
+				// none, would not clean up what the commit made terminal).
+				if lastCleanup == token.NoPos || lastCleanup < firstCommit {
+					t.Errorf("%s (%s) commits a session transition via %s without the egress cleanup choke point after it", fn.Name.Name, entry.Name(), commits)
 				}
 			}
 		}

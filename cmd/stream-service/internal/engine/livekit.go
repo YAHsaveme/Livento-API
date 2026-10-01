@@ -19,16 +19,18 @@ func NewLiveKitStreamEngine(client *livekit.Client, roomResolver domain.LiveKitR
 	return &LiveKitStreamEngine{client: client, roomResolver: roomResolver}
 }
 
-// StopActiveEgress stops the session room's active egress without deleting the room.
-func (e *LiveKitStreamEngine) StopActiveEgress(ctx context.Context, tenantID, sessionID string) error {
+// StopActiveEgress stops the session room's active egress without deleting the room and returns how
+// many egress it found (an empty listing is not proof that none exists).
+func (e *LiveKitStreamEngine) StopActiveEgress(ctx context.Context, tenantID, sessionID string) (int, error) {
 	if e == nil || e.client == nil {
-		return nil
+		return 0, nil
 	}
 	roomName, err := e.roomName(ctx, tenantID, sessionID)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return errors.Join(e.stopActiveEgress(ctx, roomName)...)
+	n, errs := e.stopActiveEgress(ctx, roomName)
+	return n, errors.Join(errs...)
 }
 
 func (e *LiveKitStreamEngine) roomName(ctx context.Context, tenantID, sessionID string) (string, error) {
@@ -44,8 +46,9 @@ func (e *LiveKitStreamEngine) roomName(ctx context.Context, tenantID, sessionID 
 	return roomName, nil
 }
 
-func (e *LiveKitStreamEngine) stopActiveEgress(ctx context.Context, roomName string) []error {
+func (e *LiveKitStreamEngine) stopActiveEgress(ctx context.Context, roomName string) (int, []error) {
 	var errs []error
+	found := 0
 	activeEgress, err := e.client.ListEgress(ctx, livekit.EgressListOptions{RoomName: roomName, Active: true})
 	if err != nil {
 		errs = append(errs, fmt.Errorf("list active egress: %w", err))
@@ -55,11 +58,12 @@ func (e *LiveKitStreamEngine) stopActiveEgress(ctx context.Context, roomName str
 		if egressID == "" {
 			continue
 		}
+		found++
 		if _, err := e.client.StopEgress(ctx, egressID); err != nil {
 			errs = append(errs, fmt.Errorf("stop egress %s: %w", egressID, err))
 		}
 	}
-	return errs
+	return found, errs
 }
 
 // TerminateSession force-closes the LiveKit room used by a stream session.

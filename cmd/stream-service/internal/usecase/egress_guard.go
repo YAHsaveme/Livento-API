@@ -6,32 +6,37 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 )
 
 // The egress guarantee: no egress outlives a terminal session.
 //
-//  1. A session that becomes ending, ended, canceled or failed goes through ONE function,
-//     afterTerminalCommit, after its transition is committed (transition, readinessTransition and
-//     the scheduler sweepers all call it; TestEveryTerminalPathRunsTheEgressCleanup enforces it).
-//  2. The cleanup is best effort and decoupled from the request: it runs on its own context with its
-//     own deadlines for the lock wait and for the stop, so a client disconnect cannot skip it. It
-//     is skipped without touching PostgreSQL or LiveKit when the ledger shows no egress for the
-//     session. A failure is logged, recorded as stop_pending in the ledger and never fails the
-//     committed transition.
+//  1. The egress start writes an INTENT row (state starting) to the durable ledger BEFORE it calls
+//     LiveKit, under the per-session egress lock, then replaces it by the real row. Every ledger
+//     write failure is fatal on every path (a failed write after LiveKit started an egress stops that
+//     egress and fails the call), so an egress cannot exist without a row: not after a crash, not
+//     after a lost start response.
+//  2. A session that becomes ending, ended, canceled or failed goes through ONE function,
+//     afterTerminalCommit, after its transition is committed (transition, readinessTransition and the
+//     scheduler sweepers all call it; TestTerminalTransitionCallSitesUseTheCleanupChokePoint and
+//     TestEveryTerminalPathRunsTheEgressCleanup enforce it). The cleanup is best effort: it never fails
+//     the committed transition, uses its own deadlines (a request context cannot skip it; scheduler
+//     callers are bound by the tick's budget), is skipped without PostgreSQL or LiveKit work when the
+//     ledger has no open row, and records a failure as stop_pending.
 //  3. The egress start holds the same per-session lock for start plus a session re-check, so an
 //     interleaved start either sees the new state and stops its own egress, or the cleanup waits for
 //     it and then stops that egress.
-//  4. ReconcileTerminalEgress (scheduler tick) retries what is still recorded for a terminal session
-//     with backoff, which also covers a crash between the commit and the stop.
+//  4. ReconcileTerminalEgress (scheduler tick, own budget) retries open rows of terminal sessions with
+//     backoff. A listing that finds no egress closes a row only when the session is terminal and the
+//     row is older than egressSettle (a single empty listing proves nothing).
 
-// egressStopTimeout bounds every egress stop, and egressLockWait the wait for the lock, on their own
-// contexts, so a hung stop cannot hold a dedicated egress-lock connection (8 per replica) forever.
-// Variables so tests can shorten them.
+// Bounds. Variables so tests can shorten them.
 var (
-	egressStopTimeout = 15 * time.Second
-	egressLockWait    = 15 * time.Second
+	egressStopTimeout = 10 * time.Second
+	egressLockWait    = 5 * time.Second
 	ledgerWriteBound  = 5 * time.Second
+	egressSettle      = 60 * time.Second
 )
 
 // localEgressLocks is the process-local stand-in for the PostgreSQL egress lock (dev and tests).
@@ -56,8 +61,38 @@ func ledgerCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteBound)
 }
 
+func logLedger(op string, err error, tenantID, sessionID string) {
+	if err != nil {
+		slog.Error("egress ledger write failed", "op", op, "tenant_id", tenantID, "session_id", sessionID, "error", err)
+	}
+}
+
 // ---- egress start side -------------------------------------------------------------------------
 
+// recordIntent writes the intent row before LiveKit is called. Fatal on failure.
+func (u *liveKitRuntimeUsecase) recordIntent(ctx context.Context, tenantID, sessionID string) (string, error) {
+	l := ledgerOf(u.sessions)
+	if l == nil {
+		return "", nil
+	}
+	intent := uuid.NewString()
+	lctx, cancel := ledgerCtx(ctx)
+	defer cancel()
+	if err := l.RecordEgressIntent(lctx, tenantID, sessionID, intent); err != nil {
+		return "", fmt.Errorf("record egress intent: %w", err)
+	}
+	return intent, nil
+}
+
+func (u *liveKitRuntimeUsecase) resolveIntent(ctx context.Context, tenantID, sessionID, intent string) {
+	if l := ledgerOf(u.sessions); l != nil && intent != "" {
+		lctx, cancel := ledgerCtx(ctx)
+		defer cancel()
+		logLedger("resolve_intent", l.ResolveEgressIntent(lctx, tenantID, sessionID, intent), tenantID, sessionID)
+	}
+}
+
+// recordEgress writes the real row. Fatal on failure (callers stop an egress they just created).
 func (u *liveKitRuntimeUsecase) recordEgress(ctx context.Context, tenantID, sessionID, egressID string) error {
 	l := ledgerOf(u.sessions)
 	if l == nil {
@@ -65,13 +100,23 @@ func (u *liveKitRuntimeUsecase) recordEgress(ctx context.Context, tenantID, sess
 	}
 	lctx, cancel := ledgerCtx(ctx)
 	defer cancel()
-	return l.RecordEgressStarted(lctx, tenantID, sessionID, egressID)
+	if err := l.RecordEgressStarted(lctx, tenantID, sessionID, egressID); err != nil {
+		return fmt.Errorf("record egress %s: %w", egressID, err)
+	}
+	return nil
 }
 
-func (u *liveKitRuntimeUsecase) recordEgressBestEffort(ctx context.Context, tenantID, sessionID, egressID string) {
-	if err := u.recordEgress(ctx, tenantID, sessionID, egressID); err != nil {
-		slog.Error("egress ledger write failed", "tenant_id", tenantID, "session_id", sessionID, "egress_id", egressID, "error", err)
+// recordOrStop records an egress this call just created (start or recovery); if the row cannot be
+// written the egress is stopped and the call fails.
+func (u *liveKitRuntimeUsecase) recordOrStop(ctx context.Context, tenantID, sessionID, egressID string) error {
+	err := u.recordEgress(ctx, tenantID, sessionID, egressID)
+	if err == nil {
+		return nil
 	}
+	if stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, egressID); stopErr != nil {
+		return fmt.Errorf("%w; %v", stopErr, err)
+	}
+	return err
 }
 
 // stopEgressBounded is the compensating stop of the start path: its own deadline, and a failure is
@@ -84,9 +129,9 @@ func (u *liveKitRuntimeUsecase) stopEgressBounded(ctx context.Context, tenantID,
 		lctx, lcancel := ledgerCtx(ctx)
 		defer lcancel()
 		if err != nil {
-			_ = l.MarkEgressStopPending(lctx, tenantID, sessionID, err.Error())
+			logLedger("mark_pending", l.MarkEgressStopPending(lctx, tenantID, sessionID, err.Error()), tenantID, sessionID)
 		} else {
-			_ = l.MarkEgressStopped(lctx, tenantID, sessionID)
+			logLedger("mark_stopped", l.MarkEgressStopped(lctx, tenantID, sessionID), tenantID, sessionID)
 		}
 	}
 	if err != nil {
@@ -98,9 +143,9 @@ func (u *liveKitRuntimeUsecase) stopEgressBounded(ctx context.Context, tenantID,
 
 // ---- terminal side -----------------------------------------------------------------------------
 
-// egressStopper is implemented by the LiveKit stream engine.
+// egressStopper is implemented by the LiveKit stream engine. It returns how many egress it found.
 type egressStopper interface {
-	StopActiveEgress(ctx context.Context, tenantID, sessionID string) error
+	StopActiveEgress(ctx context.Context, tenantID, sessionID string) (int, error)
 }
 
 // egressCleanupStatus reports whether entering status `to` triggers the egress cleanup.
@@ -114,14 +159,16 @@ func egressCleanupStatus(to domain.StreamStatus) bool {
 
 // afterTerminalCommit is the single choke point run after a session was committed as ending or
 // terminal. It never fails the caller: errors are logged and recorded (see the guarantee above).
-// terminateRuntime also closes the room (sweepers, emergency stop).
-func (u *streamUsecase) afterTerminalCommit(ctx context.Context, tenantID, sessionID string, terminateRuntime bool) {
-	_ = u.cleanupEgress(ctx, tenantID, sessionID, terminateRuntime)
+// terminateRuntime also closes the room (sweepers, emergency stop). bound=true (scheduler callers)
+// makes the cleanup stop with ctx, i.e. within the tick's budget; request-driven callers use their
+// own deadlines instead so a client disconnect cannot skip it.
+func (u *streamUsecase) afterTerminalCommit(ctx context.Context, tenantID, sessionID string, terminateRuntime, bound bool) {
+	_ = u.cleanupEgress(ctx, tenantID, sessionID, terminateRuntime, bound)
 }
 
-// cleanupEgress stops the session's egress (and, with terminateRuntime, deletes the room) on its own
-// context. It returns the error for callers that report it (emergency-stop metadata, reconciler).
-func (u *streamUsecase) cleanupEgress(ctx context.Context, tenantID, sessionID string, terminateRuntime bool) error {
+// cleanupEgress stops the session's egress (and, with terminateRuntime, deletes the room). It
+// returns the error for callers that report it (emergency-stop metadata, reconciler).
+func (u *streamUsecase) cleanupEgress(ctx context.Context, tenantID, sessionID string, terminateRuntime, bound bool) error {
 	if u.engine == nil {
 		return nil
 	}
@@ -129,30 +176,41 @@ func (u *streamUsecase) cleanupEgress(ctx context.Context, tenantID, sessionID s
 	if !terminateRuntime && stopper == nil {
 		return nil
 	}
-	ledger := ledgerOf(u.repo)
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), egressLockWait+egressStopTimeout)
+	base := context.WithoutCancel(ctx)
+	if bound {
+		base = ctx
+	}
+	cctx, cancel := context.WithTimeout(base, egressLockWait+egressStopTimeout)
 	defer cancel()
+	ledger := ledgerOf(u.repo)
 	if !terminateRuntime && ledger != nil {
-		// Cheap skip: no PostgreSQL lock connection, no LiveKit call for sessions with no egress.
+		// Cheap skip: no PostgreSQL lock connection, no LiveKit call without an open ledger row.
 		if ids, err := ledger.ActiveEgressRecords(cctx, tenantID, sessionID); err == nil && len(ids) == 0 {
 			return nil
 		}
 	}
+	found := 0
 	err := withEgressLock(cctx, u.repo, tenantID, sessionID, func() error {
 		sctx, scancel := context.WithTimeout(cctx, egressStopTimeout)
 		defer scancel()
 		if terminateRuntime {
+			found = 1 // closing the room ends its egress
 			return u.engine.TerminateSession(sctx, tenantID, sessionID)
 		}
-		return stopper.StopActiveEgress(sctx, tenantID, sessionID)
+		n, err := stopper.StopActiveEgress(sctx, tenantID, sessionID)
+		found = n
+		return err
 	})
 	if ledger != nil {
 		lctx, lcancel := ledgerCtx(ctx)
 		defer lcancel()
-		if err != nil {
-			_ = ledger.MarkEgressStopPending(lctx, tenantID, sessionID, err.Error())
-		} else {
-			_ = ledger.MarkEgressStopped(lctx, tenantID, sessionID)
+		switch {
+		case err != nil:
+			logLedger("mark_pending", ledger.MarkEgressStopPending(lctx, tenantID, sessionID, err.Error()), tenantID, sessionID)
+		case found > 0:
+			logLedger("mark_stopped", ledger.MarkEgressStopped(lctx, tenantID, sessionID), tenantID, sessionID)
+		default:
+			logLedger("settle", ledger.SettleEgressRecords(lctx, tenantID, sessionID, egressSettle), tenantID, sessionID)
 		}
 	}
 	if err != nil {
@@ -163,9 +221,10 @@ func (u *streamUsecase) cleanupEgress(ctx context.Context, tenantID, sessionID s
 	return nil
 }
 
-// ReconcileTerminalEgress retries the egress stop of terminal sessions that still carry a non-stopped
-// ledger record (stop_pending, or a started egress whose inline cleanup never ran). Bounded batch,
-// oldest due first, exponential backoff per session after a failure, stops when ctx ends.
+// ReconcileTerminalEgress retries the egress stop of terminal sessions that still carry an open
+// ledger row (stop_pending, a started egress whose inline cleanup never ran, or a start intent that
+// never completed). ctx is the reconciler's OWN budget, separate from the sweepers': the batch is
+// bounded in count and in total time, oldest due first, with exponential backoff per session.
 func (u *streamUsecase) ReconcileTerminalEgress(ctx context.Context, limit int) (int, error) {
 	ledger := ledgerOf(u.repo)
 	if ledger == nil || u.engine == nil {
@@ -180,7 +239,7 @@ func (u *streamUsecase) ReconcileTerminalEgress(ctx context.Context, limit int) 
 		if ctx.Err() != nil {
 			break
 		}
-		if err := u.cleanupEgress(ctx, item.TenantID, item.SessionID, false); err != nil {
+		if err := u.cleanupEgress(ctx, item.TenantID, item.SessionID, false, true); err != nil {
 			continue // logged and re-marked with backoff by cleanupEgress
 		}
 		stopped++

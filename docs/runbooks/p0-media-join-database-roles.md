@@ -50,7 +50,7 @@ CREATE ROLE livento_app      LOGIN PASSWORD '...' NOSUPERUSER NOBYPASSRLS;
 ALTER DATABASE livento OWNER TO livento_migrator;
 -- after migrations, as livento_migrator
 GRANT SELECT, INSERT, UPDATE, DELETE ON p0_media_sessions, p0_media_health_intervals TO livento_app;
-GRANT EXECUTE ON FUNCTION p0_media_work_v1(integer) TO livento_app;   -- only roles running the media join worker
+GRANT EXECUTE ON FUNCTION p0_media_work_v1(integer), p0_egress_due_v1(integer) TO livento_app;   -- only roles running the media join worker / stream scheduler
 GRANT SELECT, INSERT, UPDATE ON session_egress_ledger TO livento_app;  -- egress ledger, see the last section
 ```
 
@@ -103,33 +103,53 @@ LiveKit start and stops the new egress if the session ended or was canceled mean
 
 Property: **no egress outlives an ending or terminal session.** It holds as follows.
 
+0. Intent first. The egress start, under the per-session lock, writes an INTENT row to
+   `session_egress_ledger` (state `starting`, id `pending:<key>`) BEFORE it calls LiveKit, then replaces it by
+   the real row (`started`, with the egress id). Every ledger write failure is fatal on every path (start,
+   reuse, recovery): without an intent LiveKit is not called; a failed real-row write after a successful start
+   stops that egress and fails the call. So an egress cannot exist without a row, not after a crash and not
+   after a lost start response.
 1. Terminal commit. Every path that makes a session `ending`, `ended`, `canceled` or `failed` (stop, complete,
    cancel, fail, emergency stop, the runtime-failed callback, both stale-session sweepers, the scheduled-end
-   claim) runs one function after committing, `afterTerminalCommit`. A test fails if a new committing path
-   does not call it.
-2. Inline, best-effort stop. The cleanup uses its own context (15 s lock wait, 15 s stop), never the request's,
-   so a client disconnect cannot skip it. It is skipped without a PostgreSQL connection or a LiveKit call when
-   the session has no row in `session_egress_ledger`. A failure is logged at ERROR with the session id, the
-   ledger row becomes `stop_pending` (attempts, exponential backoff 30 s to 10 min), and the committed
-   transition still succeeds (no HTTP 500). The egress start holds the same per-session lock for start plus a
-   session re-check, so an interleaved start either stops its own egress or is found by the cleanup.
-3. Reconciler. The stream scheduler tick calls `ReconcileTerminalEgress`: terminal sessions (not in the last
-   10 s) with a non-stopped ledger row whose next attempt is due, oldest due first, bounded by the batch
-   size, stop their egress and clear the marker. This covers a failed stop, an ended request context and a
-   crash between the commit and the stop. Watch the log lines `egress cleanup of an ended session failed` and
-   `compensating egress stop failed`; a row stuck in `stop_pending` with growing `attempts` means LiveKit
-   keeps refusing the stop.
+   claim) runs one function after committing, `afterTerminalCommit`. Tests fail if a committing path does not
+   call it.
+2. Inline, best-effort stop. It never fails the committed transition and is skipped without a PostgreSQL
+   connection or a LiveKit call when the session has no open ledger row (`starting`, `started`, `stop_pending`).
+   Request-driven callers use their own deadlines (5 s lock wait, 10 s stop), never the request context, so a
+   client disconnect cannot skip it. Scheduler callers are bound by the sweeper tick's budget, so a hung
+   LiveKit cannot stall the tick; what was not stopped stays an open row. A failure is logged at ERROR and
+   the rows become `stop_pending` (attempts, exponential backoff 30 s to 10 min). The egress start holds the
+   same lock for start plus a session re-check, so an interleaved start either stops its own egress or is
+   found by the cleanup.
+3. Reconciler. The stream scheduler tick calls `ReconcileTerminalEgress` with its OWN budget (derived from the
+   process context, not from the sweepers' tick), after the sweepers: terminal sessions (not in the last 10 s)
+   with open rows whose next attempt is due, oldest due first, bounded in count and time. It stops their
+   egress and closes the rows. An empty LiveKit listing proves nothing, so it closes a row only when the
+   session is terminal AND the row is older than 60 s (a `starting` intent whose start never completed is
+   thus checked at least twice over a minute); otherwise the row is re-checked after 60 s.
+   Watch the log lines `egress cleanup of an ended session failed`, `compensating egress stop failed` and
+   `egress ledger write failed`; a row stuck in `stop_pending` with growing `attempts` means LiveKit keeps
+   refusing the stop.
 
-`startEgress` writes the ledger row under the lock; if that write fails the new egress is stopped and the start
-fails. Grants for a non-owner service role: `SELECT, INSERT, UPDATE ON session_egress_ledger`. The reconciler
-reads `stream_sessions` across tenants like the existing stale-session sweepers do, so it needs the same
-visibility they need.
+Ledger security. `session_egress_ledger` has `ENABLE` and `FORCE ROW LEVEL SECURITY` with a tenant policy on
+`app.current_tenant` like the other tables; every repository call runs in a tenant transaction. The one
+cross-tenant read, the reconciler's list of due rows, is the `SECURITY DEFINER` function `p0_egress_due_v1`
+(pinned search_path, owned by the scanner role, column-limited SELECT, EXECUTE revoked from PUBLIC and
+granted only to the worker role as above). Grants for a non-owner service role:
+`SELECT, INSERT, UPDATE ON session_egress_ledger` and `EXECUTE ON FUNCTION p0_egress_due_v1(integer)`.
+Due and backoff times are database time.
 
-Residual risks: an egress started before the ledger existed has no row (only the sweepers' room termination
-and the manual `POST .../egress/{id}/stop` cover it); LiveKit `ListEgress` eventual consistency can hide a
-just-started egress from one cleanup attempt, which the row (still `started`) then lets the reconciler retry;
-`RequestStopSession` now stops an egress synchronously at `ending` (the 202 waits for one LiveKit call, only
-for sessions that have an egress); the P0 media-join worker stops its own egress directly and leaves the ledger
-row to be closed by the next cleanup. Scanner roles named `p0_media_scanner_<sanitized name>` from an earlier
-draft of this migration (1dd68fc) are not removed by the down migration; drop them by hand if that draft was
-ever deployed.
+Behaviour change to know about: `ending` now stops the session's egress for EVERY platform that started an
+egress through the runtime API (TikTok and legacy sessions included, not only Facebook P0), when a ledger row
+exists. Before, the egress ran until Complete or a sweeper. `RequestStopSession` therefore waits for one
+bounded LiveKit call (only for sessions with an egress). The reconciler lists only `ended`, `failed` and
+`canceled` sessions, so an `ending` session whose inline stop failed keeps its egress until the stale-ending
+sweep (`EndingTimeout`).
+
+Residual risks: an egress started before the ledger existed has no row (only the sweepers' room termination and
+the manual `POST .../egress/{id}/stop` cover it); sweeper room termination for a session that never had an
+egress is not retried if the tick budget ran out (LiveKit rooms time out on their own); real `ListEgress`
+consistency is untested; the P0 media-join worker stops its own egress directly and leaves the ledger row to
+be closed by the next cleanup; a role that cannot read `stream_sessions` still lists due rows correctly
+because the function runs as the scanner role. Scanner roles named `p0_media_scanner_<sanitized name>` from an
+earlier draft of this migration (1dd68fc) are not removed by the down migration.

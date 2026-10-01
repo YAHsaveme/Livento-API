@@ -99,7 +99,11 @@ func (c *HTTPAIRuntimeClient) SubmitLiveInput(ctx context.Context, aiSessionID s
 	}
 	eventID := firstNonEmpty(req.Input.PlatformMessageID, req.Input.MessageID, req.IdempotencyKey, req.RequestID)
 	viewerID := firstNonEmpty(req.Input.UserID, req.Input.UserName, "anonymous")
-	payload := domain.AIRuntimeEventsRequest{Events: []domain.AIRuntimePlatformEvent{{
+	// P0-FB-013: opt into the Runtime's truthful per-event delivery outcomes.
+	// The Runtime defaults this to false, so without it a comment with no
+	// coordinator still comes back "accepted" and the durable retry below can
+	// never observe not_ready.
+	payload := domain.AIRuntimeEventsRequest{DeliveryOutcomesV1: true, Events: []domain.AIRuntimePlatformEvent{{
 		EventID:            eventID,
 		ContractVersion:    req.ContractVersion,
 		TenantID:           req.TenantID,

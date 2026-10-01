@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -102,5 +103,63 @@ func TestSubmitLiveInputFailsOnMalformedJSON(t *testing.T) {
 	_, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest())
 	if err == nil {
 		t.Fatal("SubmitLiveInput() error = nil, want malformed response failure")
+	}
+}
+
+// deliveryOutcomeProbe serves one fixed upstream body and records the raw
+// request body, so a test can assert on the wire bytes rather than on a
+// re-decoded struct that could hide a missing field.
+func deliveryOutcomeProbe(t *testing.T, responseBody string) (*HTTPAIRuntimeClient, *map[string]any) {
+	t.Helper()
+	raw := map[string]any{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("decode raw request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(responseBody))
+	}))
+	t.Cleanup(server.Close)
+	return NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil), &raw
+}
+
+// The opt-in is what makes the truthful outcome reachable: a Runtime that
+// answers with the legacy shape (no per-event truth) must not be reported as
+// delivered, and the flag must be what the request carries to get truth back.
+func TestSubmitLiveInputOptsIntoDeliveryOutcomesAndNeverFakesAcceptance(t *testing.T) {
+	client, raw := deliveryOutcomeProbe(t, `{"accepted":1,"events":[{"event_id":"idem-1","status":"not_ready"}]}`)
+
+	resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest())
+	if err != nil {
+		t.Fatalf("SubmitLiveInput() error = %v", err)
+	}
+	optedIn, ok := (*raw)["delivery_outcomes_v1"]
+	if !ok {
+		t.Fatalf("request body omitted delivery_outcomes_v1: %v", *raw)
+	}
+	if optedIn != true {
+		t.Fatalf("delivery_outcomes_v1 = %v, want true", optedIn)
+	}
+	// The batch counter says 1 accepted; the per-event truth says not_ready.
+	// The flag is what surfaced that truth, and it must win.
+	if resp.Status != domain.LiveChatDeliveryStatusNotReady {
+		t.Fatalf("status = %q, want verbatim not_ready from the opted-in response", resp.Status)
+	}
+}
+
+// The Runtime defaults the opt-in to false, so a producer that omits it gets the
+// legacy contract. The API must therefore carry the field explicitly rather than
+// rely on any default.
+func TestAIRuntimeEventsRequestOmitsOptInWhenNotRequested(t *testing.T) {
+	body, err := json.Marshal(domain.AIRuntimeEventsRequest{Events: []domain.AIRuntimePlatformEvent{{EventID: "e-1"}}})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if _, present := decoded["delivery_outcomes_v1"]; present {
+		t.Fatalf("an un-opted-in request serialized the opt-in: %s", body)
 	}
 }

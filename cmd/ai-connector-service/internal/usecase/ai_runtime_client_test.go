@@ -72,6 +72,12 @@ func TestHTTPAIRuntimeClientSubmitLiveInput(t *testing.T) {
 	if len(gotReq.Events) != 1 || gotReq.Events[0].Payload.Text != "Hello" || gotReq.Events[0].Type != "viewer.comment" {
 		t.Fatalf("request = %#v", gotReq)
 	}
+	// P0-FB-013 F1: the per-event delivery outcomes only exist upstream when the
+	// caller opts in. Without this the deployed API can never observe not_ready,
+	// routed, consumed or queue_full, and the handler above would silently miss it.
+	if !gotReq.DeliveryOutcomesV1 {
+		t.Fatal("live-chat request did not carry delivery_outcomes_v1=true")
+	}
 	got := gotReq.Events[0]
 	if got.ContractVersion != "p0.v1" || got.TenantID != "tenant-1" || got.BusinessSessionID != "stream-1" || got.ConnectedAccountID != "page-1" || got.ExternalSessionID != "live-1" || got.SourceMessageID != "message-1" || got.ModerationRef != "queue-1" || got.Viewer.ViewerID != "viewer-1" || got.OccurredAt != float64(time.Date(2026, 9, 24, 2, 0, 0, 0, time.UTC).Unix()) {
 		t.Fatalf("serialized P0 event provenance = %#v", got)

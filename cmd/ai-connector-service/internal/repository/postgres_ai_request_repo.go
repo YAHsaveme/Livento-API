@@ -132,7 +132,7 @@ func (r *postgresAIRequestRepo) ClaimAIRequest(ctx context.Context, record *doma
 	}, nil
 }
 
-func (r *postgresAIRequestRepo) CompleteAIRequest(ctx context.Context, tenantID, idempotencyKey string, patch domain.AIRequestCompletion) (*domain.AIRequestRecord, error) {
+func (r *postgresAIRequestRepo) CompleteAIRequest(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, patch domain.AIRequestCompletion) (*domain.AIRequestRecord, error) {
 	responseJSON, err := marshalJSON(patch.ResponsePayload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal ai request response payload: %w", err)
@@ -142,8 +142,12 @@ func (r *postgresAIRequestRepo) CompleteAIRequest(ctx context.Context, tenantID,
 		completedAt = time.Now().UTC()
 	}
 
-	// A terminal status is final: a worker whose lock has already expired
-	// must not resurrect a record that a newer claim or outcome resolved.
+	// Two independent fences, both required. A terminal status is final, so a
+	// worker must not resurrect a record a newer claim or outcome resolved. And
+	// only the claim holder may write: attempt_count is the lease token that
+	// ClaimAIRequest returned and every reclaim increments, so a worker whose
+	// lock expired and was taken over no longer matches. Without the second
+	// fence a stale worker could resolve a newer claim that is still in flight.
 	query := `UPDATE ai_requests
 		SET status = $1,
 			ai_job_id = $2,
@@ -152,6 +156,7 @@ func (r *postgresAIRequestRepo) CompleteAIRequest(ctx context.Context, tenantID,
 			locked_until = NULL,
 			completed_at = $4
 		WHERE tenant_id = $5 AND idempotency_key = $6
+			AND attempt_count = $7
 			AND status NOT IN ('completed', 'skipped', 'non_deliverable')
 		RETURNING ` + aiRequestColumns
 
@@ -162,6 +167,7 @@ func (r *postgresAIRequestRepo) CompleteAIRequest(ctx context.Context, tenantID,
 		completedAt,
 		tenantID,
 		idempotencyKey,
+		attemptCount,
 	)
 	record, err := scanAIRequest(row)
 	if err != nil {
@@ -170,7 +176,7 @@ func (r *postgresAIRequestRepo) CompleteAIRequest(ctx context.Context, tenantID,
 	return record, nil
 }
 
-func (r *postgresAIRequestRepo) FailAIRequest(ctx context.Context, tenantID, idempotencyKey string, patch domain.AIRequestFailure) (*domain.AIRequestRecord, error) {
+func (r *postgresAIRequestRepo) FailAIRequest(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, patch domain.AIRequestFailure) (*domain.AIRequestRecord, error) {
 	failedAt := patch.FailedAt
 	if failedAt.IsZero() {
 		failedAt = time.Now().UTC()
@@ -180,13 +186,15 @@ func (r *postgresAIRequestRepo) FailAIRequest(ctx context.Context, tenantID, ide
 		status = domain.AIRequestStatusFailed
 	}
 
-	// Same terminal-status fence as CompleteAIRequest: a stale worker must not
-	// overwrite a newer claim or outcome.
+	// Same terminal-status and claim-ownership fences as CompleteAIRequest: a
+	// stale worker must not overwrite a newer claim, and must not consume a
+	// newer worker's identity.
 	query := `UPDATE ai_requests
 		SET status = $1,
 			error_message = $2,
 			locked_until = NULL
 		WHERE tenant_id = $3 AND idempotency_key = $4
+			AND attempt_count = $5
 			AND status NOT IN ('completed', 'skipped', 'non_deliverable')
 		RETURNING ` + aiRequestColumns
 
@@ -195,6 +203,7 @@ func (r *postgresAIRequestRepo) FailAIRequest(ctx context.Context, tenantID, ide
 		nullableString(patch.ErrorMessage),
 		tenantID,
 		idempotencyKey,
+		attemptCount,
 	)
 	record, err := scanAIRequest(row)
 	if err != nil {
@@ -203,22 +212,25 @@ func (r *postgresAIRequestRepo) FailAIRequest(ctx context.Context, tenantID, ide
 	return record, nil
 }
 
-// ReleaseAIRequestClaim drops only the claim lock. The stable identity and
-// its payload stay, so a retryable outcome can be delivered later instead of
-// being consumed as done.
-func (r *postgresAIRequestRepo) ReleaseAIRequestClaim(ctx context.Context, tenantID, idempotencyKey string, releasedAt time.Time) (*domain.AIRequestRecord, error) {
+// ReleaseAIRequestClaim drops only the caller's own claim lock. The stable
+// identity and its payload stay, so a retryable outcome can be delivered later
+// instead of being consumed as done. The claim-ownership fence matters most
+// here: clearing a live lock would let a third worker acquire a second
+// concurrent active claim while the current holder is still in flight.
+func (r *postgresAIRequestRepo) ReleaseAIRequestClaim(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, releasedAt time.Time) (*domain.AIRequestRecord, error) {
 	if releasedAt.IsZero() {
 		releasedAt = time.Now().UTC()
 	}
 
 	query := `UPDATE ai_requests
 		SET locked_until = NULL,
-			updated_at = $3
+			updated_at = $4
 		WHERE tenant_id = $1 AND idempotency_key = $2
+			AND attempt_count = $3
 			AND status = 'processing'
 		RETURNING ` + aiRequestColumns
 
-	row := r.db.QueryRow(ctx, query, tenantID, idempotencyKey, releasedAt)
+	row := r.db.QueryRow(ctx, query, tenantID, idempotencyKey, attemptCount, releasedAt)
 	record, err := scanAIRequest(row)
 	if err != nil {
 		return nil, resolveAIRequestWriteError(ctx, r, err, "release ai request claim", tenantID, idempotencyKey)

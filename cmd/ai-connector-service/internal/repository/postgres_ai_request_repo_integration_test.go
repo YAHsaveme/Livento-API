@@ -189,7 +189,7 @@ func TestPostgresAIRetryableReleaseKeepsIdentityDeliverable(t *testing.T) {
 		t.Fatalf("first claim = %+v err=%v", first, err)
 	}
 
-	released, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, key, time.Now().UTC())
+	released, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, key, first.Record.AttemptCount, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("release retryable claim: %v", err)
 	}
@@ -217,7 +217,8 @@ func TestPostgresAIStaleWorkerCannotOverwriteNewerOutcome(t *testing.T) {
 	now := time.Now().UTC()
 
 	// Worker A claims with an already-expired lock, so worker B can take over.
-	if _, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-a"), now.Add(-time.Second)); err != nil {
+	stale, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-a"), now.Add(-time.Second))
+	if err != nil {
 		t.Fatal(err)
 	}
 	newer, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-b"), now.Add(time.Minute))
@@ -225,7 +226,7 @@ func TestPostgresAIStaleWorkerCannotOverwriteNewerOutcome(t *testing.T) {
 		t.Fatalf("newer claim = %+v err=%v", newer, err)
 	}
 
-	won, err := repo.CompleteAIRequest(t.Context(), tenantID, key, domain.AIRequestCompletion{
+	won, err := repo.CompleteAIRequest(t.Context(), tenantID, key, newer.Record.AttemptCount, domain.AIRequestCompletion{
 		AIJobID:         "job-b",
 		ResponsePayload: map[string]any{"worker": "b"},
 		CompletedAt:     now,
@@ -234,7 +235,7 @@ func TestPostgresAIStaleWorkerCannotOverwriteNewerOutcome(t *testing.T) {
 		t.Fatalf("newer worker completes: %v", err)
 	}
 
-	if _, err := repo.CompleteAIRequest(t.Context(), tenantID, key, domain.AIRequestCompletion{
+	if _, err := repo.CompleteAIRequest(t.Context(), tenantID, key, stale.Record.AttemptCount, domain.AIRequestCompletion{
 		AIJobID:         "job-a",
 		ResponsePayload: map[string]any{"worker": "a"},
 		CompletedAt:     now,
@@ -261,10 +262,11 @@ func TestPostgresAIStaleWriteCannotResurrectNonDeliverableIdentity(t *testing.T)
 	key := "chat-exhausted"
 	now := time.Now().UTC()
 
-	if _, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-a"), now.Add(time.Minute)); err != nil {
+	owner, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-a"), now.Add(time.Minute))
+	if err != nil {
 		t.Fatal(err)
 	}
-	exhausted, err := repo.FailAIRequest(t.Context(), tenantID, key, domain.AIRequestFailure{
+	exhausted, err := repo.FailAIRequest(t.Context(), tenantID, key, owner.Record.AttemptCount, domain.AIRequestFailure{
 		ErrorMessage: "delivery retry exhausted",
 		FailedAt:     now,
 		Status:       domain.AIRequestStatusNonDeliverable,
@@ -281,11 +283,11 @@ func TestPostgresAIStaleWriteCannotResurrectNonDeliverableIdentity(t *testing.T)
 		run  func() error
 	}{
 		{"complete", func() error {
-			_, err := repo.CompleteAIRequest(t.Context(), tenantID, key, domain.AIRequestCompletion{AIJobID: "job-a", CompletedAt: now})
+			_, err := repo.CompleteAIRequest(t.Context(), tenantID, key, owner.Record.AttemptCount, domain.AIRequestCompletion{AIJobID: "job-a", CompletedAt: now})
 			return err
 		}},
 		{"fail", func() error {
-			_, err := repo.FailAIRequest(t.Context(), tenantID, key, domain.AIRequestFailure{ErrorMessage: "late", FailedAt: now})
+			_, err := repo.FailAIRequest(t.Context(), tenantID, key, owner.Record.AttemptCount, domain.AIRequestFailure{ErrorMessage: "late", FailedAt: now})
 			return err
 		}},
 	} {
@@ -314,13 +316,14 @@ func TestPostgresAIReleaseRequiresInProgressClaim(t *testing.T) {
 	key := "chat-release-done"
 	now := time.Now().UTC()
 
-	if _, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-a"), now.Add(time.Minute)); err != nil {
+	owner, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-a"), now.Add(time.Minute))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.CompleteAIRequest(t.Context(), tenantID, key, domain.AIRequestCompletion{AIJobID: "job-a", CompletedAt: now}); err != nil {
+	if _, err := repo.CompleteAIRequest(t.Context(), tenantID, key, owner.Record.AttemptCount, domain.AIRequestCompletion{AIJobID: "job-a", CompletedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, key, now); !errors.Is(err, domain.ErrAIRequestStaleClaim) {
+	if _, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, key, owner.Record.AttemptCount, now); !errors.Is(err, domain.ErrAIRequestStaleClaim) {
 		t.Fatalf("release of a completed identity error = %v, want ErrAIRequestStaleClaim", err)
 	}
 }
@@ -331,10 +334,10 @@ func TestPostgresAIWriteOnUnknownIdentityReportsNotFound(t *testing.T) {
 	repo, tenantID := isolatedAIRequestRepository(t)
 	now := time.Now().UTC()
 
-	if _, err := repo.CompleteAIRequest(t.Context(), tenantID, "never-created", domain.AIRequestCompletion{CompletedAt: now}); !errors.Is(err, domain.ErrAIRequestNotFound) {
+	if _, err := repo.CompleteAIRequest(t.Context(), tenantID, "never-created", 1, domain.AIRequestCompletion{CompletedAt: now}); !errors.Is(err, domain.ErrAIRequestNotFound) {
 		t.Fatalf("complete on an unknown identity error = %v, want ErrAIRequestNotFound", err)
 	}
-	if _, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, "never-created", now); !errors.Is(err, domain.ErrAIRequestNotFound) {
+	if _, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, "never-created", 1, now); !errors.Is(err, domain.ErrAIRequestNotFound) {
 		t.Fatalf("release on an unknown identity error = %v, want ErrAIRequestNotFound", err)
 	}
 	if repo.countRows(t, tenantID, "never-created") != 0 {
@@ -386,5 +389,73 @@ func TestPostgresAIFailedClaimLeavesNoPartialRow(t *testing.T) {
 	}
 	if current.LockedUntil == nil || !current.LockedUntil.Equal(first.Record.LockedUntil.UTC()) {
 		t.Fatalf("locked_until = %v, want the original %v preserved", current.LockedUntil, first.Record.LockedUntil)
+	}
+}
+
+// Reviewer repro for the claim-owner fence (independent review #43, finding
+// F2), promoted into the suite. The stale-worker tests above only cover a
+// newer worker that has already resolved the identity; these two cover a newer
+// claim that is still in flight, which is the case a terminal-status fence
+// cannot see. Each asserts the reviewer contract (a stale write must fail) plus
+// the error identity callers branch on, ErrAIRequestStaleClaim.
+
+// TestReviewStaleWorkerCompletesWhileNewerClaimInFlight: worker A's lock
+// expired and worker B took the claim over, but B has not finished. A must
+// still be refused, so the older attempt cannot win.
+func TestReviewStaleWorkerCompletesWhileNewerClaimInFlight(t *testing.T) {
+	repo, tenantID := isolatedAIRequestRepository(t)
+	key := "review-stale-inflight"
+	now := time.Now().UTC()
+	stale, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-a"), now.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-b"), now.Add(time.Minute))
+	if err != nil || !b.Acquired {
+		t.Fatalf("B claim %+v %v", b, err)
+	}
+	// Stale worker A (lock expired, B now owns the claim) completes first.
+	_, err = repo.CompleteAIRequest(t.Context(), tenantID, key, stale.Record.AttemptCount, domain.AIRequestCompletion{AIJobID: "job-a", CompletedAt: now})
+	if !errors.Is(err, domain.ErrAIRequestStaleClaim) {
+		t.Errorf("stale worker A completed while B still owns the claim: err = %v, want ErrAIRequestStaleClaim", err)
+	}
+
+	// B still owns the claim, so it can still resolve it.
+	if _, err := repo.CompleteAIRequest(t.Context(), tenantID, key, b.Record.AttemptCount, domain.AIRequestCompletion{AIJobID: "job-b", CompletedAt: now}); err != nil {
+		t.Fatalf("the claim holder must still complete: %v", err)
+	}
+}
+
+// TestReviewStaleWorkerReleasesNewerClaim: a stale worker that got a retryable
+// outcome must not clear the lock a newer worker still holds, because a third
+// worker would then acquire a second concurrent active claim.
+func TestReviewStaleWorkerReleasesNewerClaim(t *testing.T) {
+	repo, tenantID := isolatedAIRequestRepository(t)
+	key := "review-stale-release"
+	now := time.Now().UTC()
+	stale, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-a"), now.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-b"), now.Add(time.Minute))
+	if err != nil || !b.Acquired {
+		t.Fatalf("B claim %+v %v", b, err)
+	}
+	// Stale A gets not_ready and releases: this must not clear B's live lock.
+	if _, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, key, stale.Record.AttemptCount, now); !errors.Is(err, domain.ErrAIRequestStaleClaim) {
+		t.Errorf("stale release error = %v, want ErrAIRequestStaleClaim", err)
+	}
+	c, err := repo.ClaimAIRequest(t.Context(), newAIRequestRecord(tenantID, key, "req-c"), now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Acquired {
+		t.Errorf("OWNER-FENCE GAP: third worker C acquired while B still in flight (two concurrent active deliveries)")
+	}
+
+	// The claim holder's own release is still honoured, so a retryable
+	// outcome does not get stuck.
+	if _, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, key, b.Record.AttemptCount, now); err != nil {
+		t.Fatalf("the claim holder must still be able to release: %v", err)
 	}
 }

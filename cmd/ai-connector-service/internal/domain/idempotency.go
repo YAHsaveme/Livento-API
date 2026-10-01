@@ -72,12 +72,23 @@ type AIRequestFailure struct {
 	Status AIRequestStatus
 }
 
+// AIRequestRepository writes are fenced on the claim that produced them.
+//
+// attemptCount is the attempt number ClaimAIRequest handed back in
+// AIRequestClaim.Record.AttemptCount, and it is the claim's lease token: every
+// reclaim increments it, so a worker whose lock expired and was taken over
+// holds a number the row no longer has. The three writes therefore only apply
+// while the caller still owns the claim, and a write from a worker that lost it
+// reports ErrAIRequestStaleClaim rather than overwriting the newer claim. An
+// attempt count below 1 is not a claim the schema can hold, so it can never
+// match a row and is refused as a lost claim.
 type AIRequestRepository interface {
 	ClaimAIRequest(ctx context.Context, record *AIRequestRecord, lockUntil time.Time) (*AIRequestClaim, error)
-	CompleteAIRequest(ctx context.Context, tenantID, idempotencyKey string, patch AIRequestCompletion) (*AIRequestRecord, error)
-	FailAIRequest(ctx context.Context, tenantID, idempotencyKey string, patch AIRequestFailure) (*AIRequestRecord, error)
+	CompleteAIRequest(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, patch AIRequestCompletion) (*AIRequestRecord, error)
+	FailAIRequest(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, patch AIRequestFailure) (*AIRequestRecord, error)
 	// ReleaseAIRequestClaim clears the claim lock without consuming the
 	// stable identity, so a later attempt can still deliver. It is used for
-	// retryable outcomes, which must never be closed as done.
-	ReleaseAIRequestClaim(ctx context.Context, tenantID, idempotencyKey string, releasedAt time.Time) (*AIRequestRecord, error)
+	// retryable outcomes, which must never be closed as done. It drops only
+	// the caller's own claim, so a stale worker cannot strip a live lock.
+	ReleaseAIRequestClaim(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, releasedAt time.Time) (*AIRequestRecord, error)
 }

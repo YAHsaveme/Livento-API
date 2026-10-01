@@ -349,12 +349,12 @@ func TestCreateFacebookSessionProvisionsVerifiedBindingWithoutReadiness(t *testi
 		t.Fatalf("facebook_provisioning metadata = %#v, want server-owned map", session.Metadata["facebook_provisioning"])
 	}
 	for _, key := range []string{"runtime_ready", "media_ready", "viewer_ready", "runnable"} {
-		if provisioning[key] != false {
-			t.Fatalf("facebook provisioning %s = %#v, want false", key, provisioning[key])
+		if provisioning[key] != nil {
+			t.Fatalf("facebook provisioning %s = %#v, want omitted", key, provisioning[key])
 		}
 	}
-	if _, err := uc.StartSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.TransitionRequest{}); !errors.Is(err, domain.ErrValidation) {
-		t.Fatalf("StartSession error = %v, want truthful Phase A non-runnable validation error", err)
+	if _, err := uc.StartSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.TransitionRequest{}); !errors.Is(err, domain.ErrPlatformBindingDenied) {
+		t.Fatalf("StartSession error = %v, want unverified binding denied", err)
 	}
 	if len(publisher.events) != 2 || publisher.events[0].Payload["platform_connection_id"] != req.PlatformConnectionID {
 		t.Fatalf("creation events = %#v, want authoritative Facebook connection audit payload", publisher.events)
@@ -469,8 +469,8 @@ func TestFacebookSessionPatchCannotForgeServerOwnedMetadata(t *testing.T) {
 				t.Fatalf("%s: provisioning binding = %#v, want canonical connection/Page", name, provisioning)
 			}
 			for _, key := range []string{"runtime_ready", "media_ready", "viewer_ready", "runnable"} {
-				if provisioning[key] != false {
-					t.Fatalf("%s: provisioning %s = %#v, want false", name, key, provisioning[key])
+				if provisioning[key] != nil {
+					t.Fatalf("%s: provisioning %s = %#v, want omitted", name, key, provisioning[key])
 				}
 			}
 		}

@@ -234,6 +234,7 @@ type StreamLifecycleEvent struct {
 }
 
 type StreamRepository interface {
+	GetSessionReadiness(ctx context.Context, tenantID, sessionID string) (*StreamSession, RuntimeReadiness, error)
 	CreateSession(ctx context.Context, session *StreamSession) error
 	DuplicateSession(ctx context.Context, sourceSessionID string, session *StreamSession) error
 	GetSession(ctx context.Context, tenantID, sessionID string) (*StreamSession, error)
@@ -258,6 +259,7 @@ type StreamEngine interface {
 }
 
 type StreamUsecase interface {
+	GetSessionReadiness(ctx context.Context, tenantID, sessionID string) (*SessionReadiness, error)
 	CreateSession(ctx context.Context, tenantID, actorID string, req CreateSessionRequest) (*StreamSession, error)
 	DuplicateSession(ctx context.Context, tenantID, sourceSessionID, actorID string, req DuplicateSessionRequest) (*StreamSession, error)
 	GetSession(ctx context.Context, tenantID, sessionID string) (*StreamSession, error)

@@ -256,10 +256,13 @@ func (u *streamUsecase) validateRunnable(session *domain.StreamSession) error {
 	if session.AIHostID == "" || session.AIHostConfigID == "" {
 		return fmt.Errorf("%w: ai host and config must be pinned before start", domain.ErrValidation)
 	}
-	if session.Platform != domain.PlatformTikTok {
+	if session.Platform != domain.PlatformTikTok && session.Platform != domain.PlatformFacebook {
 		return fmt.Errorf("%w: unsupported platform %q", domain.ErrValidation, session.Platform)
 	}
-	if session.PlatformAccountID == "" {
+	if session.Platform == domain.PlatformFacebook && session.PlatformConnectionID == "" {
+		return domain.ErrPlatformBindingDenied
+	}
+	if session.PlatformAccountID == "" || session.PlatformAccountID == "pending-connection" {
 		return fmt.Errorf("%w: platform_account_id is required before start", domain.ErrValidation)
 	}
 	return nil

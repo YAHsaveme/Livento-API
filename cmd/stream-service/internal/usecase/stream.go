@@ -365,10 +365,6 @@ func canonicalSessionMetadata(platform string, metadata map[string]any, connecti
 	canonical["facebook_provisioning"] = map[string]any{
 		"connection_id": connectionID,
 		"page_id":       pageID,
-		"runtime_ready": false,
-		"media_ready":   false,
-		"viewer_ready":  false,
-		"runnable":      false,
 	}
 	return canonical
 }

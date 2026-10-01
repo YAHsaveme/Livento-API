@@ -132,6 +132,11 @@ func (u *streamUsecase) StartSession(ctx context.Context, tenantID, sessionID, a
 	if err := u.validateRunnable(session); err != nil {
 		return nil, err
 	}
+	if session.Platform == domain.PlatformFacebook {
+		return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusPreparing, actorID,
+			defaultReason(req.Reason, "start_requested"), domain.EventSessionPrepareRequested,
+			domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)}, facebookStartCheck)
+	}
 	return u.transition(ctx, tenantID, sessionID,
 		[]domain.StreamStatus{domain.StatusDraft, domain.StatusScheduled},
 		domain.StatusPreparing,
@@ -163,7 +168,7 @@ func (u *streamUsecase) GoLive(ctx context.Context, tenantID, sessionID, actorID
 			ActualStartAt:     &now,
 			Metadata:          cloneMetadata(req.Metadata),
 		},
-		goLiveCheck,
+		goLiveCheck(strings.TrimSpace(req.ExternalSessionID)),
 	)
 }
 

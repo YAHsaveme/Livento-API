@@ -204,8 +204,8 @@ func assertTruthfulProvisioning(t *testing.T, label string, metadata map[string]
 		t.Fatalf("%s: provisioning binding = %#v", label, provisioning)
 	}
 	for _, key := range []string{"runtime_ready", "media_ready", "viewer_ready", "runnable"} {
-		if provisioning[key] != false {
-			t.Fatalf("%s: %s = %#v, want false", label, key, provisioning[key])
+		if provisioning[key] != nil {
+			t.Fatalf("%s: %s = %#v, want omitted", label, key, provisioning[key])
 		}
 	}
 }
@@ -330,9 +330,9 @@ func TestFacebookSessionProvisioningOverHTTPAndPostgres(t *testing.T) {
 	}
 	assertTruthfulProvisioning(t, "PATCH persisted", dbMetadata, good, page)
 
-	// Truthful Phase A: provisioning is not runnable and is never auto-started.
-	if r := e.call(http.MethodPost, streams+session.ID+"/start", ownerToken, "", map[string]any{}); r.status != http.StatusBadRequest {
-		t.Fatalf("Facebook start status = %d, want 400 non-runnable", r.status)
+	// Provisioning alone cannot start: a usable 009 binding is required.
+	if r := e.call(http.MethodPost, streams+session.ID+"/start", ownerToken, "", map[string]any{}); r.status != http.StatusConflict || r.code != "FACEBOOK_LIVE_BINDING_REQUIRED" {
+		t.Fatalf("Facebook start = %d %s, want binding-required conflict", r.status, r.code)
 	}
 
 	// TikTok regression: historical omitted connection keeps auto-start; a
@@ -380,8 +380,8 @@ func TestFacebookSessionProvisioningOverHTTPAndPostgres(t *testing.T) {
 	if rescheduled.status != http.StatusOK || rescheduled.data.AutoStart {
 		t.Fatalf("schedule-only update after expiry = %d %s auto=%v", rescheduled.status, rescheduled.code, rescheduled.data.AutoStart)
 	}
-	if r := e.call(http.MethodPost, streams+session.ID+"/start", ownerToken, "", map[string]any{}); r.status != http.StatusBadRequest {
-		t.Fatalf("start after stale edit status = %d, want 400", r.status)
+	if r := e.call(http.MethodPost, streams+session.ID+"/start", ownerToken, "", map[string]any{}); r.status != http.StatusForbidden {
+		t.Fatalf("start after stale edit status = %d, want 403", r.status)
 	}
 	if r := e.call(http.MethodPatch, streams+session.ID, ownerToken, "", map[string]any{"platform_account_id": "page-other"}); r.status != http.StatusForbidden {
 		t.Fatalf("binding mutation PATCH status = %d, want 403", r.status)

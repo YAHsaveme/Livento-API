@@ -40,6 +40,7 @@ func (h *StreamHandler) RegisterRoutes(r chi.Router) {
 		r.Route("/{sessionID}", func(r chi.Router) {
 			r.Get("/", h.GetSession)
 			r.Get("/events", h.ListSessionEvents)
+			r.Get("/readiness", h.GetSessionReadiness)
 			r.Get("/cast", h.ListSessionCast)
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RequireRole("owner", "admin"))
@@ -146,6 +147,19 @@ func (h *StreamHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.JSON(w, r, http.StatusOK, session)
+}
+
+func (h *StreamHandler) GetSessionReadiness(w http.ResponseWriter, r *http.Request) {
+	tenantID, _, ok := h.identity(w, r)
+	if !ok {
+		return
+	}
+	view, err := h.usecase.GetSessionReadiness(r.Context(), tenantID, chi.URLParam(r, "sessionID"))
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, view)
 }
 
 func (h *StreamHandler) UpdateSession(w http.ResponseWriter, r *http.Request) {
@@ -347,6 +361,14 @@ func (h *StreamHandler) handleError(w http.ResponseWriter, r *http.Request, err 
 		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrInvalidStatus):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+	case errors.Is(err, domain.ErrFacebookLiveBindingRequired):
+		response.Error(w, r, http.StatusConflict, "FACEBOOK_LIVE_BINDING_REQUIRED", err.Error())
+	case errors.Is(err, domain.ErrFacebookLiveBindingBusy):
+		response.Error(w, r, http.StatusConflict, "FACEBOOK_LIVE_BINDING_BUSY", err.Error())
+	case errors.Is(err, domain.ErrMediaCapabilityRequired):
+		response.Error(w, r, http.StatusConflict, "MEDIA_CAPABILITY_REQUIRED", err.Error())
+	case errors.Is(err, domain.ErrReadinessEvidenceRequired):
+		response.Error(w, r, http.StatusConflict, "READINESS_EVIDENCE_REQUIRED", err.Error())
 	case errors.Is(err, domain.ErrInvalidStatusTransition), errors.Is(err, domain.ErrTerminalSession):
 		response.Error(w, r, http.StatusConflict, "INVALID_TRANSITION", err.Error())
 	case errors.Is(err, domain.ErrIdempotencyConflict):

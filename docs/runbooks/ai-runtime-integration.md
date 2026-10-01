@@ -330,7 +330,18 @@ route stream-service asks ai-connector for a fresh end-time probe
 (`POST /internal/v1/ai-runtime/sessions/{tenant}/{stream}/execution-probe`, shared internal
 secret, detached Runtime read with its own 5s timeout, so the owner request cannot fake or
 suppress it). Healthy, unknown, a failed probe or no prober configured keep the route closed;
-only an unreachable or terminal probe opens it. A read the caller cancelled or timed out
+only an unreachable or terminal probe opens it. With no stored evidence for the current
+generation the first owner end attempt runs one probe purely to record it and stays closed;
+the next attempt after the grace can open. Classification (read not cancelled by the caller):
+no response within the read timeout, a connect error or a reset is `unreachable`; a Runtime 404
+(session gone) is `unreachable`; any other HTTP answer, including a readable 503, is `unknown`
+and records nothing. Timeouts form a hierarchy so the answer arrives: ai-connector probe read
+`AI_RUNTIME_PROBE_TIMEOUT` (default 8s) < stream-service probe wait `STREAM_EXECUTION_PROBE_TIMEOUT`
+(default 12s; its HTTP client allows +2s) and the grace `STREAM_EXECUTION_UNREACHABLE_GRACE` (2m).
+Keep that order when changing them. A hung or black-holed Runtime is therefore classified
+`unreachable` after about 8s. The probe route and media-sources share the internal media secret
+(`AI_CONNECTOR_INTERNAL_SECRET`, which has a development fallback outside production): set a strong
+secret in production and never expose `/internal/v1/ai-runtime` publicly. A read the caller cancelled or timed out
 records nothing; only a transport failure, 5xx or Runtime 404 counts. Any good read clears the
 evidence. A Runtime-reported failed phase is reported to stream-service
 `/internal/ai/runtime-failed` (record-then-notify: retried on later reads until acknowledged),

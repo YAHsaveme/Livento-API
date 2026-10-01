@@ -54,6 +54,8 @@ type AIRuntimeControlOptions struct {
 	// ExecutionFailed reports a Runtime-reported failed execution so stream-service
 	// can fail the marked live stream through its system path.
 	ExecutionFailed StreamRuntimeFailedNotifier
+	// ExecutionProbeTimeout bounds the end-time probe read (default 8s).
+	ExecutionProbeTimeout time.Duration
 }
 
 type aiRuntimeControlUsecase struct {
@@ -66,6 +68,7 @@ type aiRuntimeControlUsecase struct {
 	logger          *slog.Logger
 	executionEnding StreamExecutionEndingNotifier
 	executionFailed StreamRuntimeFailedNotifier
+	probeTimeout    time.Duration
 }
 
 func NewAIRuntimeControlUsecase(
@@ -76,6 +79,10 @@ func NewAIRuntimeControlUsecase(
 ) domain.AIRuntimeControlUsecase {
 	if opts.Clock == nil {
 		opts.Clock = func() time.Time { return time.Now().UTC() }
+	}
+	probeTimeout := opts.ExecutionProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = DefaultExecutionProbeTimeout
 	}
 	if opts.Observer == nil {
 		opts.Observer = NoopRuntimeSessionObserver{}
@@ -93,6 +100,7 @@ func NewAIRuntimeControlUsecase(
 		logger:          opts.Logger,
 		executionEnding: opts.ExecutionEnding,
 		executionFailed: opts.ExecutionFailed,
+		probeTimeout:    probeTimeout,
 	}
 }
 

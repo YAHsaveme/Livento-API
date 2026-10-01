@@ -163,7 +163,7 @@ func (u *streamUsecase) probed(ctx context.Context, tenantID, sessionID string, 
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), u.options.ExecutionProbeTimeout)
 		got, probeErr := prober.ProbeExecution(probeCtx, tenantID, sessionID)
 		cancel()
-		if probeErr == nil {
+		if probeErr == nil && got != "" {
 			state = got
 		}
 	}

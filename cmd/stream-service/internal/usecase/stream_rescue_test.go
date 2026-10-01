@@ -241,22 +241,22 @@ func TestP0BusinessEndLivenessByEvidence(t *testing.T) {
 		dead   bool
 		probes int
 	}{
-		"alive":                            {func(r *domain.RuntimeReadiness) {}, "", false, 0},
+		"alive":                            {func(r *domain.RuntimeReadiness) {}, "", false, 1},
 		"row stopped (repro)":              {func(r *domain.RuntimeReadiness) { r.RuntimeStatus = "stopped" }, "", true, 0},
 		"row failed":                       {func(r *domain.RuntimeReadiness) { r.RuntimeStatus = "failed" }, "", true, 0},
 		"terminal failed current gen":      {func(r *domain.RuntimeReadiness) { terminal(r, "failed", "gen-1") }, "", true, 0},
 		"terminal ended current gen":       {func(r *domain.RuntimeReadiness) { terminal(r, "ended", "gen-1") }, "", true, 0},
-		"terminal other generation":        {func(r *domain.RuntimeReadiness) { terminal(r, "failed", "gen-0") }, "", false, 0},
-		"terminal without generation":      {func(r *domain.RuntimeReadiness) { terminal(r, "failed", "") }, "", false, 0},
+		"terminal other generation":        {func(r *domain.RuntimeReadiness) { terminal(r, "failed", "gen-0") }, "", false, 1},
+		"terminal without generation":      {func(r *domain.RuntimeReadiness) { terminal(r, "failed", "") }, "", false, 1},
 		"unreachable inside grace":         {func(r *domain.RuntimeReadiness) { unreachable(r, at(30*time.Second), "gen-1") }, "", false, 0},
 		"stale unreachable, probe dead":    {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-1") }, "unreachable", true, 1},
 		"stale unreachable, healthy":       {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-1") }, "alive", false, 1},
 		"stale unreachable, probe unknown": {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-1") }, "unknown", false, 1},
-		"stale unreachable, other gen":     {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-0") }, "unreachable", false, 0},
+		"stale unreachable, other gen":     {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-0") }, "unreachable", false, 1},
 		"unreachable in the future":        {func(r *domain.RuntimeReadiness) { unreachable(r, at(-time.Hour), "gen-1") }, "unreachable", false, 0},
 		"very old unreachable, healthy":    {func(r *domain.RuntimeReadiness) { unreachable(r, at(30*24*time.Hour), "gen-1") }, "alive", false, 1},
 		"unparseable":                      {func(r *domain.RuntimeReadiness) { unreachable(r, "garbage", "gen-1") }, "unreachable", false, 0},
-		"cleared":                          {func(r *domain.RuntimeReadiness) { unreachable(r, "", "") }, "unreachable", false, 0},
+		"cleared":                          {func(r *domain.RuntimeReadiness) { unreachable(r, "", "") }, "unreachable", false, 1},
 	}
 	for name, tc := range cases {
 		for op, run := range ownerEnds() {
@@ -312,5 +312,66 @@ func TestFailFromRuntimeEndsMarkedLiveStreamOnlyWhenExecutionDead(t *testing.T) 
 		if got, err := uc.FailFromRuntime(context.Background(), session.TenantID, session.ID, cb); err != nil || got.Status != domain.StatusFailed {
 			t.Fatalf("%s: %+v %v", from, got, err)
 		}
+	}
+}
+
+type slowProber struct {
+	delay time.Duration
+	state string
+}
+
+func (p slowProber) ProbeExecution(ctx context.Context, _, _ string) (string, error) {
+	select {
+	case <-time.After(p.delay):
+		return p.state, nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func newTimedUsecase(t *testing.T, readiness domain.RuntimeReadiness, prober domain.ExecutionProber, timeout time.Duration) (domain.StreamUsecase, *domain.StreamSession) {
+	t.Helper()
+	now := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
+	repo := &gatedRepo{memoryRepo: newMemoryRepo(), readiness: readiness}
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, &recordingEngine{}, Options{Clock: fixedClock{now: now}, ExecutionProber: prober, ExecutionProbeTimeout: timeout})
+	session := mustCreateSession(t, uc, now)
+	repo.sessions[session.ID].Status = domain.StatusLive
+	return uc, repo.sessions[session.ID]
+}
+
+// Final-heads 3 F3-1: the probe timeout hierarchy. A probe answer that arrives
+// inside stream-service's timeout is used; a probe that does not complete fails
+// closed. Stale unreachable evidence + a slow-but-timely "unreachable" opens.
+func TestP0BusinessEndProbeTimeoutHierarchy(t *testing.T) {
+	stale := rescueReadiness()
+	stale.RuntimeMetadata[executioncontract.MetaUnreachableSince] = time.Date(2026, 9, 30, 9, 50, 0, 0, time.UTC).Format(time.RFC3339)
+	stale.RuntimeMetadata[executioncontract.MetaUnreachableGeneration] = "gen-1"
+	uc, session := newTimedUsecase(t, stale, slowProber{delay: 80 * time.Millisecond, state: "unreachable"}, 2*time.Second)
+	if err := ownerEnds()["stop"](uc, session); err != nil {
+		t.Fatalf("timely unreachable probe must open the route: %v", err)
+	}
+	uc, session = newTimedUsecase(t, stale, slowProber{delay: 5 * time.Second, state: "unreachable"}, 100*time.Millisecond)
+	start := time.Now()
+	if err := ownerEnds()["stop"](uc, session); !errors.Is(err, ErrBusinessEndUseCommand) {
+		t.Fatalf("hung probe must fail closed: %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("probe not bounded by its timeout: %s", time.Since(start))
+	}
+}
+
+// F3-1: with no stored evidence for a live marked stream, the first end attempt
+// runs exactly one recording probe and stays closed; it does not refuse blindly.
+func TestP0BusinessEndNoEvidenceRunsOneRecordingProbe(t *testing.T) {
+	prober := &fakeProber{state: "unreachable"}
+	uc, session := newProbedUsecase(t, rescueReadiness(), prober)
+	if err := ownerEnds()["stop"](uc, session); !errors.Is(err, ErrBusinessEndUseCommand) || prober.calls != 1 {
+		t.Fatalf("err=%v probes=%d", err, prober.calls)
+	}
+	// A probe that observed a terminal phase opens it immediately.
+	dead := &fakeProber{state: "dead"}
+	uc, session = newProbedUsecase(t, rescueReadiness(), dead)
+	if err := ownerEnds()["stop"](uc, session); err != nil || dead.calls != 1 {
+		t.Fatalf("dead probe: err=%v probes=%d", err, dead.calls)
 	}
 }

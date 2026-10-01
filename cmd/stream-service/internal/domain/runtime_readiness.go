@@ -57,8 +57,9 @@ type ExecutionProber interface {
 //     time of this service only), at least grace old: stale. It is never trusted
 //     alone: needProbe asks for a fresh end-time probe; unreachable or dead from the
 //     probe means dead, alive/unknown/failed probe means alive (fail closed).
-//   - Anything else, including evidence of another generation, no generation, or
-//     an unparseable/future timestamp: alive.
+//   - No evidence for the current generation: alive, after ONE probe (needProbe)
+//     whose purpose is to record evidence; the route stays closed this attempt.
+//   - Anything else, including no generation or an unparseable/future timestamp: alive.
 func (r RuntimeReadiness) ExecutionLiveness(now time.Time, grace time.Duration, probe string) (dead, needProbe bool) {
 	switch r.RuntimeStatus {
 	case "stopped", "failed":
@@ -80,7 +81,12 @@ func (r RuntimeReadiness) ExecutionLiveness(now time.Time, grace time.Duration, 
 	}
 	since, _ := r.RuntimeMetadata[executioncontract.MetaUnreachableSince].(string)
 	sinceGen, _ := r.RuntimeMetadata[executioncontract.MetaUnreachableGeneration].(string)
-	if since == "" || sinceGen != gen || grace <= 0 {
+	if since == "" || sinceGen != gen {
+		// No evidence for this generation: one end-time probe records it (and may
+		// find a terminal phase); any probe result other than dead stays alive.
+		return false, probe == ""
+	}
+	if grace <= 0 {
 		return false, false
 	}
 	at, err := time.Parse(time.RFC3339, since)

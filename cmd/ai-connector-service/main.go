@@ -132,6 +132,8 @@ func main() {
 		Logger:      logger,
 		Observer:    runtimeObserver,
 		BudgetGuard: budgetGuard,
+		// Must stay below stream-service STREAM_EXECUTION_PROBE_TIMEOUT.
+		ExecutionProbeTimeout: config.GetEnvDuration("AI_RUNTIME_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout),
 	}
 	if ending := newStreamRuntimeNotifier(streamServiceURL); ending != nil {
 		runtimeControlOptions.ExecutionEnding = ending

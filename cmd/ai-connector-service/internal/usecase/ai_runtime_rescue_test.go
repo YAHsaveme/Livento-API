@@ -582,3 +582,40 @@ func TestRescueFailedNotificationIsRetriedUntilAcknowledged(t *testing.T) {
 		t.Fatalf("calls=%d metadata=%v", notifier.calls, repo.session.Metadata)
 	}
 }
+
+// Final-heads 3 F3-1/F3-2: a hung Runtime (no response within the probe timeout,
+// read NOT cancelled by the caller) is unreachable and records evidence; a 503
+// with a readable body is unknown and records none; a slow caller cancel records none.
+func TestRescueProbeClassifiesHangAnd503(t *testing.T) {
+	control, rt, repo, _, id := rescueFixture(t, rescueCaps...)
+	control.probeTimeout = 100 * time.Millisecond
+	release := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer hang.Close()
+	defer close(release)
+	control.provider = realExecRuntime{rt, NewHTTPAIRuntimeClient(hang.URL, "k", 30*time.Second, nil)}
+	start := time.Now()
+	got, err := control.ProbeExecution(context.Background(), id.TenantID, id.BusinessSessionID)
+	if err != nil || got != "unreachable" || time.Since(start) > 3*time.Second {
+		t.Fatalf("hang: %q %v after %s", got, err, time.Since(start))
+	}
+	if repo.session.Metadata[executioncontract.MetaUnreachableSince] == nil || repo.session.Metadata[executioncontract.MetaUnreachableGeneration] != id.Generation {
+		t.Fatalf("hang evidence not recorded: %v", repo.session.Metadata)
+	}
+
+	control, rt, repo, _, id = rescueFixture(t, rescueCaps...)
+	e503 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"detail":"warming up"}`, http.StatusServiceUnavailable)
+	}))
+	defer e503.Close()
+	control.provider = realExecRuntime{rt, NewHTTPAIRuntimeClient(e503.URL, "k", 5*time.Second, nil)}
+	got, err = control.ProbeExecution(context.Background(), id.TenantID, id.BusinessSessionID)
+	if err != nil || got != "unknown" || repo.session.Metadata[executioncontract.MetaUnreachableSince] != nil {
+		t.Fatalf("503: %q %v evidence=%v", got, err, repo.session.Metadata)
+	}
+}

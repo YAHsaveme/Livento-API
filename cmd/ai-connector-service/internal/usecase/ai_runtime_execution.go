@@ -61,15 +61,23 @@ func (u *aiRuntimeControlUsecase) GetExecution(ctx context.Context, tenantID, st
 	return state, capabilities, nil
 }
 
-// executionUnreachable classifies a failed Runtime read. Only a real transport
-// failure, a 5xx, or the Runtime saying the session is gone (404) counts; any
-// other answer means the Runtime is reachable.
+// executionUnreachable classifies a failed Runtime read that the caller did NOT
+// cancel. unreachable: the Runtime gave no response (connect error, reset, or no
+// response within the read timeout, i.e. a hung or black-holed host) or answered
+// 404 (session gone). unknown (false): the Runtime answered with any other HTTP
+// response, including a readable 503: it is alive enough to answer.
 func executionUnreachable(err error) bool {
-	return errors.Is(err, domain.ErrAIRuntimeUnavailable) || isRuntimeNotFound(err)
+	var httpErr *AIRuntimeHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode == 404
+	}
+	return errors.Is(err, domain.ErrAIRuntimeUnavailable)
 }
 
-// executionProbeTimeout bounds the detached end-time probe read.
-const executionProbeTimeout = 5 * time.Second
+// DefaultExecutionProbeTimeout bounds the detached end-time probe read
+// (AI_RUNTIME_PROBE_TIMEOUT). stream-service's probe client timeout must stay
+// larger so the classification arrives (STREAM_EXECUTION_PROBE_TIMEOUT, 12s).
+const DefaultExecutionProbeTimeout = 8 * time.Second
 
 // recordExecutionEvidence stores API-held liveness evidence from this service's
 // own Runtime read (never from a client): the first unreachable time, cleared on
@@ -152,7 +160,7 @@ func (u *aiRuntimeControlUsecase) ProbeExecution(ctx context.Context, tenantID, 
 		return "unknown", nil
 	}
 	detached := context.WithoutCancel(ctx)
-	readCtx, cancel := context.WithTimeout(detached, executionProbeTimeout)
+	readCtx, cancel := context.WithTimeout(detached, u.probeTimeout)
 	defer cancel()
 	state, _, readErr := client.GetExecution(readCtx, identity.RuntimeSessionID)
 	u.recordExecutionEvidence(detached, session, identity, state, readErr)

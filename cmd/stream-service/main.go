@@ -100,14 +100,16 @@ func main() {
 		logger.Warn("failed to init livekit client, running without stream engine", "error", err)
 	}
 
+	executionProbeTimeout := config.GetEnvDuration("STREAM_EXECUTION_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout)
 	streamUsecase := usecase.NewStreamUsecase(streamRepo, publisher, streamEngine, usecase.Options{
 		DefaultMaxDuration:        streamCfg.MaxDuration,
 		StartGracePeriod:          streamCfg.StartGracePeriod,
 		ExecutionUnreachableGrace: config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),
+		ExecutionProbeTimeout:     executionProbeTimeout,
 		ExecutionProber: usecase.NewAIRuntimeProbeClient(
 			config.GetEnv("AI_CONNECTOR_INTERNAL_URL", "http://ai-connector-service:8006"),
 			resolveAIConnectorInternalSecret(),
-			config.GetEnvDuration("AI_CONNECTOR_INTERNAL_TIMEOUT", 5*time.Second),
+			executionProbeTimeout+2*time.Second,
 		),
 	})
 	broadcastDestinationClient := usecase.NewBroadcastDestinationClient(

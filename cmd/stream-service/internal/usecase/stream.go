@@ -38,6 +38,10 @@ const (
 	schedulerMetadataTimeoutStatus = "timeout_status"
 )
 
+// DefaultExecutionProbeTimeout must exceed ai-connector AI_RUNTIME_PROBE_TIMEOUT
+// (8s) so the probe classification reaches stream-service.
+const DefaultExecutionProbeTimeout = 12 * time.Second
+
 type Clock interface {
 	Now() time.Time
 }
@@ -89,7 +93,7 @@ func NewStreamUsecase(repo domain.StreamRepository, publisher domain.EventPublis
 		opts.ExecutionUnreachableGrace = defaultExecutionUnreachableGrace
 	}
 	if opts.ExecutionProbeTimeout <= 0 {
-		opts.ExecutionProbeTimeout = 5 * time.Second
+		opts.ExecutionProbeTimeout = DefaultExecutionProbeTimeout
 	}
 	if opts.DefaultListPageLimit <= 0 {
 		opts.DefaultListPageLimit = defaultListLimit

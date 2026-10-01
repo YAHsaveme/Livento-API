@@ -63,13 +63,18 @@ func (u *aiRuntimeControlUsecase) GetExecution(ctx context.Context, tenantID, st
 
 // executionUnreachable classifies a failed Runtime read that the caller did NOT
 // cancel. unreachable: the Runtime gave no response (connect error, reset, or no
-// response within the read timeout, i.e. a hung or black-holed host) or answered
-// 404 (session gone). unknown (false): the Runtime answered with any other HTTP
-// response, including a readable 503: it is alive enough to answer.
+// response within the read timeout, i.e. a hung or black-holed host), answered
+// 404 (session gone), or a proxy answered 502/504 (a gateway that could not
+// reach the Runtime). unknown (false): any other HTTP response, including 503
+// (a healthy Runtime that is not ready answers 503).
 func executionUnreachable(err error) bool {
 	var httpErr *AIRuntimeHTTPError
 	if errors.As(err, &httpErr) {
-		return httpErr.StatusCode == 404
+		switch httpErr.StatusCode {
+		case 404, 502, 504:
+			return true
+		}
+		return false
 	}
 	return errors.Is(err, domain.ErrAIRuntimeUnavailable)
 }

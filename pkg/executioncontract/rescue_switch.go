@@ -1,8 +1,10 @@
 package executioncontract
 
 import (
+	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // RescueSwitchEnv is the single activation switch for P0 rescue commands. The
@@ -38,3 +40,36 @@ const (
 	// acknowledged; the notification is retried on later reads until it is set.
 	MetaFailedNotified = "execution_failed_notified"
 )
+
+// Probe timing defaults. The order AIRuntimeProbeTimeout < StreamProbeTimeout <
+// UnreachableGrace must hold so a probe classification reaches stream-service
+// before it gives up and the grace is longer than one probe.
+const (
+	DefaultAIRuntimeProbeTimeout = 8 * time.Second  // AI_RUNTIME_PROBE_TIMEOUT (ai-connector)
+	DefaultStreamProbeTimeout    = 12 * time.Second // STREAM_EXECUTION_PROBE_TIMEOUT (stream-service)
+	DefaultUnreachableGrace      = 2 * time.Minute  // STREAM_EXECUTION_UNREACHABLE_GRACE (stream-service)
+)
+
+func envDuration(name string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv(name))); err == nil && d > 0 {
+		return d
+	}
+	return def
+}
+
+// ProbeTimingFromEnv reads the three durations with the safe defaults.
+func ProbeTimingFromEnv() (aiProbe, streamProbe, grace time.Duration) {
+	return envDuration("AI_RUNTIME_PROBE_TIMEOUT", DefaultAIRuntimeProbeTimeout),
+		envDuration("STREAM_EXECUTION_PROBE_TIMEOUT", DefaultStreamProbeTimeout),
+		envDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", DefaultUnreachableGrace)
+}
+
+// ValidateProbeTiming enforces AI_RUNTIME_PROBE_TIMEOUT < STREAM_EXECUTION_PROBE_TIMEOUT
+// < STREAM_EXECUTION_UNREACHABLE_GRACE. Services exit on a violation (the repo
+// convention for configuration errors) when the rescue switch is on.
+func ValidateProbeTiming(aiProbe, streamProbe, grace time.Duration) error {
+	if aiProbe <= 0 || !(aiProbe < streamProbe && streamProbe < grace) {
+		return fmt.Errorf("probe timing must satisfy AI_RUNTIME_PROBE_TIMEOUT (%s) < STREAM_EXECUTION_PROBE_TIMEOUT (%s) < STREAM_EXECUTION_UNREACHABLE_GRACE (%s)", aiProbe, streamProbe, grace)
+	}
+	return nil
+}

@@ -128,6 +128,12 @@ func main() {
 	})
 	runtimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
 	defer closeRuntimeObserver()
+	if executioncontract.RescueCommandsEnabled() {
+		if err := executioncontract.ValidateProbeTiming(executioncontract.ProbeTimingFromEnv()); err != nil {
+			logger.Error("invalid rescue probe timing", "error", err)
+			os.Exit(1)
+		}
+	}
 	runtimeControlOptions := usecase.AIRuntimeControlOptions{
 		Logger:      logger,
 		Observer:    runtimeObserver,

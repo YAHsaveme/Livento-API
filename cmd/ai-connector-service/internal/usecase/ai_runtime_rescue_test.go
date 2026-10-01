@@ -619,3 +619,32 @@ func TestRescueProbeClassifiesHangAnd503(t *testing.T) {
 		t.Fatalf("503: %q %v evidence=%v", got, err, repo.session.Metadata)
 	}
 }
+
+// Final-heads 4: status classification. 404 and gateway failures (502/504) are
+// unreachable; 503 and every other answer are unknown.
+func TestExecutionUnreachableClassification(t *testing.T) {
+	for status, want := range map[int]bool{404: true, 502: true, 504: true, 503: false, 500: false, 401: false, 409: false} {
+		if got := executionUnreachable(&AIRuntimeHTTPError{StatusCode: status, Detail: "x"}); got != want {
+			t.Fatalf("status %d: unreachable=%v want %v", status, got, want)
+		}
+	}
+	if !executionUnreachable(fmt.Errorf("%w: refused", domain.ErrAIRuntimeUnavailable)) {
+		t.Fatal("transport failure must be unreachable")
+	}
+}
+
+func TestRescueProbeBehindProxyGatewayFailureIsUnreachable(t *testing.T) {
+	for status, want := range map[int]string{502: "unreachable", 504: "unreachable", 503: "unknown"} {
+		control, rt, repo, _, id := rescueFixture(t, rescueCaps...)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, `{"detail":"upstream"}`, status)
+		}))
+		control.provider = realExecRuntime{rt, NewHTTPAIRuntimeClient(srv.URL, "k", 5*time.Second, nil)}
+		got, err := control.ProbeExecution(context.Background(), id.TenantID, id.BusinessSessionID)
+		srv.Close()
+		recorded := repo.session.Metadata[executioncontract.MetaUnreachableSince] != nil
+		if err != nil || got != want || recorded != (want == "unreachable") {
+			t.Fatalf("%d: %q %v recorded=%v", status, got, err, recorded)
+		}
+	}
+}

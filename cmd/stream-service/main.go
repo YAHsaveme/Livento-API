@@ -25,6 +25,7 @@ import (
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/database"
 	"github.com/livento/livento/pkg/eventbus"
+	"github.com/livento/livento/pkg/executioncontract"
 	"github.com/livento/livento/pkg/httpserver"
 	"github.com/livento/livento/pkg/livekit"
 	"github.com/livento/livento/pkg/middleware"
@@ -100,6 +101,12 @@ func main() {
 		logger.Warn("failed to init livekit client, running without stream engine", "error", err)
 	}
 
+	if executioncontract.RescueCommandsEnabled() {
+		if err := executioncontract.ValidateProbeTiming(executioncontract.ProbeTimingFromEnv()); err != nil {
+			logger.Error("invalid rescue probe timing", "error", err)
+			os.Exit(1)
+		}
+	}
 	executionProbeTimeout := config.GetEnvDuration("STREAM_EXECUTION_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout)
 	streamUsecase := usecase.NewStreamUsecase(streamRepo, publisher, streamEngine, usecase.Options{
 		DefaultMaxDuration:        streamCfg.MaxDuration,

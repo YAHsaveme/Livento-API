@@ -71,11 +71,16 @@ func (p *DefaultRuntimeCatalogPreparer) PrepareWithReport(
 	tenantID,
 	streamSessionID string,
 ) (*RuntimeCatalogPreparation, error) {
-	if p == nil || p.contextRepo == nil || p.control == nil {
+	if p == nil {
 		return &RuntimeCatalogPreparation{}, nil
 	}
+	// Classify before the unconfigured no-op below, so a P0 session is never
+	// reported as prepared by a partially wired preparer.
 	if err := p.rejectRawCatalogForP0Session(ctx, tenantID, streamSessionID); err != nil {
 		return nil, err
+	}
+	if p.contextRepo == nil || p.control == nil {
+		return &RuntimeCatalogPreparation{}, nil
 	}
 	products, err := p.contextRepo.ListProductsForAIContext(ctx, domain.AIProductContextQuery{
 		TenantID:           tenantID,
@@ -152,10 +157,7 @@ func (p *DefaultRuntimeCatalogPreparer) rejectRawCatalogForP0Session(
 		return nil
 	}
 	if binding.CatalogPreparationMode == domain.CatalogPreparationModeMerchantPreparationRequired {
-		return fmt.Errorf(
-			"%w: P0 merchant sessions require approved merchant preparation before binding",
-			domain.ErrValidation,
-		)
+		return fmt.Errorf("%w: %w", domain.ErrValidation, domain.ErrMerchantPreparationRequired)
 	}
 	return fmt.Errorf("%w: server-owned catalog preparation classification is unknown", domain.ErrValidation)
 }

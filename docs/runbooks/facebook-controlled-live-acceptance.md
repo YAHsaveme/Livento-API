@@ -76,7 +76,12 @@ sự được migrate và `SELECT version, dirty FROM schema_migrations` (mong �
 
 ## Thao tác bên ngoài cần phê duyệt riêng
 
-1. **Meta app ở Development mode** (spike `2357797881657167` hoặc app mới). Operator có app role và là admin của một Page thử nghiệm riêng, không phải Page của merchant.
+Chưa chạy Live thật. Chỉ bắt đầu khi đã có **cả** tài khoản Page dev (admin Page
+thử nghiệm, tài khoản ≥ 60 ngày, Page ≥ 100 người theo dõi) **và** tài khoản người
+xem bên ngoài, đồng thời Main Management đã phê duyệt môi trường dev cô lập.
+Thiếu một điều kiện thì báo Anh/người phụ trách, không chạy và không ghi nghiệm thu.
+
+1. **Meta app ở Development mode** (spike `2357797881657167` hoặc app mới). Operator có app role và là admin của một Page thử nghiệm riêng, không phải Page của merchant. Page phải đạt điều kiện go-live ở mục "Dữ kiện cần Meta xác minh".
 2. **Quyền** hiển thị trong `/me/permissions`:
    - `pages_show_list`;
    - `pages_read_user_content` (comment);
@@ -154,9 +159,28 @@ WHERE tenant_id = $1 AND source_comment_id = $3;
 
 ## Dữ kiện cần Meta xác minh trước buổi chạy
 
-Chưa xác minh trong gói này. Các lần lấy tài liệu Meta trước đó bị `429`.
+Đã đối chiếu tài liệu chính thức ngày 2026-10-01
+(`developers.facebook.com/documentation/live-video-api`, bản cập nhật 2026-07-02;
+các trang getting-started, guides/streaming, overview và features-reference).
+Đây là dữ kiện từ tài liệu, chưa phải quan sát trên Page thử nghiệm:
 
-1. Phiên bản Graph hiện hành và thời hạn hỗ trợ.
+- Ví dụ Graph hiện hành dùng `v26.0`.
+- Live trên Page cần Page token của người có quyền admin Page, với
+  `pages_read_engagement` và `pages_manage_posts`. `publish_video` dành cho Live
+  trên User, không cần cho Path A.
+- Feature "Live Video API" cần App Review và business verification khi dùng dữ
+  liệu thật. Ở Development mode chỉ người có app role dùng được (xem mục 7).
+- **Điều kiện go-live của Meta:** tài khoản Facebook phải ≥ 60 ngày tuổi, và Page
+  phải có ≥ 100 người theo dõi. Nếu không đạt, Meta trả lỗi `200` với subcode
+  `1363120` hoặc `1363144`. Page thử nghiệm mới tạo thường không đạt, nên phải
+  kiểm tra trước khi đặt lịch buổi chạy.
+- `secure_stream_url` phải được dùng trong 24 giờ kể từ khi tạo Live. Mỗi lần phát
+  dài tối đa 8 giờ. Bắt buộc RTMPS. Live Video Composer có thể hiển thị stream URL
+  cho encoder thủ công (liên quan mục 4).
+
+Còn phải quan sát trên Page thử nghiệm:
+
+1. Thời hạn hỗ trợ của `v26.0`.
 2. Giá trị status khi đọc LiveVideo so với mapping của 009 (`UNPUBLISHED`, `SCHEDULED`, `LIVE`, `LIVE_NOW`, `VOD`):
    - có trả `SCHEDULED_UNPUBLISHED`, `LIVE_STOPPED` hay `PROCESSING` không;
    - chuỗi status từ `end_live_video=true` đến `VOD`.

@@ -31,7 +31,7 @@ func (r *postgresStreamRepo) TransitionWithRuntimeReadiness(ctx context.Context,
 	if err != nil {
 		return nil, err
 	}
-	if err := loadFacebookReadiness(ctx, tx, session, &readiness, true); err != nil {
+	if err := loadFacebookReadiness(ctx, tx, session, &readiness, bindingGated(to)); err != nil {
 		return nil, err
 	}
 	evidence, err := check(session.Status, readiness)
@@ -90,6 +90,13 @@ func loadRuntimeReadiness(ctx context.Context, tx pgx.Tx, tenantID, sessionID st
 		return readiness, fmt.Errorf("decode AI runtime readiness: %w", err)
 	}
 	return readiness, nil
+}
+
+// bindingGated reports the targets whose checks depend on the Live binding.
+// Any other transition (failure, ending, cleanup) reads it without a lock, so
+// a 009 writer can neither delay it nor fail it as BUSY.
+func bindingGated(to domain.StreamStatus) bool {
+	return to == domain.StatusPreparing || to == domain.StatusReady || to == domain.StatusLive
 }
 
 func loadFacebookReadiness(ctx context.Context, tx pgx.Tx, session *domain.StreamSession, readiness *domain.RuntimeReadiness, locked bool) error {

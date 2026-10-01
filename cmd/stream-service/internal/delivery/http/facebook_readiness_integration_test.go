@@ -1,7 +1,10 @@
 package httpdelivery_test
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
+	"github.com/livento/livento/cmd/stream-service/internal/usecase"
 )
 
 func complete009Binding(t *testing.T, e *facebookSessionEnv, session domain.StreamSession) {
@@ -121,6 +125,53 @@ func TestFacebook012StartReadyGoLiveAndLockContention(t *testing.T) {
 	}
 	if r := e.call(http.MethodGet, path+"/readiness", e.token(e.outsider, map[string]string{e.tenantB: "owner"}), "", nil); r.status != 403 {
 		t.Fatalf("cross tenant readiness=%+v", r)
+	}
+}
+
+// Only preparing/ready/live depend on the binding. A runtime failure must not
+// wait on, or fail BUSY behind, a 009 writer holding the binding or connection.
+func TestFacebook012RuntimeFailureIsNotFencedByBindingWriters(t *testing.T) {
+	e := newFacebookSessionEnv(t)
+	page := "page-" + uuid.NewString()
+	connection := e.connection(e.tenantA, "facebook", page, "active", time.Now().Add(time.Hour))
+	token := e.token(e.owner, map[string]string{e.tenantA: "owner"})
+	path := "/workspaces/" + e.tenantA + "/streams/"
+	created := e.call(http.MethodPost, path, token, "", e.facebookBody(connection, page))
+	if created.status != 201 {
+		t.Fatalf("create = %+v", created)
+	}
+	session := created.data
+	path += session.ID
+	complete009Binding(t, e, session)
+	if started := e.call(http.MethodPost, path+"/start", token, "", map[string]any{}); started.status != 202 {
+		t.Fatalf("start=%+v", started)
+	}
+	generation := uuid.NewString()
+	metadata, _ := json.Marshal(map[string]any{"execution_contract": "p0.execution.v1", "execution_generation": generation})
+	e.exec(`INSERT INTO ai_runtime_sessions (id,tenant_id,stream_session_id,ai_host_id,ai_host_config_id,runtime_session_id,idempotency_key,request_hash,status,metadata)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,repeat('a',64),'active',$8::jsonb)`, generation, e.tenantA, session.ID, e.hostA, e.configA, "rt-"+generation, "key-"+generation, metadata)
+
+	tx, err := e.db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), `SELECT b.id FROM facebook_live_bindings b JOIN platform_connections c ON c.id = b.platform_connection_id
+		WHERE b.session_id=$1 FOR UPDATE`, session.ID); err != nil {
+		t.Fatal(err)
+	}
+	if busy := e.call(http.MethodPost, path+"/ready", token, "", map[string]any{}); busy.status != 409 || busy.code != "FACEBOOK_LIVE_BINDING_BUSY" {
+		t.Fatalf("ready under binding writer=%+v", busy)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	uc := usecase.NewStreamUsecase(e.repo, usecase.NewLoggingPublisher(slog.New(slog.NewTextHandler(io.Discard, nil))), nil, usecase.Options{})
+	failed, err := uc.FailFromRuntime(ctx, e.tenantA, session.ID, domain.RuntimeCallback{Generation: generation})
+	if err != nil || failed.Status != domain.StatusFailed {
+		t.Fatalf("runtime failure under binding writer: %+v %v", failed, err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 

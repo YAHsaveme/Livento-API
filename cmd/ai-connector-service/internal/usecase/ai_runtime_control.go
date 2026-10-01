@@ -51,6 +51,9 @@ type AIRuntimeControlOptions struct {
 	// ExecutionEnding moves a P0 business stream to ending on Runtime ending
 	// evidence after an applied End/Emergency End (C-RESCUE-CMD-001).
 	ExecutionEnding StreamExecutionEndingNotifier
+	// ExecutionFailed reports a Runtime-reported failed execution so stream-service
+	// can fail the marked live stream through its system path.
+	ExecutionFailed StreamRuntimeFailedNotifier
 }
 
 type aiRuntimeControlUsecase struct {
@@ -62,6 +65,7 @@ type aiRuntimeControlUsecase struct {
 	budget          *BudgetGuard
 	logger          *slog.Logger
 	executionEnding StreamExecutionEndingNotifier
+	executionFailed StreamRuntimeFailedNotifier
 }
 
 func NewAIRuntimeControlUsecase(
@@ -88,6 +92,7 @@ func NewAIRuntimeControlUsecase(
 		budget:          opts.BudgetGuard,
 		logger:          opts.Logger,
 		executionEnding: opts.ExecutionEnding,
+		executionFailed: opts.ExecutionFailed,
 	}
 }
 

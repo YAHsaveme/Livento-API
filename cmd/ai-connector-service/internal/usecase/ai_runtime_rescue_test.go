@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -412,5 +413,71 @@ func TestRescueGuardLegacyStopWhenExecutionUnreadable(t *testing.T) {
 		if errors.Is(err, domain.ErrUseExecutionCommand) != blocked || (!blocked && err != nil) {
 			t.Fatalf("%s: err=%v want blocked=%v", status, err, blocked)
 		}
+	}
+}
+
+type recordingFailed struct {
+	calls []StreamRuntimeFailedNotification
+}
+
+func (r *recordingFailed) MarkRuntimeFailed(_ context.Context, req StreamRuntimeFailedNotification) error {
+	r.calls = append(r.calls, req)
+	return nil
+}
+
+// Final-heads F1: ai-connector records API-held liveness evidence from its own
+// Runtime reads so stream-service can tell a dead execution from an alive one.
+func TestRescueGetExecutionRecordsLivenessEvidence(t *testing.T) {
+	control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
+	failed := &recordingFailed{}
+	control.executionFailed = failed
+	now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	control.clock = func() time.Time { return now }
+	meta := func(key string) any { return repo.session.Metadata[key] }
+
+	runtime.getErr = fmt.Errorf("%w: call AI runtime: refused", domain.ErrAIRuntimeUnavailable)
+	_, _, _ = control.GetExecution(context.Background(), id.TenantID, id.BusinessSessionID)
+	first := meta(executioncontract.MetaUnreachableSince)
+	if first != now.Format(time.RFC3339) {
+		t.Fatalf("unreachable_since=%v", first)
+	}
+	control.clock = func() time.Time { return now.Add(time.Minute) }
+	_, _, _ = control.GetExecution(context.Background(), id.TenantID, id.BusinessSessionID)
+	if meta(executioncontract.MetaUnreachableSince) != first {
+		t.Fatal("first unreachable time must not move")
+	}
+
+	runtime.getErr = nil // reachable again clears it
+	if _, _, err := control.GetExecution(context.Background(), id.TenantID, id.BusinessSessionID); err != nil {
+		t.Fatal(err)
+	}
+	if meta(executioncontract.MetaUnreachableSince) != "" || meta(executioncontract.MetaTerminalPhase) != nil {
+		t.Fatalf("alive read left evidence: %v", repo.session.Metadata)
+	}
+
+	runtime.setPhase(executioncontract.Failed)
+	for i := 0; i < 2; i++ {
+		if _, _, err := control.GetExecution(context.Background(), id.TenantID, id.BusinessSessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if meta(executioncontract.MetaTerminalPhase) != "failed" || len(failed.calls) != 1 || failed.calls[0].Generation != id.Generation {
+		t.Fatalf("terminal=%v notified=%+v", meta(executioncontract.MetaTerminalPhase), failed.calls)
+	}
+}
+
+func TestRescueNotFoundIsUnreachableEvidenceAndUnmarkedRecordsNothing(t *testing.T) {
+	control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
+	runtime.getErr = &AIRuntimeHTTPError{StatusCode: 404, Detail: "unknown session_id"}
+	_, _, _ = control.GetExecution(context.Background(), id.TenantID, id.BusinessSessionID)
+	if repo.session.Metadata[executioncontract.MetaUnreachableSince] == nil {
+		t.Fatal("404 not recorded as unreachable")
+	}
+	control, runtime, repo, _, id = rescueFixture(t, rescueCaps...)
+	delete(repo.session.Metadata, "execution_rescue")
+	runtime.getErr = fmt.Errorf("%w: down", domain.ErrAIRuntimeUnavailable)
+	_, _, _ = control.GetExecution(context.Background(), id.TenantID, id.BusinessSessionID)
+	if repo.session.Metadata[executioncontract.MetaUnreachableSince] != nil {
+		t.Fatal("unmarked session recorded evidence")
 	}
 }

@@ -101,8 +101,9 @@ func main() {
 	}
 
 	streamUsecase := usecase.NewStreamUsecase(streamRepo, publisher, streamEngine, usecase.Options{
-		DefaultMaxDuration: streamCfg.MaxDuration,
-		StartGracePeriod:   streamCfg.StartGracePeriod,
+		DefaultMaxDuration:        streamCfg.MaxDuration,
+		StartGracePeriod:          streamCfg.StartGracePeriod,
+		ExecutionUnreachableGrace: config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),
 	})
 	broadcastDestinationClient := usecase.NewBroadcastDestinationClient(
 		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_URL", "http://platform-connector-service:8005"),

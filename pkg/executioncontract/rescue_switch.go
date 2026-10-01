@@ -18,3 +18,16 @@ func RescueCommandsEnabled() bool {
 	}
 	return false
 }
+
+// Runtime-session metadata keys carrying API-held execution liveness evidence.
+// ai-connector writes them from its own Runtime reads; stream-service reads them
+// under the row lock. They are never client-supplied.
+const (
+	// MetaTerminalPhase is "failed" or "ended" once the Runtime reported that
+	// terminal execution phase for the current generation.
+	MetaTerminalPhase = "execution_terminal_phase"
+	// MetaUnreachableSince is an RFC3339 time: the first failed Runtime read
+	// (session not found or Runtime unavailable) since the last successful one.
+	// Empty means reachable.
+	MetaUnreachableSince = "execution_unreachable_since"
+)

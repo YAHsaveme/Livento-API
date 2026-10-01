@@ -317,7 +317,19 @@ non-empty admin token.
 When marked: legacy interrupt and in-flight stop return `USE_EXECUTION_COMMAND`; business
 pause is rejected; the business `/emergency-stop`, `/stop`, `/complete` and `/fail` are
 refused with `use_execution_command` for a live or paused stream (use `end` or
-`emergency_end`) and only act on a pre-live stream. System-originated ends are not
+`emergency_end`) and only act on a pre-live stream. The refusal holds only while the execution is alive. It is lifted
+(the owner routes work, with `scheduled_end_at` null or not) when server-held evidence
+says the execution is dead: the `ai_runtime_sessions` row is `stopped` or `failed`; the
+Runtime reported phase `failed` or `ended` (`execution_terminal_phase`); or the Runtime was
+unreachable (session 404 or unavailable) continuously for `STREAM_EXECUTION_UNREACHABLE_GRACE`
+(default 2m, stream-service) since the first failed read (`execution_unreachable_since`, cleared
+by any good read). ai-connector records those two metadata keys from its own Runtime reads
+(`GetExecution`, so an open P0 panel or any facade read feeds it; never from a client) and
+reports a Runtime-failed phase to stream-service `/internal/ai/runtime-failed`, which fails
+the marked live stream through the system path. No evidence means alive, so unknown stays
+fail-closed; a stream whose Runtime nobody reads stays closed until the first read after the
+grace. Emergency stop on a dead execution takes the legacy FAILED path.
+System-originated ends are not
 refused: the scheduler's overdue stop (`scheduled_end_reached`), Runtime-evidence ends,
 and lifecycle/entitlement consumers. Runtime `PUT /sessions/{id}/script-set` (authoring
 rebind, viewer auth, also reachable via the operator proxy) still interrupts playback on a

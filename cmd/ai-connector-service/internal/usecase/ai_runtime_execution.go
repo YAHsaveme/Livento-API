@@ -42,8 +42,10 @@ func (u *aiRuntimeControlUsecase) GetExecution(ctx context.Context, tenantID, st
 	}
 	state, capabilities, err := client.GetExecution(ctx, identity.RuntimeSessionID)
 	if err != nil {
+		u.recordExecutionEvidence(ctx, session, identity, executioncontract.State{}, err)
 		return state, capabilities, err
 	}
+	u.recordExecutionEvidence(ctx, session, identity, state, nil)
 	if state.Identity != identity {
 		return executioncontract.State{}, capabilities, fmt.Errorf("%w: stale execution generation", domain.ErrAIRuntimeInvalidTransition)
 	}
@@ -57,6 +59,50 @@ func (u *aiRuntimeControlUsecase) GetExecution(ctx context.Context, tenantID, st
 		}
 	}
 	return state, capabilities, nil
+}
+
+// recordExecutionEvidence stores API-held liveness evidence from this service's
+// own Runtime read (never from a client): the first unreachable time, cleared on
+// the next good read, and a terminal failed/ended phase for the current
+// generation. stream-service reads these under its row lock to decide whether
+// the owner business routes may end a marked live stream. A failed phase is also
+// reported so the stream is failed through the system path.
+func (u *aiRuntimeControlUsecase) recordExecutionEvidence(ctx context.Context, session *domain.AIRuntimeSession, identity executioncontract.Identity, state executioncontract.State, readErr error) {
+	if session == nil || session.Metadata["execution_rescue"] != true {
+		return
+	}
+	patch := map[string]any{}
+	since, _ := session.Metadata[executioncontract.MetaUnreachableSince].(string)
+	switch {
+	case readErr != nil:
+		if (isRuntimeNotFound(readErr) || errors.Is(readErr, domain.ErrAIRuntimeUnavailable)) && since == "" {
+			patch[executioncontract.MetaUnreachableSince] = u.clock().UTC().Format(time.RFC3339)
+		}
+	default:
+		if since != "" {
+			patch[executioncontract.MetaUnreachableSince] = ""
+		}
+		terminal := state.Phase == executioncontract.Failed || state.Phase == executioncontract.Ended
+		if terminal && state.Identity == identity && session.Metadata[executioncontract.MetaTerminalPhase] != string(state.Phase) {
+			patch[executioncontract.MetaTerminalPhase] = string(state.Phase)
+		}
+	}
+	if len(patch) == 0 {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	if _, err := u.sessions.MergeRuntimeSessionMetadata(ctx, session.TenantID, session.StreamSessionID, patch); err != nil {
+		u.logger.Warn("record execution evidence failed", "stream_session_id", session.StreamSessionID, "error", err)
+		return
+	}
+	if patch[executioncontract.MetaTerminalPhase] == string(executioncontract.Failed) && u.executionFailed != nil {
+		if err := u.executionFailed.MarkRuntimeFailed(ctx, StreamRuntimeFailedNotification{
+			TenantID: identity.TenantID, StreamSessionID: identity.BusinessSessionID,
+			Generation: identity.Generation, Reason: "execution_failed",
+		}); err != nil && !errors.Is(err, ErrStreamCallbackRejected) {
+			u.logger.Warn("stream execution-failed notification failed", "stream_session_id", identity.BusinessSessionID, "error", err)
+		}
+	}
 }
 
 // maxExpectedGenerationLength bounds caller-supplied ids before they reach a

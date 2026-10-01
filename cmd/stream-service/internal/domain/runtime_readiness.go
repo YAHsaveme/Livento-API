@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/livento/livento/pkg/executioncontract"
 )
@@ -39,6 +40,28 @@ func (r RuntimeReadiness) Legacy() bool {
 func (r RuntimeReadiness) RescueP0() bool {
 	marked, _ := r.RuntimeMetadata["execution_rescue"].(bool)
 	return !r.Legacy() && r.Platform == "facebook" && marked
+}
+
+// ExecutionDead reports, from server-held evidence only, that a rescue execution
+// can no longer accept commands: the Runtime row is stopped or failed, the
+// Runtime reported a terminal phase, or the Runtime has been unreachable for
+// longer than grace. Anything else (including no evidence) is alive, so the
+// owner business routes stay fail-closed.
+func (r RuntimeReadiness) ExecutionDead(now time.Time, grace time.Duration) bool {
+	switch r.RuntimeStatus {
+	case "stopped", "failed":
+		return true
+	}
+	switch r.RuntimeMetadata[executioncontract.MetaTerminalPhase] {
+	case "failed", "ended":
+		return true
+	}
+	since, _ := r.RuntimeMetadata[executioncontract.MetaUnreachableSince].(string)
+	if since == "" {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, since)
+	return err == nil && grace > 0 && now.Sub(at) >= grace
 }
 
 // BoundGeneration returns the current execution generation when approved

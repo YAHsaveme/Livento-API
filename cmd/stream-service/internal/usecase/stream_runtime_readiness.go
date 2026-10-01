@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"github.com/livento/livento/pkg/executioncontract"
@@ -16,6 +17,8 @@ import (
 // server-owned state shows an active P0 runtime whose current generation has a
 // recorded approved merchant binding. Runtime callbacks name a generation;
 // they are checked against that state and never replace it.
+
+const defaultExecutionUnreachableGrace = 2 * time.Minute
 
 const readinessEvidenceSource = "server_verified_merchant_binding"
 
@@ -38,7 +41,7 @@ func (u *streamUsecase) FailFromRuntime(ctx context.Context, tenantID, sessionID
 		reason,
 		domain.EventSessionFailed,
 		domain.StatusPatch{FailureReason: reason, ActualEndAt: &now, Metadata: map[string]any{"source": "ai-runtime"}},
-		runtimeFailedCheck(strings.TrimSpace(callback.Generation)),
+		runtimeFailedCheck(strings.TrimSpace(callback.Generation), now, u.options.ExecutionUnreachableGrace),
 	)
 }
 
@@ -96,7 +99,8 @@ func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID
 		domain.EventSessionStopRequested,
 		domain.StatusPatch{Metadata: metadata},
 		func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
-			if !readiness.RescueP0() {
+			// A dead execution has no Runtime to hard-cancel: legacy emergency stop.
+			if !readiness.RescueP0() || readiness.ExecutionDead(u.clock.Now(), u.options.ExecutionUnreachableGrace) {
 				return nil, errLegacyEmergencyStop
 			}
 			if from == domain.StatusLive || from == domain.StatusPaused {
@@ -113,9 +117,9 @@ func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID
 // evidence EndFromExecution, lifecycle/entitlement consumers) do not.
 var ErrBusinessEndUseCommand = fmt.Errorf("%w: use_execution_command: use the end or emergency_end execution command for live P0 sessions", domain.ErrInvalidStatusTransition)
 
-func businessEndCheck(allowed ...domain.StreamStatus) domain.ReadinessCheck {
+func (u *streamUsecase) businessEndCheck(allowed ...domain.StreamStatus) domain.ReadinessCheck {
 	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
-		if readiness.RescueP0() && (from == domain.StatusLive || from == domain.StatusPaused) {
+		if readiness.RescueP0() && !readiness.ExecutionDead(u.clock.Now(), u.options.ExecutionUnreachableGrace) && (from == domain.StatusLive || from == domain.StatusPaused) {
 			return nil, ErrBusinessEndUseCommand
 		}
 		return nil, requireFrom(from, allowed...)
@@ -183,7 +187,7 @@ func goLiveCheck(from domain.StreamStatus, readiness domain.RuntimeReadiness) (m
 // Runtime failure reports come only from preparation, so for P0 they can fail
 // only a stream that is still preparing; a late or redelivered prepare event
 // cannot fail a READY, live or ending session.
-func runtimeFailedCheck(generation string) domain.ReadinessCheck {
+func runtimeFailedCheck(generation string, now time.Time, grace time.Duration) domain.ReadinessCheck {
 	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
 		if readiness.Legacy() {
 			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding)
@@ -193,6 +197,11 @@ func runtimeFailedCheck(generation string) domain.ReadinessCheck {
 		}
 		if generation == "" && readiness.RuntimeStatus == "active" {
 			return nil, domain.ErrStaleRuntimeGeneration
+		}
+		// System-originated: a marked live stream whose execution is dead by
+		// server evidence is failed through this normal path.
+		if readiness.RescueP0() && readiness.ExecutionDead(now, grace) {
+			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusLive, domain.StatusPaused)
 		}
 		return nil, requireFrom(from, domain.StatusPreparing)
 	}

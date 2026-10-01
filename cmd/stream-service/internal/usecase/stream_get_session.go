@@ -188,7 +188,7 @@ func (u *streamUsecase) RequestStopSession(ctx context.Context, tenantID, sessio
 	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, actorID, reason,
 		domain.EventSessionStopRequested,
 		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
-		businessEndCheck(domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused),
+		u.businessEndCheck(domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused),
 	)
 }
 
@@ -198,7 +198,7 @@ func (u *streamUsecase) CompleteSession(ctx context.Context, tenantID, sessionID
 	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnded, actorID, reason,
 		domain.EventSessionEnded,
 		domain.StatusPatch{ActualEndAt: &now, Metadata: cloneMetadata(req.Metadata)},
-		businessEndCheck(domain.StatusEnding, domain.StatusLive, domain.StatusPaused),
+		u.businessEndCheck(domain.StatusEnding, domain.StatusLive, domain.StatusPaused),
 	)
 }
 
@@ -230,7 +230,7 @@ func (u *streamUsecase) FailSession(ctx context.Context, tenantID, sessionID, ac
 			ActualEndAt:   &now,
 			Metadata:      cloneMetadata(req.Metadata),
 		},
-		businessEndCheck(domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding),
+		u.businessEndCheck(domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding),
 	)
 }
 

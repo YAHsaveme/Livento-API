@@ -43,10 +43,13 @@ type Clock interface {
 }
 
 type Options struct {
-	Clock                Clock
-	DefaultMaxDuration   time.Duration
-	StartGracePeriod     time.Duration
-	DefaultListPageLimit int
+	Clock              Clock
+	DefaultMaxDuration time.Duration
+	StartGracePeriod   time.Duration
+	// ExecutionUnreachableGrace bounds how long an unreachable Runtime keeps a
+	// marked live stream closed to the owner business routes (default 2m).
+	ExecutionUnreachableGrace time.Duration
+	DefaultListPageLimit      int
 }
 
 type realClock struct{}
@@ -78,6 +81,9 @@ func NewStreamUsecase(repo domain.StreamRepository, publisher domain.EventPublis
 	}
 	if opts.StartGracePeriod <= 0 {
 		opts.StartGracePeriod = defaultStartGracePeriod
+	}
+	if opts.ExecutionUnreachableGrace <= 0 {
+		opts.ExecutionUnreachableGrace = defaultExecutionUnreachableGrace
 	}
 	if opts.DefaultListPageLimit <= 0 {
 		opts.DefaultListPageLimit = defaultListLimit

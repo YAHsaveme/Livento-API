@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 // P0-FB-016 business coupling: Hold is not business pause, and End /
@@ -177,5 +178,86 @@ func TestP0BusinessStopCompleteFailRefusedWhenLiveAllowedOtherwise(t *testing.T)
 	_, _, _, uc, session = newRescueUsecase(t, rescueReadiness(), domain.StatusLive)
 	if _, err := uc.EndFromExecution(context.Background(), session.TenantID, session.ID, domain.RuntimeCallback{Generation: "gen-1", Reason: "normal_end"}); errors.Is(err, ErrBusinessEndUseCommand) {
 		t.Fatalf("system end refused: %v", err)
+	}
+}
+
+// Final-heads F1: the owner routes are closed only while the execution is alive.
+func TestP0BusinessEndAllowedWhenExecutionDeadByEvidence(t *testing.T) {
+	at := func(d time.Duration) string {
+		return time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC).Add(-d).Format(time.RFC3339)
+	}
+	cases := map[string]struct {
+		mutate func(*domain.RuntimeReadiness)
+		dead   bool
+	}{
+		"alive":                   {func(r *domain.RuntimeReadiness) {}, false},
+		"row stopped (repro)":     {func(r *domain.RuntimeReadiness) { r.RuntimeStatus = "stopped" }, true},
+		"row failed":              {func(r *domain.RuntimeReadiness) { r.RuntimeStatus = "failed" }, true},
+		"runtime reported failed": {func(r *domain.RuntimeReadiness) { r.RuntimeMetadata[executioncontract.MetaTerminalPhase] = "failed" }, true},
+		"runtime reported ended":  {func(r *domain.RuntimeReadiness) { r.RuntimeMetadata[executioncontract.MetaTerminalPhase] = "ended" }, true},
+		"unreachable inside grace": {func(r *domain.RuntimeReadiness) {
+			r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = at(30 * time.Second)
+		}, false},
+		"unreachable past grace": {func(r *domain.RuntimeReadiness) {
+			r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = at(3 * time.Minute)
+		}, true},
+		"unreachable cleared": {func(r *domain.RuntimeReadiness) { r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = "" }, false},
+		"unreachable unparseable": {func(r *domain.RuntimeReadiness) {
+			r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = "garbage"
+		}, false},
+	}
+	for name, tc := range cases {
+		for op, run := range map[string]func(domain.StreamUsecase, *domain.StreamSession) error{
+			"stop": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
+				_, err := uc.RequestStopSession(context.Background(), s.TenantID, s.ID, "owner", domain.TransitionRequest{})
+				return err
+			},
+			"complete": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
+				_, err := uc.CompleteSession(context.Background(), s.TenantID, s.ID, "owner", domain.TransitionRequest{})
+				return err
+			},
+			"fail": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
+				_, err := uc.FailSession(context.Background(), s.TenantID, s.ID, "owner", domain.FailSessionRequest{Reason: "operator"})
+				return err
+			},
+		} {
+			readiness := rescueReadiness()
+			tc.mutate(&readiness)
+			_, _, _, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
+			session.ScheduledEndAt = nil // no scheduler escape: must not be stuck
+			err := run(uc, session)
+			if tc.dead && err != nil || !tc.dead && !errors.Is(err, ErrBusinessEndUseCommand) {
+				t.Fatalf("%s/%s: err=%v dead=%v", name, op, err, tc.dead)
+			}
+		}
+	}
+}
+
+func TestP0EmergencyStopAllowedWhenExecutionDead(t *testing.T) {
+	readiness := rescueReadiness()
+	readiness.RuntimeStatus = "stopped"
+	_, _, _, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
+	got, err := uc.EmergencyStop(context.Background(), session.TenantID, session.ID, "owner", domain.EmergencyStopSessionRequest{Reason: "runtime dead"})
+	if err != nil || got.Status != domain.StatusFailed {
+		t.Fatalf("dead emergency stop: %+v %v", got, err)
+	}
+}
+
+// The system-originated path: ai-connector reports a dead execution and the
+// stream is failed through FailFromRuntime; an alive one is still refused.
+func TestFailFromRuntimeEndsMarkedLiveStreamOnlyWhenExecutionDead(t *testing.T) {
+	cb := domain.RuntimeCallback{Generation: "gen-1", Reason: "execution_failed"}
+	alive := rescueReadiness()
+	_, _, _, uc, session := newRescueUsecase(t, alive, domain.StatusLive)
+	if _, err := uc.FailFromRuntime(context.Background(), session.TenantID, session.ID, cb); err == nil {
+		t.Fatal("alive marked live stream failed by callback")
+	}
+	dead := rescueReadiness()
+	dead.RuntimeMetadata[executioncontract.MetaTerminalPhase] = "failed"
+	for _, from := range []domain.StreamStatus{domain.StatusLive, domain.StatusPaused} {
+		_, _, _, uc, session = newRescueUsecase(t, dead, from)
+		if got, err := uc.FailFromRuntime(context.Background(), session.TenantID, session.ID, cb); err != nil || got.Status != domain.StatusFailed {
+			t.Fatalf("%s: %+v %v", from, got, err)
+		}
 	}
 }

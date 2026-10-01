@@ -135,6 +135,7 @@ func main() {
 	}
 	if ending := newStreamRuntimeNotifier(streamServiceURL); ending != nil {
 		runtimeControlOptions.ExecutionEnding = ending
+		runtimeControlOptions.ExecutionFailed = ending
 	}
 	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, runtimeControlOptions)
 	runtimeAvatarUsecase := usecase.NewAIRuntimeAvatarUsecase(aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{

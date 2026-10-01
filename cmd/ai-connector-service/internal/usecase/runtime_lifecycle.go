@@ -29,6 +29,11 @@ type StreamRuntimeNotifier interface {
 	MarkRuntimeFailed(ctx context.Context, req StreamRuntimeFailedNotification) error
 }
 
+// StreamRuntimeFailedNotifier is the failed half of StreamRuntimeNotifier.
+type StreamRuntimeFailedNotifier interface {
+	MarkRuntimeFailed(ctx context.Context, req StreamRuntimeFailedNotification) error
+}
+
 type StreamRuntimeReadyNotification struct {
 	TenantID        string `json:"tenant_id"`
 	StreamSessionID string `json:"stream_session_id"`

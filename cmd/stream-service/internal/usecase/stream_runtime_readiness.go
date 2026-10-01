@@ -94,17 +94,30 @@ var ErrEmergencyStopUseCommand = fmt.Errorf("%w: use_execution_command: use the 
 // pre-live stream, which has no speech to hard-cancel, may end here. Legacy
 // streams return errLegacyEmergencyStop.
 func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID, actorID string, metadata map[string]any) (*domain.StreamSession, error) {
+	return u.probed(ctx, tenantID, sessionID, func(probe string) (*domain.StreamSession, error) {
+		return u.p0EmergencyStopProbe(ctx, tenantID, sessionID, actorID, metadata, probe)
+	})
+}
+
+func (u *streamUsecase) p0EmergencyStopProbe(ctx context.Context, tenantID, sessionID, actorID string, metadata map[string]any, probe string) (*domain.StreamSession, error) {
 	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, actorID,
 		string(executioncontract.ReasonMerchantEmergencyEnd),
 		domain.EventSessionStopRequested,
 		domain.StatusPatch{Metadata: metadata},
 		func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
 			// A dead execution has no Runtime to hard-cancel: legacy emergency stop.
-			if !readiness.RescueP0() || readiness.ExecutionDead(u.clock.Now(), u.options.ExecutionUnreachableGrace) {
+			if !readiness.RescueP0() {
 				return nil, errLegacyEmergencyStop
 			}
 			if from == domain.StatusLive || from == domain.StatusPaused {
-				return nil, ErrEmergencyStopUseCommand
+				dead, needProbe := readiness.ExecutionLiveness(u.clock.Now(), u.options.ExecutionUnreachableGrace, probe)
+				if needProbe {
+					return nil, errExecutionProbeRequired
+				}
+				if !dead {
+					return nil, ErrEmergencyStopUseCommand
+				}
+				return nil, errLegacyEmergencyStop // dead: nothing to hard-cancel
 			}
 			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady)
 		},
@@ -117,13 +130,44 @@ func (u *streamUsecase) p0EmergencyStop(ctx context.Context, tenantID, sessionID
 // evidence EndFromExecution, lifecycle/entitlement consumers) do not.
 var ErrBusinessEndUseCommand = fmt.Errorf("%w: use_execution_command: use the end or emergency_end execution command for live P0 sessions", domain.ErrInvalidStatusTransition)
 
-func (u *streamUsecase) businessEndCheck(allowed ...domain.StreamStatus) domain.ReadinessCheck {
+func (u *streamUsecase) businessEndCheck(probe string, allowed ...domain.StreamStatus) domain.ReadinessCheck {
 	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
-		if readiness.RescueP0() && !readiness.ExecutionDead(u.clock.Now(), u.options.ExecutionUnreachableGrace) && (from == domain.StatusLive || from == domain.StatusPaused) {
-			return nil, ErrBusinessEndUseCommand
+		if readiness.RescueP0() && (from == domain.StatusLive || from == domain.StatusPaused) {
+			dead, needProbe := readiness.ExecutionLiveness(u.clock.Now(), u.options.ExecutionUnreachableGrace, probe)
+			if needProbe {
+				return nil, errExecutionProbeRequired
+			}
+			if !dead {
+				return nil, ErrBusinessEndUseCommand
+			}
 		}
 		return nil, requireFrom(from, allowed...)
 	}
+}
+
+// errExecutionProbeRequired asks the caller to run the end-time probe and retry;
+// it never leaves the usecase.
+var errExecutionProbeRequired = errors.New("execution probe required")
+
+// probed runs an owner end transition and, only when stored unreachable evidence
+// is stale, probes the Runtime through ai-connector (detached context, own
+// timeout, so the owner request can neither fake nor suppress the answer) and
+// retries once with the result. A missing prober or failed probe fails closed.
+func (u *streamUsecase) probed(ctx context.Context, tenantID, sessionID string, run func(probe string) (*domain.StreamSession, error)) (*domain.StreamSession, error) {
+	session, err := run("")
+	if !errors.Is(err, errExecutionProbeRequired) {
+		return session, err
+	}
+	state := "unknown"
+	if prober := u.options.ExecutionProber; prober != nil {
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), u.options.ExecutionProbeTimeout)
+		got, probeErr := prober.ProbeExecution(probeCtx, tenantID, sessionID)
+		cancel()
+		if probeErr == nil {
+			state = got
+		}
+	}
+	return run(state)
 }
 
 const runtimeCallbackActor = "ai-connector-service"
@@ -200,8 +244,10 @@ func runtimeFailedCheck(generation string, now time.Time, grace time.Duration) d
 		}
 		// System-originated: a marked live stream whose execution is dead by
 		// server evidence is failed through this normal path.
-		if readiness.RescueP0() && readiness.ExecutionDead(now, grace) {
-			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusLive, domain.StatusPaused)
+		if readiness.RescueP0() && generation != "" {
+			if dead, _ := readiness.ExecutionLiveness(now, grace, ""); dead {
+				return nil, requireFrom(from, domain.StatusPreparing, domain.StatusLive, domain.StatusPaused)
+			}
 		}
 		return nil, requireFrom(from, domain.StatusPreparing)
 	}

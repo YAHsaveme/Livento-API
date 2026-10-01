@@ -320,15 +320,22 @@ refused with `use_execution_command` for a live or paused stream (use `end` or
 `emergency_end`) and only act on a pre-live stream. The refusal holds only while the execution is alive. It is lifted
 (the owner routes work, with `scheduled_end_at` null or not) when server-held evidence
 says the execution is dead: the `ai_runtime_sessions` row is `stopped` or `failed`; the
-Runtime reported phase `failed` or `ended` (`execution_terminal_phase`); or the Runtime was
-unreachable (session 404 or unavailable) continuously for `STREAM_EXECUTION_UNREACHABLE_GRACE`
-(default 2m, stream-service) since the first failed read (`execution_unreachable_since`, cleared
-by any good read). ai-connector records those two metadata keys from its own Runtime reads
-(`GetExecution`, so an open P0 panel or any facade read feeds it; never from a client) and
-reports a Runtime-failed phase to stream-service `/internal/ai/runtime-failed`, which fails
-the marked live stream through the system path. No evidence means alive, so unknown stays
-fail-closed; a stream whose Runtime nobody reads stays closed until the first read after the
-grace. Emergency stop on a dead execution takes the legacy FAILED path.
+Runtime reported phase `failed` or `ended` for the current generation
+(`execution_terminal_phase` + `execution_terminal_generation`); or stored unreachable
+evidence (`execution_unreachable_since` + `_generation`, written by ai-connector from its own
+Runtime reads) is at least `STREAM_EXECUTION_UNREACHABLE_GRACE` old (default 2m, compared with
+stream-service's own clock only; future, unparseable, other-generation or generation-less
+evidence is ignored). Stored unreachable evidence is never trusted alone: before opening the
+route stream-service asks ai-connector for a fresh end-time probe
+(`POST /internal/v1/ai-runtime/sessions/{tenant}/{stream}/execution-probe`, shared internal
+secret, detached Runtime read with its own 5s timeout, so the owner request cannot fake or
+suppress it). Healthy, unknown, a failed probe or no prober configured keep the route closed;
+only an unreachable or terminal probe opens it. A read the caller cancelled or timed out
+records nothing; only a transport failure, 5xx or Runtime 404 counts. Any good read clears the
+evidence. A Runtime-reported failed phase is reported to stream-service
+`/internal/ai/runtime-failed` (record-then-notify: retried on later reads until acknowledged),
+which fails the marked live stream through the system path. No evidence means alive.
+Emergency stop on a dead execution takes the legacy FAILED path.
 System-originated ends are not
 refused: the scheduler's overdue stop (`scheduled_end_reached`), Runtime-evidence ends,
 and lifecycle/entitlement consumers. Runtime `PUT /sessions/{id}/script-set` (authoring

@@ -218,7 +218,7 @@ func (c *HTTPAIRuntimeClient) doJSONWithHeaders(
 
 	httpResp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("%w: call AI runtime: %v", domain.ErrAIRuntimeUnavailable, err)
+		return fmt.Errorf("%w: call AI runtime: %w", domain.ErrAIRuntimeUnavailable, err)
 	}
 	defer httpResp.Body.Close()
 

@@ -30,4 +30,11 @@ const (
 	// (session not found or Runtime unavailable) since the last successful one.
 	// Empty means reachable.
 	MetaUnreachableSince = "execution_unreachable_since"
+	// Generation scoping: evidence is ignored unless its generation equals the
+	// current one, so a restarted execution never inherits "dead".
+	MetaUnreachableGeneration = "execution_unreachable_generation"
+	MetaTerminalGeneration    = "execution_terminal_generation"
+	// MetaFailedNotified holds the generation whose failed phase stream-service
+	// acknowledged; the notification is retried on later reads until it is set.
+	MetaFailedNotified = "execution_failed_notified"
 )

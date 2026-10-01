@@ -61,48 +61,110 @@ func (u *aiRuntimeControlUsecase) GetExecution(ctx context.Context, tenantID, st
 	return state, capabilities, nil
 }
 
+// executionUnreachable classifies a failed Runtime read. Only a real transport
+// failure, a 5xx, or the Runtime saying the session is gone (404) counts; any
+// other answer means the Runtime is reachable.
+func executionUnreachable(err error) bool {
+	return errors.Is(err, domain.ErrAIRuntimeUnavailable) || isRuntimeNotFound(err)
+}
+
+// executionProbeTimeout bounds the detached end-time probe read.
+const executionProbeTimeout = 5 * time.Second
+
 // recordExecutionEvidence stores API-held liveness evidence from this service's
 // own Runtime read (never from a client): the first unreachable time, cleared on
-// the next good read, and a terminal failed/ended phase for the current
-// generation. stream-service reads these under its row lock to decide whether
-// the owner business routes may end a marked live stream. A failed phase is also
-// reported so the stream is failed through the system path.
-func (u *aiRuntimeControlUsecase) recordExecutionEvidence(ctx context.Context, session *domain.AIRuntimeSession, identity executioncontract.Identity, state executioncontract.State, readErr error) {
+// the next good read, and a terminal failed/ended phase, each scoped to the
+// current generation. readCtx is the context the read ran with: a read the
+// CALLER cancelled or timed out (readCtx.Err() != nil) proves nothing about the
+// Runtime and records nothing. stream-service additionally re-probes at end time.
+// A failed phase is reported to stream-service until it acknowledges it.
+func (u *aiRuntimeControlUsecase) recordExecutionEvidence(readCtx context.Context, session *domain.AIRuntimeSession, identity executioncontract.Identity, state executioncontract.State, readErr error) {
 	if session == nil || session.Metadata["execution_rescue"] != true {
 		return
 	}
+	generation := identity.Generation
 	patch := map[string]any{}
 	since, _ := session.Metadata[executioncontract.MetaUnreachableSince].(string)
+	sinceGen, _ := session.Metadata[executioncontract.MetaUnreachableGeneration].(string)
+	currentSince := since != "" && sinceGen == generation
+	failed := false
 	switch {
 	case readErr != nil:
-		if (isRuntimeNotFound(readErr) || errors.Is(readErr, domain.ErrAIRuntimeUnavailable)) && since == "" {
+		if readCtx.Err() == nil && executionUnreachable(readErr) && !currentSince {
 			patch[executioncontract.MetaUnreachableSince] = u.clock().UTC().Format(time.RFC3339)
+			patch[executioncontract.MetaUnreachableGeneration] = generation
 		}
 	default:
 		if since != "" {
 			patch[executioncontract.MetaUnreachableSince] = ""
+			patch[executioncontract.MetaUnreachableGeneration] = ""
 		}
-		terminal := state.Phase == executioncontract.Failed || state.Phase == executioncontract.Ended
-		if terminal && state.Identity == identity && session.Metadata[executioncontract.MetaTerminalPhase] != string(state.Phase) {
-			patch[executioncontract.MetaTerminalPhase] = string(state.Phase)
+		if state.Identity == identity && (state.Phase == executioncontract.Failed || state.Phase == executioncontract.Ended) {
+			terminalGen, _ := session.Metadata[executioncontract.MetaTerminalGeneration].(string)
+			if session.Metadata[executioncontract.MetaTerminalPhase] != string(state.Phase) || terminalGen != generation {
+				patch[executioncontract.MetaTerminalPhase] = string(state.Phase)
+				patch[executioncontract.MetaTerminalGeneration] = generation
+			}
+			failed = state.Phase == executioncontract.Failed
 		}
 	}
-	if len(patch) == 0 {
+	ctx := context.WithoutCancel(readCtx)
+	if len(patch) > 0 {
+		if _, err := u.sessions.MergeRuntimeSessionMetadata(ctx, session.TenantID, session.StreamSessionID, patch); err != nil {
+			u.logger.Warn("record execution evidence failed", "stream_session_id", session.StreamSessionID, "error", err)
+			return
+		}
+	}
+	if !failed || u.executionFailed == nil || session.Metadata[executioncontract.MetaFailedNotified] == generation {
 		return
 	}
-	ctx = context.WithoutCancel(ctx)
-	if _, err := u.sessions.MergeRuntimeSessionMetadata(ctx, session.TenantID, session.StreamSessionID, patch); err != nil {
-		u.logger.Warn("record execution evidence failed", "stream_session_id", session.StreamSessionID, "error", err)
+	// Record-then-notify: the terminal evidence is stored above; the marker is
+	// set only after stream-service accepted (or rejected as stale) the callback,
+	// so a lost callback is retried on the next read.
+	err := u.executionFailed.MarkRuntimeFailed(ctx, StreamRuntimeFailedNotification{
+		TenantID: identity.TenantID, StreamSessionID: identity.BusinessSessionID,
+		Generation: generation, Reason: "execution_failed",
+	})
+	if err != nil && !errors.Is(err, ErrStreamCallbackRejected) {
+		u.logger.Warn("stream execution-failed notification failed", "stream_session_id", identity.BusinessSessionID, "error", err)
 		return
 	}
-	if patch[executioncontract.MetaTerminalPhase] == string(executioncontract.Failed) && u.executionFailed != nil {
-		if err := u.executionFailed.MarkRuntimeFailed(ctx, StreamRuntimeFailedNotification{
-			TenantID: identity.TenantID, StreamSessionID: identity.BusinessSessionID,
-			Generation: identity.Generation, Reason: "execution_failed",
-		}); err != nil && !errors.Is(err, ErrStreamCallbackRejected) {
-			u.logger.Warn("stream execution-failed notification failed", "stream_session_id", identity.BusinessSessionID, "error", err)
-		}
+	if _, err := u.sessions.MergeRuntimeSessionMetadata(ctx, session.TenantID, session.StreamSessionID, map[string]any{executioncontract.MetaFailedNotified: generation}); err != nil {
+		u.logger.Warn("record execution-failed marker failed", "stream_session_id", session.StreamSessionID, "error", err)
 	}
+}
+
+// ProbeExecution is stream-service's end-time liveness check for a marked live
+// stream. It reads the Runtime with a DETACHED context and its own timeout, so
+// the answer never depends on any caller's request, records the evidence, and
+// returns "alive", "dead" (terminal phase), "unreachable" or "unknown".
+func (u *aiRuntimeControlUsecase) ProbeExecution(ctx context.Context, tenantID, streamSessionID string) (string, error) {
+	session, err := u.GetSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return "", err
+	}
+	identity, err := executionIdentity(session)
+	if err != nil {
+		return "unknown", nil
+	}
+	client, ok := u.runtime().(RuntimeExecutionClient)
+	if !ok {
+		return "unknown", nil
+	}
+	detached := context.WithoutCancel(ctx)
+	readCtx, cancel := context.WithTimeout(detached, executionProbeTimeout)
+	defer cancel()
+	state, _, readErr := client.GetExecution(readCtx, identity.RuntimeSessionID)
+	u.recordExecutionEvidence(detached, session, identity, state, readErr)
+	switch {
+	case readErr != nil && executionUnreachable(readErr):
+		return "unreachable", nil
+	case readErr != nil, state.Identity != identity:
+		return "unknown", nil
+	case state.Phase == executioncontract.Failed || state.Phase == executioncontract.Ended:
+		return "dead", nil
+	}
+	return "alive", nil
 }
 
 // maxExpectedGenerationLength bounds caller-supplied ids before they reach a

@@ -185,21 +185,25 @@ func (u *streamUsecase) ResumeSession(ctx context.Context, tenantID, sessionID, 
 
 func (u *streamUsecase) RequestStopSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
 	reason := defaultReason(req.Reason, "stop_requested")
-	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, actorID, reason,
-		domain.EventSessionStopRequested,
-		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
-		u.businessEndCheck(domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused),
-	)
+	return u.probed(ctx, tenantID, sessionID, func(probe string) (*domain.StreamSession, error) {
+		return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, actorID, reason,
+			domain.EventSessionStopRequested,
+			domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
+			u.businessEndCheck(probe, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused),
+		)
+	})
 }
 
 func (u *streamUsecase) CompleteSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
 	now := u.clock.Now()
 	reason := defaultReason(req.Reason, "ended")
-	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnded, actorID, reason,
-		domain.EventSessionEnded,
-		domain.StatusPatch{ActualEndAt: &now, Metadata: cloneMetadata(req.Metadata)},
-		u.businessEndCheck(domain.StatusEnding, domain.StatusLive, domain.StatusPaused),
-	)
+	return u.probed(ctx, tenantID, sessionID, func(probe string) (*domain.StreamSession, error) {
+		return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnded, actorID, reason,
+			domain.EventSessionEnded,
+			domain.StatusPatch{ActualEndAt: &now, Metadata: cloneMetadata(req.Metadata)},
+			u.businessEndCheck(probe, domain.StatusEnding, domain.StatusLive, domain.StatusPaused),
+		)
+	})
 }
 
 func (u *streamUsecase) CancelSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
@@ -223,15 +227,17 @@ func (u *streamUsecase) FailSession(ctx context.Context, tenantID, sessionID, ac
 	}
 
 	now := u.clock.Now()
-	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusFailed, actorID, reason,
-		domain.EventSessionFailed,
-		domain.StatusPatch{
-			FailureReason: reason,
-			ActualEndAt:   &now,
-			Metadata:      cloneMetadata(req.Metadata),
-		},
-		u.businessEndCheck(domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding),
-	)
+	return u.probed(ctx, tenantID, sessionID, func(probe string) (*domain.StreamSession, error) {
+		return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusFailed, actorID, reason,
+			domain.EventSessionFailed,
+			domain.StatusPatch{
+				FailureReason: reason,
+				ActualEndAt:   &now,
+				Metadata:      cloneMetadata(req.Metadata),
+			},
+			u.businessEndCheck(probe, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding),
+		)
+	})
 }
 
 func (u *streamUsecase) EmergencyStop(ctx context.Context, tenantID, sessionID, actorID string, req domain.EmergencyStopSessionRequest) (*domain.StreamSession, error) {

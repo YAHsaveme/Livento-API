@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -42,26 +43,57 @@ func (r RuntimeReadiness) RescueP0() bool {
 	return !r.Legacy() && r.Platform == "facebook" && marked
 }
 
-// ExecutionDead reports, from server-held evidence only, that a rescue execution
-// can no longer accept commands: the Runtime row is stopped or failed, the
-// Runtime reported a terminal phase, or the Runtime has been unreachable for
-// longer than grace. Anything else (including no evidence) is alive, so the
-// owner business routes stay fail-closed.
-func (r RuntimeReadiness) ExecutionDead(now time.Time, grace time.Duration) bool {
+// ExecutionProber is the end-time liveness probe (ai-connector, detached
+// Runtime read). It answers alive, dead, unreachable or unknown.
+type ExecutionProber interface {
+	ProbeExecution(ctx context.Context, tenantID, streamSessionID string) (string, error)
+}
+
+// ExecutionLiveness decides, from server-held evidence only, whether a rescue
+// execution can still accept commands. dead lifts the owner business-route block.
+//   - Row status stopped/failed, or a terminal failed/ended phase recorded for the
+//     CURRENT generation: dead.
+//   - Unreachable evidence for the current generation, not in the future (server
+//     time of this service only), at least grace old: stale. It is never trusted
+//     alone: needProbe asks for a fresh end-time probe; unreachable or dead from the
+//     probe means dead, alive/unknown/failed probe means alive (fail closed).
+//   - Anything else, including evidence of another generation, no generation, or
+//     an unparseable/future timestamp: alive.
+func (r RuntimeReadiness) ExecutionLiveness(now time.Time, grace time.Duration, probe string) (dead, needProbe bool) {
 	switch r.RuntimeStatus {
 	case "stopped", "failed":
-		return true
+		return true, false
 	}
+	gen := r.RuntimeID
+	if gen == "" {
+		return false, false
+	}
+	terminalGen, _ := r.RuntimeMetadata[executioncontract.MetaTerminalGeneration].(string)
 	switch r.RuntimeMetadata[executioncontract.MetaTerminalPhase] {
 	case "failed", "ended":
-		return true
+		if terminalGen == gen {
+			return true, false
+		}
+	}
+	if probe == "dead" {
+		return true, false
 	}
 	since, _ := r.RuntimeMetadata[executioncontract.MetaUnreachableSince].(string)
-	if since == "" {
-		return false
+	sinceGen, _ := r.RuntimeMetadata[executioncontract.MetaUnreachableGeneration].(string)
+	if since == "" || sinceGen != gen || grace <= 0 {
+		return false, false
 	}
 	at, err := time.Parse(time.RFC3339, since)
-	return err == nil && grace > 0 && now.Sub(at) >= grace
+	if err != nil || at.After(now) || now.Sub(at) < grace {
+		return false, false
+	}
+	switch probe {
+	case "":
+		return false, true
+	case "unreachable":
+		return true, false
+	}
+	return false, false
 }
 
 // BoundGeneration returns the current execution generation when approved

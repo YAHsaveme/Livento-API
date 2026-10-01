@@ -49,7 +49,10 @@ type Options struct {
 	// ExecutionUnreachableGrace bounds how long an unreachable Runtime keeps a
 	// marked live stream closed to the owner business routes (default 2m).
 	ExecutionUnreachableGrace time.Duration
-	DefaultListPageLimit      int
+	// ExecutionProber answers the end-time probe; nil fails closed.
+	ExecutionProber       domain.ExecutionProber
+	ExecutionProbeTimeout time.Duration
+	DefaultListPageLimit  int
 }
 
 type realClock struct{}
@@ -84,6 +87,9 @@ func NewStreamUsecase(repo domain.StreamRepository, publisher domain.EventPublis
 	}
 	if opts.ExecutionUnreachableGrace <= 0 {
 		opts.ExecutionUnreachableGrace = defaultExecutionUnreachableGrace
+	}
+	if opts.ExecutionProbeTimeout <= 0 {
+		opts.ExecutionProbeTimeout = 5 * time.Second
 	}
 	if opts.DefaultListPageLimit <= 0 {
 		opts.DefaultListPageLimit = defaultListLimit

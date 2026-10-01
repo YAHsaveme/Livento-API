@@ -181,54 +181,106 @@ func TestP0BusinessStopCompleteFailRefusedWhenLiveAllowedOtherwise(t *testing.T)
 	}
 }
 
-// Final-heads F1: the owner routes are closed only while the execution is alive.
-func TestP0BusinessEndAllowedWhenExecutionDeadByEvidence(t *testing.T) {
+type fakeProber struct {
+	state string
+	err   error
+	calls int
+}
+
+func (f *fakeProber) ProbeExecution(context.Context, string, string) (string, error) {
+	f.calls++
+	return f.state, f.err
+}
+
+func ownerEnds() map[string]func(domain.StreamUsecase, *domain.StreamSession) error {
+	return map[string]func(domain.StreamUsecase, *domain.StreamSession) error{
+		"stop": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
+			_, err := uc.RequestStopSession(context.Background(), s.TenantID, s.ID, "owner", domain.TransitionRequest{})
+			return err
+		},
+		"complete": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
+			_, err := uc.CompleteSession(context.Background(), s.TenantID, s.ID, "owner", domain.TransitionRequest{})
+			return err
+		},
+		"fail": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
+			_, err := uc.FailSession(context.Background(), s.TenantID, s.ID, "owner", domain.FailSessionRequest{Reason: "operator"})
+			return err
+		},
+	}
+}
+
+func newProbedUsecase(t *testing.T, readiness domain.RuntimeReadiness, prober domain.ExecutionProber) (domain.StreamUsecase, *domain.StreamSession) {
+	t.Helper()
+	now := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
+	repo := &gatedRepo{memoryRepo: newMemoryRepo(), readiness: readiness}
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, &recordingEngine{}, Options{Clock: fixedClock{now: now}, ExecutionProber: prober})
+	session := mustCreateSession(t, uc, now)
+	repo.sessions[session.ID].Status = domain.StatusLive
+	repo.sessions[session.ID].ScheduledEndAt = nil // no scheduler escape: must not be stuck
+	return uc, repo.sessions[session.ID]
+}
+
+// Final-heads F1 / review 2: owner routes are closed while the execution is
+// alive; row/terminal evidence (current generation) opens them without a probe;
+// stored unreachable evidence is never trusted alone and needs an end-time probe.
+func TestP0BusinessEndLivenessByEvidence(t *testing.T) {
 	at := func(d time.Duration) string {
 		return time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC).Add(-d).Format(time.RFC3339)
 	}
+	unreachable := func(r *domain.RuntimeReadiness, since, gen string) {
+		r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = since
+		r.RuntimeMetadata[executioncontract.MetaUnreachableGeneration] = gen
+	}
+	terminal := func(r *domain.RuntimeReadiness, phase, gen string) {
+		r.RuntimeMetadata[executioncontract.MetaTerminalPhase] = phase
+		r.RuntimeMetadata[executioncontract.MetaTerminalGeneration] = gen
+	}
 	cases := map[string]struct {
 		mutate func(*domain.RuntimeReadiness)
+		probe  string
 		dead   bool
+		probes int
 	}{
-		"alive":                   {func(r *domain.RuntimeReadiness) {}, false},
-		"row stopped (repro)":     {func(r *domain.RuntimeReadiness) { r.RuntimeStatus = "stopped" }, true},
-		"row failed":              {func(r *domain.RuntimeReadiness) { r.RuntimeStatus = "failed" }, true},
-		"runtime reported failed": {func(r *domain.RuntimeReadiness) { r.RuntimeMetadata[executioncontract.MetaTerminalPhase] = "failed" }, true},
-		"runtime reported ended":  {func(r *domain.RuntimeReadiness) { r.RuntimeMetadata[executioncontract.MetaTerminalPhase] = "ended" }, true},
-		"unreachable inside grace": {func(r *domain.RuntimeReadiness) {
-			r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = at(30 * time.Second)
-		}, false},
-		"unreachable past grace": {func(r *domain.RuntimeReadiness) {
-			r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = at(3 * time.Minute)
-		}, true},
-		"unreachable cleared": {func(r *domain.RuntimeReadiness) { r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = "" }, false},
-		"unreachable unparseable": {func(r *domain.RuntimeReadiness) {
-			r.RuntimeMetadata[executioncontract.MetaUnreachableSince] = "garbage"
-		}, false},
+		"alive":                            {func(r *domain.RuntimeReadiness) {}, "", false, 0},
+		"row stopped (repro)":              {func(r *domain.RuntimeReadiness) { r.RuntimeStatus = "stopped" }, "", true, 0},
+		"row failed":                       {func(r *domain.RuntimeReadiness) { r.RuntimeStatus = "failed" }, "", true, 0},
+		"terminal failed current gen":      {func(r *domain.RuntimeReadiness) { terminal(r, "failed", "gen-1") }, "", true, 0},
+		"terminal ended current gen":       {func(r *domain.RuntimeReadiness) { terminal(r, "ended", "gen-1") }, "", true, 0},
+		"terminal other generation":        {func(r *domain.RuntimeReadiness) { terminal(r, "failed", "gen-0") }, "", false, 0},
+		"terminal without generation":      {func(r *domain.RuntimeReadiness) { terminal(r, "failed", "") }, "", false, 0},
+		"unreachable inside grace":         {func(r *domain.RuntimeReadiness) { unreachable(r, at(30*time.Second), "gen-1") }, "", false, 0},
+		"stale unreachable, probe dead":    {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-1") }, "unreachable", true, 1},
+		"stale unreachable, healthy":       {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-1") }, "alive", false, 1},
+		"stale unreachable, probe unknown": {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-1") }, "unknown", false, 1},
+		"stale unreachable, other gen":     {func(r *domain.RuntimeReadiness) { unreachable(r, at(3*time.Minute), "gen-0") }, "unreachable", false, 0},
+		"unreachable in the future":        {func(r *domain.RuntimeReadiness) { unreachable(r, at(-time.Hour), "gen-1") }, "unreachable", false, 0},
+		"very old unreachable, healthy":    {func(r *domain.RuntimeReadiness) { unreachable(r, at(30*24*time.Hour), "gen-1") }, "alive", false, 1},
+		"unparseable":                      {func(r *domain.RuntimeReadiness) { unreachable(r, "garbage", "gen-1") }, "unreachable", false, 0},
+		"cleared":                          {func(r *domain.RuntimeReadiness) { unreachable(r, "", "") }, "unreachable", false, 0},
 	}
 	for name, tc := range cases {
-		for op, run := range map[string]func(domain.StreamUsecase, *domain.StreamSession) error{
-			"stop": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
-				_, err := uc.RequestStopSession(context.Background(), s.TenantID, s.ID, "owner", domain.TransitionRequest{})
-				return err
-			},
-			"complete": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
-				_, err := uc.CompleteSession(context.Background(), s.TenantID, s.ID, "owner", domain.TransitionRequest{})
-				return err
-			},
-			"fail": func(uc domain.StreamUsecase, s *domain.StreamSession) error {
-				_, err := uc.FailSession(context.Background(), s.TenantID, s.ID, "owner", domain.FailSessionRequest{Reason: "operator"})
-				return err
-			},
-		} {
+		for op, run := range ownerEnds() {
 			readiness := rescueReadiness()
 			tc.mutate(&readiness)
-			_, _, _, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
-			session.ScheduledEndAt = nil // no scheduler escape: must not be stuck
+			prober := &fakeProber{state: tc.probe}
+			uc, session := newProbedUsecase(t, readiness, prober)
 			err := run(uc, session)
-			if tc.dead && err != nil || !tc.dead && !errors.Is(err, ErrBusinessEndUseCommand) {
-				t.Fatalf("%s/%s: err=%v dead=%v", name, op, err, tc.dead)
+			if tc.dead && err != nil || !tc.dead && !errors.Is(err, ErrBusinessEndUseCommand) || prober.calls != tc.probes {
+				t.Fatalf("%s/%s: err=%v dead=%v probes=%d want %d", name, op, err, tc.dead, prober.calls, tc.probes)
 			}
+		}
+	}
+}
+
+// A missing or failing prober fails closed (never opens the route).
+func TestP0BusinessEndStaleEvidenceFailsClosedWithoutUsableProbe(t *testing.T) {
+	readiness := rescueReadiness()
+	readiness.RuntimeMetadata[executioncontract.MetaUnreachableSince] = time.Date(2026, 9, 30, 9, 50, 0, 0, time.UTC).Format(time.RFC3339)
+	readiness.RuntimeMetadata[executioncontract.MetaUnreachableGeneration] = "gen-1"
+	for name, prober := range map[string]domain.ExecutionProber{"nil": nil, "error": &fakeProber{err: errors.New("down")}} {
+		uc, session := newProbedUsecase(t, readiness, prober)
+		if err := ownerEnds()["stop"](uc, session); !errors.Is(err, ErrBusinessEndUseCommand) {
+			t.Fatalf("%s prober: %v", name, err)
 		}
 	}
 }
@@ -236,7 +288,7 @@ func TestP0BusinessEndAllowedWhenExecutionDeadByEvidence(t *testing.T) {
 func TestP0EmergencyStopAllowedWhenExecutionDead(t *testing.T) {
 	readiness := rescueReadiness()
 	readiness.RuntimeStatus = "stopped"
-	_, _, _, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
+	uc, session := newProbedUsecase(t, readiness, nil)
 	got, err := uc.EmergencyStop(context.Background(), session.TenantID, session.ID, "owner", domain.EmergencyStopSessionRequest{Reason: "runtime dead"})
 	if err != nil || got.Status != domain.StatusFailed {
 		t.Fatalf("dead emergency stop: %+v %v", got, err)
@@ -254,6 +306,7 @@ func TestFailFromRuntimeEndsMarkedLiveStreamOnlyWhenExecutionDead(t *testing.T) 
 	}
 	dead := rescueReadiness()
 	dead.RuntimeMetadata[executioncontract.MetaTerminalPhase] = "failed"
+	dead.RuntimeMetadata[executioncontract.MetaTerminalGeneration] = "gen-1"
 	for _, from := range []domain.StreamStatus{domain.StatusLive, domain.StatusPaused} {
 		_, _, _, uc, session = newRescueUsecase(t, dead, from)
 		if got, err := uc.FailFromRuntime(context.Background(), session.TenantID, session.ID, cb); err != nil || got.Status != domain.StatusFailed {

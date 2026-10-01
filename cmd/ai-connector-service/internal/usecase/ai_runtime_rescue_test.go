@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -479,5 +481,104 @@ func TestRescueNotFoundIsUnreachableEvidenceAndUnmarkedRecordsNothing(t *testing
 	_, _, _ = control.GetExecution(context.Background(), id.TenantID, id.BusinessSessionID)
 	if repo.session.Metadata[executioncontract.MetaUnreachableSince] != nil {
 		t.Fatal("unmarked session recorded evidence")
+	}
+}
+
+type realExecRuntime struct {
+	*rescueRuntime
+	c *HTTPAIRuntimeClient
+}
+
+func (r realExecRuntime) GetExecution(ctx context.Context, id string) (executioncontract.State, executioncontract.Capabilities, error) {
+	return r.c.GetExecution(ctx, id)
+}
+
+const healthyExecution = `{"state":{"tenant_id":"tenant-1","business_session_id":"business-1","runtime_session_id":"runtime-1","generation":"generation-1","phase":"selling"},"capabilities":{}}`
+
+// Final-heads 2 R-A: a read the CALLER aborts against a healthy Runtime proves
+// nothing and records no evidence.
+func TestRescueCallerAbortedReadRecordsNoUnreachableEvidence(t *testing.T) {
+	control, rt, repo, _, id := rescueFixture(t, rescueCaps...)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(healthyExecution))
+	}))
+	defer srv.Close()
+	control.provider = realExecRuntime{rt, NewHTTPAIRuntimeClient(srv.URL, "k", 5*time.Second, nil)}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, _, err := control.GetExecution(ctx, id.TenantID, id.BusinessSessionID); err == nil {
+		t.Fatal("expected the aborted read to fail")
+	}
+	if got := repo.session.Metadata[executioncontract.MetaUnreachableSince]; got != nil && got != "" {
+		t.Fatalf("caller abort recorded evidence: %v", got)
+	}
+	cctx, ccancel := context.WithCancel(context.Background())
+	ccancel()
+	_, _, _ = control.GetExecution(cctx, id.TenantID, id.BusinessSessionID)
+	if got := repo.session.Metadata[executioncontract.MetaUnreachableSince]; got != nil && got != "" {
+		t.Fatalf("caller cancel recorded evidence: %v", got)
+	}
+}
+
+// R-A: the end-time probe is a detached read: a cancelled caller context does
+// not change its answer, and a genuinely dead Runtime is reported.
+func TestRescueProbeExecutionIsDetachedAndClassifies(t *testing.T) {
+	control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	probe := func() string {
+		state, err := control.ProbeExecution(cancelled, id.TenantID, id.BusinessSessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	if got := probe(); got != "alive" {
+		t.Fatalf("healthy runtime, cancelled caller: %s", got)
+	}
+	runtime.getErr = &AIRuntimeHTTPError{StatusCode: 404, Detail: "gone"}
+	if got := probe(); got != "unreachable" || repo.session.Metadata[executioncontract.MetaUnreachableGeneration] != id.Generation {
+		t.Fatalf("404: %s %v", got, repo.session.Metadata)
+	}
+	runtime.getErr = &AIRuntimeHTTPError{StatusCode: 401, Detail: "no"}
+	if got := probe(); got != "unknown" {
+		t.Fatalf("401 must not count as unreachable: %s", got)
+	}
+	runtime.getErr = nil
+	runtime.setPhase(executioncontract.Failed)
+	if got := probe(); got != "dead" || repo.session.Metadata[executioncontract.MetaTerminalGeneration] != id.Generation {
+		t.Fatalf("failed phase: %s %v", got, repo.session.Metadata)
+	}
+}
+
+type flakyFailed struct {
+	failures int
+	calls    int
+}
+
+func (f *flakyFailed) MarkRuntimeFailed(context.Context, StreamRuntimeFailedNotification) error {
+	f.calls++
+	if f.calls <= f.failures {
+		return errors.New("stream-service down")
+	}
+	return nil
+}
+
+// R-D: the failed-phase callback is retried on later reads until acknowledged,
+// then not repeated.
+func TestRescueFailedNotificationIsRetriedUntilAcknowledged(t *testing.T) {
+	control, runtime, repo, _, id := rescueFixture(t, rescueCaps...)
+	notifier := &flakyFailed{failures: 1}
+	control.executionFailed = notifier
+	runtime.setPhase(executioncontract.Failed)
+	for i := 0; i < 4; i++ {
+		if _, _, err := control.GetExecution(context.Background(), id.TenantID, id.BusinessSessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if notifier.calls != 2 || repo.session.Metadata[executioncontract.MetaFailedNotified] != id.Generation {
+		t.Fatalf("calls=%d metadata=%v", notifier.calls, repo.session.Metadata)
 	}
 }

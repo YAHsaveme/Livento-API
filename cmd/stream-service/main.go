@@ -104,6 +104,11 @@ func main() {
 		DefaultMaxDuration:        streamCfg.MaxDuration,
 		StartGracePeriod:          streamCfg.StartGracePeriod,
 		ExecutionUnreachableGrace: config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),
+		ExecutionProber: usecase.NewAIRuntimeProbeClient(
+			config.GetEnv("AI_CONNECTOR_INTERNAL_URL", "http://ai-connector-service:8006"),
+			resolveAIConnectorInternalSecret(),
+			config.GetEnvDuration("AI_CONNECTOR_INTERNAL_TIMEOUT", 5*time.Second),
+		),
 	})
 	broadcastDestinationClient := usecase.NewBroadcastDestinationClient(
 		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_URL", "http://platform-connector-service:8005"),

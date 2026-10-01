@@ -19,6 +19,16 @@ func NewLiveKitStreamEngine(client *livekit.Client, roomResolver domain.LiveKitR
 	return &LiveKitStreamEngine{client: client, roomResolver: roomResolver}
 }
 
+// StopEgressInRoom stops the active egress of one explicit room (the room stored in the ledger when
+// the egress was started) and returns how many it found.
+func (e *LiveKitStreamEngine) StopEgressInRoom(ctx context.Context, roomName string) (int, error) {
+	if e == nil || e.client == nil {
+		return 0, nil
+	}
+	n, errs := e.stopActiveEgress(ctx, strings.TrimSpace(roomName))
+	return n, errors.Join(errs...)
+}
+
 // StopActiveEgress stops the session room's active egress without deleting the room and returns how
 // many egress it found (an empty listing is not proof that none exists).
 func (e *LiveKitStreamEngine) StopActiveEgress(ctx context.Context, tenantID, sessionID string) (int, error) {

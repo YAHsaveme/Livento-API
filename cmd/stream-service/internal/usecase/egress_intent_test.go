@@ -16,7 +16,7 @@ import (
 func TestEgressWithOnlyAnIntentRowIsFoundAndStopped(t *testing.T) {
 	setup := func(t *testing.T) *raceEnv {
 		e := newRaceEnv(t, domain.StatusReady)
-		if err := e.repo.RecordEgressIntent(context.Background(), e.sess.TenantID, e.sess.ID, "crashed-start"); err != nil {
+		if err := e.repo.RecordEgressIntent(context.Background(), e.sess.TenantID, e.sess.ID, "crashed-start", defaultRoom); err != nil {
 			t.Fatal(err)
 		}
 		e.world.mu.Lock()
@@ -119,7 +119,7 @@ func TestEmptyListingClosesRowsOnlyAfterTheSettleDelay(t *testing.T) {
 	defer func() { egressSettle = old }()
 	egressSettle = time.Hour
 	e := newRaceEnv(t, domain.StatusReady)
-	if err := e.repo.RecordEgressIntent(context.Background(), e.sess.TenantID, e.sess.ID, "k"); err != nil {
+	if err := e.repo.RecordEgressIntent(context.Background(), e.sess.TenantID, e.sess.ID, "k", defaultRoom); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.st.CancelSession(context.Background(), e.sess.TenantID, e.sess.ID, "op", domain.TransitionRequest{}); err != nil {

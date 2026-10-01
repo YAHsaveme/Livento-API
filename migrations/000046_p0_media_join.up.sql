@@ -104,6 +104,10 @@ CREATE TABLE session_egress_ledger (
     tenant_id UUID NOT NULL,
     stream_session_id UUID NOT NULL,
     egress_id TEXT NOT NULL,
+    -- The LiveKit room the egress was started in. Cleanup lists THIS room, never a re-resolved one (the AI
+    -- runtime room resolver forgets a stopped runtime). Empty only for rows written before the column
+    -- existed: an empty listing is then inconclusive and never closes the row.
+    room_name TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'started',
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT '',

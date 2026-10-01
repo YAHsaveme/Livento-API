@@ -2,12 +2,15 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
+	liventoLiveKit "github.com/livento/livento/pkg/livekit"
+	"github.com/twitchtv/twirp"
 )
 
 // The egress guarantee: no egress outlives a terminal session.
@@ -70,15 +73,18 @@ func logLedger(op string, err error, tenantID, sessionID string) {
 // ---- egress start side -------------------------------------------------------------------------
 
 // recordIntent writes the intent row before LiveKit is called. Fatal on failure.
-func (u *liveKitRuntimeUsecase) recordIntent(ctx context.Context, tenantID, sessionID string) (string, error) {
+func (u *liveKitRuntimeUsecase) recordIntent(ctx context.Context, tenantID, sessionID, roomName string) (string, error) {
 	l := ledgerOf(u.sessions)
 	if l == nil {
 		return "", nil
 	}
+	if roomName == "" {
+		return "", errors.New("record egress intent: the egress room is unknown")
+	}
 	intent := uuid.NewString()
 	lctx, cancel := ledgerCtx(ctx)
 	defer cancel()
-	if err := l.RecordEgressIntent(lctx, tenantID, sessionID, intent); err != nil {
+	if err := l.RecordEgressIntent(lctx, tenantID, sessionID, intent, roomName); err != nil {
 		return "", fmt.Errorf("record egress intent: %w", err)
 	}
 	return intent, nil
@@ -93,14 +99,17 @@ func (u *liveKitRuntimeUsecase) resolveIntent(ctx context.Context, tenantID, ses
 }
 
 // recordEgress writes the real row. Fatal on failure (callers stop an egress they just created).
-func (u *liveKitRuntimeUsecase) recordEgress(ctx context.Context, tenantID, sessionID, egressID string) error {
+func (u *liveKitRuntimeUsecase) recordEgress(ctx context.Context, tenantID, sessionID, egressID, roomName string) error {
 	l := ledgerOf(u.sessions)
 	if l == nil {
 		return nil
 	}
+	if roomName == "" {
+		return fmt.Errorf("record egress %s: the egress room is unknown", egressID)
+	}
 	lctx, cancel := ledgerCtx(ctx)
 	defer cancel()
-	if err := l.RecordEgressStarted(lctx, tenantID, sessionID, egressID); err != nil {
+	if err := l.RecordEgressStarted(lctx, tenantID, sessionID, egressID, roomName); err != nil {
 		return fmt.Errorf("record egress %s: %w", egressID, err)
 	}
 	return nil
@@ -108,12 +117,12 @@ func (u *liveKitRuntimeUsecase) recordEgress(ctx context.Context, tenantID, sess
 
 // recordOrStop records an egress this call just created (start or recovery); if the row cannot be
 // written the egress is stopped and the call fails.
-func (u *liveKitRuntimeUsecase) recordOrStop(ctx context.Context, tenantID, sessionID, egressID string) error {
-	err := u.recordEgress(ctx, tenantID, sessionID, egressID)
+func (u *liveKitRuntimeUsecase) recordOrStop(ctx context.Context, tenantID, sessionID, egressID, roomName string) error {
+	err := u.recordEgress(ctx, tenantID, sessionID, egressID, roomName)
 	if err == nil {
 		return nil
 	}
-	if stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, egressID); stopErr != nil {
+	if stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, egressID, roomName); stopErr != nil {
 		return fmt.Errorf("%w; %v", stopErr, err)
 	}
 	return err
@@ -121,7 +130,7 @@ func (u *liveKitRuntimeUsecase) recordOrStop(ctx context.Context, tenantID, sess
 
 // stopEgressBounded is the compensating stop of the start path: its own deadline, and a failure is
 // returned with the egress id AND recorded stop_pending for the reconciler.
-func (u *liveKitRuntimeUsecase) stopEgressBounded(ctx context.Context, tenantID, sessionID, egressID string) error {
+func (u *liveKitRuntimeUsecase) stopEgressBounded(ctx context.Context, tenantID, sessionID, egressID, roomName string) error {
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), egressStopTimeout)
 	defer cancel()
 	_, err := u.runtimeClient().StopEgress(sctx, egressID)
@@ -131,7 +140,7 @@ func (u *liveKitRuntimeUsecase) stopEgressBounded(ctx context.Context, tenantID,
 		if err != nil {
 			logLedger("mark_pending", l.MarkEgressStopPending(lctx, tenantID, sessionID, err.Error()), tenantID, sessionID)
 		} else {
-			logLedger("mark_stopped", l.MarkEgressStopped(lctx, tenantID, sessionID), tenantID, sessionID)
+			logLedger("mark_stopped", l.MarkEgressStopped(lctx, tenantID, sessionID, roomName), tenantID, sessionID)
 		}
 	}
 	if err != nil {
@@ -145,7 +154,11 @@ func (u *liveKitRuntimeUsecase) stopEgressBounded(ctx context.Context, tenantID,
 
 // egressStopper is implemented by the LiveKit stream engine. It returns how many egress it found.
 type egressStopper interface {
+	// StopActiveEgress lists the room the session RESOLVES to today (only right while its AI runtime is
+	// active); used for rows without a stored room and when there is no ledger.
 	StopActiveEgress(ctx context.Context, tenantID, sessionID string) (int, error)
+	// StopEgressInRoom lists the explicit room an egress was started in (stored in the ledger).
+	StopEgressInRoom(ctx context.Context, roomName string) (int, error)
 }
 
 // egressCleanupStatus reports whether entering status `to` triggers the egress cleanup.
@@ -183,34 +196,68 @@ func (u *streamUsecase) cleanupEgress(ctx context.Context, tenantID, sessionID s
 	cctx, cancel := context.WithTimeout(base, egressLockWait+egressStopTimeout)
 	defer cancel()
 	ledger := ledgerOf(u.repo)
-	if !terminateRuntime && ledger != nil {
+	var records []domain.EgressRecord
+	if ledger != nil {
 		// Cheap skip: no PostgreSQL lock connection, no LiveKit call without an open ledger row.
-		if ids, err := ledger.ActiveEgressRecords(cctx, tenantID, sessionID); err == nil && len(ids) == 0 {
-			return nil
+		if recs, err := ledger.ActiveEgressRecords(cctx, tenantID, sessionID); err == nil {
+			if !terminateRuntime && len(recs) == 0 {
+				return nil
+			}
+			records = recs
 		}
 	}
-	found := 0
+	// List by the room each egress was STARTED in (stored in the ledger), never by re-resolving it:
+	// the resolver forgets a stopped AI runtime and falls back to the default room.
+	rooms, unknownRoom := storedRooms(records)
+	foundByRoom := map[string]int{}
+	resolvedFound := 0
 	err := withEgressLock(cctx, u.repo, tenantID, sessionID, func() error {
 		sctx, scancel := context.WithTimeout(cctx, egressStopTimeout)
 		defer scancel()
-		if terminateRuntime {
-			found = 1 // closing the room ends its egress
-			return u.engine.TerminateSession(sctx, tenantID, sessionID)
+		var errs []error
+		if stopper != nil {
+			for _, room := range rooms {
+				n, err := stopper.StopEgressInRoom(sctx, room)
+				foundByRoom[room] = n
+				errs = append(errs, err)
+			}
+			// Rows without a stored room (older rows), no ledger, or no rows at all: the resolved room.
+			if ledger == nil || unknownRoom || len(records) == 0 {
+				n, err := stopper.StopActiveEgress(sctx, tenantID, sessionID)
+				resolvedFound = n
+				errs = append(errs, err)
+			}
 		}
-		n, err := stopper.StopActiveEgress(sctx, tenantID, sessionID)
-		found = n
-		return err
+		if terminateRuntime {
+			errs = append(errs, u.engine.TerminateSession(sctx, tenantID, sessionID))
+		}
+		return errors.Join(errs...)
 	})
 	if ledger != nil {
 		lctx, lcancel := ledgerCtx(ctx)
 		defer lcancel()
-		switch {
-		case err != nil:
+		if err != nil {
 			logLedger("mark_pending", ledger.MarkEgressStopPending(lctx, tenantID, sessionID, err.Error()), tenantID, sessionID)
-		case found > 0:
-			logLedger("mark_stopped", ledger.MarkEgressStopped(lctx, tenantID, sessionID), tenantID, sessionID)
-		default:
-			logLedger("settle", ledger.SettleEgressRecords(lctx, tenantID, sessionID, egressSettle), tenantID, sessionID)
+		} else {
+			for room, n := range foundByRoom {
+				if n > 0 {
+					logLedger("mark_stopped", ledger.MarkEgressStopped(lctx, tenantID, sessionID, room), tenantID, sessionID)
+				} else {
+					logLedger("settle", ledger.SettleEgressRecords(lctx, tenantID, sessionID, room, egressSettle), tenantID, sessionID)
+				}
+			}
+			if unknownRoom {
+				if resolvedFound > 0 {
+					logLedger("mark_stopped", ledger.MarkEgressStopped(lctx, tenantID, sessionID, ""), tenantID, sessionID)
+				} else {
+					// INCONCLUSIVE: the listing of an unknown room proves nothing, so the row stays open
+					// (re-checked every settle period) until a listing by a known room succeeds or an
+					// operator closes it. Visible in the log.
+					slog.Warn("egress ledger row without a stored room: an empty listing is inconclusive, the row stays open until an operator closes it",
+						"tenant_id", tenantID, "session_id", sessionID)
+					logLedger("settle", ledger.SettleEgressRecords(lctx, tenantID, sessionID, "", egressSettle), tenantID, sessionID)
+				}
+			}
 		}
 	}
 	if err != nil {
@@ -245,4 +292,36 @@ func (u *streamUsecase) ReconcileTerminalEgress(ctx context.Context, limit int) 
 		stopped++
 	}
 	return stopped, nil
+}
+
+// storedRooms returns the distinct non-empty rooms of the open rows and whether any row has none.
+func storedRooms(records []domain.EgressRecord) (rooms []string, unknown bool) {
+	seen := map[string]bool{}
+	for _, r := range records {
+		if r.RoomName == "" {
+			unknown = true
+		} else if !seen[r.RoomName] {
+			seen[r.RoomName] = true
+			rooms = append(rooms, r.RoomName)
+		}
+	}
+	return rooms, unknown
+}
+
+// egressStartDefinitelyFailed reports an error that proves LiveKit did not create the egress: the
+// request was never sent, or the server answered with a definite rejection. Timeouts, cancellations,
+// unavailability and anything else are ambiguous, and leave the intent row to the settle rule.
+func egressStartDefinitelyFailed(err error) bool {
+	if !errors.Is(err, liventoLiveKit.ErrEgressStartFailed) {
+		return true
+	}
+	var te twirp.Error
+	if errors.As(err, &te) {
+		switch te.Code() {
+		case twirp.InvalidArgument, twirp.NotFound, twirp.PermissionDenied, twirp.Unauthenticated, twirp.FailedPrecondition,
+			twirp.AlreadyExists, twirp.ResourceExhausted, twirp.Unimplemented, twirp.OutOfRange:
+			return true
+		}
+	}
+	return false
 }

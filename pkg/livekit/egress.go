@@ -127,7 +127,7 @@ func (c *Client) StartRoomCompositeEgress(ctx context.Context, opts EgressOption
 	}
 	info, err := c.EgressClient.StartRoomCompositeEgress(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrEgressStartFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrEgressStartFailed, err)
 	}
 	return info, nil
 }

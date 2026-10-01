@@ -131,6 +131,32 @@ Property: **no egress outlives an ending or terminal session.** It holds as foll
    `egress ledger write failed`; a row stuck in `stop_pending` with growing `attempts` means LiveKit keeps
    refusing the stop.
 
+Stored room. Every ledger row (the intent and the real row) stores `room_name`, the LiveKit room the egress
+is composed in. Cleanup, the reconciler and the settle rule list THAT room, never a room re-resolved later:
+the AI-runtime room resolver only knows runtimes in status `active` or `stopping`, so once the runtime is
+`stopped` or `failed` it falls back to the default room, which is not where the egress runs. The egress
+start refuses to run without a room. A row with an empty `room_name` (written before the column existed) is
+treated as INCONCLUSIVE: an empty listing of the resolved room never closes it, it is re-checked every settle
+period, and the log line `egress ledger row without a stored room: an empty listing is inconclusive ...`
+names the session each time. Such a row closes only when egress is actually found and stopped, or when an
+operator closes it:
+`UPDATE session_egress_ledger SET state = 'stopped' WHERE tenant_id = '<t>' AND stream_session_id = '<s>'`
+run with `SET app.current_tenant = '<t>'` as the table owner, after checking LiveKit (`ListEgress` of the
+session's rooms) that nothing is running. A row of a stored room closes on an empty listing only of that
+same room, when the session is terminal and the row is older than the settle delay.
+
+A start that LiveKit definitely rejected (the request was never sent, or an `invalid_argument`, `not_found`,
+`permission_denied`, `unauthenticated`, `failed_precondition`, `already_exists`, `resource_exhausted`,
+`unimplemented` or `out_of_range` response) resolves its intent row immediately. A timeout, a cancellation, an
+unavailable server or a lost response is ambiguous and keeps the intent open for the settle rule.
+
+Required for every stream-service, whether `P0_MEDIA_JOIN_ENABLED` is on or off: the `session_egress_ledger`
+table (migration 000046) and `EXECUTE ON FUNCTION p0_egress_due_v1(integer)` for the service role, because the
+egress start, the terminal-session cleanup and the scheduler reconciler use them for every platform. A role
+without the grants does not break lifecycle calls; the scheduler logs ONE error per 10 minutes that names the
+missing grant (`stream scheduler egress reconcile cannot run: the service database role lacks EXECUTE on
+p0_egress_due_v1(integer) or SELECT/INSERT/UPDATE on session_egress_ledger`) and the reconciler does nothing.
+
 Ledger security. `session_egress_ledger` has `ENABLE` and `FORCE ROW LEVEL SECURITY` with a tenant policy on
 `app.current_tenant` like the other tables; every repository call runs in a tenant transaction. The one
 cross-tenant read, the reconciler's list of due rows, is the `SECURITY DEFINER` function `p0_egress_due_v1`

@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	lkproto "github.com/livekit/protocol/livekit"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	liventoLiveKit "github.com/livento/livento/pkg/livekit"
+	"github.com/twitchtv/twirp"
 )
 
 type ledgerRow struct {
@@ -19,6 +21,7 @@ type ledgerRow struct {
 	attempts int
 	next     time.Time
 	created  time.Time
+	room     string
 }
 
 // lockingRepo gives memoryRepo what the PostgreSQL repository has: a per-session egress lock whose
@@ -115,7 +118,7 @@ func (r *lockingRepo) WithEgressStartLock(ctx context.Context, tenantID, session
 	return op()
 }
 
-func (r *lockingRepo) RecordEgressStarted(_ context.Context, t, s, id string) error {
+func (r *lockingRepo) RecordEgressStarted(_ context.Context, t, s, id, room string) error {
 	if r.failRecord.Load() {
 		return errors.New("ledger unavailable")
 	}
@@ -123,18 +126,18 @@ func (r *lockingRepo) RecordEgressStarted(_ context.Context, t, s, id string) er
 	defer r.mu.Unlock()
 	k := t + "|" + s + "|" + id
 	if r.ledger[k] == nil || r.ledger[k].state == "stopped" {
-		r.ledger[k] = &ledgerRow{state: "started", created: time.Now()}
+		r.ledger[k] = &ledgerRow{state: "started", created: time.Now(), room: room}
 	}
 	return nil
 }
 
-func (r *lockingRepo) RecordEgressIntent(_ context.Context, t, s, intent string) error {
+func (r *lockingRepo) RecordEgressIntent(_ context.Context, t, s, intent, room string) error {
 	if r.failIntent.Load() {
 		return errors.New("ledger unavailable")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ledger[t+"|"+s+"|pending:"+intent] = &ledgerRow{state: "starting", created: time.Now()}
+	r.ledger[t+"|"+s+"|pending:"+intent] = &ledgerRow{state: "starting", created: time.Now(), room: room}
 	return nil
 }
 
@@ -147,16 +150,17 @@ func (r *lockingRepo) ResolveEgressIntent(_ context.Context, t, s, intent string
 	return nil
 }
 
-// SettleEgressRecords mirrors the PostgreSQL rule: close only terminal sessions' rows older than settle.
-func (r *lockingRepo) SettleEgressRecords(_ context.Context, t, s string, settle time.Duration) error {
+// SettleEgressRecords mirrors the PostgreSQL rule: rows of a stored room close only for a terminal
+// session older than settle; rows without a room never close.
+func (r *lockingRepo) SettleEgressRecords(_ context.Context, t, s, room string, settle time.Duration) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	sess := r.memoryRepo.sessions[s]
 	for k, row := range r.ledger {
-		if !strings.HasPrefix(k, t+"|"+s+"|") || row.state == "stopped" {
+		if !strings.HasPrefix(k, t+"|"+s+"|") || row.state == "stopped" || row.room != room {
 			continue
 		}
-		if sess != nil && sess.Status.Terminal() && time.Since(row.created) >= settle {
+		if room != "" && sess != nil && sess.Status.Terminal() && time.Since(row.created) >= settle {
 			row.state = "stopped"
 		} else {
 			row.next = time.Now().Add(settle)
@@ -165,23 +169,23 @@ func (r *lockingRepo) SettleEgressRecords(_ context.Context, t, s string, settle
 	return nil
 }
 
-func (r *lockingRepo) ActiveEgressRecords(_ context.Context, t, s string) ([]string, error) {
+func (r *lockingRepo) ActiveEgressRecords(_ context.Context, t, s string) ([]domain.EgressRecord, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var ids []string
+	var out []domain.EgressRecord
 	for k, row := range r.ledger {
 		if strings.HasPrefix(k, t+"|"+s+"|") && row.state != "stopped" {
-			ids = append(ids, strings.TrimPrefix(k, t+"|"+s+"|"))
+			out = append(out, domain.EgressRecord{EgressID: strings.TrimPrefix(k, t+"|"+s+"|"), RoomName: row.room})
 		}
 	}
-	return ids, nil
+	return out, nil
 }
 
-func (r *lockingRepo) MarkEgressStopped(_ context.Context, t, s string) error {
+func (r *lockingRepo) MarkEgressStopped(_ context.Context, t, s, room string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for k, row := range r.ledger {
-		if strings.HasPrefix(k, t+"|"+s+"|") {
+		if strings.HasPrefix(k, t+"|"+s+"|") && row.room == room {
 			row.state = "stopped"
 		}
 	}
@@ -235,10 +239,13 @@ type egressWorld struct {
 	fakeLiveKitClient
 	mu             sync.Mutex
 	active         map[string]bool
+	rooms          map[string]string // egress id -> room it was started in (missing: the default room)
+	resolved       string            // the room StopActiveEgress resolves to (the default room unless a test says otherwise)
 	stopped        []string
 	stopErr        error
 	hangStop       bool
 	loseResponse   bool
+	rejectStart    error                 // a LiveKit error response; no egress is created
 	listAfterStart []*lkproto.EgressInfo // what ListEgress returns once a start was attempted
 	onStart        func()
 	stopActive     atomic.Int32
@@ -246,18 +253,24 @@ type egressWorld struct {
 	stopAttempt    atomic.Int32
 }
 
-func newEgressWorld() *egressWorld { return &egressWorld{active: map[string]bool{}} }
+func newEgressWorld() *egressWorld {
+	return &egressWorld{active: map[string]bool{}, rooms: map[string]string{}}
+}
 
 func (w *egressWorld) StartRoomCompositeEgress(ctx context.Context, req liventoLiveKit.EgressOptions) (*lkproto.EgressInfo, error) {
+	if w.rejectStart != nil {
+		return nil, fmt.Errorf("%w: %w", liventoLiveKit.ErrEgressStartFailed, w.rejectStart)
+	}
 	info, err := w.fakeLiveKitClient.StartRoomCompositeEgress(ctx, req)
 	w.mu.Lock()
 	w.active[info.EgressId] = true
+	w.rooms[info.EgressId] = req.RoomName
 	w.mu.Unlock()
 	if w.onStart != nil {
 		w.onStart()
 	}
 	if w.loseResponse {
-		return nil, errors.New("response lost")
+		return nil, fmt.Errorf("%w: %w", liventoLiveKit.ErrEgressStartFailed, twirp.NewError(twirp.Unavailable, "response lost"))
 	}
 	return info, err
 }
@@ -294,16 +307,40 @@ func (w *egressWorld) setStopErr(err error) {
 	w.mu.Unlock()
 }
 
-func (w *egressWorld) StopActiveEgress(ctx context.Context, _, _ string) (int, error) {
+func (w *egressWorld) roomOf(id string) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if r := w.rooms[id]; r != "" {
+		return r
+	}
+	return defaultRoom
+}
+
+// StopEgressInRoom stops the active egress of one explicit room.
+func (w *egressWorld) StopEgressInRoom(ctx context.Context, room string) (int, error) {
 	w.stopActive.Add(1)
 	var errs []error
-	ids := w.activeIDs()
-	for _, id := range ids {
+	n := 0
+	for _, id := range w.activeIDs() {
+		if w.roomOf(id) != room {
+			continue
+		}
+		n++
 		if _, err := w.StopEgress(ctx, id); err != nil {
 			errs = append(errs, errors.New("stop egress "+id+": "+err.Error()))
 		}
 	}
-	return len(ids), errors.Join(errs...)
+	return n, errors.Join(errs...)
+}
+
+// StopActiveEgress lists the room the session RESOLVES to, which is the default room unless the
+// test says its AI runtime room is gone (the resolver then falls back to the default).
+func (w *egressWorld) StopActiveEgress(ctx context.Context, _, _ string) (int, error) {
+	room := w.resolved
+	if room == "" {
+		room = defaultRoom
+	}
+	return w.StopEgressInRoom(ctx, room)
 }
 
 func (w *egressWorld) TerminateSession(ctx context.Context, t, s string) error {
@@ -320,6 +357,9 @@ type raceEnv struct {
 	sess  *domain.StreamSession
 	now   time.Time
 }
+
+// defaultRoom is the room of the test session (liventoLiveKit.RoomNameForSession).
+var defaultRoom = liventoLiveKit.RoomNameForSession("session-1")
 
 func newRaceEnv(t *testing.T, status domain.StreamStatus) *raceEnv {
 	t.Helper()
@@ -343,7 +383,7 @@ func (e *raceEnv) leak() {
 	e.world.mu.Lock()
 	e.world.active["EG_leak"] = true
 	e.world.mu.Unlock()
-	_ = e.repo.RecordEgressStarted(context.Background(), e.sess.TenantID, e.sess.ID, "EG_leak")
+	_ = e.repo.RecordEgressStarted(context.Background(), e.sess.TenantID, e.sess.ID, "EG_leak", defaultRoom)
 }
 
 func (e *raceEnv) status() domain.StreamStatus {
@@ -499,4 +539,14 @@ func (w *egressWorld) ListEgress(ctx context.Context, req liventoLiveKit.EgressL
 		return w.listAfterStart, nil
 	}
 	return w.fakeLiveKitClient.ListEgress(ctx, req)
+}
+
+func (r *lockingRepo) allRows() map[string]ledgerRow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string]ledgerRow{}
+	for k, v := range r.ledger {
+		out[k] = *v
+	}
+	return out
 }

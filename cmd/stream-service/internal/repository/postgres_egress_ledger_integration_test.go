@@ -37,21 +37,21 @@ func TestEgressLedgerIntentPendingBackoffSettleAndStopped(t *testing.T) {
 			t.Fatalf("fresh session: %v %v", ids, err)
 		}
 		// The intent row exists before LiveKit is called; the real row replaces it.
-		if err := repo.RecordEgressIntent(ctx, e.tenant, e.session, "k1"); err != nil {
+		if err := repo.RecordEgressIntent(ctx, e.tenant, e.session, "k1", "room-a"); err != nil {
 			t.Fatal(err)
 		}
-		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 || ids[0] != "pending:k1" {
+		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 || ids[0].EgressID != "pending:k1" || ids[0].RoomName != "room-a" {
 			t.Fatalf("active after intent = %v", ids)
 		}
 		for range 2 { // idempotent
-			if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_1"); err != nil {
+			if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_1", "room-a"); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if err := repo.ResolveEgressIntent(ctx, e.tenant, e.session, "k1"); err != nil {
 			t.Fatal(err)
 		}
-		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 || ids[0] != "EG_1" {
+		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 || ids[0].EgressID != "EG_1" || ids[0].RoomName != "room-a" {
 			t.Fatalf("active = %v", ids)
 		}
 		// An error text with invalid UTF-8 must not make the update fail.
@@ -80,29 +80,29 @@ func TestEgressLedgerIntentPendingBackoffSettleAndStopped(t *testing.T) {
 			t.Fatalf("second failure backs off %.0fs, want ~60s", seconds)
 		}
 		// Settle: an empty listing must not close a young row, nor any row of a live session.
-		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, time.Hour); err != nil {
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, "room-a", time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 {
 			t.Fatalf("settle closed a row of a live session: %v", ids)
 		}
 		e.exec(`UPDATE stream_sessions SET status = 'ended' WHERE id = $1`, e.session)
-		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, time.Hour); err != nil {
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, "room-a", time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 1 {
 			t.Fatalf("settle closed a terminal session's row younger than the settle delay: %v", ids)
 		}
-		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, 0); err != nil {
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, "room-a", 0); err != nil {
 			t.Fatal(err)
 		}
 		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 0 {
 			t.Fatalf("settle did not close a terminal session's old row: %v", ids)
 		}
-		if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_2"); err != nil {
+		if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_2", "room-a"); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.MarkEgressStopped(ctx, e.tenant, e.session); err != nil {
+		if err := repo.MarkEgressStopped(ctx, e.tenant, e.session, "room-a"); err != nil {
 			t.Fatal(err)
 		}
 		if ids, _ := repo.ActiveEgressRecords(ctx, e.tenant, e.session); len(ids) != 0 {
@@ -119,7 +119,7 @@ func TestEgressDueFunctionListsOnlyDueTerminalSessionsForBothRoles(t *testing.T)
 		ctx := context.Background()
 		repo := &postgresStreamRepo{db: e.app}
 		for _, id := range []string{"EG_1", "EG_2"} {
-			if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, id); err != nil {
+			if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, id, "room-a"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -167,7 +167,7 @@ func TestEgressDueFunctionListsOnlyDueTerminalSessionsForBothRoles(t *testing.T)
 		if !has() {
 			t.Fatal("a due pending session was not listed")
 		}
-		if err := repo.MarkEgressStopped(ctx, e.tenant, e.session); err != nil {
+		if err := repo.MarkEgressStopped(ctx, e.tenant, e.session, "room-a"); err != nil {
 			t.Fatal(err)
 		}
 		if has() {
@@ -185,7 +185,7 @@ func TestEgressLedgerTenantIsolationForBothRoles(t *testing.T) {
 		b := newP0Env(t, a.mode)
 		ctx := context.Background()
 		for _, e := range []*p0Env{a, b} {
-			if err := (&postgresStreamRepo{db: e.app}).RecordEgressStarted(ctx, e.tenant, e.session, "EG_"+e.tenant[:8]); err != nil {
+			if err := (&postgresStreamRepo{db: e.app}).RecordEgressStarted(ctx, e.tenant, e.session, "EG_"+e.tenant[:8], "room-a"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -272,6 +272,14 @@ func (g *pgEngine) StopActiveEgress(context.Context, string, string) (int, error
 	return n, nil
 }
 
+func (g *pgEngine) StopEgressInRoom(context.Context, string) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := len(g.active)
+	clear(g.active)
+	return n, nil
+}
+
 func (g *pgEngine) TerminateSession(ctx context.Context, t, s string) error {
 	_, err := g.StopActiveEgress(ctx, t, s)
 	return err
@@ -297,7 +305,7 @@ func TestCancelWithEndedRequestContextStillStopsEgressUnderRealLock(t *testing.T
 	go func() { // an egress start: records the egress and starts it under the lock
 		_, err := repo.WithEgressStartLock(context.Background(), e.tenant, e.session, func() (*domain.LiveKitEgressInfo, error) {
 			engine.add("EG_1")
-			if err := repo.RecordEgressStarted(context.Background(), e.tenant, e.session, "EG_1"); err != nil {
+			if err := repo.RecordEgressStarted(context.Background(), e.tenant, e.session, "EG_1", "room-a"); err != nil {
 				return nil, err
 			}
 			close(holding)
@@ -346,4 +354,62 @@ func TestCancelWithEndedRequestContextStillStopsEgressUnderRealLock(t *testing.T
 	if ids, _ := repo.ActiveEgressRecords(context.Background(), e.tenant, e.session); len(ids) != 0 {
 		t.Fatalf("ledger still lists %v", ids)
 	}
+}
+
+// Final-heads review 4: a row is closed by an empty listing only of ITS OWN stored room. A listing of
+// any other room, or of an unknown room (a row without a stored room), never closes it.
+func TestEgressSettleNeverClosesRowsOfAnotherOrUnknownRoom(t *testing.T) {
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		repo := &postgresStreamRepo{db: e.app}
+		if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_known", "runtime-room"); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_old", ""); err != nil { // written before the column
+			t.Fatal(err)
+		}
+		e.exec(`UPDATE stream_sessions SET status = 'ended' WHERE id = $1`, e.session)
+		open := func() map[string]string {
+			recs, err := repo.ActiveEgressRecords(ctx, e.tenant, e.session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := map[string]string{}
+			for _, r := range recs {
+				m[r.EgressID] = r.RoomName
+			}
+			return m
+		}
+		// The old default-room fallback lists "default-room": it cannot close either row.
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, "default-room", 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MarkEgressStopped(ctx, e.tenant, e.session, "default-room"); err != nil {
+			t.Fatal(err)
+		}
+		if got := open(); len(got) != 2 {
+			t.Fatalf("a listing of another room closed a row: %v", got)
+		}
+		// An empty listing of an UNKNOWN room never closes anything, even long after the session ended.
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := open(); len(got) != 2 {
+			t.Fatalf("an unknown-room listing closed a row: %v", got)
+		}
+		// Its own stored room, empty, terminal and old enough: only that row closes.
+		if err := repo.SettleEgressRecords(ctx, e.tenant, e.session, "runtime-room", 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := open(); len(got) != 1 || got["EG_old"] != "" {
+			t.Fatalf("open rows after settling the stored room = %v, want only the row without a room", got)
+		}
+		// Seeing and stopping egress in the unknown room is the only thing that closes the old row.
+		if err := repo.MarkEgressStopped(ctx, e.tenant, e.session, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := open(); len(got) != 0 {
+			t.Fatalf("rows left: %v", got)
+		}
+	})
 }

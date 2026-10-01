@@ -266,7 +266,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 	if existing != nil {
 		response := mapLiveKitEgress(existing)
 		// Fatal on failure: an egress without a row could outlive the session.
-		if err := u.recordEgress(ctx, tenantID, sessionID, response.EgressID); err != nil {
+		if err := u.recordEgress(ctx, tenantID, sessionID, response.EgressID, roomName); err != nil {
 			return nil, err
 		}
 		if err := u.registerRecordingArtifact(ctx, session, response, recordingArtifact, existing); err != nil {
@@ -299,7 +299,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 
 	// Intent row BEFORE LiveKit is called, under the lock: whatever happens next (crash, lost
 	// response, cancelled context) the cleanup and the reconciler know an egress may exist.
-	intent, err := u.recordIntent(ctx, tenantID, sessionID)
+	intent, err := u.recordIntent(ctx, tenantID, sessionID, roomName)
 	if err != nil {
 		return nil, err
 	}
@@ -309,7 +309,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 		// the room under the same distributed lock before allowing a retry.
 		if recovered, lookupErr := u.findCompatibleActiveEgress(ctx, roomName, wantedOutputs, req.AudioOnly, req.VideoOnly); lookupErr == nil && recovered != nil {
 			response := mapLiveKitEgress(recovered)
-			if recErr := u.recordOrStop(ctx, tenantID, sessionID, response.EgressID); recErr != nil {
+			if recErr := u.recordOrStop(ctx, tenantID, sessionID, response.EgressID, roomName); recErr != nil {
 				return nil, recErr
 			}
 			u.resolveIntent(ctx, tenantID, sessionID, intent)
@@ -318,12 +318,15 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 			}
 			return response, nil
 		}
+		if egressStartDefinitelyFailed(err) {
+			u.resolveIntent(ctx, tenantID, sessionID, intent) // LiveKit rejected it: no egress to look for
+		}
 		return nil, err
 	}
 	response := mapLiveKitEgress(info)
 	// Real row under the lock before anything else can fail; if it cannot be written the new egress
 	// is stopped and the call fails. The intent row is then resolved.
-	if err := u.recordOrStop(ctx, tenantID, sessionID, response.EgressID); err != nil {
+	if err := u.recordOrStop(ctx, tenantID, sessionID, response.EgressID, roomName); err != nil {
 		return nil, err
 	}
 	u.resolveIntent(ctx, tenantID, sessionID, intent)
@@ -335,7 +338,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 	// release and then stops this egress. A stop that fails anywhere is marked stop_pending and
 	// retried by the reconciler.
 	if fresh, freshErr := u.loadEgressControlSession(ctx, tenantID, sessionID); freshErr != nil || !egressAllowed(fresh.Status) {
-		stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, response.EgressID)
+		stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, response.EgressID, roomName)
 		cause := freshErr
 		if cause == nil {
 			cause = fmt.Errorf("%w: session left the egress-capable states during the egress start", domain.ErrInvalidStatusTransition)
@@ -350,7 +353,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 	}
 	if recordingArtifact != nil {
 		if err := u.registerRecordingArtifact(ctx, session, response, recordingArtifact, info); err != nil {
-			if stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, response.EgressID); stopErr != nil {
+			if stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, response.EgressID, roomName); stopErr != nil {
 				return nil, fmt.Errorf("%w; register recording artifact: %v", stopErr, err)
 			}
 			return nil, fmt.Errorf("register recording artifact: %w", err)

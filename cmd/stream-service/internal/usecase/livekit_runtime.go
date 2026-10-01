@@ -265,6 +265,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 	}
 	if existing != nil {
 		response := mapLiveKitEgress(existing)
+		u.recordEgressBestEffort(ctx, tenantID, sessionID, response.EgressID)
 		if err := u.registerRecordingArtifact(ctx, session, response, recordingArtifact, existing); err != nil {
 			return nil, fmt.Errorf("register recording artifact: %w", err)
 		}
@@ -299,6 +300,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 		// the room under the same distributed lock before allowing a retry.
 		if recovered, lookupErr := u.findCompatibleActiveEgress(ctx, roomName, wantedOutputs, req.AudioOnly, req.VideoOnly); lookupErr == nil && recovered != nil {
 			response := mapLiveKitEgress(recovered)
+			u.recordEgressBestEffort(ctx, tenantID, sessionID, response.EgressID)
 			if registerErr := u.registerRecordingArtifact(ctx, session, response, recordingArtifact, recovered); registerErr != nil {
 				return nil, fmt.Errorf("register recovered recording artifact: %w", registerErr)
 			}
@@ -307,13 +309,23 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 		return nil, err
 	}
 	response := mapLiveKitEgress(info)
+	// Durable record under the lock, before anything else can fail: terminal cleanup and the
+	// reconciler find the egress through it. If it cannot be written, do not keep the egress.
+	if err := u.recordEgress(ctx, tenantID, sessionID, response.EgressID); err != nil {
+		if stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, response.EgressID); stopErr != nil {
+			return nil, fmt.Errorf("%w; record egress: %v", stopErr, err)
+		}
+		return nil, fmt.Errorf("record egress %s: %w", response.EgressID, err)
+	}
 	// The start call takes seconds and holds no row lock (the lock is a side-connection advisory
 	// lock, see WithEgressStartLock), so End/Cancel can finish meanwhile. We still hold the egress
 	// lock here, and terminal transitions stop the session's egress under that same lock after
-	// committing, so: a transition committed before this re-read is seen here (we stop our own
-	// egress), one committed after waits for our lock release and then stops this egress.
+	// committing (on their own deadline, never the request's), so: a transition committed before
+	// this re-read is seen here (we stop our own egress), one committed after waits for our lock
+	// release and then stops this egress. A stop that fails anywhere is marked stop_pending and
+	// retried by the reconciler.
 	if fresh, freshErr := u.loadEgressControlSession(ctx, tenantID, sessionID); freshErr != nil || !egressAllowed(fresh.Status) {
-		stopErr := u.stopEgressBounded(ctx, response.EgressID)
+		stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, response.EgressID)
 		cause := freshErr
 		if cause == nil {
 			cause = fmt.Errorf("%w: session left the egress-capable states during the egress start", domain.ErrInvalidStatusTransition)
@@ -328,7 +340,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 	}
 	if recordingArtifact != nil {
 		if err := u.registerRecordingArtifact(ctx, session, response, recordingArtifact, info); err != nil {
-			if stopErr := u.stopEgressBounded(ctx, response.EgressID); stopErr != nil {
+			if stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, response.EgressID); stopErr != nil {
 				return nil, fmt.Errorf("%w; register recording artifact: %v", stopErr, err)
 			}
 			return nil, fmt.Errorf("register recording artifact: %w", err)

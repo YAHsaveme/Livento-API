@@ -83,6 +83,7 @@ func newP0Env(t *testing.T, mode string) *p0Env {
 		}
 		if _, err := db.Exec(t.Context(), `
 			GRANT SELECT, INSERT, UPDATE, DELETE ON p0_media_sessions, p0_media_health_intervals TO p010_app;
+			GRANT SELECT, INSERT, UPDATE ON session_egress_ledger TO p010_app;
 			GRANT SELECT ON p0_media_evidence_v1, stream_sessions, ai_runtime_sessions TO p010_app;
 			GRANT EXECUTE ON FUNCTION p0_media_work_v1(integer) TO p010_app`); err != nil {
 			t.Fatal(err)

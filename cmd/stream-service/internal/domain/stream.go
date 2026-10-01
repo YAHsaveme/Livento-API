@@ -278,6 +278,8 @@ type StreamUsecase interface {
 	RequestOverdueStops(ctx context.Context, limit int) ([]*StreamSession, error)
 	FailStalePreparingSessions(ctx context.Context, timeout time.Duration, limit int) ([]*StreamSession, error)
 	FailStaleEndingSessions(ctx context.Context, timeout time.Duration, limit int) ([]*StreamSession, error)
+	// ReconcileTerminalEgress retries the egress stop of terminal sessions that still carry an egress record.
+	ReconcileTerminalEgress(ctx context.Context, limit int) (int, error)
 	ListSessionEvents(ctx context.Context, tenantID, sessionID string, limit int) ([]*StatusEvent, error)
 	ReplaceSessionCast(ctx context.Context, tenantID, sessionID, actorID string, req ReplaceSessionCastRequest) (*StreamSession, error)
 	ListSessionCast(ctx context.Context, tenantID, sessionID string) ([]StreamCastMember, error)

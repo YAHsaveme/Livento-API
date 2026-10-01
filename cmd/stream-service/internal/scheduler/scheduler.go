@@ -93,6 +93,14 @@ func (r *Runner) tick(ctx context.Context) {
 	} else if len(staleEnding) > 0 {
 		r.logger.Warn("stream scheduler failed stale ending sessions", "count", len(staleEnding))
 	}
+
+	// Guarantees "no egress outlives a terminal session" even if an inline stop failed, a client
+	// disconnected or the process crashed between the commit and the stop.
+	if n, err := r.usecase.ReconcileTerminalEgress(tickCtx, r.cfg.BatchSize); err != nil {
+		r.logger.Error("stream scheduler egress reconcile failed", "error", err)
+	} else if n > 0 {
+		r.logger.Info("stream scheduler stopped leftover egress of terminal sessions", "sessions", n)
+	}
 }
 
 func minDuration(a, b time.Duration) time.Duration {

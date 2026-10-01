@@ -208,6 +208,8 @@ func (h *LiveKitRuntimeHandler) handleLiveKitError(w http.ResponseWriter, r *htt
 		response.Error(w, r, http.StatusServiceUnavailable, "STUDIO_LAYOUT_UNAVAILABLE", err.Error())
 	case errors.Is(err, domain.ErrSessionNotFound):
 		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
+	case errors.Is(err, domain.ErrEgressStopFailed):
+		response.Error(w, r, http.StatusBadGateway, "EGRESS_STOP_FAILED", err.Error())
 	case errors.Is(err, domain.ErrEgressNotFound):
 		response.Error(w, r, http.StatusNotFound, "EGRESS_NOT_FOUND", err.Error())
 	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrInvalidStatus):

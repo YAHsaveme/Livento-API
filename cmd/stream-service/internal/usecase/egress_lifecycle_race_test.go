@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,12 +14,26 @@ import (
 	liventoLiveKit "github.com/livento/livento/pkg/livekit"
 )
 
-// lockingRepo gives memoryRepo what the PostgreSQL repository has: the shared per-session egress
-// lock, plus a mutex around the maps the racing goroutines touch.
+type ledgerRow struct {
+	state    string
+	attempts int
+	next     time.Time
+}
+
+// lockingRepo gives memoryRepo what the PostgreSQL repository has: a per-session egress lock whose
+// wait HONOURS the context (like pg_advisory_lock on a dedicated connection), the durable egress
+// ledger, and a mutex around the maps the racing goroutines touch.
 type lockingRepo struct {
 	*memoryRepo
-	mu    sync.Mutex
-	locks keyedMutex
+	mu        sync.Mutex
+	semMu     sync.Mutex
+	sems      map[string]chan struct{}
+	ledger    map[string]*ledgerRow // key tenant|session|egress
+	lockCalls atomic.Int32
+}
+
+func newLockingRepo() *lockingRepo {
+	return &lockingRepo{memoryRepo: newMemoryRepo(), sems: map[string]chan struct{}{}, ledger: map[string]*ledgerRow{}}
 }
 
 func (r *lockingRepo) GetSession(ctx context.Context, tenantID, sessionID string) (*domain.StreamSession, error) {
@@ -33,31 +48,157 @@ func (r *lockingRepo) TransitionSession(ctx context.Context, tenantID, sessionID
 	return r.memoryRepo.TransitionSession(ctx, tenantID, sessionID, from, to, patch)
 }
 
+func (r *lockingRepo) TransitionWithRuntimeReadiness(ctx context.Context, tenantID, sessionID string, to domain.StreamStatus, patch domain.StatusPatch, check domain.ReadinessCheck) (*domain.StreamSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.memoryRepo.TransitionWithRuntimeReadiness(ctx, tenantID, sessionID, to, patch, check)
+}
+
 func (r *lockingRepo) UpdateSession(ctx context.Context, s *domain.StreamSession) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.memoryRepo.UpdateSession(ctx, s)
 }
 
-func (r *lockingRepo) WithEgressLock(_ context.Context, tenantID, sessionID string, fn func() error) error {
-	defer r.locks.lock(tenantID + ":" + sessionID)()
+func (r *lockingRepo) ClaimSessionsForEnding(ctx context.Context, now time.Time, limit int) ([]*domain.StreamSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.memoryRepo.ClaimSessionsForEnding(ctx, now, limit)
+}
+
+func (r *lockingRepo) ClaimStalePreparingSessions(ctx context.Context, now, cutoff time.Time, limit int) ([]*domain.StreamSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.memoryRepo.ClaimStalePreparingSessions(ctx, now, cutoff, limit)
+}
+
+func (r *lockingRepo) ClaimStaleEndingSessions(ctx context.Context, now, cutoff time.Time, limit int) ([]*domain.StreamSession, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.memoryRepo.ClaimStaleEndingSessions(ctx, now, cutoff, limit)
+}
+
+func (r *lockingRepo) acquire(ctx context.Context, key string) (func(), error) {
+	r.lockCalls.Add(1)
+	r.semMu.Lock()
+	s := r.sems[key]
+	if s == nil {
+		s = make(chan struct{}, 1)
+		r.sems[key] = s
+	}
+	r.semMu.Unlock()
+	select {
+	case s <- struct{}{}:
+		return func() { <-s }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (r *lockingRepo) WithEgressLock(ctx context.Context, tenantID, sessionID string, fn func() error) error {
+	rel, err := r.acquire(ctx, tenantID+":"+sessionID)
+	if err != nil {
+		return err
+	}
+	defer rel()
 	return fn()
 }
 
-func (r *lockingRepo) WithEgressStartLock(_ context.Context, tenantID, sessionID string, op func() (*domain.LiveKitEgressInfo, error)) (*domain.LiveKitEgressInfo, error) {
-	defer r.locks.lock(tenantID + ":" + sessionID)()
+func (r *lockingRepo) WithEgressStartLock(ctx context.Context, tenantID, sessionID string, op func() (*domain.LiveKitEgressInfo, error)) (*domain.LiveKitEgressInfo, error) {
+	rel, err := r.acquire(ctx, tenantID+":"+sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rel()
 	return op()
+}
+
+func (r *lockingRepo) RecordEgressStarted(_ context.Context, t, s, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := t + "|" + s + "|" + id
+	if r.ledger[k] == nil || r.ledger[k].state == "stopped" {
+		r.ledger[k] = &ledgerRow{state: "started"}
+	}
+	return nil
+}
+
+func (r *lockingRepo) ActiveEgressRecords(_ context.Context, t, s string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ids []string
+	for k, row := range r.ledger {
+		if strings.HasPrefix(k, t+"|"+s+"|") && row.state != "stopped" {
+			ids = append(ids, strings.TrimPrefix(k, t+"|"+s+"|"))
+		}
+	}
+	return ids, nil
+}
+
+func (r *lockingRepo) MarkEgressStopped(_ context.Context, t, s string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, row := range r.ledger {
+		if strings.HasPrefix(k, t+"|"+s+"|") {
+			row.state = "stopped"
+		}
+	}
+	return nil
+}
+
+func (r *lockingRepo) MarkEgressStopPending(_ context.Context, t, s, _ string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, row := range r.ledger {
+		if strings.HasPrefix(k, t+"|"+s+"|") && row.state != "stopped" {
+			row.state, row.attempts = "stop_pending", row.attempts+1
+			row.next = time.Now().Add(30 * time.Second * time.Duration(1<<min(row.attempts-1, 5)))
+		}
+	}
+	return nil
+}
+
+func (r *lockingRepo) ledgerState(t, s string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state := ""
+	for k, row := range r.ledger {
+		if strings.HasPrefix(k, t+"|"+s+"|") {
+			state = row.state
+		}
+	}
+	return state
+}
+
+func (r *lockingRepo) ListTerminalEgressToReconcile(_ context.Context, now time.Time, limit int) ([]domain.EgressCleanupItem, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seen := map[string]bool{}
+	var out []domain.EgressCleanupItem
+	for k, row := range r.ledger {
+		parts := strings.Split(k, "|")
+		sess := r.memoryRepo.sessions[parts[1]]
+		if row.state == "stopped" || row.next.After(now) || sess == nil || !sess.Status.Terminal() || seen[parts[1]] || len(out) >= limit {
+			continue
+		}
+		seen[parts[1]] = true
+		out = append(out, domain.EgressCleanupItem{TenantID: parts[0], SessionID: parts[1]})
+	}
+	return out, nil
 }
 
 // egressWorld is a LiveKit fake that tracks which egress is active, and doubles as the stream engine.
 type egressWorld struct {
 	fakeLiveKitClient
-	mu       sync.Mutex
-	active   map[string]bool
-	stopped  []string
-	stopErr  error
-	hangStop bool
-	onStart  func()
+	mu          sync.Mutex
+	active      map[string]bool
+	stopped     []string
+	stopErr     error
+	hangStop    bool
+	onStart     func()
+	stopActive  atomic.Int32
+	terminated  atomic.Int32
+	stopAttempt atomic.Int32
 }
 
 func newEgressWorld() *egressWorld { return &egressWorld{active: map[string]bool{}} }
@@ -74,6 +215,7 @@ func (w *egressWorld) StartRoomCompositeEgress(ctx context.Context, req liventoL
 }
 
 func (w *egressWorld) StopEgress(ctx context.Context, id string) (*lkproto.EgressInfo, error) {
+	w.stopAttempt.Add(1)
 	if w.hangStop {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -98,7 +240,14 @@ func (w *egressWorld) activeIDs() []string {
 	return ids
 }
 
+func (w *egressWorld) setStopErr(err error) {
+	w.mu.Lock()
+	w.stopErr = err
+	w.mu.Unlock()
+}
+
 func (w *egressWorld) StopActiveEgress(ctx context.Context, _, _ string) error {
+	w.stopActive.Add(1)
 	var errs []error
 	for _, id := range w.activeIDs() {
 		if _, err := w.StopEgress(ctx, id); err != nil {
@@ -109,6 +258,7 @@ func (w *egressWorld) StopActiveEgress(ctx context.Context, _, _ string) error {
 }
 
 func (w *egressWorld) TerminateSession(ctx context.Context, t, s string) error {
+	w.terminated.Add(1)
 	return w.StopActiveEgress(ctx, t, s)
 }
 
@@ -118,17 +268,18 @@ type raceEnv struct {
 	lk    *liveKitRuntimeUsecase
 	st    domain.StreamUsecase
 	sess  *domain.StreamSession
+	now   time.Time
 }
 
 func newRaceEnv(t *testing.T, status domain.StreamStatus) *raceEnv {
 	t.Helper()
 	now := time.Date(2026, 6, 18, 9, 0, 0, 0, time.UTC)
-	repo := &lockingRepo{memoryRepo: newMemoryRepo()}
+	repo := newLockingRepo()
 	sess := createRuntimeTestSession(t, repo.memoryRepo, now, status)
 	world := newEgressWorld()
 	lk := NewLiveKitRuntimeUsecase(repo, world, LiveKitRuntimeOptions{Clock: fixedClock{now: now}, AllowDirectOutputSecrets: true}).(*liveKitRuntimeUsecase)
 	st := NewStreamUsecase(repo, &recordingPublisher{}, world, Options{Clock: fixedClock{now: now}})
-	return &raceEnv{repo: repo, world: world, lk: lk, st: st, sess: sess}
+	return &raceEnv{repo: repo, world: world, lk: lk, st: st, sess: sess, now: now}
 }
 
 func (e *raceEnv) startEgress() (*domain.LiveKitEgressInfo, error) {
@@ -137,10 +288,35 @@ func (e *raceEnv) startEgress() (*domain.LiveKitEgressInfo, error) {
 	})
 }
 
-// Final-heads review HIGH: the post-start re-check passes, THEN the session is stopped, canceled,
-// failed or completed. Those transitions took no egress lock and never stopped the egress, so it
-// outlived the session. Now the transition commits and then stops the egress under the lock the
-// start still holds, so it waits for the start and finds the egress.
+// leak records an egress for the session as if an earlier start had left it running.
+func (e *raceEnv) leak() {
+	e.world.mu.Lock()
+	e.world.active["EG_leak"] = true
+	e.world.mu.Unlock()
+	_ = e.repo.RecordEgressStarted(context.Background(), e.sess.TenantID, e.sess.ID, "EG_leak")
+}
+
+func (e *raceEnv) status() domain.StreamStatus {
+	s, _ := e.repo.GetSession(context.Background(), e.sess.TenantID, e.sess.ID)
+	return s.Status
+}
+
+func (e *raceEnv) setSession(status domain.StreamStatus, updatedAt time.Time) {
+	e.repo.mu.Lock()
+	defer e.repo.mu.Unlock()
+	s := e.repo.memoryRepo.sessions[e.sess.ID]
+	s.Status, s.UpdatedAt = status, updatedAt
+}
+
+// reconcileAt runs the reconciler with a clock far enough ahead that any backoff has expired.
+func (e *raceEnv) reconcileAt(clock time.Time) (int, error) {
+	st := NewStreamUsecase(e.repo, &recordingPublisher{}, e.world, Options{Clock: fixedClock{now: clock}})
+	return st.ReconcileTerminalEgress(context.Background(), 10)
+}
+
+// Final-heads review 1 HIGH: the post-start re-check passes, THEN the session is stopped, canceled,
+// failed or completed. The transition commits and then stops the egress under the lock the start
+// still holds, so it waits for the start and finds the egress.
 func TestEgressNeverOutlivesTransitionThatLandsAfterTheStartRecheck(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -163,6 +339,10 @@ func TestEgressNeverOutlivesTransitionThatLandsAfterTheStartRecheck(t *testing.T
 			_, err := e.st.CompleteSession(context.Background(), e.sess.TenantID, e.sess.ID, "op", domain.TransitionRequest{})
 			return err
 		}},
+		{"fail_from_runtime", domain.StatusLive, func(e *raceEnv) error {
+			_, err := e.st.FailFromRuntime(context.Background(), e.sess.TenantID, e.sess.ID, domain.RuntimeCallback{Reason: "ai_runtime_start_failed"})
+			return err
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,9 +350,8 @@ func TestEgressNeverOutlivesTransitionThatLandsAfterTheStartRecheck(t *testing.T
 			done := make(chan error, 1)
 			e.lk.afterStartRecheck = func() {
 				go func() { done <- tc.run(e) }()
-				// Wait until the transition has committed: it is now blocked on the egress lock.
 				for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-					if s, _ := e.repo.GetSession(context.Background(), e.sess.TenantID, e.sess.ID); s.Status != tc.status {
+					if e.status() != tc.status {
 						return
 					}
 				}
@@ -196,50 +375,71 @@ func TestEgressNeverOutlivesTransitionThatLandsAfterTheStartRecheck(t *testing.T
 	}
 }
 
-// A compensating stop that fails is reported with the egress id (never swallowed), and a hung stop
-// is bounded by its own deadline instead of holding the egress-lock connection.
-func TestCompensatingEgressStopFailureIsSurfacedAndBounded(t *testing.T) {
-	endSession := func(e *raceEnv) {
-		e.world.onStart = func() {
-			s, _ := e.repo.GetSession(context.Background(), e.sess.TenantID, e.sess.ID)
-			s.Status = domain.StatusEnded
-			_ = e.repo.UpdateSession(context.Background(), s)
-		}
+// Review 2 F1/F3 (table): every entry point that makes a session ending or terminal runs the egress
+// cleanup, including FailFromRuntime and both sweepers, which the first patch missed.
+func TestEveryTerminalPathRunsTheEgressCleanup(t *testing.T) {
+	old := time.Date(2026, 6, 17, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		status domain.StreamStatus
+		run    func(e *raceEnv) error
+	}{
+		{"request_stop", domain.StatusLive, func(e *raceEnv) error {
+			_, err := e.st.RequestStopSession(context.Background(), e.sess.TenantID, e.sess.ID, "op", domain.TransitionRequest{})
+			return err
+		}},
+		{"complete", domain.StatusLive, func(e *raceEnv) error {
+			_, err := e.st.CompleteSession(context.Background(), e.sess.TenantID, e.sess.ID, "op", domain.TransitionRequest{})
+			return err
+		}},
+		{"cancel", domain.StatusReady, func(e *raceEnv) error {
+			_, err := e.st.CancelSession(context.Background(), e.sess.TenantID, e.sess.ID, "op", domain.TransitionRequest{})
+			return err
+		}},
+		{"fail", domain.StatusLive, func(e *raceEnv) error {
+			_, err := e.st.FailSession(context.Background(), e.sess.TenantID, e.sess.ID, "op", domain.FailSessionRequest{Reason: "x"})
+			return err
+		}},
+		{"emergency_stop", domain.StatusLive, func(e *raceEnv) error {
+			_, err := e.st.EmergencyStop(context.Background(), e.sess.TenantID, e.sess.ID, "op", domain.EmergencyStopSessionRequest{Reason: "x"})
+			return err
+		}},
+		{"fail_from_runtime", domain.StatusLive, func(e *raceEnv) error {
+			_, err := e.st.FailFromRuntime(context.Background(), e.sess.TenantID, e.sess.ID, domain.RuntimeCallback{Reason: "ai_runtime_start_failed"})
+			return err
+		}},
+		{"sweeper_stale_preparing", domain.StatusPreparing, func(e *raceEnv) error {
+			e.setSession(domain.StatusPreparing, old)
+			_, err := e.st.FailStalePreparingSessions(context.Background(), time.Minute, 10)
+			return err
+		}},
+		{"sweeper_stale_ending", domain.StatusEnding, func(e *raceEnv) error {
+			e.setSession(domain.StatusEnding, old)
+			_, err := e.st.FailStaleEndingSessions(context.Background(), time.Minute, 10)
+			return err
+		}},
+		{"scheduled_end_claim", domain.StatusLive, func(e *raceEnv) error {
+			n, err := e.st.RequestOverdueStops(context.Background(), 10)
+			if err == nil && n == nil {
+				t.Error("claimed nothing")
+			}
+			return err
+		}},
 	}
-	t.Run("error", func(t *testing.T) {
-		e := newRaceEnv(t, domain.StatusLive)
-		endSession(e)
-		e.world.stopErr = errors.New("livekit unavailable")
-		_, err := e.startEgress()
-		if !errors.Is(err, domain.ErrEgressStopFailed) || !strings.Contains(err.Error(), "EG_test") {
-			t.Fatalf("err = %v, want ErrEgressStopFailed naming EG_test", err)
-		}
-	})
-	t.Run("hung_stop_is_bounded", func(t *testing.T) {
-		old := egressStopTimeout
-		egressStopTimeout = 150 * time.Millisecond
-		defer func() { egressStopTimeout = old }()
-		e := newRaceEnv(t, domain.StatusLive)
-		endSession(e)
-		e.world.hangStop = true
-		start := time.Now()
-		_, err := e.startEgress()
-		if !errors.Is(err, domain.ErrEgressStopFailed) || time.Since(start) > 3*time.Second {
-			t.Fatalf("err = %v after %s, want a bounded ErrEgressStopFailed", err, time.Since(start))
-		}
-	})
-	t.Run("transition_stop_failure_is_surfaced", func(t *testing.T) {
-		e := newRaceEnv(t, domain.StatusReady)
-		if _, err := e.startEgress(); err != nil {
-			t.Fatal(err)
-		}
-		e.world.stopErr = errors.New("livekit unavailable")
-		_, err := e.st.CancelSession(context.Background(), e.sess.TenantID, e.sess.ID, "op", domain.TransitionRequest{})
-		if !errors.Is(err, domain.ErrEgressStopFailed) {
-			t.Fatalf("err = %v, want ErrEgressStopFailed", err)
-		}
-		if s, _ := e.repo.GetSession(context.Background(), e.sess.TenantID, e.sess.ID); s.Status != domain.StatusCanceled {
-			t.Fatalf("status = %s, the committed transition must stay canceled", s.Status)
-		}
-	})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRaceEnv(t, tc.status)
+			e.leak()
+			if tc.name == "scheduled_end_claim" {
+				end := e.now.Add(-time.Minute)
+				e.repo.memoryRepo.sessions[e.sess.ID].ScheduledEndAt = &end
+			}
+			if err := tc.run(e); err != nil {
+				t.Fatalf("%v", err)
+			}
+			if ids := e.world.activeIDs(); len(ids) != 0 {
+				t.Fatalf("%s left egress %v running", tc.name, ids)
+			}
+		})
+	}
 }

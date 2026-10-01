@@ -278,6 +278,26 @@ type GoLiveLocker interface {
 	WithGoLiveLock(ctx context.Context, tenantID, sessionID string, operation func() error) error
 }
 
+// EgressLedger is the durable record of egress started for a session (written by the egress start
+// under the egress lock). It lets terminal-session cleanup skip sessions that never had an egress,
+// carries the `stop_pending` marker when a stop failed, and feeds the reconciler.
+type EgressLedger interface {
+	RecordEgressStarted(ctx context.Context, tenantID, sessionID, egressID string) error
+	// ActiveEgressRecords returns the egress ids of the session that are not stopped.
+	ActiveEgressRecords(ctx context.Context, tenantID, sessionID string) ([]string, error)
+	MarkEgressStopped(ctx context.Context, tenantID, sessionID string) error
+	// MarkEgressStopPending records a failed stop (attempts+1, exponential backoff before the next try).
+	MarkEgressStopPending(ctx context.Context, tenantID, sessionID, lastError string) error
+	// ListTerminalEgressToReconcile returns terminal sessions that still carry non-stopped egress
+	// records whose next attempt is due, oldest due first.
+	ListTerminalEgressToReconcile(ctx context.Context, now time.Time, limit int) ([]EgressCleanupItem, error)
+}
+
+type EgressCleanupItem struct {
+	TenantID  string
+	SessionID string
+}
+
 // SessionEgressLocker holds the per-session egress lock (the same lock WithEgressStartLock
 // takes) while fn runs. Terminal session transitions stop the session's egress under it, so an
 // egress start either sees the terminal state or is seen by the stop (round-4 final review).

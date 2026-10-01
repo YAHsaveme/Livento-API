@@ -51,6 +51,7 @@ ALTER DATABASE livento OWNER TO livento_migrator;
 -- after migrations, as livento_migrator
 GRANT SELECT, INSERT, UPDATE, DELETE ON p0_media_sessions, p0_media_health_intervals TO livento_app;
 GRANT EXECUTE ON FUNCTION p0_media_work_v1(integer) TO livento_app;   -- only roles running the media join worker
+GRANT SELECT, INSERT, UPDATE ON session_egress_ledger TO livento_app;  -- egress ledger, see the last section
 ```
 
 The usage-service role reads `p0_media_evidence_v1`, which is `security_invoker`: the reader needs
@@ -100,9 +101,35 @@ LiveKit start and stops the new egress if the session ended or was canceled mean
 
 ## Egress and session end
 
-Session transitions to `ending`, `ended`, `canceled` and `failed`, and the emergency-stop and stale-session
-sweepers, stop the session's active egress while holding the same per-session egress lock the start takes,
-after committing the transition. An egress start re-reads the session under that lock, so after any
-interleaving either the start stops its own egress or the transition stops it. Every stop has its own
-15 s deadline; a failed stop is returned as `egress could not be stopped` with the egress id (the transition
-stays committed) and is retried through `POST .../egress/{id}/stop` or, for P0 sessions, the media-join cleanup.
+Property: **no egress outlives an ending or terminal session.** It holds as follows.
+
+1. Terminal commit. Every path that makes a session `ending`, `ended`, `canceled` or `failed` (stop, complete,
+   cancel, fail, emergency stop, the runtime-failed callback, both stale-session sweepers, the scheduled-end
+   claim) runs one function after committing, `afterTerminalCommit`. A test fails if a new committing path
+   does not call it.
+2. Inline, best-effort stop. The cleanup uses its own context (15 s lock wait, 15 s stop), never the request's,
+   so a client disconnect cannot skip it. It is skipped without a PostgreSQL connection or a LiveKit call when
+   the session has no row in `session_egress_ledger`. A failure is logged at ERROR with the session id, the
+   ledger row becomes `stop_pending` (attempts, exponential backoff 30 s to 10 min), and the committed
+   transition still succeeds (no HTTP 500). The egress start holds the same per-session lock for start plus a
+   session re-check, so an interleaved start either stops its own egress or is found by the cleanup.
+3. Reconciler. The stream scheduler tick calls `ReconcileTerminalEgress`: terminal sessions (not in the last
+   10 s) with a non-stopped ledger row whose next attempt is due, oldest due first, bounded by the batch
+   size, stop their egress and clear the marker. This covers a failed stop, an ended request context and a
+   crash between the commit and the stop. Watch the log lines `egress cleanup of an ended session failed` and
+   `compensating egress stop failed`; a row stuck in `stop_pending` with growing `attempts` means LiveKit
+   keeps refusing the stop.
+
+`startEgress` writes the ledger row under the lock; if that write fails the new egress is stopped and the start
+fails. Grants for a non-owner service role: `SELECT, INSERT, UPDATE ON session_egress_ledger`. The reconciler
+reads `stream_sessions` across tenants like the existing stale-session sweepers do, so it needs the same
+visibility they need.
+
+Residual risks: an egress started before the ledger existed has no row (only the sweepers' room termination
+and the manual `POST .../egress/{id}/stop` cover it); LiveKit `ListEgress` eventual consistency can hide a
+just-started egress from one cleanup attempt, which the row (still `started`) then lets the reconciler retry;
+`RequestStopSession` now stops an egress synchronously at `ending` (the 202 waits for one LiveKit call, only
+for sessions that have an egress); the P0 media-join worker stops its own egress directly and leaves the ledger
+row to be closed by the next cleanup. Scanner roles named `p0_media_scanner_<sanitized name>` from an earlier
+draft of this migration (1dd68fc) are not removed by the down migration; drop them by hand if that draft was
+ever deployed.

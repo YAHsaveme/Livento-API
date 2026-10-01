@@ -34,6 +34,7 @@ func (u *streamUsecase) RequestOverdueStops(ctx context.Context, limit int) ([]*
 	}
 	for _, session := range sessions {
 		u.publish(ctx, domain.EventSessionStopRequested, session, schedulerActor, reasonScheduledEndReached, schedulerMetadata(nil))
+		u.afterTerminalCommit(ctx, session.TenantID, session.ID, false)
 	}
 	return sessions, nil
 }
@@ -151,21 +152,16 @@ func (u *streamUsecase) schedulerBatchLimit(limit int) int {
 	return limit
 }
 
+// terminateRuntime is the post-commit cleanup of the sweepers: stop egress and close the room.
 func (u *streamUsecase) terminateRuntime(ctx context.Context, tenantID, sessionID string) {
-	_ = u.terminateRuntimeWithResult(ctx, tenantID, sessionID)
+	u.afterTerminalCommit(ctx, tenantID, sessionID, true)
 }
 
 func (u *streamUsecase) terminateRuntimeWithResult(ctx context.Context, tenantID, sessionID string) runtimeTerminationResult {
 	if u.engine == nil {
 		return runtimeTerminationResult{Attempted: false, Status: runtimeTerminationSkipped}
 	}
-	// Under the egress lock, with its own deadline: see stopEgressAfterTransition.
-	err := withEgressLock(ctx, u.repo, tenantID, sessionID, func() error {
-		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), egressStopTimeout)
-		defer cancel()
-		return u.engine.TerminateSession(tctx, tenantID, sessionID)
-	})
-	if err != nil {
+	if err := u.cleanupEgress(ctx, tenantID, sessionID, true); err != nil {
 		return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationFailed, Error: err.Error()}
 	}
 	return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationSucceeded}
@@ -191,13 +187,8 @@ func (u *streamUsecase) transition(
 		return nil, err
 	}
 	u.publish(ctx, eventType, session, actorID, reason, patch.Metadata)
-	switch to {
-	case domain.StatusEnding, domain.StatusEnded, domain.StatusCanceled, domain.StatusFailed:
-		// The transition is committed; a failed egress stop is reported (with the egress id) and
-		// can be retried through the StopEgress endpoint or the media-join cleanup.
-		if err := u.stopEgressAfterTransition(ctx, tenantID, sessionID); err != nil {
-			return session, err
-		}
+	if egressCleanupStatus(to) {
+		u.afterTerminalCommit(ctx, tenantID, sessionID, false)
 	}
 	return session, nil
 }

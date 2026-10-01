@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS session_egress_ledger;
 DROP FUNCTION IF EXISTS p0_media_work_v1(integer);
 DROP POLICY IF EXISTS stream_sessions_p0_media_scanner_select ON stream_sessions;
 -- Setting-gated policy of an earlier draft of this migration (unsafe: any role could open it).

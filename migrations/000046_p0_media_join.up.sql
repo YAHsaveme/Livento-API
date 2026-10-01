@@ -239,3 +239,23 @@ COMMENT ON TABLE p0_media_sessions IS
     'P0-FB-010 D5: one server-owned media join per Facebook P0 execution generation. No stream key or URL is stored.';
 COMMENT ON TABLE p0_media_health_intervals IS
     'P0-FB-010 D5: API-owned media/platform unusable intervals (FLAG-010-1); close-once.';
+
+-- Durable egress ledger (round 5): one row per egress started for a session, written by the egress
+-- start under the per-session egress lock. Terminal-session cleanup skips sessions without a row,
+-- a failed stop is recorded as stop_pending (attempts, backoff), and the scheduler reconciler
+-- retries rows of terminal sessions until the egress is stopped. Internal ops table: no URL or key.
+CREATE TABLE session_egress_ledger (
+    tenant_id UUID NOT NULL,
+    stream_session_id UUID NOT NULL,
+    egress_id TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'started',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, stream_session_id, egress_id),
+    FOREIGN KEY (tenant_id, stream_session_id) REFERENCES stream_sessions (tenant_id, id) ON DELETE CASCADE,
+    CONSTRAINT session_egress_ledger_state_check CHECK (state IN ('started', 'stop_pending', 'stopped'))
+);
+CREATE INDEX idx_session_egress_ledger_due ON session_egress_ledger (next_attempt_at) WHERE state <> 'stopped';

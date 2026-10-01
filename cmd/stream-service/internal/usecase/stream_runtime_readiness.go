@@ -60,8 +60,8 @@ func (u *streamUsecase) EndFromExecution(ctx context.Context, tenantID, sessionI
 		domain.EventSessionStopRequested,
 		domain.StatusPatch{Metadata: map[string]any{"source": "ai-runtime-execution", "execution_ending_reason": reason}},
 		func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
-			if readiness.Legacy() {
-				return nil, fmt.Errorf("%w: legacy stream has no execution contract", domain.ErrInvalidStatusTransition)
+			if !readiness.RescueP0() {
+				return nil, fmt.Errorf("%w: stream is not a rescue-enabled P0 session", domain.ErrInvalidStatusTransition)
 			}
 			if generation == "" || generation != readiness.RuntimeID {
 				return nil, domain.ErrStaleRuntimeGeneration

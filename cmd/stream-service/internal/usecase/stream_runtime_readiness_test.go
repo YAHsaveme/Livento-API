@@ -50,8 +50,8 @@ func p0Readiness(bound bool) domain.RuntimeReadiness {
 		metadata[executioncontract.MerchantBindingKey] = map[string]any{"generation": "gen-1", "runtime_session_id": "rt-1"}
 	}
 	return domain.RuntimeReadiness{
-		CatalogPreparationMode: "merchant_preparation_required", Platform: "facebook",
-		RuntimeID: "gen-1", RuntimeStatus: "active", RuntimeSessionID: "rt-1", RuntimeMetadata: metadata,
+		CatalogPreparationMode: "merchant_preparation_required",
+		RuntimeID:              "gen-1", RuntimeStatus: "active", RuntimeSessionID: "rt-1", RuntimeMetadata: metadata,
 	}
 }
 

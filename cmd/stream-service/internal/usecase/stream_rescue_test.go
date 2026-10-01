@@ -34,7 +34,7 @@ func lastEvent(p *recordingPublisher) string {
 func TestEndFromExecutionMovesP0LiveToEndingOnCurrentGeneration(t *testing.T) {
 	for _, reason := range []string{"normal_end", "merchant_emergency_end"} {
 		for _, from := range []domain.StreamStatus{domain.StatusLive, domain.StatusPaused} {
-			_, publisher, _, uc, session := newRescueUsecase(t, p0Readiness(true), from)
+			_, publisher, _, uc, session := newRescueUsecase(t, rescueReadiness(), from)
 			ended, err := uc.EndFromExecution(context.Background(), session.TenantID, session.ID, domain.RuntimeCallback{Generation: "gen-1", Reason: reason})
 			if err != nil || ended.Status != domain.StatusEnding || lastEvent(publisher) != domain.EventSessionStopRequested {
 				t.Fatalf("%s from %s: %+v %v %s", reason, from, ended, err, lastEvent(publisher))
@@ -49,10 +49,10 @@ func TestEndFromExecutionRejectsStaleLegacyAndUnknownReason(t *testing.T) {
 		callback  domain.RuntimeCallback
 		want      error
 	}{
-		"stale generation": {p0Readiness(true), domain.RuntimeCallback{Generation: "gen-0", Reason: "normal_end"}, domain.ErrStaleRuntimeGeneration},
-		"no generation":    {p0Readiness(true), domain.RuntimeCallback{Reason: "normal_end"}, domain.ErrStaleRuntimeGeneration},
+		"stale generation": {rescueReadiness(), domain.RuntimeCallback{Generation: "gen-0", Reason: "normal_end"}, domain.ErrStaleRuntimeGeneration},
+		"no generation":    {rescueReadiness(), domain.RuntimeCallback{Reason: "normal_end"}, domain.ErrStaleRuntimeGeneration},
 		"legacy":           {domain.RuntimeReadiness{CatalogPreparationMode: "legacy"}, domain.RuntimeCallback{Generation: "gen-1", Reason: "normal_end"}, domain.ErrInvalidStatusTransition},
-		"unknown reason":   {p0Readiness(true), domain.RuntimeCallback{Generation: "gen-1", Reason: "execution_failed"}, domain.ErrValidation},
+		"unknown reason":   {rescueReadiness(), domain.RuntimeCallback{Generation: "gen-1", Reason: "execution_failed"}, domain.ErrValidation},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -66,16 +66,23 @@ func TestEndFromExecutionRejectsStaleLegacyAndUnknownReason(t *testing.T) {
 }
 
 func TestEndFromExecutionAlreadyEndingIsNotAReplayedTransition(t *testing.T) {
-	_, publisher, _, uc, session := newRescueUsecase(t, p0Readiness(true), domain.StatusEnding)
+	_, publisher, _, uc, session := newRescueUsecase(t, rescueReadiness(), domain.StatusEnding)
 	if _, err := uc.EndFromExecution(context.Background(), session.TenantID, session.ID, domain.RuntimeCallback{Generation: "gen-1", Reason: "normal_end"}); !errors.Is(err, domain.ErrInvalidStatusTransition) || len(publisher.events) != 0 {
 		t.Fatalf("second ending must not republish: %v", err)
 	}
 }
 
+// facebookReadiness is the platform-neutral P0 helper plus Platform "facebook".
+func facebookReadiness() domain.RuntimeReadiness {
+	r := p0Readiness(true)
+	r.Platform = "facebook"
+	return r
+}
+
 // rescueReadiness is a Facebook P0 stream whose Runtime session was marked
 // rescue-enabled at start (the one per-session gate).
 func rescueReadiness() domain.RuntimeReadiness {
-	r := p0Readiness(true)
+	r := facebookReadiness()
 	r.RuntimeMetadata["execution_rescue"] = true
 	return r
 }
@@ -85,7 +92,7 @@ func rescueReadiness() domain.RuntimeReadiness {
 func TestP0RescueRoutingUnmarkedOrTikTokKeepsLegacyPauseAndEmergencyStop(t *testing.T) {
 	tiktok := rescueReadiness()
 	tiktok.Platform = "tiktok"
-	for name, readiness := range map[string]domain.RuntimeReadiness{"unmarked facebook": p0Readiness(true), "tiktok": tiktok} {
+	for name, readiness := range map[string]domain.RuntimeReadiness{"unmarked facebook": facebookReadiness(), "tiktok": tiktok} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("LIVENTO_P0_RESCUE_COMMANDS", "1") // the live switch must not matter
 			_, _, _, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
@@ -373,5 +380,21 @@ func TestP0BusinessEndNoEvidenceRunsOneRecordingProbe(t *testing.T) {
 	uc, session = newProbedUsecase(t, rescueReadiness(), dead)
 	if err := ownerEnds()["stop"](uc, session); err != nil || dead.calls != 1 {
 		t.Fatalf("dead probe: err=%v probes=%d", err, dead.calls)
+	}
+}
+
+// Non-rescue P0 (unmarked Facebook, TikTok) must never be moved to ending by
+// an execution-ending callback.
+func TestEndFromExecutionRequiresRescueP0(t *testing.T) {
+	tiktok := rescueReadiness()
+	tiktok.Platform = "tiktok"
+	for name, readiness := range map[string]domain.RuntimeReadiness{"unmarked facebook": facebookReadiness(), "tiktok": tiktok} {
+		t.Run(name, func(t *testing.T) {
+			repo, publisher, _, uc, session := newRescueUsecase(t, readiness, domain.StatusLive)
+			_, err := uc.EndFromExecution(context.Background(), session.TenantID, session.ID, domain.RuntimeCallback{Generation: "gen-1", Reason: "normal_end"})
+			if !errors.Is(err, domain.ErrInvalidStatusTransition) || repo.sessions[session.ID].Status != domain.StatusLive || len(publisher.events) != 0 {
+				t.Fatalf("err=%v status=%s", err, repo.sessions[session.ID].Status)
+			}
+		})
 	}
 }

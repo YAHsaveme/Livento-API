@@ -163,3 +163,61 @@ func TestAIRuntimeEventsRequestOmitsOptInWhenNotRequested(t *testing.T) {
 		t.Fatalf("an un-opted-in request serialized the opt-in: %s", body)
 	}
 }
+
+// A missing session is permanent: the Runtime answers 404 because the session
+// does not exist or already ended, so no later attempt can succeed. It must
+// come back as a terminal non_deliverable outcome, not a transport error the
+// caller would burn its retry budget on.
+func TestSubmitLiveInputTreatsMissingSessionAsPermanentNonDeliverable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"detail":"AI session not found"}`))
+	}))
+	t.Cleanup(server.Close)
+	client := NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil)
+
+	resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-gone", deliveryRequest())
+	if err != nil {
+		t.Fatalf("SubmitLiveInput() error = %v, want a terminal outcome, not a transport error", err)
+	}
+	if resp.Status != domain.LiveChatDeliveryStatusNonDeliverable {
+		t.Fatalf("status = %q, want non_deliverable for a missing session", resp.Status)
+	}
+	if resp.Reason != "AI session not found" {
+		t.Fatalf("reason = %q, want the runtime detail preserved", resp.Reason)
+	}
+}
+
+// Only 404 is permanent. Every other upstream failure stays a transport error
+// so it is still retried — over-broad matching would silently drop work that a
+// later attempt could have delivered.
+func TestSubmitLiveInputKeepsOtherHTTPFailuresRetryable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"detail":"boom"}`))
+	}))
+	t.Cleanup(server.Close)
+	client := NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil)
+
+	if _, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest()); err == nil {
+		t.Fatal("SubmitLiveInput() error = nil, want a 500 to stay retryable")
+	}
+}
+
+// The per-event reason must survive the transport hop; dropping it is how a
+// refused delivery ends up with no explanation on its durable record.
+func TestSubmitLiveInputPropagatesPerEventReason(t *testing.T) {
+	client := deliveryProbe(t, `{"accepted":0,"rejected":1,"events":[
+		{"event_id":"idem-1","status":"rejected","reason":"moderation_blocked"}
+	]}`)
+
+	resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest())
+	if err != nil {
+		t.Fatalf("SubmitLiveInput() error = %v", err)
+	}
+	if resp.Reason != "moderation_blocked" {
+		t.Fatalf("reason = %q, want the runtime reason propagated", resp.Reason)
+	}
+}

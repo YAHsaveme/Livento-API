@@ -78,6 +78,20 @@ func IsLiveChatStatusRetryable(status string) bool {
 	}
 }
 
+// IsLiveChatStatusNonDeliverable reports an outcome the Runtime refused
+// outright. Retrying cannot change it, so the stable identity is closed as
+// non_deliverable — carrying the Runtime's own reason — instead of completed.
+// A completed identity claims the work was delivered, which is exactly the
+// lie this whole task exists to remove.
+func IsLiveChatStatusNonDeliverable(status string) bool {
+	switch status {
+	case LiveChatDeliveryStatusRejected, LiveChatDeliveryStatusNonDeliverable:
+		return true
+	default:
+		return false
+	}
+}
+
 type NormalizedChatMessage struct {
 	EventID           string         `json:"event_id,omitempty"`
 	RequestID         string         `json:"request_id,omitempty"`
@@ -142,6 +156,10 @@ type LiveChatInputResponse struct {
 	RequestID string `json:"request_id"`
 	Status    string `json:"status"`
 	AIJobID   string `json:"ai_job_id,omitempty"`
+	// Reason is the Runtime's own explanation for a non-success outcome. It is
+	// propagated verbatim so a rejected or non_deliverable event keeps the
+	// truth about why, rather than being flattened into a bare status.
+	Reason string `json:"reason,omitempty"`
 }
 
 type LiveChatInputResult struct {

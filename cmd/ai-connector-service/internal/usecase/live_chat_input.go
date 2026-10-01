@@ -245,6 +245,29 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 		u.releaseIdempotencyClaim(ctx, request, claimAttempt)
 		return &domain.LiveChatInputResult{
 			Status:         response.Status,
+			Reason:         response.Reason,
+			EventID:        event.EventID,
+			RequestID:      request.RequestID,
+			IdempotencyKey: request.IdempotencyKey,
+			TenantID:       message.TenantID,
+			SessionID:      message.SessionID,
+			AISessionID:    aiSessionID,
+			AIJobID:        response.AIJobID,
+			Output:         request.OutputRequested,
+			Attempts:       attempts,
+		}, nil
+	}
+
+	// An outcome the Runtime refused outright is terminal, but it is NOT a
+	// delivery: writing completed would claim the comment reached the host.
+	// It is closed as non_deliverable with the Runtime's own reason, so a later
+	// redelivery reports the truth instead of a false success.
+	if domain.IsLiveChatStatusNonDeliverable(response.Status) {
+		u.failIdempotency(ctx, request, claimAttempt, nonDeliverableCause(response), domain.AIRequestStatusNonDeliverable)
+		u.opts.BudgetGuard.Release(ctx, request.TenantID, request.RequestID, "live_chat_non_deliverable")
+		return &domain.LiveChatInputResult{
+			Status:         response.Status,
+			Reason:         firstNonEmpty(response.Reason, "ai_runtime_refused_delivery"),
 			EventID:        event.EventID,
 			RequestID:      request.RequestID,
 			IdempotencyKey: request.IdempotencyKey,
@@ -275,6 +298,7 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 
 	return &domain.LiveChatInputResult{
 		Status:         firstNonEmpty(response.Status, domain.LiveChatDeliveryStatusUnknown),
+		Reason:         response.Reason,
 		EventID:        event.EventID,
 		RequestID:      request.RequestID,
 		IdempotencyKey: request.IdempotencyKey,
@@ -285,6 +309,16 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 		Output:         request.OutputRequested,
 		Attempts:       attempts,
 	}, nil
+}
+
+// nonDeliverableCause turns a refused outcome into the error recorded on the
+// durable identity. The Runtime's reason is the message, so the row explains
+// itself long after the log has scrolled away.
+func nonDeliverableCause(response domain.LiveChatInputResponse) error {
+	return errors.New(firstNonEmpty(
+		response.Reason,
+		"ai runtime refused delivery: "+response.Status,
+	))
 }
 
 // reportDeliveryFailure turns a bounded retry exhaustion into an explicit,
@@ -631,6 +665,8 @@ func duplicateResultFromAIRequest(event eventbus.Event, record *domain.AIRequest
 		reason = "already_skipped"
 	case domain.AIRequestStatusFailed:
 		reason = "previously_failed"
+	case domain.AIRequestStatusNonDeliverable:
+		reason = "already_non_deliverable"
 	}
 	return &domain.LiveChatInputResult{
 		Status:         "duplicate",

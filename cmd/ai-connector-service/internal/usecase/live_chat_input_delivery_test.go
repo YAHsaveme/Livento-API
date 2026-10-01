@@ -13,6 +13,7 @@ import (
 type deliveryRuntime struct {
 	calls      int
 	status     string
+	reason     string
 	alwaysFail bool
 	err        error
 }
@@ -25,7 +26,7 @@ func (r *deliveryRuntime) SubmitLiveInput(_ context.Context, _ string, req domai
 		}
 		return domain.LiveChatInputResponse{}, errors.New("runtime unavailable")
 	}
-	return domain.LiveChatInputResponse{RequestID: req.RequestID, Status: r.status, AIJobID: "ai-job-1"}, nil
+	return domain.LiveChatInputResponse{RequestID: req.RequestID, Status: r.status, AIJobID: "ai-job-1", Reason: r.reason}, nil
 }
 
 func deliveryEvent(now time.Time) eventbus.Event {
@@ -94,9 +95,9 @@ func TestHandleChatEventKeepsIdentityAfterNotReady(t *testing.T) {
 	}
 }
 
-func TestHandleChatEventCompletesIdentityForTerminalRejection(t *testing.T) {
+func TestHandleChatEventClosesIdentityForTerminalAcceptance(t *testing.T) {
 	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
-	runtime := &deliveryRuntime{status: domain.LiveChatDeliveryStatusRejected}
+	runtime := &deliveryRuntime{status: domain.LiveChatDeliveryStatusConsumed}
 	store := &fakeAIRequestStore{}
 	uc := deliveryUsecase(runtime, store, now)
 
@@ -104,11 +105,11 @@ func TestHandleChatEventCompletesIdentityForTerminalRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HandleChatEvent() error = %v, want a terminal outcome acked", err)
 	}
-	if result.Status != domain.LiveChatDeliveryStatusRejected {
-		t.Fatalf("status = %q, want rejected preserved", result.Status)
+	if result.Status != domain.LiveChatDeliveryStatusConsumed {
+		t.Fatalf("status = %q, want consumed preserved", result.Status)
 	}
 	if store.completeCalls != 1 {
-		t.Fatalf("complete calls = %d, want a terminal outcome to close the identity", store.completeCalls)
+		t.Fatalf("complete calls = %d, want a delivered outcome to close the identity", store.completeCalls)
 	}
 }
 
@@ -153,5 +154,74 @@ func TestHandleChatEventRejectsStaleClaimCompletion(t *testing.T) {
 	}
 	if result.Status != "failed" {
 		t.Fatalf("status = %q, want failed when a stale worker cannot complete", result.Status)
+	}
+}
+
+// A rejected event is terminal but it was NOT delivered. Writing completed
+// would claim the comment reached the host, so the identity must close as
+// non_deliverable carrying the Runtime's own reason.
+func TestHandleChatEventClosesRejectedAsNonDeliverableWithReason(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	runtime := &deliveryRuntime{status: domain.LiveChatDeliveryStatusRejected, reason: "moderation_blocked"}
+	store := &fakeAIRequestStore{}
+	uc := deliveryUsecase(runtime, store, now)
+
+	result, err := uc.HandleChatEvent(context.Background(), deliveryEvent(now))
+	if err != nil {
+		t.Fatalf("HandleChatEvent() error = %v, want a terminal outcome acked", err)
+	}
+	if result.Status != domain.LiveChatDeliveryStatusRejected {
+		t.Fatalf("status = %q, want rejected preserved", result.Status)
+	}
+	if result.Reason != "moderation_blocked" {
+		t.Fatalf("reason = %q, want the runtime reason surfaced", result.Reason)
+	}
+	if store.completeCalls != 0 {
+		t.Fatalf("complete calls = %d, want a refused event never recorded as delivered", store.completeCalls)
+	}
+	if store.failCalls != 1 {
+		t.Fatalf("fail calls = %d, want the identity closed as non_deliverable", store.failCalls)
+	}
+	if store.failedPatch.Status != domain.AIRequestStatusNonDeliverable {
+		t.Fatalf("failed status = %q, want non_deliverable", store.failedPatch.Status)
+	}
+	if store.failedPatch.ErrorMessage != "moderation_blocked" {
+		t.Fatalf("error message = %q, want the reason to explain itself later", store.failedPatch.ErrorMessage)
+	}
+}
+
+// The Runtime's own non_deliverable verdict is honoured the same way; the two
+// statuses differ in wording, not in being permanent.
+func TestHandleChatEventClosesNonDeliverableVerdictAsTerminal(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	runtime := &deliveryRuntime{status: domain.LiveChatDeliveryStatusNonDeliverable, reason: "session_ended"}
+	store := &fakeAIRequestStore{}
+	uc := deliveryUsecase(runtime, store, now)
+
+	result, err := uc.HandleChatEvent(context.Background(), deliveryEvent(now))
+	if err != nil {
+		t.Fatalf("HandleChatEvent() error = %v", err)
+	}
+	if result.Status != domain.LiveChatDeliveryStatusNonDeliverable {
+		t.Fatalf("status = %q, want non_deliverable", result.Status)
+	}
+	if store.failCalls != 1 || store.failedPatch.Status != domain.AIRequestStatusNonDeliverable {
+		t.Fatalf("identity closed as %v/%q, want non_deliverable", store.failCalls, store.failedPatch.Status)
+	}
+}
+
+// A redelivery of an identity the Runtime already refused must report the same
+// terminal truth, not fall through to the generic duplicate reason.
+func TestDuplicateResultReportsAlreadyNonDeliverable(t *testing.T) {
+	record := &domain.AIRequestRecord{
+		TenantID:       "tenant-1",
+		RequestID:      "req-chat-1",
+		IdempotencyKey: "idem-chat-1",
+		Status:         domain.AIRequestStatusNonDeliverable,
+	}
+
+	result := duplicateResultFromAIRequest(deliveryEvent(time.Now()), record, domain.LiveChatOutputRequested{Text: true})
+	if result.Reason != "already_non_deliverable" {
+		t.Fatalf("reason = %q, want already_non_deliverable", result.Reason)
 	}
 }

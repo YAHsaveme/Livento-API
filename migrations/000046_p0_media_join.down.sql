@@ -12,7 +12,7 @@ DROP FUNCTION IF EXISTS p0_media_sessions_evidence_once();
 DO $mig$
 DECLARE
     scanner text := format('p0_media_scanner_%s',
-        left(regexp_replace(current_database(), '[^A-Za-z0-9_]', '_', 'g'), 40));
+        left(encode(sha256(convert_to(current_database(), 'UTF8')), 'hex'), 16));
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = scanner) THEN
         BEGIN

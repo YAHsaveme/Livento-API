@@ -152,16 +152,20 @@ func (u *streamUsecase) schedulerBatchLimit(limit int) int {
 }
 
 func (u *streamUsecase) terminateRuntime(ctx context.Context, tenantID, sessionID string) {
-	if u.engine != nil {
-		_ = u.engine.TerminateSession(ctx, tenantID, sessionID)
-	}
+	_ = u.terminateRuntimeWithResult(ctx, tenantID, sessionID)
 }
 
 func (u *streamUsecase) terminateRuntimeWithResult(ctx context.Context, tenantID, sessionID string) runtimeTerminationResult {
 	if u.engine == nil {
 		return runtimeTerminationResult{Attempted: false, Status: runtimeTerminationSkipped}
 	}
-	if err := u.engine.TerminateSession(ctx, tenantID, sessionID); err != nil {
+	// Under the egress lock, with its own deadline: see stopEgressAfterTransition.
+	err := withEgressLock(ctx, u.repo, tenantID, sessionID, func() error {
+		tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), egressStopTimeout)
+		defer cancel()
+		return u.engine.TerminateSession(tctx, tenantID, sessionID)
+	})
+	if err != nil {
 		return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationFailed, Error: err.Error()}
 	}
 	return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationSucceeded}
@@ -187,6 +191,14 @@ func (u *streamUsecase) transition(
 		return nil, err
 	}
 	u.publish(ctx, eventType, session, actorID, reason, patch.Metadata)
+	switch to {
+	case domain.StatusEnding, domain.StatusEnded, domain.StatusCanceled, domain.StatusFailed:
+		// The transition is committed; a failed egress stop is reported (with the egress id) and
+		// can be retried through the StopEgress endpoint or the media-join cleanup.
+		if err := u.stopEgressAfterTransition(ctx, tenantID, sessionID); err != nil {
+			return session, err
+		}
+	}
 	return session, nil
 }
 

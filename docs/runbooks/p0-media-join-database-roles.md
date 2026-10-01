@@ -16,7 +16,8 @@ Applies to migration `000046_p0_media_join` (P0-FB-010; the number is provisiona
   `(tenant_id, session_id)`. No policy is opened by a session setting: any SQL-capable role can
   `SET` a custom setting, so the earlier `app.p0_media_scan` design gave no isolation and has been
   removed. The function is owned by a `NOLOGIN` scanner role, one per database
-  (`p0_media_scanner_<database>`), the only role the two SELECT-only scan policies
+  (`p0_media_scanner_` plus the first 16 hex characters of `sha256(database name)`, so any two
+  database names get distinct roles and the name always fits PostgreSQL's 63-byte limit), the only role the two SELECT-only scan policies
   (`p0_media_sessions_scanner_select`, `stream_sessions_p0_media_scanner_select`, Facebook rows only)
   apply to. That role holds `SELECT` on a handful of columns only. `EXECUTE` is revoked from `PUBLIC`;
   the migration grants it (with grant option) to the migration role, and you grant it to the worker's role.
@@ -28,7 +29,7 @@ Applies to migration `000046_p0_media_join` (P0-FB-010; the number is provisiona
   or has `CREATEROLE`. The per-database role name lets a different CREATEROLE role migrate a second
   database of the same cluster. If a role of that name already exists and the migrator has no ADMIN
   OPTION on it, the migration stops with the exact statement to run. A superuser then runs once
-  `GRANT p0_media_scanner_<database> TO <migrator> WITH ADMIN OPTION;` and reruns the migration.
+  `GRANT <scanner role named in the error> TO <migrator> WITH ADMIN OPTION;` and reruns the migration.
   The down migration drops the role when the migrator may, otherwise keeps it (NOTICE).
 - `scripts/qa/test-migration-000046-roles.sh` tests the four migrator shapes (superuser, creating
   CREATEROLE role, a different CREATEROLE role on a second database, pre-existing role) on a
@@ -96,3 +97,12 @@ on every path. Budget 16 extra PostgreSQL connections per stream-service replica
 row-locks the session (`FOR UPDATE`); the advisory lock serializes egress starts and a plain
 existence check keeps the not-found behaviour. `startEgressLocked` re-reads the session after the
 LiveKit start and stops the new egress if the session ended or was canceled meanwhile.
+
+## Egress and session end
+
+Session transitions to `ending`, `ended`, `canceled` and `failed`, and the emergency-stop and stale-session
+sweepers, stop the session's active egress while holding the same per-session egress lock the start takes,
+after committing the transition. An egress start re-reads the session under that lock, so after any
+interleaving either the start stops its own egress or the transition stops it. Every stop has its own
+15 s deadline; a failed stop is returned as `egress could not be stopped` with the egress id (the transition
+stays committed) and is retried through `POST .../egress/{id}/stop` or, for P0 sessions, the media-join cleanup.

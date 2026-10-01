@@ -101,14 +101,16 @@ CREATE POLICY p0_media_sessions_tenant_isolation ON p0_media_sessions
 --   * has SELECT on just the columns the function reads,
 --   * returns only (tenant_id, session_id),
 --   * is executable only by roles explicitly granted EXECUTE (revoked from PUBLIC).
--- The scanner role is named per database (p0_media_scanner_<database>): roles are cluster-wide,
+-- The scanner role is named per database, p0_media_scanner_ + the first 16 hex chars of
+-- sha256(database name) (a sanitized/truncated name collided, e.g. r46-col-a vs r46_col_a, and is
+-- limited by the 63-byte identifier length): roles are cluster-wide,
 -- and on PostgreSQL 16 a CREATEROLE role can only grant a role it created, so a shared name made
 -- the migration fail for a second database migrated by a different CREATEROLE role (round 4 R1).
 -- Needs PostgreSQL 16 (GRANT ... WITH SET) and a migration role that is a superuser or CREATEROLE.
 DO $mig$
 DECLARE
     scanner text := format('p0_media_scanner_%s',
-        left(regexp_replace(current_database(), '[^A-Za-z0-9_]', '_', 'g'), 40));
+        left(encode(sha256(convert_to(current_database(), 'UTF8')), 'hex'), 16));
     migrator text := current_user;
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = scanner) THEN
@@ -118,7 +120,7 @@ BEGIN
         EXECUTE format('GRANT %I TO %I WITH SET TRUE', scanner, migrator);  -- only until the owner change below
     EXCEPTION WHEN insufficient_privilege THEN
         RAISE EXCEPTION 'role % already exists and % has no ADMIN OPTION on it. A superuser must run once: GRANT % TO % WITH ADMIN OPTION; (or DROP ROLE % if it is stale), then rerun this migration',
-            scanner, migrator, scanner, migrator, scanner;
+            quote_ident(scanner), quote_ident(migrator), quote_ident(scanner), quote_ident(migrator), quote_ident(scanner);
     END;
 
     EXECUTE format('GRANT SELECT (id, tenant_id, platform, status, catalog_preparation_mode, created_at) ON public.stream_sessions TO %I', scanner);

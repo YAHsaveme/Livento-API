@@ -249,3 +249,33 @@ func TestWithEgressStartLockSerializesUnknownSessionAndReleases(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// Terminal transitions stop egress under WithEgressLock; it must be the SAME lock as the start.
+func TestWithEgressLockExcludesEgressStartForTheSameSession(t *testing.T) {
+	repo, _ := smallPoolRepo(t, 2)
+	e := newP0Env(t, roleOwner)
+	holding, release := make(chan struct{}), make(chan struct{})
+	started := make(chan error, 1)
+	go func() {
+		_, err := repo.WithEgressStartLock(t.Context(), e.tenant, e.session, func() (*domain.LiveKitEgressInfo, error) {
+			close(holding)
+			<-release
+			return &domain.LiveKitEgressInfo{}, nil
+		})
+		started <- err
+	}()
+	<-holding
+	cctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if err := repo.WithEgressLock(cctx, e.tenant, e.session, func() error { t.Error("ran while start held the lock"); return nil }); err == nil {
+		t.Fatal("WithEgressLock did not wait for the egress start")
+	}
+	close(release)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	if err := repo.WithEgressLock(t.Context(), e.tenant, e.session, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("lock not released: ran=%v err=%v", ran, err)
+	}
+}

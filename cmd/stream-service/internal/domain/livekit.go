@@ -278,6 +278,13 @@ type GoLiveLocker interface {
 	WithGoLiveLock(ctx context.Context, tenantID, sessionID string, operation func() error) error
 }
 
+// SessionEgressLocker holds the per-session egress lock (the same lock WithEgressStartLock
+// takes) while fn runs. Terminal session transitions stop the session's egress under it, so an
+// egress start either sees the terminal state or is seen by the stop (round-4 final review).
+type SessionEgressLocker interface {
+	WithEgressLock(ctx context.Context, tenantID, sessionID string, fn func() error) error
+}
+
 // LiveKitEgressStartLocker serializes the semantic "check active then start"
 // operation across stream-service replicas. The PostgreSQL repository holds a
 // transaction-scoped advisory lock while operation runs.

@@ -47,13 +47,13 @@ type postgresStreamRepo struct {
 func (r *postgresStreamRepo) WithEgressStartLock(ctx context.Context, tenantID, sessionID string, operation func() (*domain.LiveKitEgressInfo, error)) (*domain.LiveKitEgressInfo, error) {
 	// Same dedicated-connection lock as WithGoLiveLock: the operation re-enters the pool, so the
 	// lock must not hold a pool connection (round-3 HIGH). The former FOR UPDATE on the session
-	// row is replaced by a plain existence check: the advisory lock already serializes every
-	// egress start, and a row lock held on this side connection would block the operation's own
-	// session updates. The window this opens (End/Cancel finishing during the LiveKit call) is
-	// closed by the post-start session re-check in startEgressLocked, which stops the egress.
-	key := strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(sessionID) + ":livekit-egress-start"
+	// row is replaced by a plain existence check: the advisory lock serializes every egress start
+	// and every terminal-transition egress stop (WithEgressLock, same key), and a row lock held on
+	// this side connection would block the operation's own session updates. The window this opens
+	// (End/Cancel finishing during the LiveKit call) is closed by the post-start session re-check
+	// in startEgressLocked plus the egress stop that terminal transitions run under this lock.
 	var result *domain.LiveKitEgressInfo
-	err := r.withDedicatedAdvisoryLock(ctx, egressStartLockSlots, key, func(conn *pgx.Conn) error {
+	err := r.withDedicatedAdvisoryLock(ctx, egressStartLockSlots, egressLockKey(tenantID, sessionID), func(conn *pgx.Conn) error {
 		var exists int
 		if err := conn.QueryRow(ctx, `SELECT 1 FROM stream_sessions WHERE tenant_id = $1 AND id = $2`, tenantID, sessionID).Scan(&exists); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -69,6 +69,16 @@ func (r *postgresStreamRepo) WithEgressStartLock(ctx context.Context, tenantID, 
 		return nil, err
 	}
 	return result, nil
+}
+
+// WithEgressLock runs fn under the per-session egress lock without the existence check, for
+// terminal transitions that must stop the session's egress.
+func (r *postgresStreamRepo) WithEgressLock(ctx context.Context, tenantID, sessionID string, fn func() error) error {
+	return r.withDedicatedAdvisoryLock(ctx, egressStartLockSlots, egressLockKey(tenantID, sessionID), func(*pgx.Conn) error { return fn() })
+}
+
+func egressLockKey(tenantID, sessionID string) string {
+	return strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(sessionID) + ":livekit-egress-start"
 }
 
 func NewPostgresStreamRepository(db *pgxpool.Pool) domain.StreamRepository {

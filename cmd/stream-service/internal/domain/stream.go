@@ -61,6 +61,7 @@ var (
 	ErrValidation              = errors.New("validation error")
 	ErrInvalidStatus           = errors.New("invalid stream status")
 	ErrInvalidStatusTransition = errors.New("invalid stream status transition")
+	ErrEgressStopFailed        = errors.New("egress could not be stopped")
 	ErrTerminalSession         = errors.New("stream session is terminal")
 	ErrIdempotencyReplay       = errors.New("stream create request replayed")
 	ErrIdempotencyConflict     = errors.New("stream create idempotency conflict")

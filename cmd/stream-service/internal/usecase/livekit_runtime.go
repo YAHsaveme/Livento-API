@@ -9,7 +9,6 @@ import (
 	liventoLiveKit "github.com/livento/livento/pkg/livekit"
 	storagepkg "github.com/livento/livento/pkg/storage"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -62,7 +61,7 @@ type liveKitRuntimeUsecase struct {
 	layoutStorage             storagepkg.Client
 	studioLayoutBaseURL       string
 	studioLayoutSigningSecret []byte
-	egressStartMu             sync.Mutex
+	afterStartRecheck         func() // test hook: runs after the post-start session re-check
 	p0Sessions                p0SessionChecker
 	mediaBinder               MediaPlatformClient
 	p0Profile                 P0EgressProfile
@@ -202,8 +201,7 @@ func (u *liveKitRuntimeUsecase) startEgress(ctx context.Context, tenantID, sessi
 	}
 	// Local development and in-memory tests still receive process-local
 	// protection. Production uses the PostgreSQL advisory lock above.
-	u.egressStartMu.Lock()
-	defer u.egressStartMu.Unlock()
+	defer localEgressLocks.lock(tenantID + ":" + sessionID)()
 	return operation()
 }
 
@@ -309,19 +307,30 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 		return nil, err
 	}
 	response := mapLiveKitEgress(info)
-	// The start call takes seconds and holds no row lock (the lock is a side-connection
-	// advisory lock, see WithEgressStartLock), so End/Cancel can finish meanwhile and their
-	// egress cleanup would have found nothing. Re-read after the start and compensate.
+	// The start call takes seconds and holds no row lock (the lock is a side-connection advisory
+	// lock, see WithEgressStartLock), so End/Cancel can finish meanwhile. We still hold the egress
+	// lock here, and terminal transitions stop the session's egress under that same lock after
+	// committing, so: a transition committed before this re-read is seen here (we stop our own
+	// egress), one committed after waits for our lock release and then stops this egress.
 	if fresh, freshErr := u.loadEgressControlSession(ctx, tenantID, sessionID); freshErr != nil || !egressAllowed(fresh.Status) {
-		_, _ = u.runtimeClient().StopEgress(context.WithoutCancel(ctx), response.EgressID)
-		if freshErr != nil {
-			return nil, fmt.Errorf("egress stopped: session re-check failed: %w", freshErr)
+		stopErr := u.stopEgressBounded(ctx, response.EgressID)
+		cause := freshErr
+		if cause == nil {
+			cause = fmt.Errorf("%w: session left the egress-capable states during the egress start", domain.ErrInvalidStatusTransition)
 		}
-		return nil, fmt.Errorf("%w: session left the egress-capable states during the egress start; egress %s was stopped", domain.ErrInvalidStatusTransition, response.EgressID)
+		if stopErr != nil {
+			return nil, fmt.Errorf("%w; %v", stopErr, cause)
+		}
+		return nil, fmt.Errorf("egress %s was stopped: %w", response.EgressID, cause)
+	}
+	if u.afterStartRecheck != nil {
+		u.afterStartRecheck()
 	}
 	if recordingArtifact != nil {
 		if err := u.registerRecordingArtifact(ctx, session, response, recordingArtifact, info); err != nil {
-			_, _ = u.runtimeClient().StopEgress(ctx, response.EgressID)
+			if stopErr := u.stopEgressBounded(ctx, response.EgressID); stopErr != nil {
+				return nil, fmt.Errorf("%w; register recording artifact: %v", stopErr, err)
+			}
 			return nil, fmt.Errorf("register recording artifact: %w", err)
 		}
 	}

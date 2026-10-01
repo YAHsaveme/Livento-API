@@ -27,7 +27,7 @@ chạy ngoài Livento.
 | C2: `go-live` Facebook không ghi đè Live ID | ID từ client `403`; không có ID `409 MEDIA_CAPABILITY_REQUIRED`; `external_session_id` giữ nguyên; TikTok không đổi | `TestFacebookGoLiveCannotReplaceBindingOrClaimMedia`, `TestTikTokGoLiveStillRecordsExternalSessionID` |
 | Collector nhận session sau `/start` | Lúc `scheduled`: 0 binding; sau `/start`: đúng 1 `platform_live_comment_bindings` với `external_live_id` = Live của 009, đúng connection/Page; sau `go-live` giả mạo vẫn đúng 1 binding đó | `TestFacebook012StartMakesBoundLiveCollectorEligible` (collector của main; điều kiện eligibility trùng `36b46ff`, 011 chỉ thêm reset lease) |
 | Bình luận không có `from` (Report #45 §4.4) | Chạy trên đúng `36b46ff` ngày 2026-10-01 bằng test tạm (không commit): comment thiếu `from` hoặc `from: {}` được parser giữ, normalize với `user_id` rỗng, thời gian bằng `created_time`, metadata giữ chuỗi gốc `+0000`. `TestPostgresFacebookCommentIntake…` của 011 lưu canonical với `UserID` rỗng; `author_id` cho phép NULL | Người xem ẩn `from` không rơi vào `canonical_ingestion_failed` |
-| Callback runtime nội bộ | Từ chối cuối cùng `409`; binding bận `503` + `Retry-After` để broker giao lại | `TestRuntimeCallbacksDoNotAcknowledgeInvalidFacebookBinding` |
+| Callback runtime nội bộ | Từ chối cuối cùng `409`; `runtime-ready` gặp binding bận nhận `503` + `Retry-After` để broker giao lại; `runtime-failed` không khóa binding nên không bị writer 009 chặn | `TestRuntimeCallbacksDoNotAcknowledgeInvalidFacebookBinding`, `TestFacebook012RuntimeFailureIsNotFencedByBindingWriters` |
 
 Lệnh tái lập dùng PostgreSQL loopback dùng một lần:
 `LIVENTO_STREAM_TEST_DATABASE_URL=postgres://…@127.0.0.1:<port>/livento_p0_fb_012_test go test -p 1 -race -count=1 ./cmd/stream-service/... ./cmd/platform-connector-service/...`.
@@ -37,7 +37,7 @@ Lệnh tái lập dùng PostgreSQL loopback dùng một lần:
 | Thành phần | Nguồn | Ghi chú |
 |---|---|---|
 | `platform-connector-service` | 011 `36b46ffce9ab15c3875fd81690ebdff4c802466a` | Không import `pkg/executioncontract`, gói duy nhất trong `pkg/` mà FIND-1 thay đổi. 012 không đổi mã non-test của module này |
-| `stream-service` | Ứng viên 012 `c1ba8a9` (chứa `bdd91c5`, gồm C1+C2+C3) | Nếu review buộc sửa, ghi SHA chính xác cuối cùng và chạy lại gate |
+| `stream-service` | Ứng viên 012 `2d48cdd` (chứa `bdd91c5`, gồm C1+C2+C3 và giới hạn khóa binding cho `preparing`/`ready`/`live`) | Nếu review buộc sửa, ghi SHA chính xác cuối cùng và chạy lại gate |
 | `auth-service`, `tenant-service`, `ai-host-service` | main `bdd91c5` | Thêm `ai-connector-service` nếu chọn topology (i) |
 
 Migration chạy bằng golang-migrate thật trên DB mới tạo, theo đúng thứ tự

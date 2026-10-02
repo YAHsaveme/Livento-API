@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -311,6 +312,18 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 	}, nil
 }
 
+// deliveryFailureReason names why the bounded retries ran out. An upstream 404
+// is the case worth distinguishing: it means the session does not exist or has
+// already ended, which a reader must not mistake for a flaky transport and a
+// future attempt worth making.
+func deliveryFailureReason(cause error) string {
+	var httpErr *AIRuntimeHTTPError
+	if errors.As(cause, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		return "ai_runtime_session_not_found"
+	}
+	return "delivery_retry_exhausted"
+}
+
 // nonDeliverableCause turns a refused outcome into the error recorded on the
 // durable identity. The Runtime's reason is the message, so the row explains
 // itself long after the log has scrolled away.
@@ -338,7 +351,7 @@ func (u *LiveChatInputUsecase) reportDeliveryFailure(
 	u.opts.BudgetGuard.Release(ctx, request.TenantID, request.RequestID, "live_chat_runtime_failed")
 	return &domain.LiveChatInputResult{
 		Status:         domain.LiveChatDeliveryStatusNonDeliverable,
-		Reason:         "delivery_retry_exhausted",
+		Reason:         deliveryFailureReason(cause),
 		EventID:        event.EventID,
 		RequestID:      request.RequestID,
 		IdempotencyKey: request.IdempotencyKey,

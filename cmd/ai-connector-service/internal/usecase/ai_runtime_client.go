@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -125,13 +124,6 @@ func (c *HTTPAIRuntimeClient) SubmitLiveInput(ctx context.Context, aiSessionID s
 	}}}
 	var upstream domain.AIRuntimeEventsResponse
 	if err := c.doJSON(ctx, http.MethodPost, path, payload, &upstream, runtimeAuthViewer, req.RequestID, req.IdempotencyKey); err != nil {
-		// A missing session is permanent, not a transport hiccup: the session
-		// does not exist or has already ended, so no later attempt can succeed.
-		// Reporting it as a terminal outcome keeps it out of the retry budget
-		// instead of burning attempts and then blaming delivery_retry_exhausted.
-		if response, ok := permanentSessionOutcome(req, err); ok {
-			return response, nil
-		}
 		return domain.LiveChatInputResponse{}, err
 	}
 	outcome, err := resolveLiveInputOutcome(eventID, &upstream)
@@ -144,23 +136,6 @@ func (c *HTTPAIRuntimeClient) SubmitLiveInput(ctx context.Context, aiSessionID s
 		AIJobID:   outcome.CommentID,
 		Reason:    outcome.Reason,
 	}, nil
-}
-
-// permanentSessionOutcome recognises an AI Runtime HTTP 404 on the events
-// route. That answer means the session does not exist or has already ended, so
-// the outcome is final and must never be retried. The Runtime's own detail is
-// kept as the reason so the audit trail says why delivery was impossible.
-func permanentSessionOutcome(req domain.LiveChatInputRequest, err error) (domain.LiveChatInputResponse, bool) {
-	var httpErr *AIRuntimeHTTPError
-	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusNotFound {
-		return domain.LiveChatInputResponse{}, false
-	}
-	reason := firstNonEmpty(httpErr.Detail, "ai_runtime_session_not_found")
-	return domain.LiveChatInputResponse{
-		RequestID: req.RequestID,
-		Status:    domain.LiveChatDeliveryStatusNonDeliverable,
-		Reason:    reason,
-	}, true
 }
 
 // resolveLiveInputOutcome maps the upstream per-event outcome back onto the

@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -223,5 +224,44 @@ func TestDuplicateResultReportsAlreadyNonDeliverable(t *testing.T) {
 	result := duplicateResultFromAIRequest(deliveryEvent(time.Now()), record, domain.LiveChatOutputRequested{Text: true})
 	if result.Reason != "already_non_deliverable" {
 		t.Fatalf("reason = %q, want already_non_deliverable", result.Reason)
+	}
+}
+
+// A 404 still spends the bounded budget like any other transport failure — it
+// is not short-circuited into a final verdict. Only once that budget is spent
+// does the reason say the session is gone, so a reader is not left assuming a
+// flaky transport and a future attempt worth making.
+func TestHandleChatEventNamesMissingSessionAfterRetryExhaustion(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	runtime := &deliveryRuntime{alwaysFail: true, err: &AIRuntimeHTTPError{StatusCode: http.StatusNotFound, Detail: "AI session not found"}}
+	store := &fakeAIRequestStore{}
+	uc := deliveryUsecase(runtime, store, now)
+
+	result, err := uc.HandleChatEvent(context.Background(), deliveryEvent(now))
+	if !errors.Is(err, domain.ErrLiveChatRetryExhausted) {
+		t.Fatalf("HandleChatEvent() error = %v, want exhaustion after the bounded attempts", err)
+	}
+	if result.Status != domain.LiveChatDeliveryStatusNonDeliverable {
+		t.Fatalf("status = %q, want non_deliverable", result.Status)
+	}
+	if result.Reason != "ai_runtime_session_not_found" {
+		t.Fatalf("reason = %q, want the missing session named", result.Reason)
+	}
+	if result.Attempts != 3 {
+		t.Fatalf("attempts = %d, want the 404 to have spent the bounded budget", result.Attempts)
+	}
+}
+
+// A plain transport exhaustion keeps its own reason; naming a missing session
+// when the upstream never said so would be a guess.
+func TestHandleChatEventKeepsGenericReasonForPlainTransportFailure(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	runtime := &deliveryRuntime{alwaysFail: true, err: errors.New("connection reset")}
+	store := &fakeAIRequestStore{}
+	uc := deliveryUsecase(runtime, store, now)
+
+	result, _ := uc.HandleChatEvent(context.Background(), deliveryEvent(now))
+	if result.Reason != "delivery_retry_exhausted" {
+		t.Fatalf("reason = %q, want delivery_retry_exhausted", result.Reason)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -110,10 +111,32 @@ func newAIRuntimeHTTPError(statusCode int, body []byte) error {
 	if detail == "" {
 		detail = strings.TrimSpace(string(body))
 	}
-	if len(detail) > 512 {
-		detail = detail[:512]
+	return &AIRuntimeHTTPError{StatusCode: statusCode, Detail: truncateRunes(detail, maxRuntimeErrorDetailRunes)}
+}
+
+// maxRuntimeErrorDetailRunes bounds the upstream detail kept on an error. The
+// value is persisted as an audit reason, so it has to stay readable and be a
+// valid string in its own right, not a fragment.
+const maxRuntimeErrorDetailRunes = 256
+
+// truncateRunes shortens s to at most limit runes. Cutting by byte index would
+// split a multi-byte rune in half and leave invalid UTF-8, which then fails on
+// the way into a text column — so the boundary is measured in runes.
+func truncateRunes(s string, limit int) string {
+	if limit <= 0 {
+		return ""
 	}
-	return &AIRuntimeHTTPError{StatusCode: statusCode, Detail: detail}
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	count := 0
+	for index := range s {
+		if count == limit {
+			return s[:index]
+		}
+		count++
+	}
+	return s
 }
 
 func (c *HTTPAIRuntimeClient) Health(ctx context.Context) (domain.AIRuntimeHealth, error) {

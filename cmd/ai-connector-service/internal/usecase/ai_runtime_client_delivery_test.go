@@ -3,10 +3,14 @@ package usecase
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 )
@@ -164,11 +168,12 @@ func TestAIRuntimeEventsRequestOmitsOptInWhenNotRequested(t *testing.T) {
 	}
 }
 
-// A missing session is permanent: the Runtime answers 404 because the session
-// does not exist or already ended, so no later attempt can succeed. It must
-// come back as a terminal non_deliverable outcome, not a transport error the
-// caller would burn its retry budget on.
-func TestSubmitLiveInputTreatsMissingSessionAsPermanentNonDeliverable(t *testing.T) {
+// A 404 must not be treated as a final verdict at the transport layer. The
+// same status code is produced by an upstream that is slow to bring the
+// session up, so short-circuiting it here would close a comment that a later
+// attempt could have delivered. Retryability is decided by the usecase, once
+// the bounded budget is actually spent.
+func TestSubmitLiveInputKeeps404Retryable(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -177,21 +182,13 @@ func TestSubmitLiveInputTreatsMissingSessionAsPermanentNonDeliverable(t *testing
 	t.Cleanup(server.Close)
 	client := NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil)
 
-	resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-gone", deliveryRequest())
-	if err != nil {
-		t.Fatalf("SubmitLiveInput() error = %v, want a terminal outcome, not a transport error", err)
-	}
-	if resp.Status != domain.LiveChatDeliveryStatusNonDeliverable {
-		t.Fatalf("status = %q, want non_deliverable for a missing session", resp.Status)
-	}
-	if resp.Reason != "AI session not found" {
-		t.Fatalf("reason = %q, want the runtime detail preserved", resp.Reason)
+	if _, err := client.SubmitLiveInput(context.Background(), "ai-sess-gone", deliveryRequest()); err == nil {
+		t.Fatal("SubmitLiveInput() error = nil, want a 404 to stay retryable")
 	}
 }
 
-// Only 404 is permanent. Every other upstream failure stays a transport error
-// so it is still retried — over-broad matching would silently drop work that a
-// later attempt could have delivered.
+// Every non-2xx upstream failure is a transport error, so the bounded retry
+// decides what happens — never the transport layer picking a terminal verdict.
 func TestSubmitLiveInputKeepsOtherHTTPFailuresRetryable(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -219,5 +216,39 @@ func TestSubmitLiveInputPropagatesPerEventReason(t *testing.T) {
 	}
 	if resp.Reason != "moderation_blocked" {
 		t.Fatalf("reason = %q, want the runtime reason propagated", resp.Reason)
+	}
+}
+
+// The upstream detail is persisted as an audit reason, so shortening it must
+// not leave invalid UTF-8 behind. Cutting by byte index splits a multi-byte
+// rune — which Vietnamese text hits immediately — and the broken string then
+// fails on the way into a text column.
+func TestAIRuntimeErrorDetailTruncationKeepsValidUTF8(t *testing.T) {
+	// "Ng" repeated: every rune is 2 bytes, so a 256-rune budget lands exactly
+	// on a byte boundary that a naive byte cut would have split.
+	long := strings.Repeat("Ng", maxRuntimeErrorDetailRunes+40)
+	err := newAIRuntimeHTTPError(http.StatusBadRequest, []byte(`{"detail":`+strconv.Quote(long)+`}`))
+
+	var httpErr *AIRuntimeHTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("newAIRuntimeHTTPError() = %v, want AIRuntimeHTTPError", err)
+	}
+	if !utf8.ValidString(httpErr.Detail) {
+		t.Fatalf("truncated detail is not valid UTF-8: %q", httpErr.Detail)
+	}
+	if got := utf8.RuneCountInString(httpErr.Detail); got != maxRuntimeErrorDetailRunes {
+		t.Fatalf("detail rune count = %d, want %d", got, maxRuntimeErrorDetailRunes)
+	}
+}
+
+func TestAIRuntimeErrorDetailIsNotTruncatedWhenShort(t *testing.T) {
+	err := newAIRuntimeHTTPError(http.StatusBadRequest, []byte(`{"detail":"AI session not found"}`))
+
+	var httpErr *AIRuntimeHTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("newAIRuntimeHTTPError() = %v, want AIRuntimeHTTPError", err)
+	}
+	if httpErr.Detail != "AI session not found" {
+		t.Fatalf("detail = %q, want it untouched", httpErr.Detail)
 	}
 }

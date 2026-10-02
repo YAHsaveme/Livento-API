@@ -187,6 +187,12 @@ func (r *PostgresP0MediaRepository) ClaimMediaSession(ctx context.Context, id do
 	return row, true, nil
 }
 
+// Writes that are deliberately NOT claim-fenced, and why that is safe: RecordMediaEvidence (the one
+// first-broadcast row; immutable once set by a trigger and by FOR UPDATE + "created once"),
+// OpenMediaInterval / CloseMediaInterval (ON CONFLICT DO NOTHING and close-once by trigger and a unique
+// open-interval index), MarkMediaObservedOK (GREATEST: it can only move forward). None of them touches
+// state, cleanup refs or the lease, and a replay by a stale worker is idempotent or a no-op.
+//
 // SaveMediaSession persists the row only for the claim that still owns it. The claim token, not the
 // lease clock, is the fence: a lease expiring changes nothing by itself (a slow worker nobody has
 // replaced may still finish), but the moment another worker claims the row its token replaces ours

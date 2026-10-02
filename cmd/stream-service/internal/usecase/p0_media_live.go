@@ -47,7 +47,9 @@ func (j *P0MediaJoin) currentRow(ctx context.Context, tenantID, sessionID string
 	case domain.MediaStateReady, domain.MediaStatePublished, domain.MediaStateBroadcastEvidenced:
 		return row, rt, nil
 	}
-	_ = j.repo.SaveMediaSession(context.WithoutCancel(ctx), row, true)
+	dctx, dcancel := j.detached(ctx)
+	_ = j.repo.SaveMediaSession(dctx, row, true)
+	dcancel()
 	return nil, rt, domain.ErrMediaReadinessRequired
 }
 
@@ -111,7 +113,7 @@ func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID str
 	now := j.clock.Now()
 	// Recorded before the call: an ambiguous publish must still be ended.
 	row.PublishRequestedAt = &now
-	if err := j.repo.SaveMediaSession(context.WithoutCancel(ctx), row, false); err != nil {
+	if err := j.saveCheckpoint(ctx, row); err != nil {
 		return j.hold(ctx, row, err)
 	}
 	binding, err := j.platform.Publish(ctx, tenantID, sessionID)
@@ -122,7 +124,9 @@ func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID str
 	}
 	if binding.State != domain.MediaPlatformBindingPublished {
 		// Accepted but not confirmed LIVE: do not leave a possibly visible Live.
-		_, _ = j.platform.End(context.WithoutCancel(ctx), tenantID, sessionID)
+		dctx, dcancel := j.detached(ctx)
+		_, _ = j.platform.End(dctx, tenantID, sessionID)
+		dcancel()
 		j.blocker(row, "publish_unconfirmed")
 		_ = j.hold(ctx, row, nil)
 		return fmt.Errorf("%w: not confirmed LIVE", domain.ErrMediaPublishFailed)
@@ -242,7 +246,7 @@ func (j *P0MediaJoin) firstBroadcast(ctx context.Context, row *domain.P0MediaSes
 		case errors.As(err, &rejected) && rejected.Code == "already_live" && view.FirstPlayableEvidenceID == id:
 			// A replay after a lost response: same identity, store it once.
 		case errors.As(err, &rejected):
-			j.blocker(row, "evidence_"+rejected.Code)
+			j.blocker(row, "evidence_"+peerCode(rejected.Code))
 			return
 		default:
 			j.blocker(row, "runtime_unavailable")
@@ -284,6 +288,14 @@ func (j *P0MediaJoin) cleanupClaimed(ctx context.Context, row *domain.P0MediaSes
 	ctx, cancel := j.opCtx(ctx)
 	defer cancel()
 	id := row.MediaIdentity
+	// A Facebook Live may be broadcasting whenever a publish was requested: that cleanup never gives up
+	// (the row never turns failed), but it backs off between failed attempts instead of retrying every tick.
+	if row.PublishRequestedAt != nil {
+		capped = false
+	}
+	if !capped && row.State == domain.MediaStateCleaning && !j.cleanupDue(row) {
+		return j.hold(ctx, row, nil)
+	}
 	if row.State.Terminal() {
 		return j.hold(ctx, row, nil)
 	}
@@ -337,8 +349,34 @@ func (j *P0MediaJoin) cleanupClaimed(ctx context.Context, row *domain.P0MediaSes
 		j.logger.Error("p0 media cleanup failed", "stream_session_id", row.StreamSessionID, "attempts", c.Attempts)
 	default:
 		c.LastErrorClass = "cleanup_retry"
+		if !capped {
+			wait := j.cleanupBackoff(c.Attempts)
+			c.Refs[refNextAttempt] = j.clock.Now().Add(wait).UTC().Format(time.RFC3339)
+			j.logger.Error("p0 media cleanup unresolved; retrying with backoff",
+				"audit", "publish_recovery", "outcome", "unresolved", "stream_session_id", row.StreamSessionID,
+				"attempts", c.Attempts, "retry_in", wait.String(), "error_class", errClass(errors.Join(stepErrs...)))
+		}
+	}
+	if len(stepErrs) == 0 {
+		delete(c.Refs, refNextAttempt)
 	}
 	return j.hold(ctx, row, errors.Join(stepErrs...))
+}
+
+const refNextAttempt = "next_attempt_at"
+
+// cleanupBackoff doubles from 5 s per failed attempt, capped at 5 minutes.
+func (j *P0MediaJoin) cleanupBackoff(attempts int) time.Duration {
+	wait := 5 * time.Second
+	for i := 1; i < attempts && wait < 5*time.Minute; i++ {
+		wait *= 2
+	}
+	return min(wait, 5*time.Minute)
+}
+
+func (j *P0MediaJoin) cleanupDue(row *domain.P0MediaSession) bool {
+	at, err := time.Parse(time.RFC3339, row.Cleanup.Refs[refNextAttempt])
+	return err != nil || !j.clock.Now().Before(at)
 }
 
 func doneRef(value string) bool {

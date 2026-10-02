@@ -3,6 +3,7 @@ package httpdelivery
 import (
 	"crypto/subtle"
 	"errors"
+	"github.com/livento/livento/pkg/safeerr"
 	"net/http"
 	"strings"
 
@@ -63,7 +64,7 @@ type internalBinding struct {
 }
 
 func viewOf(b *domain.FacebookLiveBinding) internalBinding {
-	return internalBinding{BindingID: b.ID, State: b.State, DestinationID: b.DestinationID, ExternalSessionID: b.ExternalSessionID, ProviderStatus: b.ProviderStatus}
+	return internalBinding{BindingID: b.ID, State: b.State, DestinationID: b.DestinationID, ExternalSessionID: b.ExternalSessionID, ProviderStatus: safeerr.Redact(b.ProviderStatus, 64)}
 }
 
 func (h *FacebookLiveInternalHandler) ids(r *http.Request) (string, string) {
@@ -96,7 +97,7 @@ func (h *FacebookLiveInternalHandler) Health(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	response.JSON(w, r, http.StatusOK, map[string]string{"provider_status": health.Status, "stream_health": health.StreamHealth})
+	response.JSON(w, r, http.StatusOK, map[string]string{"provider_status": safeerr.Redact(health.Status, 64), "stream_health": safeerr.Redact(health.StreamHealth, 64)})
 }
 
 func (h *FacebookLiveInternalHandler) write(w http.ResponseWriter, r *http.Request, binding *domain.FacebookLiveBinding, err error) {

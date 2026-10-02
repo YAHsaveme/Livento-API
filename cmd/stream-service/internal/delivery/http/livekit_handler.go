@@ -193,31 +193,44 @@ func (h *LiveKitRuntimeHandler) identity(w http.ResponseWriter, r *http.Request)
 	return tenantID, sessionID, actorID, true
 }
 
+// handleLiveKitError answers with a status, a stable code and a message that never carries free
+// provider text: the sentinel's own fixed text for provider-facing failures (plus the stable class),
+// and the redacted error text only for Livento-authored validation and state errors.
 func (h *LiveKitRuntimeHandler) handleLiveKitError(w http.ResponseWriter, r *http.Request, err error) {
+	class := providerClass(err)
 	switch {
 	case errors.Is(err, domain.ErrMediaRuntimeUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "MEDIA_RUNTIME_UNAVAILABLE", safeerr.Detail(err))
+		response.Error(w, r, http.StatusServiceUnavailable, "MEDIA_RUNTIME_UNAVAILABLE", domain.ErrMediaRuntimeUnavailable.Error()+": "+class)
 	case errors.Is(err, domain.ErrDirectOutputSecretsDisabled):
-		response.Error(w, r, http.StatusForbidden, "DIRECT_OUTPUT_SECRETS_DISABLED", safeerr.Detail(err))
+		response.Error(w, r, http.StatusForbidden, "DIRECT_OUTPUT_SECRETS_DISABLED", domain.ErrDirectOutputSecretsDisabled.Error())
 	case errors.Is(err, domain.ErrServerOrchestratedEgress):
-		response.Error(w, r, http.StatusConflict, "SERVER_ORCHESTRATED_EGRESS", safeerr.Detail(err))
+		response.Error(w, r, http.StatusConflict, "SERVER_ORCHESTRATED_EGRESS", domain.ErrServerOrchestratedEgress.Error())
 	case errors.Is(err, domain.ErrBroadcastDestinationUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "BROADCAST_DESTINATION_UNAVAILABLE", safeerr.Detail(err))
+		response.Error(w, r, http.StatusServiceUnavailable, "BROADCAST_DESTINATION_UNAVAILABLE", domain.ErrBroadcastDestinationUnavailable.Error()+": "+class)
 	case errors.Is(err, domain.ErrRecordingStorageUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "RECORDING_STORAGE_UNAVAILABLE", safeerr.Detail(err))
+		response.Error(w, r, http.StatusServiceUnavailable, "RECORDING_STORAGE_UNAVAILABLE", domain.ErrRecordingStorageUnavailable.Error()+": "+class)
 	case errors.Is(err, domain.ErrStudioLayoutUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "STUDIO_LAYOUT_UNAVAILABLE", safeerr.Detail(err))
+		response.Error(w, r, http.StatusServiceUnavailable, "STUDIO_LAYOUT_UNAVAILABLE", domain.ErrStudioLayoutUnavailable.Error()+": "+class)
 	case errors.Is(err, domain.ErrSessionNotFound):
-		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", safeerr.Detail(err))
+		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", domain.ErrSessionNotFound.Error())
 	case errors.Is(err, domain.ErrEgressStopFailed):
-		response.Error(w, r, http.StatusBadGateway, "EGRESS_STOP_FAILED", safeerr.Detail(err))
+		response.Error(w, r, http.StatusBadGateway, "EGRESS_STOP_FAILED", domain.ErrEgressStopFailed.Error()+": "+class)
 	case errors.Is(err, domain.ErrEgressNotFound):
-		response.Error(w, r, http.StatusNotFound, "EGRESS_NOT_FOUND", safeerr.Detail(err))
+		response.Error(w, r, http.StatusNotFound, "EGRESS_NOT_FOUND", domain.ErrEgressNotFound.Error())
 	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrInvalidStatus):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrInvalidStatusTransition), errors.Is(err, domain.ErrTerminalSession):
 		response.Error(w, r, http.StatusConflict, "INVALID_TRANSITION", safeerr.Detail(err))
 	default:
-		response.Error(w, r, http.StatusInternalServerError, "LIVEKIT_ERROR", safeerr.Detail(err))
+		response.Error(w, r, http.StatusInternalServerError, "LIVEKIT_ERROR", "livekit request failed: "+class)
 	}
+}
+
+// providerClass is the stable class of err (never any of its text).
+func providerClass(err error) string {
+	c := safeerr.ClassOfText(err.Error())
+	if c == "" {
+		return "unknown"
+	}
+	return c
 }

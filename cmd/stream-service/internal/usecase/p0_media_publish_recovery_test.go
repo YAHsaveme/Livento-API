@@ -128,7 +128,7 @@ func TestPublishRecoveryUnresolvedIsRetriedAcrossRestartsWithoutRepeatingDoneSte
 	h.clock.Advance(2 * time.Minute)
 	for i := 0; i < h.cfg.MaxCleanupAttempts+3; i++ { // far beyond the capped cleanup: this one never gives up
 		_ = h.join.ProcessSession(context.Background(), testTenant, testSession)
-		h.clock.Advance(time.Minute)
+		h.clock.Advance(6 * time.Minute) // past the 5 minute backoff cap
 	}
 	row := h.repo.only(t)
 	if row.State != domain.MediaStateCleaning || !h.broadcasting() {

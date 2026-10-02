@@ -206,6 +206,16 @@ func (r *memMediaRepo) GetMediaEvidence(context.Context, string, string) (*domai
 	return nil, domain.ErrMediaSessionNotFound
 }
 
+func (r *memMediaRepo) all() []*domain.P0MediaSession {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []*domain.P0MediaSession
+	for _, row := range r.rows {
+		out = append(out, cloneRow(row))
+	}
+	return out
+}
+
 func (r *memMediaRepo) only(t *testing.T) *domain.P0MediaSession {
 	t.Helper()
 	r.mu.Lock()

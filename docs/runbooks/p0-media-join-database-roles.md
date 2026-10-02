@@ -179,3 +179,32 @@ consistency is untested; the P0 media-join worker stops its own egress directly 
 be closed by the next cleanup; a role that cannot read `stream_sessions` still lists due rows correctly
 because the function runs as the scanner role. Scanner roles named `p0_media_scanner_<sanitized name>` from an
 earlier draft of this migration (1dd68fc) are not removed by the down migration.
+
+## Media row claims, writes and recovery (review rounds 5 to 7)
+
+Claim token. `p0_media_sessions.claim_token` is set at every claim and required by every `SaveMediaSession`
+(checkpoint or release). A save from a replaced or released claim returns `ErrMediaClaimStale` and changes
+nothing; a release clears the token. Each claimed operation runs under a deadline of two thirds of the lease;
+the saves that must outlive a cancelled caller use a detached context bounded to 10 s, so the worst case of one
+operation is the lease bound plus one bounded write.
+
+Writes that are NOT claim-fenced, and why that is safe: `RecordMediaEvidence` (the single first-broadcast row,
+immutable once set by a trigger and `FOR UPDATE`), `OpenMediaInterval` and `CloseMediaInterval` (`ON CONFLICT DO
+NOTHING`, close-once trigger, one open interval per source by a unique index) and `MarkMediaObservedOK`
+(`GREATEST`, monotonic). None of them touches state, cleanup refs or the lease, and a replay by a stale worker
+is idempotent or a no-op.
+
+Publish recovery. A READY session whose media row has `publish_requested_at` set and no committed LIVE is
+resolved by the media worker independently of the runtime status, the binding state and the row's generation:
+Facebook `UNPUBLISHED` (read through the ownership-proven route) clears the marker; anything else ends the Live
+and stops the egress. While a publish was ever requested the cleanup never turns `failed`: it stays `cleaning`
+and retries with a backoff of 5 s doubling to 5 min (`cleanup.refs.next_attempt_at`), logging an `audit=
+publish_recovery outcome=unresolved` line with the failure class (for an upstream refusal
+`upstream_<status>_<code>`).
+
+Error text. No provider text is persisted, logged above debug level, or returned: the ledger `last_error`, the
+LiveKit and Facebook-live API responses and returned egress objects carry only a stable class
+(`provider_unavailable`, `provider_rejected`, `timeout`, `not_found`, `unknown`).
+
+Upgrade note. Migration 000046 is unmerged and applied nowhere yet. Once it is applied anywhere, further schema
+changes (this claim token column included) need a NEW migration with its own up and down, not an edit of 000046.

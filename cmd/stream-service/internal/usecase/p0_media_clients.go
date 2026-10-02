@@ -38,6 +38,23 @@ func newInternalJSONClient(baseURL string, timeout time.Duration, auth func(*htt
 	return &internalJSONClient{baseURL: parsed, client: &http.Client{Timeout: timeout}, auth: auth}
 }
 
+// upstreamError is a non-2xx answer of an internal peer: its HTTP status and stable error code only.
+type upstreamError struct {
+	Status int
+	Code   string
+}
+
+func (e *upstreamError) Error() string { return fmt.Sprintf("upstream status %d %s", e.Status, e.Code) }
+
+// upstreamClass names an upstream failure in logs and rows ("upstream_409_FACEBOOK_LIVE_STATE_INCOMPATIBLE").
+func upstreamClass(err error) string {
+	var u *upstreamError
+	if errors.As(err, &u) {
+		return fmt.Sprintf("upstream_%d_%s", u.Status, u.Code)
+	}
+	return ""
+}
+
 // do sends the request and decodes the `data` field of the standard envelope
 // into out (when non-nil). A non-2xx answer returns its status and error code.
 func (c *internalJSONClient) do(ctx context.Context, method, path string, body any, out any) (int, string, error) {
@@ -85,7 +102,7 @@ func (c *internalJSONClient) do(ctx context.Context, method, path string, body a
 		if envelope.Error != nil {
 			code = envelope.Error.Code
 		}
-		return res.StatusCode, code, fmt.Errorf("upstream status %d %s", res.StatusCode, code)
+		return res.StatusCode, code, &upstreamError{Status: res.StatusCode, Code: safeerr.Redact(code, 40)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(envelope.Data, out); err != nil {

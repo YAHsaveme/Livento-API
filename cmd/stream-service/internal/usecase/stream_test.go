@@ -797,8 +797,8 @@ func TestEmergencyStopFailsSessionWhenRuntimeTerminationFails(t *testing.T) {
 	if audit["runtime_status"] != runtimeTerminationFailed {
 		t.Fatalf("runtime_status = %v, want %s", audit["runtime_status"], runtimeTerminationFailed)
 	}
-	if !strings.Contains(audit["runtime_error"].(string), "livekit unavailable") {
-		t.Fatalf("runtime_error = %v, want livekit unavailable", audit["runtime_error"])
+	if !strings.Contains(audit["runtime_error"].(string), "provider_unavailable") {
+		t.Fatalf("runtime_error = %v, want the stable class provider_unavailable", audit["runtime_error"])
 	}
 }
 

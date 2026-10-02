@@ -7,8 +7,8 @@ import (
 	lkproto "github.com/livekit/protocol/livekit"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	liventoLiveKit "github.com/livento/livento/pkg/livekit"
+	"github.com/livento/livento/pkg/safeerr"
 	"net/url"
-	"regexp"
 	"strings"
 )
 
@@ -147,13 +147,13 @@ func mapLiveKitEgress(info *lkproto.EgressInfo) *domain.LiveKitEgressInfo {
 			StartedAt: unixNanoPtr(stream.GetStartedAt()),
 			EndedAt:   unixNanoPtr(stream.GetEndedAt()),
 			Status:    stream.GetStatus().String(),
-			Error:     redactOutputSecrets(stream.GetError()),
+			Error:     providerErrorClass(stream.GetError()),
 		})
 	}
 	files := make([]domain.LiveKitFileInfo, 0, len(info.GetFileResults()))
 	for _, file := range info.GetFileResults() {
 		files = append(files, domain.LiveKitFileInfo{
-			Filename: file.GetFilename(),
+			Filename: safeerr.Redact(file.GetFilename(), 200),
 			Location: redactOutputLocation(file.GetLocation()),
 			Size:     file.GetSize(),
 		})
@@ -169,20 +169,18 @@ func mapLiveKitEgress(info *lkproto.EgressInfo) *domain.LiveKitEgressInfo {
 		StreamResults:    streams,
 		FileResults:      files,
 		ManifestLocation: redactOutputLocation(info.GetManifestLocation()),
-		Error:            redactOutputSecrets(info.GetError()),
+		Error:            providerErrorClass(info.GetError()),
 		ErrorCode:        info.GetErrorCode(),
-		Details:          redactOutputSecrets(info.GetDetails()),
+		Details:          providerErrorClass(info.GetDetails()),
 	}
 }
 
-var outputURLPattern = regexp.MustCompile(`(?i)rtmps?://[^\s"']+`)
-
-func redactOutputSecrets(value string) string {
-	return outputURLPattern.ReplaceAllStringFunc(value, redactOutputLocation)
-}
+// providerErrorClass is the only form of a provider-reported error or detail text that reaches a
+// response: a stable class. The free text (which can echo the destination or a stream key) is dropped.
+func providerErrorClass(text string) string { return safeerr.ClassOfText(text) }
 
 func redactOutputLocation(value string) string {
-	value = strings.TrimSpace(value)
+	value = strings.TrimSpace(safeerr.Normalize(value))
 	if value == "" {
 		return ""
 	}

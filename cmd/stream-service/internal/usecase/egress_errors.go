@@ -49,10 +49,11 @@ func egressErrClass(err error) string {
 	return "unknown"
 }
 
-// egressErrText is what may be stored in a ledger column, logged, or returned: class plus detail.
+// egressErrText is what may be stored in a ledger column, logged at info level or above, or returned:
+// the stable class ONLY. No free provider text crosses a durable or public boundary.
 func egressErrText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return egressErrClass(err) + ": " + safeerr.Detail(err)
+	return egressErrClass(err)
 }
+
+// debugDetail is the redacted provider detail for debug-level logs only.
+func debugDetail(err error) string { return safeerr.Detail(err) }

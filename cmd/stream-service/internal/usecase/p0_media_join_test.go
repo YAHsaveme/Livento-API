@@ -650,14 +650,15 @@ func TestCleanupDoesNotEndAnUnpublishedLive(t *testing.T) {
 	}
 }
 
+// With NO publish ever requested nothing can be broadcasting, so the cleanup is bounded and ends failed.
 func TestCleanupRetriesBoundedThenFailsWithoutRewritingOutcome(t *testing.T) {
-	h := liveHarness(t)
-	h.platform.endErr = errBoom
-	h.lk.stopErr = nil
+	h := newJoinHarness(t)
+	h.toReady()
+	h.lk.stopErr = errBoom
 	h.setStatus(domain.StatusFailed)
 	for i := 0; i < 2; i++ {
 		_ = h.join.ProcessSession(context.Background(), testTenant, testSession)
-		if row := h.repo.only(t); row.State != domain.MediaStateCleaning || row.Cleanup.Refs["egress"] != "stopped" {
+		if row := h.repo.only(t); row.State != domain.MediaStateCleaning || row.Cleanup.Refs["platform_live"] != "not_published" {
 			t.Fatalf("attempt %d: state=%s cleanup=%+v", i+1, row.State, row.Cleanup)
 		}
 	}
@@ -665,6 +666,24 @@ func TestCleanupRetriesBoundedThenFailsWithoutRewritingOutcome(t *testing.T) {
 	row := h.repo.only(t)
 	if row.State != domain.MediaStateFailed || row.Cleanup.Status != domain.MediaCleanupFailed {
 		t.Fatalf("state=%s cleanup=%+v", row.State, row.Cleanup)
+	}
+	if h.sessions.memoryRepo.sessions[testSession].Status != domain.StatusFailed {
+		t.Fatal("business outcome changed")
+	}
+}
+
+// With a publish requested a Live may be broadcasting: the cleanup never turns failed, it backs off.
+func TestCleanupOfAPublishedLiveNeverGivesUpAndBacksOff(t *testing.T) {
+	h := liveHarness(t)
+	h.platform.endErr = errBoom
+	h.lk.stopErr = nil
+	h.setStatus(domain.StatusFailed)
+	for i := 0; i < h.cfg.MaxCleanupAttempts+3; i++ {
+		_ = h.join.ProcessSession(context.Background(), testTenant, testSession)
+		h.clock.Advance(6 * time.Minute)
+		if row := h.repo.only(t); row.State != domain.MediaStateCleaning || row.Cleanup.Refs["egress"] != "stopped" {
+			t.Fatalf("attempt %d: state=%s cleanup=%+v", i+1, row.State, row.Cleanup)
+		}
 	}
 	if len(h.lk.stopCalls) != 1 {
 		t.Fatalf("egress stopped %d times; a done step must not repeat", len(h.lk.stopCalls))

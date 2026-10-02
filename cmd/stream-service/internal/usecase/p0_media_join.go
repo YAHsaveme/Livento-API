@@ -180,18 +180,25 @@ func (j *P0MediaJoin) ProcessSession(ctx context.Context, tenantID, sessionID st
 		}
 		// A superseded generation, or any terminal business session, is
 		// cleaned; it can never mark READY or go live.
-		if session.Status.Terminal() || session.Status == domain.StatusEnding || (current != "" && row.Generation != current) {
+		superseded := current != "" && row.Generation != current
+		if session.Status.Terminal() || session.Status == domain.StatusEnding || superseded {
+			if session.Status == domain.StatusReady && j.pendingPublish(row) {
+				continue // an outstanding publish intent: the recovery below owns it (uncapped, never dropped)
+			}
 			if err := j.cleanup(ctx, row.MediaIdentity, "session_"+string(session.Status)); err != nil {
 				errs = append(errs, err)
 			}
 		}
 	}
+	// Publish recovery depends only on the durable intent in the row (publish_requested_at, no committed
+	// LIVE), NOT on the runtime still being active, the binding still being valid or the row being of the
+	// current generation: a Live that may be broadcasting must be ended whatever happened to the runtime.
+	if session.Status == domain.StatusReady {
+		errs = append(errs, j.recoverPendingPublish(ctx, session, rows))
+	}
 	switch session.Status {
 	case domain.StatusPreparing, domain.StatusReady:
 		if current != "" {
-			if session.Status == domain.StatusReady {
-				errs = append(errs, j.recoverPendingPublish(ctx, session, rows))
-			}
 			errs = append(errs, j.advance(ctx, session, rt, current))
 		}
 	case domain.StatusLive, domain.StatusPaused:
@@ -200,6 +207,21 @@ func (j *P0MediaJoin) ProcessSession(ctx context.Context, tenantID, sessionID st
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// detachedBound is the worst case of a save that must survive the cancellation of its caller (the
+// operation deadline or a client disconnect): one bounded PostgreSQL write, never an open-ended wait.
+const detachedBound = 10 * time.Second
+
+// detached returns a context that outlives ctx's cancellation but not detachedBound.
+func (j *P0MediaJoin) detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), detachedBound)
+}
+
+func (j *P0MediaJoin) saveCheckpoint(ctx context.Context, row *domain.P0MediaSession) error {
+	dctx, cancel := j.detached(ctx)
+	defer cancel()
+	return j.repo.SaveMediaSession(dctx, row, false)
 }
 
 // opCtx bounds one claimed operation below the lease, so a worker normally finishes (or gives up)
@@ -214,7 +236,9 @@ func (j *P0MediaJoin) identity(session *domain.StreamSession, rt domain.RuntimeM
 
 // hold saves the row (releasing the lease) and returns the step's error.
 func (j *P0MediaJoin) hold(ctx context.Context, row *domain.P0MediaSession, err error) error {
-	if saveErr := j.repo.SaveMediaSession(context.WithoutCancel(ctx), row, true); saveErr != nil {
+	dctx, cancel := j.detached(ctx)
+	defer cancel()
+	if saveErr := j.repo.SaveMediaSession(dctx, row, true); saveErr != nil {
 		return errors.Join(err, saveErr)
 	}
 	return err
@@ -311,7 +335,7 @@ func (j *P0MediaJoin) stepEgress(ctx context.Context, row *domain.P0MediaSession
 		}
 		row.EgressID = info.EgressID
 		// Persist the id at once (lease kept) so a restart resumes this egress.
-		if err := j.repo.SaveMediaSession(context.WithoutCancel(ctx), row, false); err != nil {
+		if err := j.saveCheckpoint(ctx, row); err != nil {
 			j.blocker(row, "persist_failed")
 			return
 		}
@@ -375,7 +399,7 @@ func (j *P0MediaJoin) stepReady(ctx context.Context, session *domain.StreamSessi
 	if err := j.runtime.SubmitRuntimeReady(ctx, row.TenantID, row.StreamSessionID, evidence); err != nil {
 		var rejected *domain.MediaEvidenceError
 		if errors.As(err, &rejected) {
-			j.blocker(row, "evidence_"+rejected.Code)
+			j.blocker(row, "evidence_"+peerCode(rejected.Code))
 		} else {
 			j.blocker(row, "runtime_unavailable")
 		}
@@ -570,6 +594,8 @@ func errClass(err error) string {
 		return "evidence_rejected"
 	case errors.Is(err, domain.ErrMediaClaimStale):
 		return "stale_claim"
+	case upstreamClass(err) != "":
+		return upstreamClass(err)
 	case errors.Is(err, domain.ErrSessionNotFound):
 		return "session_not_found"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
@@ -586,3 +612,16 @@ func (j *P0MediaJoin) SetEgressStarter(egress MediaEgressStarter) { j.egress = e
 // SetReadyTrigger wires the stream usecase after construction: the usecase
 // holds the join as its media gate, and the join triggers READY through it.
 func (j *P0MediaJoin) SetReadyTrigger(ready MediaReadyTrigger) { j.ready = ready }
+
+// peerCode bounds and redacts the error code a peer service answered with before it becomes a blocker class.
+func peerCode(code string) string {
+	if len(code) > 40 {
+		code = code[:40]
+	}
+	for _, r := range code {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return "invalid"
+		}
+	}
+	return code
+}

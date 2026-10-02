@@ -27,6 +27,10 @@ type LiveAvatarControlOptions struct {
 	Clock           func() time.Time
 	Logger          *slog.Logger
 	VoiceProfiles   domain.TTSVoiceProfileResolver
+	// P0Sessions is the server-owned AI runtime mapping lookup. Speak and Chat
+	// are rejected for a stream whose mapping carries the P0 execution contract
+	// (P0-FB-015). Nil keeps the legacy behavior (tests, unwired instances).
+	P0Sessions runtimeSessionReader
 }
 
 type liveAvatarControlUsecase struct {
@@ -43,6 +47,7 @@ type liveAvatarControlUsecase struct {
 	clock           func() time.Time
 	logger          *slog.Logger
 	voiceProfiles   domain.TTSVoiceProfileResolver
+	p0Sessions      runtimeSessionReader
 }
 
 func NewLiveAvatarControlUsecase(
@@ -78,6 +83,7 @@ func NewLiveAvatarControlUsecase(
 		clock:           opts.Clock,
 		logger:          opts.Logger,
 		voiceProfiles:   opts.VoiceProfiles,
+		p0Sessions:      opts.P0Sessions,
 	}
 }
 
@@ -279,6 +285,9 @@ func (u *liveAvatarControlUsecase) Speak(
 	tenantID, streamSessionID string,
 	req domain.LiveAvatarSpeakRequest,
 ) (*domain.LiveAvatarSpeechResult, error) {
+	if err := rejectP0DirectInput(ctx, u.p0Sessions, u.logger, tenantID, streamSessionID, "live_avatar_speak"); err != nil {
+		return nil, err
+	}
 	text, err := u.validateText(req.Text)
 	if err != nil {
 		return nil, err
@@ -314,6 +323,9 @@ func (u *liveAvatarControlUsecase) Chat(
 	tenantID, streamSessionID string,
 	req domain.LiveAvatarChatRequest,
 ) (*domain.LiveAvatarSpeechResult, error) {
+	if err := rejectP0DirectInput(ctx, u.p0Sessions, u.logger, tenantID, streamSessionID, "live_avatar_chat"); err != nil {
+		return nil, err
+	}
 	message, err := u.validateText(req.Message)
 	if err != nil {
 		return nil, err

@@ -131,3 +131,49 @@ func TestProductionRequiresHTTPSAndRejectsUnknownInput(t *testing.T) {
 		}
 	}
 }
+
+// P0-FB-015 C1: a platform operator must not be able to inject viewer events,
+// free speech or any other session mutation into a runtime session by ID.
+func TestSessionScopedMutationsAreNotInTheOperatorCatalog(t *testing.T) {
+	upstreamCalls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { upstreamCalls++; w.WriteHeader(200) }))
+	defer upstream.Close()
+	h := New(Options{Origin: upstream.URL, ViewerToken: "server-viewer", UserIDs: []string{"operator"}})
+	var document struct {
+		Paths map[string]map[string]struct {
+			OperationID string `json:"operationId"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(backendContract, &document); err != nil {
+		t.Fatal(err)
+	}
+	blocked := 0
+	for path, methods := range document.Paths {
+		for method, def := range methods {
+			session := strings.HasPrefix(path, "/api/v1/sessions/{") || strings.HasPrefix(path, "/api/v1/media/livekit/room/{")
+			if !session || strings.EqualFold(method, "get") {
+				continue
+			}
+			blocked++
+			if _, ok := h.operations[def.OperationID]; ok {
+				t.Errorf("%s %s is exposed through the operator proxy", method, path)
+			}
+			body := `{"operation_id":"` + def.OperationID + `","parameters":{"session_id":"runtime-1"},"body":{"text":"hi"}}`
+			w := httptest.NewRecorder()
+			routerFor(h, "operator").ServeHTTP(w, httptest.NewRequest("POST", "/execute", strings.NewReader(body)))
+			if w.Code != 400 || !strings.Contains(w.Body.String(), "UNKNOWN_OPERATION") {
+				t.Errorf("%s %s: status %d %s", method, path, w.Code, w.Body.String())
+			}
+		}
+	}
+	if blocked < 9 {
+		t.Fatalf("expected at least 9 session-scoped mutations in the contract, found %d", blocked)
+	}
+	if upstreamCalls != 0 {
+		t.Fatalf("upstream was called %d times", upstreamCalls)
+	}
+	// Authoring operations stay available (C3).
+	operationID(t, h, "/api/v1/script-sets", "POST")
+	// C2: the TTS preview stays an isolated admin preview.
+	operationID(t, h, "/api/v1/engines/tts/preview", "POST")
+}

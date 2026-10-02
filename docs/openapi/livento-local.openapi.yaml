@@ -521,7 +521,12 @@ paths:
     post:
       tags: [AI Runtime]
       summary: Send canonical normalized viewer events to the active AI session
-      description: Preferred replacement for compatibility chat/ingest routes. Accepts at most 100 idempotent events.
+      description: >-
+        Preferred replacement for compatibility chat/ingest routes. Accepts at most 100 idempotent events.
+        On a P0 session (runtime mapping with execution contract p0.execution.v1) this route is disabled and
+        returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any Runtime call; viewer input reaches
+        a P0 session only through the moderated approved topic. The same applies to chat, ingest, say, attach and
+        plan/create. Unchanged for legacy sessions.
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/TenantID"
@@ -560,6 +565,7 @@ paths:
                           text: { type: string, minLength: 1, maxLength: 1000 }
       responses:
         "200": { description: "Per-event accepted, duplicate or rejected outcome" }
+        "409": { description: "DIRECT_INPUT_DISABLED: P0 sessions accept viewer input only through the moderated approved path" }
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{sessionID}/config:
     patch:
       tags: [AI Runtime]
@@ -920,6 +926,9 @@ paths:
     patch:
       tags: [Moderation Queue]
       summary: Update queue metadata, assignment, priority, or status
+      description: >-
+        A chat_message item cannot be set to approved here: the request is rejected with 400
+        CHAT_APPROVAL_REQUIRES_DECISION. Use the decision endpoint, the only path that records delivery.
       security:
         - bearerAuth: []
       parameters:
@@ -934,6 +943,8 @@ paths:
       responses:
         "200":
           description: Queue item updated
+        "400":
+          description: Validation failed, including CHAT_APPROVAL_REQUIRES_DECISION for status approved on a chat_message item
         "409":
           description: Queue item is terminal or transition is invalid
     delete:
@@ -957,6 +968,12 @@ paths:
     post:
       tags: [Moderation Queue]
       summary: Apply a moderation decision
+      description: >-
+        Approving a chat_message item records, in one transaction, the decision and either one pending
+        publication of the approved event (deterministic identity, published by a relay while the comment is
+        still AI-eligible) or an audited approved_not_delivered event with reason hard_expired, session_not_live,
+        binding_inactive, missing_original_time or no_canonical_message. Approved never implies delivered.
+        Hard expiry is measured from the original comment time.
       security:
         - bearerAuth: []
       parameters:
@@ -970,7 +987,9 @@ paths:
               $ref: "#/components/schemas/DecideModerationQueueItemRequest"
       responses:
         "200":
-          description: Decision applied
+          description: Decision applied (a chat approval may still be recorded as approved_not_delivered)
+        "503":
+          description: CHAT_APPROVAL_UNAVAILABLE, the durable approval store is not available
         "409":
           description: Queue item already has a terminal status
   /api/v1/workspaces/{tenantID}/moderation/queue/{itemID}/events:
@@ -4620,7 +4639,7 @@ components:
           format: uuid
         event_type:
           type: string
-          enum: [created, updated, assigned, decision, deleted]
+          enum: [created, updated, assigned, decision, deleted, approved_not_delivered]
         from_status:
           $ref: "#/components/schemas/ModerationQueueStatus"
         to_status:

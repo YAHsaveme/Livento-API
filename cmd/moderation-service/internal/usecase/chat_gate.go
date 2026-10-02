@@ -99,7 +99,7 @@ func (g *ChatModerationGate) Moderate(ctx context.Context, event eventbus.Event)
 		"source_event_id": strings.TrimSpace(event.EventID),
 	}, now)
 	result := &ChatModerationResult{QueueItem: item}
-	if err := g.repo.Create(ctx, item, queueEvent); err != nil {
+	if err := g.persist(ctx, event, message, rawPayload, item, queueEvent, now); err != nil {
 		if !errors.Is(err, domain.ErrDuplicateItem) {
 			return nil, fmt.Errorf("persist chat moderation decision: %w", err)
 		}
@@ -127,6 +127,46 @@ func (g *ChatModerationGate) Moderate(ctx context.Context, event eventbus.Event)
 	}
 	result.Published = true
 	return result, nil
+}
+
+// persist stores the decision. An item that stays reviewable (not approved, not
+// blocked) also stores the canonical approved-event payload in the chat approval
+// ledger in the same transaction, so a later manual approval can publish the
+// original message (original time, provenance, binding) or record an audited
+// non-delivery. Without a durable store the item is still persisted and a
+// manual approval will record no_canonical_message instead of publishing.
+func (g *ChatModerationGate) persist(ctx context.Context, event eventbus.Event, message domain.NormalizedChatMessage, rawPayload map[string]any, item *domain.ModerationQueueItem, queueEvent *domain.QueueEvent, now time.Time) error {
+	store, ok := g.repo.(domain.ChatApprovalStore)
+	if !ok || item.Status == domain.StatusApproved || item.Status == domain.StatusBlocked {
+		return g.repo.Create(ctx, item, queueEvent)
+	}
+	approved := buildApprovedChatEvent(event, message, rawPayload, item, now)
+	payload, _ := approved.Payload.(map[string]any)
+	approval := &domain.ChatApproval{
+		ID:                uuid.New().String(),
+		TenantID:          item.TenantID,
+		ItemID:            item.ID,
+		SessionID:         message.SessionID,
+		ApprovedEventID:   approved.EventID,
+		CorrelationID:     approved.CorrelationID,
+		Platform:          message.Platform,
+		PlatformAccountID: metadataText(message.Metadata, "platform_account_id"),
+		ExternalSessionID: metadataText(message.Metadata, "external_session_id"),
+		Payload:           payload,
+		Status:            domain.ChatApprovalAwaiting,
+		CreatedAt:         now,
+	}
+	// A platform-generated timestamp is not the original comment time.
+	if generated, _ := message.Metadata["source_timestamp_generated"].(bool); !message.ReceivedAt.IsZero() && !generated {
+		receivedAt := message.ReceivedAt.UTC()
+		approval.ReceivedAt = &receivedAt
+	}
+	return store.CreateChatGateItem(ctx, item, queueEvent, approval)
+}
+
+func metadataText(metadata map[string]any, key string) string {
+	value, _ := metadata[key].(string)
+	return strings.TrimSpace(value)
 }
 
 func (g *ChatModerationGate) evaluate(message domain.NormalizedChatMessage, content string) *domain.RuleEvaluationResult {

@@ -243,6 +243,10 @@ func (h *QueueHandler) handleError(w http.ResponseWriter, r *http.Request, err e
 		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
 	case errors.Is(err, domain.ErrPermissionDenied):
 		response.Error(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
+	case errors.Is(err, domain.ErrChatApprovalRequiresDecision):
+		response.Error(w, r, http.StatusBadRequest, "CHAT_APPROVAL_REQUIRES_DECISION", err.Error())
+	case errors.Is(err, domain.ErrChatApprovalUnavailable):
+		response.Error(w, r, http.StatusServiceUnavailable, "CHAT_APPROVAL_UNAVAILABLE", err.Error())
 	case errors.Is(err, domain.ErrValidation):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 	case errors.Is(err, domain.ErrDuplicateItem):

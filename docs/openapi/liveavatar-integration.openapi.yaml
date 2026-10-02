@@ -167,7 +167,8 @@ paths:
     post:
       tags: [LiveAvatar]
       operationId: speakWithLiveAvatar
-      description: Owner/admin only. Synthesizes text with backend TTS and streams PCM to LiveAvatar.
+      description: >-
+        Owner/admin only. Synthesizes text with backend TTS and streams PCM to LiveAvatar. On a stream whose AI runtime mapping carries the P0 execution contract this route is disabled and returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any LLM, TTS or transport call. Unchanged for legacy streams.
       parameters:
         - $ref: '#/components/parameters/TenantID'
         - $ref: '#/components/parameters/StreamSessionID'
@@ -191,11 +192,14 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/SpeechAccepted'
+        '409':
+          $ref: '#/components/responses/Error'
   /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/chat:
     post:
       tags: [LiveAvatar]
       operationId: chatWithLiveAvatar
-      description: Owner/admin only. Runs the custom LLM, then TTS, then LiveAvatar rendering.
+      description: >-
+        Owner/admin only. Runs the custom LLM, then TTS, then LiveAvatar rendering. On a stream whose AI runtime mapping carries the P0 execution contract this route is disabled and returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any LLM, TTS or transport call. Unchanged for legacy streams.
       parameters:
         - $ref: '#/components/parameters/TenantID'
         - $ref: '#/components/parameters/StreamSessionID'
@@ -219,6 +223,8 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/SpeechAccepted'
+        '409':
+          $ref: '#/components/responses/Error'
   /api/v1/workspaces/{tenantID}/live-avatar/sessions/{streamSessionID}/interrupt:
     post:
       tags: [LiveAvatar]

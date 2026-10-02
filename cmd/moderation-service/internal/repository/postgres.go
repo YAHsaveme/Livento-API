@@ -37,6 +37,12 @@ func NewPostgresQueueRepository(db *pgxpool.Pool) *PostgresQueueRepository {
 }
 
 func (r *PostgresQueueRepository) Create(ctx context.Context, item *domain.ModerationQueueItem, event *domain.QueueEvent) error {
+	return r.create(ctx, item, event, nil)
+}
+
+// create inserts the item and its event, plus the awaiting chat approval
+// ledger row when one is supplied, in one transaction.
+func (r *PostgresQueueRepository) create(ctx context.Context, item *domain.ModerationQueueItem, event *domain.QueueEvent, approval *domain.ChatApproval) error {
 	categoriesJSON, err := json.Marshal(nonNilStringSlice(item.Categories))
 	if err != nil {
 		return err
@@ -117,6 +123,11 @@ func (r *PostgresQueueRepository) Create(ctx context.Context, item *domain.Moder
 	}
 	if err := insertEvent(ctx, tx, event); err != nil {
 		return err
+	}
+	if approval != nil {
+		if err := insertChatApproval(ctx, tx, approval); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -245,6 +256,23 @@ func (r *PostgresQueueRepository) List(ctx context.Context, filter domain.ListQu
 }
 
 func (r *PostgresQueueRepository) Update(ctx context.Context, item *domain.ModerationQueueItem, event *domain.QueueEvent) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := updateQueueItem(ctx, tx, item, ""); err != nil {
+		return err
+	}
+	if err := insertEvent(ctx, tx, event); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// updateQueueItem writes the mutable item fields. A non-empty expectedFrom makes
+// the write conditional on the current status so concurrent decisions cannot both win.
+func updateQueueItem(ctx context.Context, tx pgx.Tx, item *domain.ModerationQueueItem, expectedFrom domain.QueueStatus) error {
 	categoriesJSON, err := json.Marshal(nonNilStringSlice(item.Categories))
 	if err != nil {
 		return err
@@ -257,12 +285,6 @@ func (r *PostgresQueueRepository) Update(ctx context.Context, item *domain.Moder
 	if err != nil {
 		return err
 	}
-
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
 
 	query := `
 		UPDATE moderation_queue_items
@@ -280,7 +302,8 @@ func (r *PostgresQueueRepository) Update(ctx context.Context, item *domain.Moder
 			reviewed_at = $12,
 			updated_by = $13,
 			updated_at = $14
-		WHERE tenant_id = $15 AND id = $16 AND deleted_at IS NULL`
+		WHERE tenant_id = $15 AND id = $16 AND deleted_at IS NULL
+			AND ($17 = '' OR status = $17)`
 	tag, err := tx.Exec(ctx, query,
 		categoriesJSON,
 		item.Severity,
@@ -298,17 +321,18 @@ func (r *PostgresQueueRepository) Update(ctx context.Context, item *domain.Moder
 		item.UpdatedAt,
 		item.TenantID,
 		item.ID,
+		string(expectedFrom),
 	)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
+		if expectedFrom != "" {
+			return domain.ErrTerminalStatus
+		}
 		return domain.ErrQueueItemNotFound
 	}
-	if err := insertEvent(ctx, tx, event); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return nil
 }
 
 func (r *PostgresQueueRepository) SoftDelete(ctx context.Context, tenantID, itemID, actorID string, now time.Time, event *domain.QueueEvent) error {

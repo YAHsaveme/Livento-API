@@ -56,9 +56,21 @@ func TestValidateAIChatConsumerTopics(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:   "development permits transitional raw configuration",
+			name:    "development rejects raw topic by default",
+			appEnv:  "development",
+			topics:  []string{"livestream.chat.message.received"},
+			wantErr: true,
+		},
+		{
+			name:    "development rejects raw alias by default",
+			appEnv:  "",
+			topics:  []string{"chat.message.received"},
+			wantErr: true,
+		},
+		{
+			name:   "development accepts approved topic",
 			appEnv: "development",
-			topics: []string{"livestream.chat.message.received"},
+			topics: []string{"livestream.chat.message.approved"},
 		},
 	}
 
@@ -69,5 +81,16 @@ func TestValidateAIChatConsumerTopics(t *testing.T) {
 				t.Fatalf("validateAIChatConsumerTopics() error = %v, wantErr %v", err, test.wantErr)
 			}
 		})
+	}
+}
+
+func TestRawTopicNeedsExplicitNonProductionOptIn(t *testing.T) {
+	raw := []string{"livestream.chat.message.received"}
+	t.Setenv("AI_CHAT_CONSUMER_ALLOW_RAW_TOPIC", "true")
+	if err := validateAIChatConsumerTopics("development", raw); err != nil {
+		t.Fatalf("explicit non-production opt-in = %v", err)
+	}
+	if err := validateAIChatConsumerTopics("production", raw); err == nil {
+		t.Fatal("production must never accept the raw topic, even with the opt-in set")
 	}
 }

@@ -73,8 +73,18 @@ func isolatedAIRequestRepository(t *testing.T) (*postgresAIRequestRepo, string) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, string(contents)); err != nil {
-			t.Fatalf("apply %s: %v", name, err)
+		// CREATE EXTENSION can race with another test binary (the usecase package
+		// runs a Postgres-backed case against the same database in parallel). The
+		// multi-statement Exec is one implicit transaction, so a lost race rolled back.
+		var execErr error
+		for try := 0; try < 10; try++ {
+			if _, execErr = pool.Exec(ctx, string(contents)); execErr == nil || !strings.Contains(execErr.Error(), "pg_extension_name_index") {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if execErr != nil {
+			t.Fatalf("apply %s: %v", name, execErr)
 		}
 	}
 

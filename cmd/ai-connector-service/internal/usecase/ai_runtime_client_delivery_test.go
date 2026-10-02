@@ -182,8 +182,19 @@ func TestSubmitLiveInputKeeps404Retryable(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil)
 
-	if _, err := client.SubmitLiveInput(context.Background(), "ai-sess-gone", deliveryRequest()); err == nil {
+	_, err := client.SubmitLiveInput(context.Background(), "ai-sess-gone", deliveryRequest())
+	if err == nil {
 		t.Fatal("SubmitLiveInput() error = nil, want a 404 to stay retryable")
+	}
+	// The status has to survive as an AIRuntimeHTTPError: the usecase reads it
+	// to name the missing session once the bounded budget is spent. A generic
+	// error here would flatten a real cause into delivery_retry_exhausted.
+	var httpErr *AIRuntimeHTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("SubmitLiveInput() error = %v, want AIRuntimeHTTPError", err)
+	}
+	if httpErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("status code = %d, want %d", httpErr.StatusCode, http.StatusNotFound)
 	}
 }
 
@@ -198,8 +209,16 @@ func TestSubmitLiveInputKeepsOtherHTTPFailuresRetryable(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil)
 
-	if _, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest()); err == nil {
+	_, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest())
+	if err == nil {
 		t.Fatal("SubmitLiveInput() error = nil, want a 500 to stay retryable")
+	}
+	var httpErr *AIRuntimeHTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("SubmitLiveInput() error = %v, want AIRuntimeHTTPError", err)
+	}
+	if httpErr.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status code = %d, want %d", httpErr.StatusCode, http.StatusInternalServerError)
 	}
 }
 
@@ -224,9 +243,9 @@ func TestSubmitLiveInputPropagatesPerEventReason(t *testing.T) {
 // rune — which Vietnamese text hits immediately — and the broken string then
 // fails on the way into a text column.
 func TestAIRuntimeErrorDetailTruncationKeepsValidUTF8(t *testing.T) {
-	// "Ng" repeated: every rune is 2 bytes, so a 256-rune budget lands exactly
-	// on a byte boundary that a naive byte cut would have split.
-	long := strings.Repeat("Ng", maxRuntimeErrorDetailRunes+40)
+	// "é" is 2 bytes and "ệ" is 3, so a byte-index cut lands inside a rune
+	// and the result is not valid UTF-8. ASCII would never catch that.
+	long := strings.Repeat("Việt ", maxRuntimeErrorDetailRunes/5+40)
 	err := newAIRuntimeHTTPError(http.StatusBadRequest, []byte(`{"detail":`+strconv.Quote(long)+`}`))
 
 	var httpErr *AIRuntimeHTTPError
@@ -239,6 +258,67 @@ func TestAIRuntimeErrorDetailTruncationKeepsValidUTF8(t *testing.T) {
 	if got := utf8.RuneCountInString(httpErr.Detail); got != maxRuntimeErrorDetailRunes {
 		t.Fatalf("detail rune count = %d, want %d", got, maxRuntimeErrorDetailRunes)
 	}
+}
+
+// A detail whose byte length is exactly the rune budget would be cut to nothing
+// by a byte-index truncation, silently losing the entire message.
+func TestAIRuntimeErrorDetailTruncationKeepsExactRuneCount(t *testing.T) {
+	// 256 two-byte runes: 512 bytes, i.e. exactly the old byte limit.
+	exact := strings.Repeat("é", maxRuntimeErrorDetailRunes)
+	err := newAIRuntimeHTTPError(http.StatusBadRequest, []byte(`{"detail":`+strconv.Quote(exact)+`}`))
+
+	var httpErr *AIRuntimeHTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("newAIRuntimeHTTPError() = %v, want AIRuntimeHTTPError", err)
+	}
+	if httpErr.Detail != exact {
+		t.Fatalf("detail = %q (%d runes), want the whole string kept", httpErr.Detail, utf8.RuneCountInString(httpErr.Detail))
+	}
+}
+
+func TestAIRuntimeErrorDetailHandlesEmptyAndInvalidInput(t *testing.T) {
+	t.Run("empty body", func(t *testing.T) {
+		err := newAIRuntimeHTTPError(http.StatusBadGateway, nil)
+		var httpErr *AIRuntimeHTTPError
+		if !errors.As(err, &httpErr) {
+			t.Fatalf("newAIRuntimeHTTPError() = %v, want AIRuntimeHTTPError", err)
+		}
+		if httpErr.Detail != "" {
+			t.Fatalf("detail = %q, want empty", httpErr.Detail)
+		}
+	})
+
+	// A gateway that is not the AI Runtime answers with plain text or HTML, and
+	// that reaches a text column verbatim. Invalid UTF-8 and NUL are both
+	// refused by Postgres, so neither may survive truncation.
+	t.Run("invalid utf8 from a non-json gateway", func(t *testing.T) {
+		raw := []byte("upstream \xff\xfe broke")
+		err := newAIRuntimeHTTPError(http.StatusBadGateway, raw)
+
+		var httpErr *AIRuntimeHTTPError
+		if !errors.As(err, &httpErr) {
+			t.Fatalf("newAIRuntimeHTTPError() = %v, want AIRuntimeHTTPError", err)
+		}
+		if !utf8.ValidString(httpErr.Detail) {
+			t.Fatalf("detail is not valid UTF-8: %q", httpErr.Detail)
+		}
+	})
+
+	t.Run("nul byte is stripped", func(t *testing.T) {
+		raw := []byte("session\x00gone")
+		err := newAIRuntimeHTTPError(http.StatusBadGateway, raw)
+
+		var httpErr *AIRuntimeHTTPError
+		if !errors.As(err, &httpErr) {
+			t.Fatalf("newAIRuntimeHTTPError() = %v, want AIRuntimeHTTPError", err)
+		}
+		if strings.ContainsRune(httpErr.Detail, 0) {
+			t.Fatalf("detail still carries a NUL byte: %q", httpErr.Detail)
+		}
+		if !utf8.ValidString(httpErr.Detail) {
+			t.Fatalf("detail is not valid UTF-8: %q", httpErr.Detail)
+		}
+	})
 }
 
 func TestAIRuntimeErrorDetailIsNotTruncatedWhenShort(t *testing.T) {

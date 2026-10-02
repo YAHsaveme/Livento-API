@@ -111,13 +111,29 @@ func newAIRuntimeHTTPError(statusCode int, body []byte) error {
 	if detail == "" {
 		detail = strings.TrimSpace(string(body))
 	}
-	return &AIRuntimeHTTPError{StatusCode: statusCode, Detail: truncateRunes(detail, maxRuntimeErrorDetailRunes)}
+	return &AIRuntimeHTTPError{StatusCode: statusCode, Detail: truncateRunes(sanitizeRuntimeErrorDetail(detail), maxRuntimeErrorDetailRunes)}
 }
 
 // maxRuntimeErrorDetailRunes bounds the upstream detail kept on an error. The
 // value is persisted as an audit reason, so it has to stay readable and be a
 // valid string in its own right, not a fragment.
 const maxRuntimeErrorDetailRunes = 256
+
+// sanitizeRuntimeErrorDetail makes a detail safe to persist.
+//
+// Not every upstream is the AI Runtime: a gateway or proxy can answer with
+// plain text, HTML, or malformed bytes. Postgres refuses a text column that
+// carries invalid UTF-8 or a NUL, and this value is written straight into
+// error_message, so both are removed here rather than discovered at write time.
+// The replacement character keeps the text readable instead of truncating the
+// damage away.
+func sanitizeRuntimeErrorDetail(detail string) string {
+	detail = strings.ToValidUTF8(detail, "�")
+	detail = strings.ReplaceAll(detail, "\x00", "")
+	// Both of the above can leave whitespace behind, which would otherwise
+	// count toward the rune budget as empty runes.
+	return strings.TrimSpace(detail)
+}
 
 // truncateRunes shortens s to at most limit runes. Cutting by byte index would
 // split a multi-byte rune in half and leave invalid UTF-8, which then fails on

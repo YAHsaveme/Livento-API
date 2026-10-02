@@ -109,7 +109,7 @@ func (r *postgresStreamRepo) UpdateSession(ctx context.Context, session *domain.
 		session.ID,
 	)
 	if err != nil {
-		return err
+		return facebookBindingViolation(err)
 	}
 	if tag.RowsAffected() == 0 {
 		return domain.ErrSessionNotFound

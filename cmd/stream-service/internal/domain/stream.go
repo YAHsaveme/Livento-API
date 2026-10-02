@@ -64,6 +64,7 @@ var (
 	ErrTerminalSession         = errors.New("stream session is terminal")
 	ErrIdempotencyReplay       = errors.New("stream create request replayed")
 	ErrIdempotencyConflict     = errors.New("stream create idempotency conflict")
+	ErrPlatformBindingDenied   = errors.New("platform connection or Page binding is not permitted")
 )
 
 type StreamSession struct {
@@ -75,6 +76,7 @@ type StreamSession struct {
 	Description          string             `json:"description,omitempty"`
 	Platform             string             `json:"platform"`
 	PlatformAccountID    string             `json:"platform_account_id"`
+	PlatformConnectionID string             `json:"platform_connection_id,omitempty"`
 	ExternalSessionID    string             `json:"external_session_id,omitempty"`
 	Status               StreamStatus       `json:"status"`
 	AutoStart            bool               `json:"auto_start"`
@@ -135,20 +137,21 @@ type StatusEvent struct {
 }
 
 type CreateSessionRequest struct {
-	AIHostID          string                  `json:"ai_host_id"`
-	AIHostConfigID    string                  `json:"ai_host_config_id"`
-	Title             string                  `json:"title"`
-	Description       string                  `json:"description,omitempty"`
-	Platform          string                  `json:"platform,omitempty"`
-	PlatformAccountID string                  `json:"platform_account_id"`
-	Status            StreamStatus            `json:"status,omitempty"`
-	AutoStart         *bool                   `json:"auto_start,omitempty"`
-	Priority          int                     `json:"priority,omitempty"`
-	ScheduledStartAt  time.Time               `json:"scheduled_start_at"`
-	ScheduledEndAt    *time.Time              `json:"scheduled_end_at,omitempty"`
-	Metadata          map[string]any          `json:"metadata,omitempty"`
-	Cast              []StreamCastMemberInput `json:"cast,omitempty"`
-	IdempotencyKey    string                  `json:"-"`
+	AIHostID             string                  `json:"ai_host_id"`
+	AIHostConfigID       string                  `json:"ai_host_config_id"`
+	Title                string                  `json:"title"`
+	Description          string                  `json:"description,omitempty"`
+	Platform             string                  `json:"platform,omitempty"`
+	PlatformAccountID    string                  `json:"platform_account_id"`
+	PlatformConnectionID string                  `json:"platform_connection_id,omitempty"`
+	Status               StreamStatus            `json:"status,omitempty"`
+	AutoStart            *bool                   `json:"auto_start,omitempty"`
+	Priority             int                     `json:"priority,omitempty"`
+	ScheduledStartAt     time.Time               `json:"scheduled_start_at"`
+	ScheduledEndAt       *time.Time              `json:"scheduled_end_at,omitempty"`
+	Metadata             map[string]any          `json:"metadata,omitempty"`
+	Cast                 []StreamCastMemberInput `json:"cast,omitempty"`
+	IdempotencyKey       string                  `json:"-"`
 }
 
 type UpdateSessionRequest struct {
@@ -231,6 +234,7 @@ type StreamLifecycleEvent struct {
 }
 
 type StreamRepository interface {
+	GetSessionReadiness(ctx context.Context, tenantID, sessionID string) (*StreamSession, RuntimeReadiness, error)
 	CreateSession(ctx context.Context, session *StreamSession) error
 	DuplicateSession(ctx context.Context, sourceSessionID string, session *StreamSession) error
 	GetSession(ctx context.Context, tenantID, sessionID string) (*StreamSession, error)
@@ -255,6 +259,7 @@ type StreamEngine interface {
 }
 
 type StreamUsecase interface {
+	GetSessionReadiness(ctx context.Context, tenantID, sessionID string) (*SessionReadiness, error)
 	CreateSession(ctx context.Context, tenantID, actorID string, req CreateSessionRequest) (*StreamSession, error)
 	DuplicateSession(ctx context.Context, tenantID, sourceSessionID, actorID string, req DuplicateSessionRequest) (*StreamSession, error)
 	GetSession(ctx context.Context, tenantID, sessionID string) (*StreamSession, error)
@@ -314,7 +319,7 @@ func (r StreamCastRole) Valid() bool {
 }
 
 func IsValidPlatform(platform string) bool {
-	return platform == PlatformTikTok
+	return platform == PlatformTikTok || platform == PlatformFacebook
 }
 
 func CanTransition(from, to StreamStatus) bool {

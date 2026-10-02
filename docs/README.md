@@ -66,6 +66,7 @@
 - [Cập nhật dependency và GitHub Actions an toàn](runbooks/dependency-and-action-updates.md)
 - [Vận hành Facebook Live Comments](runbooks/facebook-live-comments.md)
 - [Chuẩn bị Meta App và Page thử nghiệm](runbooks/facebook-app-page-setup-vi.md)
+- [Nghiệm thu Facebook Live có kiểm soát (P0-FB-011)](runbooks/facebook-controlled-live-acceptance.md)
 - [Livento free-preview deployment runbook](runbooks/free-preview-deployment.md)
 - [LiveAvatar LITE + Sandbox Runbook](runbooks/liveavatar-lite-integration.md)
 - [Livestream incident playbook](runbooks/livestream-incident-playbook.md)

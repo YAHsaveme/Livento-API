@@ -14,20 +14,21 @@ import (
 
 func scanSession(row scanner) (*domain.StreamSession, error) {
 	var (
-		aiHostConfigID     sql.NullString
-		platformAccountID  sql.NullString
-		externalSessionID  sql.NullString
-		status             string
-		scheduledEndAt     sql.NullTime
-		actualStartAt      sql.NullTime
-		actualEndAt        sql.NullTime
-		failureReason      sql.NullString
-		cancellationReason sql.NullString
-		createKey          sql.NullString
-		createHash         sql.NullString
-		metadataJSON       []byte
-		createdBy          sql.NullString
-		updatedBy          sql.NullString
+		aiHostConfigID       sql.NullString
+		platformAccountID    sql.NullString
+		platformConnectionID sql.NullString
+		externalSessionID    sql.NullString
+		status               string
+		scheduledEndAt       sql.NullTime
+		actualStartAt        sql.NullTime
+		actualEndAt          sql.NullTime
+		failureReason        sql.NullString
+		cancellationReason   sql.NullString
+		createKey            sql.NullString
+		createHash           sql.NullString
+		metadataJSON         []byte
+		createdBy            sql.NullString
+		updatedBy            sql.NullString
 	)
 
 	session := &domain.StreamSession{}
@@ -40,6 +41,7 @@ func scanSession(row scanner) (*domain.StreamSession, error) {
 		&session.Description,
 		&session.Platform,
 		&platformAccountID,
+		&platformConnectionID,
 		&externalSessionID,
 		&status,
 		&session.AutoStart,
@@ -64,6 +66,7 @@ func scanSession(row scanner) (*domain.StreamSession, error) {
 
 	session.AIHostConfigID = aiHostConfigID.String
 	session.PlatformAccountID = platformAccountID.String
+	session.PlatformConnectionID = platformConnectionID.String
 	session.ExternalSessionID = externalSessionID.String
 	session.Status = domain.StreamStatus(status)
 	session.ScheduledEndAt = timePtrFromNull(scheduledEndAt)

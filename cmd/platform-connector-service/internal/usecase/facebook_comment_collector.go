@@ -24,6 +24,13 @@ type FacebookCommentAccessProvider interface {
 	EvaluateFacebookCommentAccess(ctx context.Context, tenantID, connectionID string) (*domain.FacebookCommentAccess, error)
 }
 
+// FencedFacebookChatIngestor is deliberately narrower than CanonicalChatIngestor:
+// Graph polling may persist a provider comment only while its binding claim is
+// still current. This protects durable intake as well as cursor advancement.
+type FencedFacebookChatIngestor interface {
+	IngestFacebookChatMessage(ctx context.Context, req domain.ChatMessageRequest, fence domain.FacebookCommentIntakeFence) (*domain.IngestionResult, error)
+}
+
 type FacebookCommentCollectorOptions struct {
 	Enabled             bool
 	WorkerID            string
@@ -206,14 +213,45 @@ func (c *FacebookCommentCollector) processClaim(ctx context.Context, binding *do
 		c.backoffClaim(ctx, binding, claimToken, "facebook_comments_empty_response", 0)
 		return
 	}
+	fencedIngestor, ok := c.ingestor.(FencedFacebookChatIngestor)
+	if !ok {
+		c.backoffClaim(ctx, binding, claimToken, "facebook_fenced_ingestor_required", 0)
+		return
+	}
+	fence := facebookCommentFence(binding, claimToken)
 	for _, comment := range page.Comments {
+		if !facebookCommentHasValidCreatedTime(comment) {
+			if err := c.repository.QuarantineFacebookComment(ctx, fence, facebookCommentQuarantine(comment), c.clock.Now().UTC()); err != nil {
+				if errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+					return
+				}
+				c.backoffClaim(ctx, binding, claimToken, "facebook_comment_quarantine_failed", 0)
+				return
+			}
+			continue
+		}
 		if !facebookCommentEligible(comment, binding.BoundAt) {
 			continue
 		}
-		if _, err := c.ingestor.IngestChatMessage(ctx, facebookChatRequest(binding, comment, c.clock.Now().UTC())); err != nil {
+		if _, err := fencedIngestor.IngestFacebookChatMessage(ctx, facebookChatRequest(binding, comment), fence); err != nil {
+			if errors.Is(err, domain.ErrLiveCommentBindingClaimLost) {
+				return
+			}
 			if errors.Is(err, domain.ErrCommentSessionNotFound) {
 				_ = c.repository.MarkEnded(ctx, binding.ID, claimToken, "session_not_found", c.clock.Now().UTC())
 				return
+			}
+			if reason := facebookNonRetryableIngestReason(err); reason != "" {
+				// Retrying cannot fix this comment; quarantine it so the
+				// cursor still advances past it.
+				if qerr := c.repository.QuarantineFacebookComment(ctx, fence, facebookBoundedQuarantine(comment, reason), c.clock.Now().UTC()); qerr != nil {
+					if errors.Is(qerr, domain.ErrLiveCommentBindingClaimLost) {
+						return
+					}
+					c.backoffClaim(ctx, binding, claimToken, "facebook_comment_quarantine_failed", 0)
+					return
+				}
+				continue
 			}
 			c.backoffClaim(ctx, binding, claimToken, "canonical_ingestion_failed", 0)
 			return
@@ -223,7 +261,7 @@ func (c *FacebookCommentCollector) processClaim(ctx context.Context, binding *do
 	if nextCursor == "" {
 		nextCursor = binding.PageCursor
 	}
-	if err := c.repository.CompletePoll(ctx, binding.ID, claimToken, nextCursor, page.PollingInterval, c.clock.Now().UTC()); err != nil {
+	if err := c.repository.CompleteFacebookPoll(ctx, binding.ID, claimToken, nextCursor, page.PollingInterval, c.clock.Now().UTC()); err != nil {
 		c.logger.Warn("Facebook comment cursor claim was lost", "tenant_id", binding.TenantID, "session_id", binding.SessionID)
 	}
 }
@@ -265,18 +303,71 @@ func (c *FacebookCommentCollector) backoffClaim(
 }
 
 func facebookCommentEligible(comment facebookapi.LiveVideoComment, boundAt *time.Time) bool {
-	if strings.TrimSpace(comment.ID) == "" || strings.TrimSpace(comment.Message) == "" {
+	if strings.TrimSpace(comment.ID) == "" || strings.TrimSpace(comment.Message) == "" || !facebookCommentHasValidCreatedTime(comment) {
 		return false
 	}
-	return boundAt == nil || comment.CreatedTime.IsZero() || !comment.CreatedTime.Before(boundAt.UTC())
+	return boundAt == nil || !comment.CreatedTime.Before(boundAt.UTC())
 }
 
-func facebookChatRequest(binding *domain.LiveCommentBinding, comment facebookapi.LiveVideoComment, fallbackPublishedAt time.Time) domain.ChatMessageRequest {
-	publishedAt := comment.CreatedTime
-	sourceTimestampGenerated := publishedAt.IsZero()
-	if publishedAt.IsZero() {
-		publishedAt = fallbackPublishedAt.UTC()
+func facebookCommentHasValidCreatedTime(comment facebookapi.LiveVideoComment) bool {
+	return !comment.CreatedTime.IsZero() && strings.TrimSpace(comment.CreatedTimeRaw) != ""
+}
+
+func facebookCommentQuarantine(comment facebookapi.LiveVideoComment) domain.FacebookCommentQuarantine {
+	reason := domain.FacebookCommentQuarantineInvalidCreatedTime
+	if strings.TrimSpace(comment.CreatedTimeRaw) == "" {
+		reason = domain.FacebookCommentQuarantineMissingCreatedTime
 	}
+	return domain.FacebookCommentQuarantine{
+		SourceCommentID: strings.TrimSpace(comment.ID),
+		AuthorID:        strings.TrimSpace(comment.AuthorID),
+		AuthorName:      strings.TrimSpace(comment.AuthorName),
+		Message:         strings.TrimSpace(comment.Message),
+		CreatedTimeRaw:  comment.CreatedTimeRaw,
+		Reason:          reason,
+	}
+}
+
+// facebookNonRetryableIngestReason maps canonical-ingest errors that depend only
+// on the comment itself to a quarantine reason. Other validation errors (for
+// example binding mismatch) are not the comment's fault and stay retryable.
+func facebookNonRetryableIngestReason(err error) string {
+	if errors.Is(err, domain.ErrCommentIdempotencyConflict) {
+		return domain.FacebookCommentQuarantineIdentityConflict
+	}
+	var validationErr *ValidationError
+	if errors.As(err, &validationErr) && validationErr.Cause == nil && validationErr.Message == facebookOverLimitMessage {
+		return domain.FacebookCommentQuarantineOverLimit
+	}
+	return ""
+}
+
+// facebookBoundedQuarantine keeps only a bounded message prefix: the full text
+// of an over-limit comment is not needed as non-delivery evidence.
+func facebookBoundedQuarantine(comment facebookapi.LiveVideoComment, reason string) domain.FacebookCommentQuarantine {
+	q := facebookCommentQuarantine(comment)
+	q.Reason = reason
+	message := strings.ToValidUTF8(q.Message, "")
+	if r := []rune(message); len(r) > domain.FacebookCommentQuarantineMessageMaxRunes {
+		message = string(r[:domain.FacebookCommentQuarantineMessageMaxRunes])
+	}
+	q.Message = message
+	return q
+}
+
+func facebookCommentFence(binding *domain.LiveCommentBinding, claimToken string) domain.FacebookCommentIntakeFence {
+	return domain.FacebookCommentIntakeFence{
+		BindingID:            binding.ID,
+		ClaimToken:           claimToken,
+		TenantID:             binding.TenantID,
+		SessionID:            binding.SessionID,
+		PlatformConnectionID: binding.PlatformConnectionID,
+		ExternalAccountID:    binding.ExternalAccountID,
+		ExternalLiveID:       binding.ExternalLiveID,
+	}
+}
+
+func facebookChatRequest(binding *domain.LiveCommentBinding, comment facebookapi.LiveVideoComment) domain.ChatMessageRequest {
 	return domain.ChatMessageRequest{
 		EventID:              comment.ID,
 		RequestID:            "facebook-" + comment.ID,
@@ -291,11 +382,11 @@ func facebookChatRequest(binding *domain.LiveCommentBinding, comment facebookapi
 		Message:              comment.Message,
 		UserID:               comment.AuthorID,
 		UserName:             comment.AuthorName,
-		Timestamp:            publishedAt.Format(time.RFC3339Nano),
+		Timestamp:            comment.CreatedTime.Format(time.RFC3339Nano),
 		Metadata: map[string]any{
-			"source":                     "facebook_graph_api",
-			"facebook_live_video_id":     binding.ExternalLiveID,
-			"source_timestamp_generated": sourceTimestampGenerated,
+			"source":                 "facebook_graph_api",
+			"facebook_live_video_id": binding.ExternalLiveID,
+			"facebook_created_time":  comment.CreatedTimeRaw,
 		},
 	}
 }

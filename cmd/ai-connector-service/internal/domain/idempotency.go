@@ -13,11 +13,19 @@ const (
 	AIRequestStatusCompleted  AIRequestStatus = "completed"
 	AIRequestStatusFailed     AIRequestStatus = "failed"
 	AIRequestStatusSkipped    AIRequestStatus = "skipped"
+	// AIRequestStatusNonDeliverable is the audited terminal state of a
+	// bounded retry exhaustion. It is distinct from failed so an exhausted
+	// identity is not retried like a transient transport failure.
+	AIRequestStatusNonDeliverable AIRequestStatus = "non_deliverable"
 )
 
 var (
 	ErrAIRequestNotFound   = errors.New("ai request not found")
 	ErrIdempotencyConflict = errors.New("idempotency key was reused with a different payload")
+	// ErrAIRequestStaleClaim reports that the worker no longer owns the
+	// claim it tried to complete: a newer attempt or outcome already won.
+	// A stale worker must not overwrite it.
+	ErrAIRequestStaleClaim = errors.New("ai request claim is no longer owned by this worker")
 )
 
 type AIRequestRecord struct {
@@ -58,10 +66,29 @@ type AIRequestCompletion struct {
 type AIRequestFailure struct {
 	ErrorMessage string
 	FailedAt     time.Time
+	// Status overrides the terminal status, defaulting to failed. It lets a
+	// bounded-retry exhaustion record a non_deliverable terminal state that
+	// is distinguishable from a plain transport failure.
+	Status AIRequestStatus
 }
 
+// AIRequestRepository writes are fenced on the claim that produced them.
+//
+// attemptCount is the attempt number ClaimAIRequest handed back in
+// AIRequestClaim.Record.AttemptCount, and it is the claim's lease token: every
+// reclaim increments it, so a worker whose lock expired and was taken over
+// holds a number the row no longer has. The three writes therefore only apply
+// while the caller still owns the claim, and a write from a worker that lost it
+// reports ErrAIRequestStaleClaim rather than overwriting the newer claim. An
+// attempt count below 1 is not a claim the schema can hold, so it can never
+// match a row and is refused as a lost claim.
 type AIRequestRepository interface {
 	ClaimAIRequest(ctx context.Context, record *AIRequestRecord, lockUntil time.Time) (*AIRequestClaim, error)
-	CompleteAIRequest(ctx context.Context, tenantID, idempotencyKey string, patch AIRequestCompletion) (*AIRequestRecord, error)
-	FailAIRequest(ctx context.Context, tenantID, idempotencyKey string, patch AIRequestFailure) (*AIRequestRecord, error)
+	CompleteAIRequest(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, patch AIRequestCompletion) (*AIRequestRecord, error)
+	FailAIRequest(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, patch AIRequestFailure) (*AIRequestRecord, error)
+	// ReleaseAIRequestClaim clears the claim lock without consuming the
+	// stable identity, so a later attempt can still deliver. It is used for
+	// retryable outcomes, which must never be closed as done. It drops only
+	// the caller's own claim, so a stale worker cannot strip a live lock.
+	ReleaseAIRequestClaim(ctx context.Context, tenantID, idempotencyKey string, attemptCount int, releasedAt time.Time) (*AIRequestRecord, error)
 }

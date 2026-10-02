@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,15 +67,18 @@ func (p *fakePublisher) Publish(_ context.Context, topic string, event eventbus.
 }
 
 type fakeCommentInbox struct {
-	record          *domain.CommentInboxRecord
-	created         bool
-	storeErr        error
-	claimErr        error
-	claimAvailable  bool
-	stored          bool
-	markedPublished bool
-	markedFailed    bool
-	storeCalls      int
+	record           *domain.CommentInboxRecord
+	created          bool
+	storeErr         error
+	claimErr         error
+	claimAvailable   bool
+	stored           bool
+	markedPublished  bool
+	markedFailed     bool
+	storeCalls       int
+	facebookStored   bool
+	facebookFence    domain.FacebookCommentIntakeFence
+	facebookStoreErr error
 }
 
 func (f *fakeCommentInbox) StoreCanonical(_ context.Context, message domain.NormalizedChatMessage) (*domain.CommentInboxRecord, bool, error) {
@@ -97,6 +101,15 @@ func (f *fakeCommentInbox) StoreCanonical(_ context.Context, message domain.Norm
 		f.created = true
 	}
 	return f.record, f.created && f.storeCalls == 1, nil
+}
+
+func (f *fakeCommentInbox) StoreFacebookCanonical(ctx context.Context, message domain.NormalizedChatMessage, fence domain.FacebookCommentIntakeFence) (*domain.CommentInboxRecord, bool, error) {
+	f.facebookStored = true
+	f.facebookFence = fence
+	if f.facebookStoreErr != nil {
+		return nil, false, f.facebookStoreErr
+	}
+	return f.StoreCanonical(ctx, message)
 }
 
 func (f *fakeCommentInbox) ClaimForPublish(_ context.Context, _, _ string, _ time.Time) (string, bool, error) {
@@ -189,6 +202,87 @@ func TestNormalizeChatUsesStableUpstreamIdentityAsExternalMessageFallback(t *tes
 	}
 	if fromIdempotency.PlatformMessageID != "webhook-delivery-1" {
 		t.Fatalf("platform message id = %q, want idempotency identity", fromIdempotency.PlatformMessageID)
+	}
+}
+
+func TestNormalizeChatRejectsFacebookGraphCommentWithoutValidProviderTime(t *testing.T) {
+	uc := NewIngestionUsecase(&fakeDeduper{}, &fakePublisher{}, time.Hour, time.Hour)
+	base := domain.ChatMessageRequest{
+		TenantID: "tenant-1", SessionID: "session-1", Platform: domain.PlatformFacebook,
+		PlatformMessageID: "comment-1", Message: "Xin chào", Metadata: map[string]any{"source": "facebook_graph_api"},
+	}
+	if _, err := uc.normalizeChat(base); !errors.Is(err, domain.ErrFacebookCommentTimestampMissing) {
+		t.Fatalf("missing provider time error = %v", err)
+	}
+	base.Timestamp = "not-a-timestamp"
+	if _, err := uc.normalizeChat(base); !errors.Is(err, domain.ErrFacebookCommentTimestampInvalid) {
+		t.Fatalf("invalid provider time error = %v", err)
+	}
+	base.Timestamp = "2026-09-24T02:00:00+07:00"
+	normalized, err := uc.normalizeChat(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if normalized.ReceivedAt.Format(time.RFC3339Nano) != "2026-09-23T19:00:00Z" || normalized.Metadata["source_timestamp_generated"] != nil {
+		t.Fatalf("facebook provider timestamp was changed/generated: %#v", normalized)
+	}
+}
+
+func TestIngestFacebookChatMessageUsesFencedDurableInboxBeforePublish(t *testing.T) {
+	inbox := &fakeCommentInbox{claimAvailable: true}
+	publisher := &fakePublisher{}
+	uc := NewIngestionUsecaseWithCommentInbox(&fakeDeduper{}, publisher, inbox, time.Hour, time.Hour)
+	fence := domain.FacebookCommentIntakeFence{
+		BindingID: "binding-1", ClaimToken: "claim-1", TenantID: "tenant-1", SessionID: "session-1",
+		PlatformConnectionID: "connection-1", ExternalAccountID: "page-1", ExternalLiveID: "live-1",
+	}
+	request := domain.ChatMessageRequest{
+		EventID: "comment-1", TenantID: "tenant-1", SessionID: "session-1", Platform: domain.PlatformFacebook,
+		PlatformConnectionID: "connection-1", PlatformAccountID: "page-1", PlatformMessageID: "comment-1",
+		Message: "Xin chào", Timestamp: "2026-09-24T02:00:00Z",
+		Metadata: map[string]any{"source": "facebook_graph_api", "facebook_live_video_id": "live-1"},
+	}
+	if _, err := uc.IngestFacebookChatMessage(context.Background(), request, fence); err != nil {
+		t.Fatal(err)
+	}
+	if !inbox.facebookStored || inbox.facebookFence != fence || len(publisher.events) != 1 {
+		t.Fatalf("fenced store/publish = %#v/%#v/%d", inbox.facebookStored, inbox.facebookFence, len(publisher.events))
+	}
+}
+
+func TestIngestFacebookChatMessageDeduplicatesCursorRestartAndRejectsOverLimitInput(t *testing.T) {
+	inbox := &fakeCommentInbox{claimAvailable: true}
+	publisher := &fakePublisher{}
+	uc := NewIngestionUsecaseWithCommentInbox(&fakeDeduper{}, publisher, inbox, time.Hour, time.Hour)
+	fence := domain.FacebookCommentIntakeFence{
+		BindingID: "binding-1", ClaimToken: "claim-1", TenantID: "tenant-1", SessionID: "session-1",
+		PlatformConnectionID: "connection-1", ExternalAccountID: "page-1", ExternalLiveID: "live-1",
+	}
+	request := domain.ChatMessageRequest{
+		EventID: "comment-1", TenantID: "tenant-1", SessionID: "session-1", Platform: domain.PlatformFacebook,
+		PlatformConnectionID: "connection-1", PlatformAccountID: "page-1", PlatformMessageID: "comment-1",
+		Message: "Xin chào", Timestamp: "2026-09-24T02:00:00Z",
+		Metadata: map[string]any{"source": "facebook_graph_api", "facebook_live_video_id": "live-1"},
+	}
+	if _, err := uc.IngestFacebookChatMessage(context.Background(), request, fence); err != nil {
+		t.Fatal(err)
+	}
+	result, err := uc.IngestFacebookChatMessage(context.Background(), request, fence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Duplicate || len(publisher.events) != 1 || inbox.storeCalls != 2 {
+		t.Fatalf("cursor restart retry was not durable dedup: %#v events=%d stores=%d", result, len(publisher.events), inbox.storeCalls)
+	}
+
+	overLimit := request
+	overLimit.PlatformMessageID = "comment-2"
+	overLimit.Message = strings.Repeat("x", 1001)
+	if _, err := uc.IngestFacebookChatMessage(context.Background(), overLimit, fence); err == nil {
+		t.Fatal("over-limit Facebook comment entered canonical intake")
+	}
+	if inbox.storeCalls != 2 {
+		t.Fatalf("over-limit Facebook comment reached durable store: %d", inbox.storeCalls)
 	}
 }
 

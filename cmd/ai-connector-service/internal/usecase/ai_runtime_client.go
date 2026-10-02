@@ -99,7 +99,11 @@ func (c *HTTPAIRuntimeClient) SubmitLiveInput(ctx context.Context, aiSessionID s
 	}
 	eventID := firstNonEmpty(req.Input.PlatformMessageID, req.Input.MessageID, req.IdempotencyKey, req.RequestID)
 	viewerID := firstNonEmpty(req.Input.UserID, req.Input.UserName, "anonymous")
-	payload := domain.AIRuntimeEventsRequest{Events: []domain.AIRuntimePlatformEvent{{
+	// P0-FB-013: opt into the Runtime's truthful per-event delivery outcomes.
+	// The Runtime defaults this to false, so without it a comment with no
+	// coordinator still comes back "accepted" and the durable retry below can
+	// never observe not_ready.
+	payload := domain.AIRuntimeEventsRequest{DeliveryOutcomesV1: true, Events: []domain.AIRuntimePlatformEvent{{
 		EventID:            eventID,
 		ContractVersion:    req.ContractVersion,
 		TenantID:           req.TenantID,
@@ -122,19 +126,69 @@ func (c *HTTPAIRuntimeClient) SubmitLiveInput(ctx context.Context, aiSessionID s
 	if err := c.doJSON(ctx, http.MethodPost, path, payload, &upstream, runtimeAuthViewer, req.RequestID, req.IdempotencyKey); err != nil {
 		return domain.LiveChatInputResponse{}, err
 	}
-	status := "rejected"
-	commentID := ""
-	if len(upstream.Events) > 0 {
-		status = upstream.Events[0].Status
-		commentID = upstream.Events[0].CommentID
-	} else if upstream.Accepted > 0 {
-		status = "accepted"
+	outcome, err := resolveLiveInputOutcome(eventID, &upstream)
+	if err != nil {
+		return domain.LiveChatInputResponse{}, err
 	}
 	return domain.LiveChatInputResponse{
 		RequestID: req.RequestID,
-		Status:    status,
-		AIJobID:   commentID,
+		Status:    outcome.Status,
+		AIJobID:   outcome.CommentID,
+		Reason:    outcome.Reason,
 	}, nil
+}
+
+// resolveLiveInputOutcome maps the upstream per-event outcome back onto the
+// single event that was submitted.
+//
+// The batch counters (Accepted/Duplicate/Rejected) are deliberately ignored:
+// a count says how many of the submitted events upstream took, never what
+// happened to this one. A response that does not carry this event's outcome
+// fails instead of falling back to a success, so a false "accepted" cannot
+// survive transport. An outcome that is present but carries no status becomes
+// unknown, which the consumer treats as unresolved rather than delivered.
+func resolveLiveInputOutcome(eventID string, upstream *domain.AIRuntimeEventsResponse) (domain.AIRuntimeEventOutcome, error) {
+	if upstream == nil {
+		return domain.AIRuntimeEventOutcome{}, fmt.Errorf("%w: ai runtime returned no response body", domain.ErrAIRuntimeUnavailable)
+	}
+	if len(upstream.Events) != 1 {
+		return domain.AIRuntimeEventOutcome{}, fmt.Errorf(
+			"%w: ai runtime returned %d per-event outcomes for 1 submitted event",
+			domain.ErrAIRuntimeUnavailable, len(upstream.Events),
+		)
+	}
+	outcome := upstream.Events[0]
+	// Identity and protocol fields are compared exactly as received. Repairing
+	// them first would change their meaning: a NUL-stripped id could match the
+	// sent one, a NUL-only id would read as absent, truncation would make a
+	// prefix match, and "not_\x00ready" would read as not_ready. Only free text
+	// bound for a text column or a log is cleaned, and only as a copy.
+	if outcome.EventID != "" && outcome.EventID != eventID {
+		return domain.AIRuntimeEventOutcome{}, fmt.Errorf(
+			"%w: ai runtime per-event outcome is for event %q, want %q",
+			domain.ErrAIRuntimeUnavailable, cleanUpstreamText(outcome.EventID), cleanUpstreamText(eventID),
+		)
+	}
+	outcome.Status = knownLiveInputStatus(outcome.Status)
+	outcome.Reason = cleanUpstreamText(outcome.Reason)
+	// CommentID is the Runtime job identity and stays raw here; the usecase
+	// writes a sanitized copy to its text column.
+	return outcome, nil
+}
+
+// knownLiveInputStatus accepts only the exact protocol statuses. An absent or
+// unrecognized value (including one that merely resembles a known status after
+// repair) is unknown, which stays retryable and is never read as delivered.
+func knownLiveInputStatus(status string) string {
+	switch status {
+	case domain.LiveChatDeliveryStatusAccepted, domain.LiveChatDeliveryStatusRouted,
+		domain.LiveChatDeliveryStatusConsumed, domain.LiveChatDeliveryStatusNotReady,
+		domain.LiveChatDeliveryStatusNonDeliverable, domain.LiveChatDeliveryStatusRejected,
+		domain.LiveChatDeliveryStatusDuplicate, domain.LiveChatDeliveryStatusUnknown:
+		return status
+	default:
+		return domain.LiveChatDeliveryStatusUnknown
+	}
 }
 
 func (c *HTTPAIRuntimeClient) postJSON(ctx context.Context, path string, req any, dst any, requestID, idempotencyKey string) error {
@@ -268,4 +322,10 @@ func (d *DummyAIRuntime) SubmitLiveInput(ctx context.Context, aiSessionID string
 		Status:    "accepted",
 		AIJobID:   "ai_job_" + uuid.NewString(),
 	}, nil
+}
+
+// cleanUpstreamText applies the same persistence-safety rules as an upstream
+// error detail: valid UTF-8, no NUL, trimmed, bounded by runes.
+func cleanUpstreamText(s string) string {
+	return truncateRunes(sanitizeRuntimeErrorDetail(s), maxRuntimeErrorDetailRunes)
 }

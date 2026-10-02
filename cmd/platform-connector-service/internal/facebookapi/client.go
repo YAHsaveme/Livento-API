@@ -60,11 +60,12 @@ type LiveVideoCommentPage struct {
 }
 
 type LiveVideoComment struct {
-	ID          string
-	AuthorID    string
-	AuthorName  string
-	Message     string
-	CreatedTime time.Time
+	ID             string
+	AuthorID       string
+	AuthorName     string
+	Message        string
+	CreatedTime    time.Time
+	CreatedTimeRaw string
 }
 
 // LiveVideo contains only provider state and identity. SecureStreamURL is
@@ -179,7 +180,7 @@ func (c *Client) ListLiveVideoComments(
 		comment := LiveVideoComment{
 			ID: strings.TrimSpace(item.ID), AuthorID: strings.TrimSpace(item.From.ID),
 			AuthorName: strings.TrimSpace(item.From.Name), Message: strings.TrimSpace(item.Message),
-			CreatedTime: parseTime(item.CreatedTime),
+			CreatedTime: parseTime(item.CreatedTime), CreatedTimeRaw: strings.TrimSpace(item.CreatedTime),
 		}
 		if comment.ID == "" || comment.Message == "" {
 			continue

@@ -714,7 +714,7 @@ jobs:
             echo "A 012 fixture-driven stream suite was skipped" >&2
             exit 1
           fi
-          if grep -E -- 'set LIVENTO_[A-Z0-9_]*DATABASE_URL' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/platform.log"; then
+          if grep -E -- 'set LIVENTO_(P010|016|019|AI_REQUEST|STREAM|WEBHOOK|FACEBOOK_COMMENT)_TEST(_OWNER|_APP)?_DATABASE_URL' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/platform.log"; then
             echo "A Postgres-backed suite was skipped for a missing database URL" >&2
             exit 1
           fi

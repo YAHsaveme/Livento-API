@@ -24,6 +24,9 @@ type fakeLiveCommentBindingRepository struct {
 	backoffAt         time.Time
 	authCode          string
 	endedReason       string
+	quarantines       []domain.FacebookCommentQuarantine
+	quarantineFence   domain.FacebookCommentIntakeFence
+	quarantineErr     error
 }
 
 func (r *fakeLiveCommentBindingRepository) EnsureEligibleYouTubeBindings(context.Context, time.Time, int) (int64, error) {
@@ -89,6 +92,10 @@ func (r *fakeLiveCommentBindingRepository) CompletePoll(_ context.Context, _, _,
 	return nil
 }
 
+func (r *fakeLiveCommentBindingRepository) CompleteFacebookPoll(ctx context.Context, bindingID, claimToken, cursor string, interval time.Duration, completedAt time.Time) error {
+	return r.CompletePoll(ctx, bindingID, claimToken, cursor, interval, completedAt)
+}
+
 func (r *fakeLiveCommentBindingRepository) MarkBackoff(_ context.Context, _, _, code string, next time.Time) error {
 	r.backoffCode, r.backoffAt = code, next
 	return nil
@@ -101,6 +108,15 @@ func (r *fakeLiveCommentBindingRepository) MarkAuthRequired(_ context.Context, _
 
 func (r *fakeLiveCommentBindingRepository) MarkEnded(_ context.Context, _, _, reason string, _ time.Time) error {
 	r.endedReason = reason
+	return nil
+}
+
+func (r *fakeLiveCommentBindingRepository) QuarantineFacebookComment(_ context.Context, fence domain.FacebookCommentIntakeFence, comment domain.FacebookCommentQuarantine, _ time.Time) error {
+	r.quarantineFence = fence
+	if r.quarantineErr != nil {
+		return r.quarantineErr
+	}
+	r.quarantines = append(r.quarantines, comment)
 	return nil
 }
 
@@ -132,8 +148,10 @@ func (a *fakeYouTubeLiveAPI) ListLiveChatMessages(_ context.Context, _, liveChat
 }
 
 type fakeCanonicalChatIngestor struct {
-	requests []domain.ChatMessageRequest
-	err      error
+	requests      []domain.ChatMessageRequest
+	err           error
+	facebookErr   error
+	facebookFence domain.FacebookCommentIntakeFence
 }
 
 func (i *fakeCanonicalChatIngestor) IngestChatMessage(_ context.Context, request domain.ChatMessageRequest) (*domain.IngestionResult, error) {
@@ -142,6 +160,14 @@ func (i *fakeCanonicalChatIngestor) IngestChatMessage(_ context.Context, request
 	}
 	i.requests = append(i.requests, request)
 	return &domain.IngestionResult{Status: "accepted"}, nil
+}
+
+func (i *fakeCanonicalChatIngestor) IngestFacebookChatMessage(_ context.Context, request domain.ChatMessageRequest, fence domain.FacebookCommentIntakeFence) (*domain.IngestionResult, error) {
+	i.facebookFence = fence
+	if i.facebookErr != nil {
+		return nil, i.facebookErr
+	}
+	return i.IngestChatMessage(context.Background(), request)
 }
 
 func TestYouTubeCollectorDiscoversBindingFiltersHistoryAndPersistsCursor(t *testing.T) {

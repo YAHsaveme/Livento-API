@@ -1,0 +1,71 @@
+package httpdelivery
+
+import (
+	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/safeerr"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+)
+
+func internalRouter(secret string) http.Handler {
+	r := chi.NewRouter()
+	r.Route("/internal/v1", NewFacebookLiveInternalHandler(nil, secret).RegisterRoutes)
+	return r
+}
+
+func TestFacebookLiveInternalRoutesRequireTheBearerSecret(t *testing.T) {
+	paths := []struct{ method, path string }{
+		{http.MethodGet, "/internal/v1/facebook-live/sessions/t/s/live-binding"},
+		{http.MethodGet, "/internal/v1/facebook-live/sessions/t/s/live-health"},
+		{http.MethodPost, "/internal/v1/facebook-live/sessions/t/s/live-publish"},
+		{http.MethodPost, "/internal/v1/facebook-live/sessions/t/s/live-end"},
+	}
+	for _, p := range paths {
+		for name, header := range map[string]string{"missing": "", "wrong": "Bearer nope", "owner jwt shaped": "Bearer eyJhbGciOi.x.y"} {
+			req := httptest.NewRequest(p.method, p.path, nil)
+			if header != "" {
+				req.Header.Set("Authorization", header)
+			}
+			rec := httptest.NewRecorder()
+			internalRouter("internal-secret").ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("%s %s (%s) = %d", p.method, p.path, name, rec.Code)
+			}
+		}
+		// Unconfigured secret disables the route instead of opening it.
+		rec := httptest.NewRecorder()
+		internalRouter("").ServeHTTP(rec, httptest.NewRequest(p.method, p.path, nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s unconfigured = %d", p.path, rec.Code)
+		}
+		// Authorized but the lifecycle is not configured: unavailable, never a panic.
+		req := httptest.NewRequest(p.method, p.path, nil)
+		req.Header.Set("Authorization", "Bearer internal-secret")
+		rec = httptest.NewRecorder()
+		internalRouter("internal-secret").ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "rtmp") {
+			t.Errorf("%s no service = %d %s", p.path, rec.Code, rec.Body)
+		}
+	}
+}
+
+// G2: arbitrary provider strings in the binding and health views come out only as an enum word.
+func TestInternalViewsEmitOnlyEnumShapes(t *testing.T) {
+	status := regexp.MustCompile(`^$|^[A-Z][A-Z0-9_]{0,39}$`)
+	health := regexp.MustCompile(`^$|^[a-z][a-z0-9_]{0,23}$`)
+	for _, hostile := range safeerr.HostileStrings() {
+		v := viewOf(&domain.FacebookLiveBinding{ProviderStatus: hostile})
+		if !status.MatchString(v.ProviderStatus) || strings.Contains(v.ProviderStatus, "kq9z") {
+			t.Errorf("binding provider_status from %q = %q", hostile, v.ProviderStatus)
+		}
+		h := healthView(hostile, hostile)
+		if !status.MatchString(h["provider_status"]) || !health.MatchString(h["stream_health"]) || len(h) != 2 {
+			t.Errorf("health view from %q = %v", hostile, h)
+		}
+	}
+}

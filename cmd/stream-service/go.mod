@@ -11,6 +11,7 @@ require (
 	github.com/livekit/server-sdk-go/v2 v2.18.1
 	github.com/livento/livento/pkg v0.0.0-00010101000000-000000000000
 	github.com/pion/webrtc/v4 v4.2.18
+	github.com/twitchtv/twirp v8.1.3+incompatible
 )
 
 require (
@@ -97,7 +98,6 @@ require (
 	github.com/puzpuzpuz/xsync/v4 v4.5.0 // indirect
 	github.com/redis/go-redis/v9 v9.22.0 // indirect
 	github.com/segmentio/kafka-go v0.4.51 // indirect
-	github.com/twitchtv/twirp v8.1.3+incompatible // indirect
 	github.com/unrolled/secure v1.17.0 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
 	github.com/xdg-go/pbkdf2 v1.0.0 // indirect

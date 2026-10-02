@@ -101,6 +101,25 @@ func main() {
 		logger.Warn("failed to init livekit client, running without stream engine", "error", err)
 	}
 
+	// P0-FB-010: media join (inert unless P0_MEDIA_JOIN_ENABLED=true).
+	mediaRepo := repository.NewPostgresP0MediaRepository(dbPool)
+	mediaPlatform := usecase.NewMediaPlatformClient(
+		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_URL", "http://platform-connector-service:8005"),
+		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_SECRET", ""),
+		config.GetEnvDuration("PLATFORM_CONNECTOR_INTERNAL_TIMEOUT", 5*time.Second),
+	)
+	mediaRuntime := usecase.NewMediaRuntimeClient(
+		config.GetEnv("AI_CONNECTOR_INTERNAL_URL", "http://ai-connector-service:8006"),
+		resolveAIConnectorInternalSecret(),
+		config.GetEnvDuration("AI_CONNECTOR_INTERNAL_TIMEOUT", 5*time.Second),
+	)
+	p0MediaJoin := buildP0MediaJoin(logger, p0MediaJoinConfig(liveKitHost),
+		usecase.P0MediaJoinDeps{Repo: mediaRepo, Platform: mediaPlatform, Runtime: mediaRuntime, Sessions: streamRepo}, lkClient)
+	var mediaGate domain.MediaGoLiveGate
+	if p0MediaJoin != nil {
+		mediaGate = p0MediaJoin
+	}
+
 	if executioncontract.RescueCommandsEnabled() {
 		if err := executioncontract.ValidateProbeTiming(executioncontract.ProbeTimingFromEnv()); err != nil {
 			logger.Error("invalid rescue probe timing", "error", err)
@@ -113,6 +132,7 @@ func main() {
 		StartGracePeriod:          streamCfg.StartGracePeriod,
 		ExecutionUnreachableGrace: config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),
 		ExecutionProbeTimeout:     executionProbeTimeout,
+		MediaGate:                 mediaGate,
 		ExecutionProber: usecase.NewAIRuntimeProbeClient(
 			config.GetEnv("AI_CONNECTOR_INTERNAL_URL", "http://ai-connector-service:8006"),
 			resolveAIConnectorInternalSecret(),
@@ -152,7 +172,19 @@ func main() {
 		LayoutStorage:             layoutStorage,
 		StudioLayoutBaseURL:       config.GetEnv("STUDIO_EGRESS_LAYOUT_URL", ""),
 		StudioLayoutSigningSecret: config.GetEnv("STUDIO_LAYOUT_SIGNING_SECRET", ""),
+		P0Sessions:                mediaRepo,
+		MediaBinder:               mediaPlatform,
+		P0Profile:                 p0EgressProfile(),
 	})
+	if p0MediaJoin != nil {
+		starter, ok := liveKitRuntimeUsecase.(usecase.MediaEgressStarter)
+		if !ok {
+			logger.Error("LiveKit runtime usecase cannot start media egress")
+			os.Exit(1)
+		}
+		p0MediaJoin.SetEgressStarter(starter)
+		p0MediaJoin.SetReadyTrigger(streamUsecase)
+	}
 	timelineManager := playback.NewTimelineManager(assetRepo, publisher)
 	assetUsecase := usecase.NewSessionAssetUsecase(streamRepo, assetRepo, publisher, timelineManager, nil)
 	studioMediaUsecase := usecase.NewStudioMediaUsecase(assetRepo, studioStorage, nil)
@@ -236,6 +268,9 @@ func main() {
 
 	schedulerRunner := scheduler.NewRunner(streamUsecase, streamCfg, logger)
 	go schedulerRunner.Run(rootCtx)
+	if p0MediaJoin != nil {
+		go p0MediaJoin.Run(rootCtx)
+	}
 	recordingReconcileInterval := config.GetEnvDuration("RECORDING_RECONCILE_INTERVAL", 30*time.Second)
 	if recordingReconcileInterval < 5*time.Second {
 		recordingReconcileInterval = 5 * time.Second

@@ -47,8 +47,18 @@ func (u *streamUsecase) GetSessionReadiness(ctx context.Context, tenantID, sessi
 		view.Blockers = append(view.Blockers, "session_not_ready")
 	}
 	view.DependencyReady = eligible && gatePasses
-	// ponytail: P0-FB-010 owns correlated media evidence. No client metadata,
-	// runtime binding, or stream status can establish these fields in 012.
+	// Media readiness is claimed only from the API-produced P0-FB-010 evidence for
+	// the CURRENT generation (the same MediaReadyGeneration that READY and GoLive
+	// require), with the media join enabled and every dependency gate passing. No
+	// client metadata, runtime binding or stream status can establish it. Viewer
+	// readiness needs first-broadcast evidence and is never claimed here.
+	generation, mediaOK := readiness.MediaReadyGeneration()
+	if u.options.MediaGate != nil && readiness.FacebookP0() && mediaOK && view.DependencyReady &&
+		u.options.MediaGate.MediaLive(ctx, tenantID, sessionID, generation) {
+		view.MediaReady = true
+		view.Blockers = append(view.Blockers, "viewer_readiness_unverified")
+		return view, nil
+	}
 	view.Blockers = append(view.Blockers, "media_capability_unavailable")
 	return view, nil
 }

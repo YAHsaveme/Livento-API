@@ -154,22 +154,105 @@ func (u *streamUsecase) MarkReady(ctx context.Context, tenantID, sessionID, acto
 		defaultReason(req.Reason, "runtime_ready"),
 		domain.EventSessionReady,
 		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
-		readyCheck(domain.RuntimeCallback{}),
+		u.mediaReadyCheck(readyCheck(domain.RuntimeCallback{})),
 	)
 }
 
 func (u *streamUsecase) GoLive(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
+	if u.options.MediaGate == nil {
+		return u.goLive(ctx, tenantID, sessionID, actorID, req)
+	}
+	// Facebook P0 GoLive publishes a Live and can clean it up, so concurrent calls
+	// for one session run one at a time; the loser sees LIVE and returns it (F2).
+	var session *domain.StreamSession
+	run := func() (err error) {
+		session, err = u.goLive(ctx, tenantID, sessionID, actorID, req)
+		return err
+	}
+	var err error
+	if locker, ok := u.repo.(domain.GoLiveLocker); ok {
+		err = locker.WithGoLiveLock(ctx, tenantID, sessionID, run)
+	} else {
+		// Process-local, refcounted per-session mutex for repos without a DB lock (dev/tests).
+		defer u.goLiveMu.lock(tenantID + ":" + sessionID)()
+		err = run()
+	}
+	return session, err
+}
+
+func (u *streamUsecase) goLive(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
 	now := u.clock.Now()
-	return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusLive, actorID,
+	externalSessionID := strings.TrimSpace(req.ExternalSessionID)
+	gated, already, err := u.prepareMediaGoLive(ctx, tenantID, sessionID, externalSessionID)
+	if err != nil || already != nil {
+		return already, err
+	}
+	if gated {
+		// The Live id is server-owned (009 binding); prepareMediaGoLive rejected a client value.
+		externalSessionID = ""
+	}
+	session, err := u.readinessTransition(ctx, tenantID, sessionID, domain.StatusLive, actorID,
 		defaultReason(req.Reason, "live_started"),
 		domain.EventSessionStarted,
 		domain.StatusPatch{
-			ExternalSessionID: strings.TrimSpace(req.ExternalSessionID),
+			ExternalSessionID: externalSessionID,
 			ActualStartAt:     &now,
 			Metadata:          cloneMetadata(req.Metadata),
 		},
-		goLiveCheck(strings.TrimSpace(req.ExternalSessionID)),
+		goLiveCheck(strings.TrimSpace(req.ExternalSessionID), gated),
 	)
+	if err != nil && gated {
+		// Publish succeeded but ready -> live did not. Decide from a fresh read, never from
+		// the error alone: a duplicate call, a cancelled context or a post-commit error must
+		// not tear down a LIVE session.
+		fresh := context.WithoutCancel(ctx)
+		current, getErr := u.repo.GetSession(fresh, tenantID, sessionID)
+		if getErr != nil {
+			return nil, err // unknown state: no cleanup; the media worker's terminal cleanup remains
+		}
+		if current.Status == domain.StatusLive {
+			return current, nil
+		}
+		// Not LIVE: stop egress, end the Live, audit.
+		u.options.MediaGate.FaultCleanup(fresh, tenantID, sessionID, "golive_transition_failed")
+		u.publish(fresh, eventMediaFaultCleanup, current, actorID, "golive_transition_failed", nil)
+	}
+	return session, err
+}
+
+const eventMediaFaultCleanup = "stream.session.media_fault_cleanup"
+
+// prepareMediaGoLive runs the fresh media re-check and the server-side
+// publish for Facebook P0 sessions when the media join is enabled. The session
+// must already be READY, so an illegal GoLive never publishes a Live.
+func (u *streamUsecase) prepareMediaGoLive(ctx context.Context, tenantID, sessionID, requestedExternalID string) (gated bool, live *domain.StreamSession, err error) {
+	gate := u.options.MediaGate
+	if gate == nil {
+		return false, nil, nil
+	}
+	applies, err := gate.Applies(ctx, tenantID, sessionID)
+	if err != nil || !applies {
+		return false, nil, err
+	}
+	if requestedExternalID != "" {
+		// Same 403 as goLiveCheck, raised BEFORE anything is published: a client
+		// Live id is never accepted for Facebook P0 (012 binding gate).
+		return false, nil, domain.ErrPlatformBindingDenied
+	}
+	current, err := u.repo.GetSession(ctx, tenantID, sessionID)
+	if err != nil {
+		return false, nil, err
+	}
+	if current.Status == domain.StatusLive {
+		return true, current, nil // duplicate GoLive: idempotent, no publish, no event
+	}
+	if err := requireFrom(current.Status, domain.StatusReady); err != nil {
+		return false, nil, err
+	}
+	if err := gate.PrepareGoLive(ctx, tenantID, sessionID); err != nil {
+		return false, nil, err
+	}
+	return true, nil, nil
 }
 
 func (u *streamUsecase) PauseSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {

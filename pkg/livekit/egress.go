@@ -15,12 +15,17 @@ type EgressOptions struct {
 	EncodingPreset string
 	VideoWidth     int32
 	VideoHeight    int32
-	AudioOnly      bool
-	VideoOnly      bool
-	StreamOutputs  []StreamOutputOptions
-	FileOutput     *FileOutputOptions
-	SegmentOutput  *SegmentOutputOptions
-	ImageOutput    *ImageOutputOptions
+	// KeyFrameIntervalSec and AudioCodec apply only to the advanced
+	// (VideoWidth/VideoHeight) encoding. Zero/empty keep the historical
+	// defaults (4 s, OPUS) so existing callers are unchanged.
+	KeyFrameIntervalSec float64
+	AudioCodec          string
+	AudioOnly           bool
+	VideoOnly           bool
+	StreamOutputs       []StreamOutputOptions
+	FileOutput          *FileOutputOptions
+	SegmentOutput       *SegmentOutputOptions
+	ImageOutput         *ImageOutputOptions
 }
 
 type StreamOutputOptions struct {
@@ -122,7 +127,7 @@ func (c *Client) StartRoomCompositeEgress(ctx context.Context, opts EgressOption
 	}
 	info, err := c.EgressClient.StartRoomCompositeEgress(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrEgressStartFailed, err)
+		return nil, fmt.Errorf("%w: %w", ErrEgressStartFailed, err)
 	}
 	return info, nil
 }
@@ -235,10 +240,25 @@ func applyEncodingOptions(req *lkproto.RoomCompositeEgressRequest, opts EgressOp
 		if opts.VideoWidth < 240 || opts.VideoWidth > 3840 || opts.VideoHeight < 240 || opts.VideoHeight > 3840 {
 			return fmt.Errorf("%w: advanced video dimensions must be between 240 and 3840", ErrInvalidEgressRequest)
 		}
+		audioCodec := lkproto.AudioCodec_OPUS
+		switch strings.ToUpper(strings.TrimSpace(opts.AudioCodec)) {
+		case "", "OPUS":
+		case "AAC":
+			audioCodec = lkproto.AudioCodec_AAC
+		default:
+			return fmt.Errorf("%w: unsupported audio codec %q", ErrInvalidEgressRequest, opts.AudioCodec)
+		}
+		keyFrame := 4.0
+		if opts.KeyFrameIntervalSec != 0 {
+			if opts.KeyFrameIntervalSec < 1 || opts.KeyFrameIntervalSec > 8 {
+				return fmt.Errorf("%w: key frame interval must be between 1 and 8 seconds", ErrInvalidEgressRequest)
+			}
+			keyFrame = opts.KeyFrameIntervalSec
+		}
 		req.Options = &lkproto.RoomCompositeEgressRequest_Advanced{Advanced: &lkproto.EncodingOptions{
 			Width: opts.VideoWidth, Height: opts.VideoHeight, Framerate: 30,
-			AudioCodec: lkproto.AudioCodec_OPUS, AudioBitrate: 128, AudioFrequency: 44100,
-			VideoCodec: lkproto.VideoCodec_H264_MAIN, VideoBitrate: 4500, KeyFrameInterval: 4,
+			AudioCodec: audioCodec, AudioBitrate: 128, AudioFrequency: 44100,
+			VideoCodec: lkproto.VideoCodec_H264_MAIN, VideoBitrate: 4500, KeyFrameInterval: keyFrame,
 		}}
 		return nil
 	}

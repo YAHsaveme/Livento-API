@@ -135,9 +135,10 @@ func main() {
 		}
 	}
 	runtimeControlOptions := usecase.AIRuntimeControlOptions{
-		Logger:      logger,
-		Observer:    runtimeObserver,
-		BudgetGuard: budgetGuard,
+		Logger:                   logger,
+		Observer:                 runtimeObserver,
+		BudgetGuard:              budgetGuard,
+		RequireLiveForFacebookP0: getEnvBool("P0_MEDIA_JOIN_ENABLED", false),
 		// Must stay below stream-service STREAM_EXECUTION_PROBE_TIMEOUT.
 		ExecutionProbeTimeout: config.GetEnvDuration("AI_RUNTIME_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout),
 	}
@@ -193,6 +194,13 @@ func main() {
 	ttsVoiceReconciliationHandler := aihttp.NewTTSVoiceReconciliationHandler(
 		ttsVoiceReconciler,
 		os.Getenv("AI_RUNTIME_OPERATOR_SECRET"),
+	)
+	// P0-FB-019 C-TERMINAL-001 receiver: DISABLED unless both the flag and a
+	// dedicated secret are set; otherwise every call is rejected 503.
+	terminalHandler := aihttp.NewAIRuntimeTerminalHandler(
+		repository.NewPostgresTerminalOutcomeRepository(dbPool),
+		getEnvBool("AI_EXECUTION_TERMINAL_ENABLED", false),
+		os.Getenv("AI_EXECUTION_TERMINAL_SECRET"),
 	)
 	chatConsumers := startChatConsumers(ctx, liveChatUsecase, logger)
 	defer closeChatConsumers(chatConsumers, logger)
@@ -264,6 +272,7 @@ func main() {
 		}).RegisterRoutes(r)
 	})
 	r.Route("/internal/v1/tts-voice-reconciliation", ttsVoiceReconciliationHandler.RegisterRoutes)
+	r.Route("/internal/v1/execution-terminal", terminalHandler.RegisterRoutes)
 
 	// Webhook Routes
 	r.Group(func(r chi.Router) {

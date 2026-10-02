@@ -137,6 +137,18 @@ func (r RuntimeReadiness) BoundGeneration() (string, bool) {
 	return executioncontract.BoundGeneration(r.RuntimeID, r.RuntimeStatus, r.RuntimeSessionID, r.RuntimeMetadata)
 }
 
+// FacebookP0 reports a Facebook session that is not legacy-classified, the
+// only sessions P0-FB-010 media readiness applies to.
+func (r RuntimeReadiness) FacebookP0() bool {
+	return r.Platform == MediaFacebookPlatform && !r.Legacy()
+}
+
+// MediaReadyGeneration returns the current generation when the API-produced
+// media readiness (P0-FB-010 D6) is recorded for it.
+func (r RuntimeReadiness) MediaReadyGeneration() (string, bool) {
+	return executioncontract.MediaReadyGeneration(r.RuntimeID, r.RuntimeStatus, r.RuntimeSessionID, r.RuntimeMetadata)
+}
+
 // ReadinessCheck decides a gated transition from the locked current status.
 // Returned metadata is recorded on the status event.
 type ReadinessCheck func(from StreamStatus, readiness RuntimeReadiness) (map[string]any, error)

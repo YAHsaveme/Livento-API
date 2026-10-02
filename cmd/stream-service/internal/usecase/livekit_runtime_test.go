@@ -704,3 +704,49 @@ func createRuntimeTestSession(t *testing.T, repo *memoryRepo, now time.Time, sta
 	}
 	return session
 }
+
+// endDuringStartClient simulates End/Cancel finishing while the LiveKit start call is in flight.
+type endDuringStartClient struct {
+	fakeLiveKitClient
+	onStart func()
+	stopped []string
+}
+
+func (c *endDuringStartClient) StartRoomCompositeEgress(ctx context.Context, req liventoLiveKit.EgressOptions) (*lkproto.EgressInfo, error) {
+	info, err := c.fakeLiveKitClient.StartRoomCompositeEgress(ctx, req)
+	c.onStart()
+	return info, err
+}
+
+func (c *endDuringStartClient) StopEgress(_ context.Context, id string) (*lkproto.EgressInfo, error) {
+	c.stopped = append(c.stopped, id)
+	return &lkproto.EgressInfo{EgressId: id, Status: lkproto.EgressStatus_EGRESS_COMPLETE}, nil
+}
+
+// Round 4 R3: the session ends while StartEgress is inside the LiveKit call. Before the post-start
+// re-check the call returned success and the egress was orphaned on the ended session.
+func TestLiveKitStartEgressStopsEgressWhenSessionEndsDuringStart(t *testing.T) {
+	for _, ended := range []domain.StreamStatus{domain.StatusEnded, domain.StatusCanceled, domain.StatusEnding} {
+		t.Run(string(ended), func(t *testing.T) {
+			now := time.Date(2026, 6, 18, 9, 0, 0, 0, time.UTC)
+			repo := newMemoryRepo()
+			session := createRuntimeTestSession(t, repo, now, domain.StatusLive)
+			client := &endDuringStartClient{}
+			client.onStart = func() {
+				s, _ := repo.GetSession(context.Background(), session.TenantID, session.ID)
+				s.Status = ended
+				_ = repo.UpdateSession(context.Background(), s)
+			}
+			uc := NewLiveKitRuntimeUsecase(repo, client, LiveKitRuntimeOptions{Clock: fixedClock{now: now}, AllowDirectOutputSecrets: true})
+			_, err := uc.StartEgress(context.Background(), session.TenantID, session.ID, "operator-1", domain.LiveKitStartEgressRequest{
+				RTMPURLs: []string{"rtmps://tiktok/live/key"},
+			})
+			if !errors.Is(err, domain.ErrInvalidStatusTransition) {
+				t.Fatalf("StartEgress error = %v, want invalid transition", err)
+			}
+			if len(client.stopped) != 1 || client.stopped[0] != "EG_test" {
+				t.Fatalf("orphan egress not stopped: %v", client.stopped)
+			}
+		})
+	}
+}

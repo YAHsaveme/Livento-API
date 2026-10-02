@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/livento/livento/pkg/safeerr"
 	"strings"
 	"time"
 
@@ -189,7 +190,7 @@ func (r *postgresFacebookLiveBindingRepository) CompleteFacebookLiveBinding(ctx 
 		RETURNING id, tenant_id, session_id, platform_connection_id, page_id,
 			COALESCE(external_session_id, ''), COALESCE(destination_id::text, ''), provider_status, state,
 			correlation_id::text, created_at, updated_at`,
-		binding.ID, externalSessionID, destinationID, strings.TrimSpace(providerStatus), state,
+		binding.ID, externalSessionID, destinationID, safeerr.StatusEnum(providerStatus), state,
 	).Scan(facebookLiveBindingScanTargets(binding)...)
 	if err != nil {
 		return nil, err
@@ -216,7 +217,7 @@ func (r *postgresFacebookLiveBindingRepository) MarkFacebookLiveBinding(ctx cont
 		RETURNING id, tenant_id, session_id, platform_connection_id, page_id,
 			COALESCE(external_session_id, ''), COALESCE(destination_id::text, ''), provider_status, state,
 			correlation_id::text, created_at, updated_at`,
-		strings.TrimSpace(bindingID), state, strings.TrimSpace(providerStatus),
+		strings.TrimSpace(bindingID), state, safeerr.StatusEnum(providerStatus),
 	).Scan(facebookLiveBindingScanTargets(binding)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrFacebookLiveBindingNotFound

@@ -57,6 +57,9 @@ type Options struct {
 	ExecutionProber       domain.ExecutionProber
 	ExecutionProbeTimeout time.Duration
 	DefaultListPageLimit  int
+	// MediaGate is non-nil only when P0_MEDIA_JOIN_ENABLED is on. It makes
+	// media readiness a precondition of READY and GoLive for Facebook P0.
+	MediaGate domain.MediaGoLiveGate
 }
 
 type realClock struct{}
@@ -71,6 +74,7 @@ type streamUsecase struct {
 	engine    domain.StreamEngine
 	clock     Clock
 	options   Options
+	goLiveMu  keyedMutex // P0-FB-010 F2 fallback lock, keyed tenant:session
 }
 
 type runtimeTerminationResult struct {

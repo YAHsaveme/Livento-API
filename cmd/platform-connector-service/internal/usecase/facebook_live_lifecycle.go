@@ -35,6 +35,9 @@ type FacebookLiveLifecycle struct {
 	api         FacebookLiveLifecycleAPI
 	access      FacebookLiveAccessPolicy
 	clock       Clock
+
+	ingestSuffixes []string
+	aiDisclosure   string
 }
 
 func NewFacebookLiveLifecycle(bindings domain.FacebookLiveBindingRepository, connections FacebookLiveConnectionProvider, tokens FacebookLiveTokenProvider, api FacebookLiveLifecycleAPI, access FacebookLiveAccessPolicy, clock Clock) *FacebookLiveLifecycle {
@@ -71,7 +74,7 @@ func (s *FacebookLiveLifecycle) CreateOrVerifyBinding(ctx context.Context, reque
 		}
 		return s.completeUsableFacebookLiveBinding(ctx, binding, live, request.ActorID)
 	}
-	live, err := s.api.CreateUnpublishedLiveVideo(ctx, token, connection.ExternalAccountID, title, description)
+	live, err := s.api.CreateUnpublishedLiveVideo(ctx, token, connection.ExternalAccountID, title, s.withAIDisclosure(description))
 	if err != nil {
 		if isDefinitiveFacebookProviderRejection(err) {
 			_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateFailed, "")
@@ -120,6 +123,12 @@ func (s *FacebookLiveLifecycle) completeUsableFacebookLiveBinding(ctx context.Co
 		return nil, domain.ErrFacebookLiveProviderStateIncompatible
 	}
 	if strings.TrimSpace(live.ID) == "" || strings.TrimSpace(live.SecureStreamURL) == "" {
+		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, live.Status)
+		return nil, domain.ErrFacebookLiveDestinationMissing
+	}
+	// Hardening: the vaulted destination must be a Facebook rtmps ingest. A
+	// rejected URL is never stored and fences the binding for reconciliation.
+	if err := ValidateFacebookIngestURL(live.SecureStreamURL, s.ingestHostSuffixes()); err != nil {
 		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, live.Status)
 		return nil, domain.ErrFacebookLiveDestinationMissing
 	}

@@ -41,6 +41,7 @@ func (h *AIRuntimeOperatorHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/health", h.AdminHealth)
 	})
 	r.With(h.authorizeMedia).Get("/sessions/{tenantID}/{sessionID}/media-sources", h.MediaSources)
+	h.registerMediaEvidenceRoutes(r)
 	r.With(h.authorizeMedia).Post("/sessions/{tenantID}/{sessionID}/execution-probe", h.ExecutionProbe)
 }
 

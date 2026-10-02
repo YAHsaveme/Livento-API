@@ -56,6 +56,9 @@ type AIRuntimeControlOptions struct {
 	ExecutionFailed StreamRuntimeFailedNotifier
 	// ExecutionProbeTimeout bounds the end-time probe read (default 8s).
 	ExecutionProbeTimeout time.Duration
+	// RequireLiveForFacebookP0 (P0_MEDIA_JOIN_ENABLED) makes autonomous start
+	// for Facebook P0 wait for business status live (P0-FB-010, FLAG-010-3).
+	RequireLiveForFacebookP0 bool
 }
 
 type aiRuntimeControlUsecase struct {
@@ -69,6 +72,8 @@ type aiRuntimeControlUsecase struct {
 	executionEnding StreamExecutionEndingNotifier
 	executionFailed StreamRuntimeFailedNotifier
 	probeTimeout    time.Duration
+
+	requireLiveFacebook bool
 }
 
 func NewAIRuntimeControlUsecase(
@@ -101,6 +106,8 @@ func NewAIRuntimeControlUsecase(
 		executionEnding: opts.ExecutionEnding,
 		executionFailed: opts.ExecutionFailed,
 		probeTimeout:    probeTimeout,
+
+		requireLiveFacebook: opts.RequireLiveForFacebookP0,
 	}
 }
 

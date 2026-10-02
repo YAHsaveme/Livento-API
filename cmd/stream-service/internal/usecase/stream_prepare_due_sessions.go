@@ -35,6 +35,7 @@ func (u *streamUsecase) RequestOverdueStops(ctx context.Context, limit int) ([]*
 	}
 	for _, session := range sessions {
 		u.publish(ctx, domain.EventSessionStopRequested, session, schedulerActor, reasonScheduledEndReached, schedulerMetadata(nil))
+		u.afterTerminalCommit(ctx, session.TenantID, session.ID, false, true)
 	}
 	return sessions, nil
 }
@@ -152,18 +153,17 @@ func (u *streamUsecase) schedulerBatchLimit(limit int) int {
 	return limit
 }
 
+// terminateRuntime is the post-commit cleanup of the sweepers: stop egress and close the room.
 func (u *streamUsecase) terminateRuntime(ctx context.Context, tenantID, sessionID string) {
-	if u.engine != nil {
-		_ = u.engine.TerminateSession(ctx, tenantID, sessionID)
-	}
+	u.afterTerminalCommit(ctx, tenantID, sessionID, true, true)
 }
 
 func (u *streamUsecase) terminateRuntimeWithResult(ctx context.Context, tenantID, sessionID string) runtimeTerminationResult {
 	if u.engine == nil {
 		return runtimeTerminationResult{Attempted: false, Status: runtimeTerminationSkipped}
 	}
-	if err := u.engine.TerminateSession(ctx, tenantID, sessionID); err != nil {
-		return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationFailed, Error: err.Error()}
+	if err := u.cleanupEgress(ctx, tenantID, sessionID, true, false); err != nil {
+		return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationFailed, Error: egressErrClass(err)}
 	}
 	return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationSucceeded}
 }
@@ -188,6 +188,9 @@ func (u *streamUsecase) transition(
 		return nil, err
 	}
 	u.publish(ctx, eventType, session, actorID, reason, patch.Metadata)
+	if egressCleanupStatus(to) {
+		u.afterTerminalCommit(ctx, tenantID, sessionID, false, false)
+	}
 	return session, nil
 }
 

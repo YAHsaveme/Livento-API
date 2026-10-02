@@ -148,10 +148,14 @@ func main() {
 				facebookLiveClient,
 				facebookLiveAccessPolicy,
 				nil,
+			).WithIngestPolicy(
+				usecase.ParseBroadcastHostAllowlist(config.GetEnv("FACEBOOK_LIVE_INGEST_HOST_SUFFIXES", "")),
+				config.GetEnv("FACEBOOK_LIVE_AI_DISCLOSURE_TEXT", ""),
 			)
 		}
 	}
 	facebookLiveLifecycleHandler := httpdelivery.NewFacebookLiveLifecycleHandler(facebookLiveLifecycle, jwtCfg)
+	facebookLiveInternalHandler := httpdelivery.NewFacebookLiveInternalHandler(facebookLiveLifecycle, config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_SECRET", ""))
 	tiktokUsecase := usecase.NewTikTokUsecaseWithOptions(platformRepo, tiktokClient, logger, nil, usecase.TikTokOptions{
 		OAuthStateSecret:               tiktokCfg.OAuthStateSecret,
 		LiveEmbedDomain:                tiktokCfg.LiveEmbedDomain,
@@ -548,7 +552,10 @@ func main() {
 		httpdelivery.NewPlatformAdapterHandlerWithOptions(r, platformAdapterRouter, jwtCfg, platformEventSimulatorEnabled)
 		commentRelayHandler.RegisterRoutes(r)
 	})
-	r.Route("/internal/v1", broadcastDestinationHandler.RegisterInternalRoutes)
+	r.Route("/internal/v1", func(r chi.Router) {
+		broadcastDestinationHandler.RegisterInternalRoutes(r)
+		facebookLiveInternalHandler.RegisterRoutes(r)
+	})
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%s", port),

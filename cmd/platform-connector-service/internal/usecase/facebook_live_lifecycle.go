@@ -92,6 +92,11 @@ func (s *FacebookLiveLifecycle) CreateOrVerifyBinding(ctx context.Context, reque
 		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, "")
 		return nil, domain.ErrFacebookLiveReconciliationRequired
 	}
+	// The follow-up GET may omit secure_stream_url; the create response (same,
+	// ID-matched video) is the source of the destination. Never logged.
+	if strings.TrimSpace(verified.SecureStreamURL) == "" {
+		verified.SecureStreamURL = live.SecureStreamURL
+	}
 	return s.completeUsableFacebookLiveBinding(ctx, binding, verified, request.ActorID)
 }
 

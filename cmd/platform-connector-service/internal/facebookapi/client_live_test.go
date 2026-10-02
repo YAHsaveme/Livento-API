@@ -3,6 +3,7 @@ package facebookapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,6 +30,11 @@ func realishGraph(t *testing.T, videoOwner string, ownerBlock bool) *httptest.Se
 				return
 			}
 			_, _ = w.Write([]byte(`{"id":"live-a","status":"UNPUBLISHED","secure_stream_url":"rtmps://destination.invalid/opaque"}`))
+		case "GET /v26.0/gone":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"message":"not found","code":803}}`))
+		case "GET /v26.0/flaky":
+			w.WriteHeader(http.StatusBadGateway)
 		case "GET /v26.0/missing":
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported get request","code":100}}`))
@@ -101,6 +107,18 @@ func TestGetPageLiveVideoUnknownIDIsNotAccepted(t *testing.T) {
 	defer server.Close()
 	if _, err := liveTestClient(t, server).GetPageLiveVideo(context.Background(), "page-token", "page-a", "missing"); err == nil {
 		t.Fatal("unknown id must not verify")
+	}
+}
+
+func TestGetPageLiveVideoNodeGetHTTPErrorsAreProviderErrorsNotNotFound(t *testing.T) {
+	server := realishGraph(t, "page-a", true)
+	defer server.Close()
+	for id, want := range map[string]int{"gone": http.StatusNotFound, "flaky": http.StatusBadGateway} {
+		_, err := liveTestClient(t, server).GetPageLiveVideo(context.Background(), "page-token", "page-a", id)
+		var apiErr *APIError
+		if err == ErrLiveVideoNotFound || !errors.As(err, &apiErr) || apiErr.StatusCode != want {
+			t.Fatalf("%s: error = %#v, want APIError %d", id, err, want)
+		}
 	}
 }
 

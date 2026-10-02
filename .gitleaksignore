@@ -40,3 +40,8 @@
 315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:9514
 315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:9530
 315a7bf6ff1ace03f01daaec811fe1e116657560:docs/architecture/source-reviews/2026-09-22/installed-skills.json:generic-api-key:9569
+
+# P0-FB-010 branch test double (reviewed 2026-10-02 by Main Management): commit 6eba9ba on the unmerged
+# p0-fb/010-api-media-egress branch adds a placeholder stream URL in a test file (facebook_live_lifecycle_test.go);
+# the matched path segment is a dummy word, not a credential. Full-history scans (fetch-depth 0) see it from every PR.
+6eba9bad3a78b0894023ff28ded77d577f2c91fa:cmd/platform-connector-service/internal/usecase/facebook_live_lifecycle_test.go:generic-api-key:455

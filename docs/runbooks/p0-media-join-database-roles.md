@@ -208,3 +208,32 @@ LiveKit and Facebook-live API responses and returned egress objects carry only a
 
 Upgrade note. Migration 000046 is unmerged and applied nowhere yet. Once it is applied anywhere, further schema
 changes (this claim token column included) need a NEW migration with its own up and down, not an edit of 000046.
+
+## Provider-derived output allowlist and the UNPUBLISHED proof (review round 3)
+
+Every field of a provider object that reaches a response, a ledger or audit row, or a non-debug log is
+emitted through an allowlist (`pkg/safeerr/allow.go`), not through redaction:
+
+| Field | Emitted |
+|---|---|
+| egress `error`, `details`, stream `error` (API responses, recording artifact `egress_error`) | stable class: `provider_unavailable`, `provider_rejected`, `timeout`, `not_found`, `unknown`, or empty |
+| egress stream `url`, file `location`, `manifest_location` (and artifact `egress_location`) | `scheme://host[:port][/…]`, scheme in rtmp, rtmps, http, https, s3, gs, srt, host a DNS name; otherwise `[redacted]`; user info, path, query dropped |
+| file `filename` | `recording.<ext>` for a known extension, else `file`; the provider name is never emitted |
+| `session_egress_ledger.last_error` | stable class only (the repository stores `unknown` for anything else) |
+| `p0_media_sessions.last_error_class`, `cleanup.last_error_class` | machine code `[A-Za-z0-9_:.-]{0,80}`, else `invalid` |
+| platform-connector `provider_status` (internal API and the `facebook_live_bindings.provider_status` column) | `UPPER_SNAKE` up to 40 characters, else `UNKNOWN` |
+| platform-connector `stream_health` | `lower_snake` up to 24 characters, else `unknown` |
+| ai-connector media evidence validation response | fixed text `media evidence request is invalid` |
+| emergency-stop `runtime_error`, LiveKit API error responses | stable class (responses add the sentinel's fixed text) |
+
+A host name and a machine code are emitted by shape; a secret that is itself a valid DNS label is outside the
+model (hosts are public names). Livento-authored validation and state errors of the LiveKit API keep their own
+text, redacted.
+
+UNPUBLISHED proof. After an ambiguous publish an UNPUBLISHED reading proves nothing: the request may still
+land. The intent is cleared only when the observation window (default 3 minutes since `publish_requested_at`,
+longer than the 5 s internal call deadline plus the Graph client retries) has passed AND two UNPUBLISHED
+readings at least 30 s apart were recorded (`cleanup.refs.unpublished_first_at` / `_last_at`; reads are
+throttled to one per 15 s). Any other reading (live, unknown status, read error) takes the end-the-Live and
+stop-the-egress path. Residual: a publish request the provider delays beyond the window plus the second reading is outside the
+design; the window is configuration (`PublishObservationWindow`).

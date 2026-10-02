@@ -113,6 +113,8 @@ func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID str
 	now := j.clock.Now()
 	// Recorded before the call: an ambiguous publish must still be ended.
 	row.PublishRequestedAt = &now
+	delete(row.Cleanup.Refs, refUnpublishedFirst) // a new request restarts the observation
+	delete(row.Cleanup.Refs, refUnpublishedLast)
 	if err := j.saveCheckpoint(ctx, row); err != nil {
 		return j.hold(ctx, row, err)
 	}
@@ -473,14 +475,12 @@ func (j *P0MediaJoin) resolvePublish(ctx context.Context, row *domain.P0MediaSes
 		row.Cleanup.Refs = map[string]string{}
 	}
 	if row.State != domain.MediaStateCleaning {
+		if last, ok := refTime(row, refUnpublishedLast); ok && j.clock.Now().Sub(last) < j.cfg.UnpublishedRecheckGap/2 {
+			return j.hold(ctx, row, nil) // read recently: do not hammer the provider every tick
+		}
 		health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
 		if err == nil && strings.EqualFold(strings.TrimSpace(health.ProviderStatus), "UNPUBLISHED") {
-			j.logger.Warn("p0 media publish recovery: the publish did not take effect; marker cleared",
-				"audit", "publish_recovery", "outcome", "publish_not_applied", "stream_session_id", row.StreamSessionID, "generation", row.Generation)
-			row.PublishRequestedAt = nil
-			row.Cleanup.Refs["recovery"] = "publish_not_applied"
-			j.blocker(row, "publish_recovered_not_applied")
-			return j.hold(ctx, row, nil)
+			return j.observeUnpublished(ctx, row)
 		}
 		j.logger.Error("p0 media publish recovery: ending the Live and stopping the egress",
 			"audit", "publish_recovery", "outcome", "ending_live", "stream_session_id", row.StreamSessionID,
@@ -493,4 +493,46 @@ func (j *P0MediaJoin) resolvePublish(ctx context.Context, row *domain.P0MediaSes
 		return err
 	}
 	return nil
+}
+
+const (
+	refUnpublishedFirst = "unpublished_first_at"
+	refUnpublishedLast  = "unpublished_last_at"
+)
+
+func refTime(row *domain.P0MediaSession, key string) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339, row.Cleanup.Refs[key])
+	return t, err == nil
+}
+
+// observeUnpublished handles an UNPUBLISHED reading of a Live whose publish was requested. One such
+// reading proves nothing: the request may still be in flight and land later. The intent is cleared only
+// when (1) the observation window since publish_requested_at has passed, so the request can no longer be
+// outstanding, AND (2) this is at least the second UNPUBLISHED reading, UnpublishedRecheckGap after the
+// first. Any other reading (LIVE, anything unknown, a read error) takes the end-and-stop path, which is
+// the safe default: the Live is Livento-created, so ending it is always allowed.
+func (j *P0MediaJoin) observeUnpublished(ctx context.Context, row *domain.P0MediaSession) error {
+	now := j.clock.Now()
+	if row.Cleanup.Refs == nil {
+		row.Cleanup.Refs = map[string]string{}
+	}
+	stamp := now.UTC().Format(time.RFC3339)
+	first, seen := refTime(row, refUnpublishedFirst)
+	if !seen {
+		row.Cleanup.Refs[refUnpublishedFirst], row.Cleanup.Refs[refUnpublishedLast] = stamp, stamp
+		j.blocker(row, "publish_unconfirmed_observing")
+		return j.hold(ctx, row, nil)
+	}
+	row.Cleanup.Refs[refUnpublishedLast] = stamp
+	if now.Sub(first) < j.cfg.UnpublishedRecheckGap || now.Sub(*row.PublishRequestedAt) < j.cfg.PublishObservationWindow {
+		return j.hold(ctx, row, nil)
+	}
+	j.logger.Warn("p0 media publish recovery: two UNPUBLISHED readings after the observation window; the publish did not take effect",
+		"audit", "publish_recovery", "outcome", "publish_not_applied", "stream_session_id", row.StreamSessionID, "generation", row.Generation)
+	row.PublishRequestedAt = nil
+	row.Cleanup.Refs["recovery"] = "publish_not_applied"
+	delete(row.Cleanup.Refs, refUnpublishedFirst)
+	delete(row.Cleanup.Refs, refUnpublishedLast)
+	j.blocker(row, "publish_recovered_not_applied")
+	return j.hold(ctx, row, nil)
 }

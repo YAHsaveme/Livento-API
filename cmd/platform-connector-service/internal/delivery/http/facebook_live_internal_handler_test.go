@@ -1,8 +1,11 @@
 package httpdelivery
 
 import (
+	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/safeerr"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -47,6 +50,22 @@ func TestFacebookLiveInternalRoutesRequireTheBearerSecret(t *testing.T) {
 		internalRouter("internal-secret").ServeHTTP(rec, req)
 		if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), "rtmp") {
 			t.Errorf("%s no service = %d %s", p.path, rec.Code, rec.Body)
+		}
+	}
+}
+
+// G2: arbitrary provider strings in the binding and health views come out only as an enum word.
+func TestInternalViewsEmitOnlyEnumShapes(t *testing.T) {
+	status := regexp.MustCompile(`^$|^[A-Z][A-Z0-9_]{0,39}$`)
+	health := regexp.MustCompile(`^$|^[a-z][a-z0-9_]{0,23}$`)
+	for _, hostile := range safeerr.HostileStrings() {
+		v := viewOf(&domain.FacebookLiveBinding{ProviderStatus: hostile})
+		if !status.MatchString(v.ProviderStatus) || strings.Contains(v.ProviderStatus, "kq9z") {
+			t.Errorf("binding provider_status from %q = %q", hostile, v.ProviderStatus)
+		}
+		h := healthView(hostile, hostile)
+		if !status.MatchString(h["provider_status"]) || !health.MatchString(h["stream_health"]) || len(h) != 2 {
+			t.Errorf("health view from %q = %v", hostile, h)
 		}
 	}
 }

@@ -63,8 +63,13 @@ type internalBinding struct {
 	ProviderStatus    string `json:"provider_status"`
 }
 
+// healthView is the allowlisted health answer: a status enum and a health word, nothing else.
+func healthView(status, streamHealth string) map[string]string {
+	return map[string]string{"provider_status": safeerr.StatusEnum(status), "stream_health": safeerr.HealthEnum(streamHealth)}
+}
+
 func viewOf(b *domain.FacebookLiveBinding) internalBinding {
-	return internalBinding{BindingID: b.ID, State: b.State, DestinationID: b.DestinationID, ExternalSessionID: b.ExternalSessionID, ProviderStatus: safeerr.Redact(b.ProviderStatus, 64)}
+	return internalBinding{BindingID: b.ID, State: b.State, DestinationID: b.DestinationID, ExternalSessionID: b.ExternalSessionID, ProviderStatus: safeerr.StatusEnum(b.ProviderStatus)}
 }
 
 func (h *FacebookLiveInternalHandler) ids(r *http.Request) (string, string) {
@@ -97,7 +102,7 @@ func (h *FacebookLiveInternalHandler) Health(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	response.JSON(w, r, http.StatusOK, map[string]string{"provider_status": safeerr.Redact(health.Status, 64), "stream_health": safeerr.Redact(health.StreamHealth, 64)})
+	response.JSON(w, r, http.StatusOK, healthView(health.Status, health.StreamHealth))
 }
 
 func (h *FacebookLiveInternalHandler) write(w http.ResponseWriter, r *http.Request, binding *domain.FacebookLiveBinding, err error) {

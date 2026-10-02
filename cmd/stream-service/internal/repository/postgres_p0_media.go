@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/livento/livento/pkg/safeerr"
 	"strings"
 	"time"
 
@@ -202,6 +203,7 @@ func (r *PostgresP0MediaRepository) SaveMediaSession(ctx context.Context, m *dom
 	if m.ClaimToken == "" {
 		return domain.ErrMediaClaimStale
 	}
+	m.Cleanup.LastErrorClass = safeerr.Code(m.Cleanup.LastErrorClass)
 	cleanup, err := json.Marshal(m.Cleanup)
 	if err != nil {
 		return err
@@ -221,7 +223,7 @@ func (r *PostgresP0MediaRepository) SaveMediaSession(ctx context.Context, m *dom
 			m.TenantID, m.StreamSessionID, m.Generation, string(m.State), m.StateEnteredAt,
 			m.BindingID, m.DestinationID, m.ExternalLiveID, m.RoomName, m.AvatarIdentity, m.SourceID, m.EgressID,
 			m.ReadinessID, m.ReadinessRecordedAt, m.PublishRequestedAt, m.LiveConfirmedAt,
-			cleanup, m.LastErrorClass, releaseLease, m.ClaimToken)
+			cleanup, safeerr.Code(m.LastErrorClass), releaseLease, m.ClaimToken)
 		if err != nil || tag.RowsAffected() == 1 {
 			return err
 		}

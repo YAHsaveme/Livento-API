@@ -151,21 +151,65 @@ func TestPublishRecoveryUnresolvedIsRetriedAcrossRestartsWithoutRepeatingDoneSte
 	}
 }
 
-func TestPublishRecoveryClearsTheMarkerWhenFacebookNeverPublished(t *testing.T) {
+// A single UNPUBLISHED reading proves nothing: the publish may still land. The intent is cleared only
+// after the observation window AND a second reading separated in time.
+func TestPublishRecoveryClearsTheMarkerOnlyAfterWindowAndTwoReadings(t *testing.T) {
 	h := recoveryHarness(t)
-	h.platform.publishErr = errors.New("rejected") // definite: the Live stays UNPUBLISHED
+	h.platform.publishErr = errors.New("rejected") // no effect: the Live stays UNPUBLISHED
 	if err := h.join.PrepareGoLive(context.Background(), testTenant, testSession); err == nil {
 		t.Fatal("setup")
 	}
+	marker := func() bool { return h.repo.only(t).PublishRequestedAt != nil }
 	h.clock.Advance(2 * time.Minute)
+	h.tick() // first UNPUBLISHED reading, inside the window
+	h.clock.Advance(31 * time.Second)
+	h.tick() // second reading, still inside the 3 minute window
+	if !marker() {
+		t.Fatal("the intent was cleared inside the observation window")
+	}
+	h.clock.Advance(time.Minute) // window passed
 	h.tick()
 	end, stop := h.counts()
 	row := h.repo.only(t)
-	if end != 0 || stop != 0 || row.PublishRequestedAt != nil || row.State != domain.MediaStateReady || row.Cleanup.Refs["recovery"] != "publish_not_applied" {
-		t.Fatalf("end=%d stop=%d state=%s marker=%v refs=%v: an unpublished Live must keep its READY session and egress", end, stop, row.State, row.PublishRequestedAt, row.Cleanup.Refs)
+	if marker() || end != 0 || stop != 0 || row.State != domain.MediaStateReady || row.Cleanup.Refs["recovery"] != "publish_not_applied" {
+		t.Fatalf("end=%d stop=%d state=%s marker=%v refs=%v", end, stop, row.State, marker(), row.Cleanup.Refs)
 	}
 	if !h.egressRunning() {
 		t.Fatal("the egress of a READY session was stopped")
+	}
+}
+
+func TestPublishRecoveryNeverClearsOnASingleReading(t *testing.T) {
+	h := recoveryHarness(t)
+	h.platform.publishErr = errors.New("rejected")
+	_ = h.join.PrepareGoLive(context.Background(), testTenant, testSession)
+	h.clock.Advance(10 * time.Minute) // far past the window, but only ONE reading so far
+	h.tick()
+	if h.repo.only(t).PublishRequestedAt == nil {
+		t.Fatal("one UNPUBLISHED reading cleared the intent")
+	}
+}
+
+// The ambiguous call lands AFTER an UNPUBLISHED reading: the next reading sees it and the Live is ended
+// exactly once and the egress stopped exactly once.
+func TestLatePublishAfterAnUnpublishedReadingIsEndedOnce(t *testing.T) {
+	h := recoveryHarness(t)
+	h.platform.publishErr = errors.New("timed out") // the request is still in flight
+	_ = h.join.PrepareGoLive(context.Background(), testTenant, testSession)
+	h.clock.Advance(2 * time.Minute)
+	h.tick() // UNPUBLISHED reading #1
+	h.platform.mu.Lock()
+	h.platform.live = true // the late publish lands
+	h.platform.mu.Unlock()
+	h.clock.Advance(40 * time.Second)
+	h.tick() // reading #2 shows LIVE_NOW: end path
+	assertEndedOnce(t, h)
+	h.clock.Advance(time.Minute)
+	h.tick()
+	h.tick()
+	assertEndedOnce(t, h)
+	if end, _ := h.counts(); end != 1 {
+		t.Fatalf("Live ended %d times, want exactly once", end)
 	}
 }
 

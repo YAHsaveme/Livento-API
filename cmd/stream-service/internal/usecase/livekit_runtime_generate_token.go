@@ -8,7 +8,6 @@ import (
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	liventoLiveKit "github.com/livento/livento/pkg/livekit"
 	"github.com/livento/livento/pkg/safeerr"
-	"net/url"
 	"strings"
 )
 
@@ -153,7 +152,7 @@ func mapLiveKitEgress(info *lkproto.EgressInfo) *domain.LiveKitEgressInfo {
 	files := make([]domain.LiveKitFileInfo, 0, len(info.GetFileResults()))
 	for _, file := range info.GetFileResults() {
 		files = append(files, domain.LiveKitFileInfo{
-			Filename: safeerr.Redact(file.GetFilename(), 200),
+			Filename: safeerr.SafeFilename(file.GetFilename()),
 			Location: redactOutputLocation(file.GetLocation()),
 			Size:     file.GetSize(),
 		})
@@ -179,24 +178,8 @@ func mapLiveKitEgress(info *lkproto.EgressInfo) *domain.LiveKitEgressInfo {
 // response: a stable class. The free text (which can echo the destination or a stream key) is dropped.
 func providerErrorClass(text string) string { return safeerr.ClassOfText(text) }
 
-func redactOutputLocation(value string) string {
-	value = strings.TrimSpace(safeerr.Normalize(value))
-	if value == "" {
-		return ""
-	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "[redacted]"
-	}
-	parsed.User = nil
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-	redacted := parsed.Scheme + "://" + parsed.Host
-	if parsed.Path != "" && parsed.Path != "/" {
-		redacted += "/…"
-	}
-	return redacted
-}
+// redactOutputLocation is the allowlisted public form of a provider location: scheme://host[:port][/…].
+func redactOutputLocation(value string) string { return safeerr.HostOnlyLocation(value) }
 
 func containsDirectOutputSecrets(req domain.LiveKitStartEgressRequest) bool {
 	if len(req.RTMPURLs) > 0 || len(req.StreamOutputs) > 0 {

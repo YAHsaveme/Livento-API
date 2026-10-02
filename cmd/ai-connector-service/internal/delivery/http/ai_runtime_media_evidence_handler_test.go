@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/livento/livento/pkg/safeerr"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -89,5 +93,23 @@ func TestMediaEvidenceRoutesRelayAndMapRejections(t *testing.T) {
 	}
 	if rec := do(http.MethodPost, "/internal/v1/ai-runtime/sessions/t1/s1/execution/evidence", `not json`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad json status = %d", rec.Code)
+	}
+}
+
+// G2: whatever text an error carries, the evidence response is a fixed message.
+func TestMediaErrorResponsesAreFixedTextForAnyErrorString(t *testing.T) {
+	for _, hostile := range safeerr.HostileStrings() {
+		for _, err := range []error{
+			fmt.Errorf("%w: %s", domain.ErrValidation, hostile),
+			fmt.Errorf("%w: %s", domain.ErrAIRuntimeInvalidTransition, hostile),
+			errors.New(hostile),
+		} {
+			rec := httptest.NewRecorder()
+			(&AIRuntimeOperatorHandler{}).writeMediaError(rec, httptest.NewRequest(http.MethodPost, "/", nil), err)
+			body := rec.Body.String()
+			if strings.Contains(body, "kq9z") || (hostile != "" && strings.TrimSpace(hostile) != "" && strings.Contains(body, strings.TrimSpace(hostile)) && len(strings.TrimSpace(hostile)) > 8) {
+				t.Errorf("response echoes the error text %q: %s", hostile, body)
+			}
+		}
 	}
 }

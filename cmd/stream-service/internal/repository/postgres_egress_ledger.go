@@ -126,7 +126,7 @@ func (r *postgresStreamRepo) SettleEgressRecords(ctx context.Context, tenantID, 
 
 // MarkEgressStopPending doubles the delay after every failure (30 s, 60 s, ... capped at 10 min).
 func (r *postgresStreamRepo) MarkEgressStopPending(ctx context.Context, tenantID, sessionID, lastError string) error {
-	lastError = safeerr.Redact(lastError, 500) // belt and braces: no caller can persist a raw provider error
+	lastError = safeerr.ClassOnly(lastError) // allowlist: only a stable class is ever stored
 	return r.ledgerTx(ctx, tenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
 			UPDATE session_egress_ledger

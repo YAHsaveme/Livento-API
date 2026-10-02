@@ -3,8 +3,10 @@ package repository
 import (
 	"context"
 	"errors"
+	"github.com/livento/livento/pkg/safeerr"
 	"net/url"
 	"os"
+	"regexp"
 	"testing"
 	"time"
 
@@ -633,6 +635,29 @@ func TestP0MediaStaleClaimCannotOverwriteOrReleaseTheNewerClaim(t *testing.T) {
 		// Rows that were only read carry no token and cannot be saved at all.
 		if err := e.repo.SaveMediaSession(ctx, rows[0], true); !errors.Is(err, domain.ErrMediaClaimStale) {
 			t.Fatalf("save of a listed row = %v", err)
+		}
+	})
+}
+
+// G2: the blocker class column only ever holds a machine code, whatever the worker passes.
+func TestP0MediaLastErrorClassIsAlwaysAMachineCode(t *testing.T) {
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		id := e.id(uuid.NewString())
+		row, ok, err := e.repo.ClaimMediaSession(ctx, id, time.Now(), time.Minute)
+		if err != nil || !ok {
+			t.Fatal(err)
+		}
+		shape := regexp.MustCompile(`^[A-Za-z0-9_:.\-]{0,80}$|^invalid$`)
+		for _, hostile := range safeerr.HostileStrings() {
+			row.LastErrorClass, row.Cleanup.LastErrorClass = hostile, hostile
+			if err := e.repo.SaveMediaSession(ctx, row, false); err != nil {
+				t.Fatalf("%q: %v", hostile, err)
+			}
+			rows, _ := e.repo.ListMediaSessions(ctx, e.tenant, e.session)
+			if len(rows) != 1 || !shape.MatchString(rows[0].LastErrorClass) || !shape.MatchString(rows[0].Cleanup.LastErrorClass) {
+				t.Fatalf("hostile %q stored as %q / %q", hostile, rows[0].LastErrorClass, rows[0].Cleanup.LastErrorClass)
+			}
 		}
 	})
 }

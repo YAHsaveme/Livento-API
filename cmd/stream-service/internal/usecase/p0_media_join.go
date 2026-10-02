@@ -34,8 +34,15 @@ type P0MediaJoinConfig struct {
 	// before the recovery resolves it (default 30s). GoLive also holds the per-session GoLive lock,
 	// which recovery takes, so the grace only keeps recovery out of the way of a running GoLive.
 	PublishRecoveryGrace time.Duration
-	Interval             time.Duration
-	BatchSize            int
+	// PublishObservationWindow is how long after publish_requested_at an UNPUBLISHED reading can still be
+	// overtaken by the publish request itself (a timed-out call may land late). It must exceed the
+	// provider call deadline plus a margin (default 3 minutes; the internal call deadline is 5 s, the
+	// Graph client adds its own bounded retries). Only after it, and only with a second UNPUBLISHED
+	// reading UnpublishedRecheckGap after a first one, is the intent considered not applied.
+	PublishObservationWindow time.Duration
+	UnpublishedRecheckGap    time.Duration
+	Interval                 time.Duration
+	BatchSize                int
 }
 
 func (c P0MediaJoinConfig) withDefaults() P0MediaJoinConfig {
@@ -59,6 +66,12 @@ func (c P0MediaJoinConfig) withDefaults() P0MediaJoinConfig {
 	}
 	if c.PublishRecoveryGrace <= 0 {
 		c.PublishRecoveryGrace = 30 * time.Second
+	}
+	if c.PublishObservationWindow <= 0 {
+		c.PublishObservationWindow = 3 * time.Minute
+	}
+	if c.UnpublishedRecheckGap <= 0 {
+		c.UnpublishedRecheckGap = 30 * time.Second
 	}
 	if c.MaxCleanupAttempts <= 0 {
 		c.MaxCleanupAttempts = 5

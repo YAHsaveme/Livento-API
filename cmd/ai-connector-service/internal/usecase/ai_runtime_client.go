@@ -158,23 +158,37 @@ func resolveLiveInputOutcome(eventID string, upstream *domain.AIRuntimeEventsRes
 		)
 	}
 	outcome := upstream.Events[0]
-	// Every upstream string below reaches error_message, ai_job_id, a status
-	// column or a log line. A 2xx body is as untrusted as an error body: a NUL
-	// or invalid UTF-8 would fail the durable write and strand the identity.
-	outcome.EventID = cleanUpstreamText(outcome.EventID)
-	outcome.Status = cleanUpstreamText(outcome.Status)
-	outcome.Reason = cleanUpstreamText(outcome.Reason)
-	outcome.CommentID = cleanUpstreamText(outcome.CommentID)
-	if got := firstNonEmpty(outcome.EventID); got != "" && got != eventID {
+	// Identity and protocol fields are compared exactly as received. Repairing
+	// them first would change their meaning: a NUL-stripped id could match the
+	// sent one, a NUL-only id would read as absent, truncation would make a
+	// prefix match, and "not_\x00ready" would read as not_ready. Only free text
+	// bound for a text column or a log is cleaned, and only as a copy.
+	if outcome.EventID != "" && outcome.EventID != eventID {
 		return domain.AIRuntimeEventOutcome{}, fmt.Errorf(
 			"%w: ai runtime per-event outcome is for event %q, want %q",
-			domain.ErrAIRuntimeUnavailable, got, eventID,
+			domain.ErrAIRuntimeUnavailable, cleanUpstreamText(outcome.EventID), cleanUpstreamText(eventID),
 		)
 	}
-	if outcome.Status = firstNonEmpty(outcome.Status); outcome.Status == "" {
-		outcome.Status = domain.LiveChatDeliveryStatusUnknown
-	}
+	outcome.Status = knownLiveInputStatus(outcome.Status)
+	outcome.Reason = cleanUpstreamText(outcome.Reason)
+	// CommentID is the Runtime job identity and stays raw here; the usecase
+	// writes a sanitized copy to its text column.
 	return outcome, nil
+}
+
+// knownLiveInputStatus accepts only the exact protocol statuses. An absent or
+// unrecognized value (including one that merely resembles a known status after
+// repair) is unknown, which stays retryable and is never read as delivered.
+func knownLiveInputStatus(status string) string {
+	switch status {
+	case domain.LiveChatDeliveryStatusAccepted, domain.LiveChatDeliveryStatusRouted,
+		domain.LiveChatDeliveryStatusConsumed, domain.LiveChatDeliveryStatusNotReady,
+		domain.LiveChatDeliveryStatusNonDeliverable, domain.LiveChatDeliveryStatusRejected,
+		domain.LiveChatDeliveryStatusDuplicate, domain.LiveChatDeliveryStatusUnknown:
+		return status
+	default:
+		return domain.LiveChatDeliveryStatusUnknown
+	}
 }
 
 func (c *HTTPAIRuntimeClient) postJSON(ctx context.Context, path string, req any, dst any, requestID, idempotencyKey string) error {

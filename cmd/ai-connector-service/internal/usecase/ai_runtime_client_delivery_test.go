@@ -332,3 +332,74 @@ func TestAIRuntimeErrorDetailIsNotTruncatedWhenShort(t *testing.T) {
 		t.Fatalf("detail = %q, want it untouched", httpErr.Detail)
 	}
 }
+
+// Identity and protocol fields are compared exactly as received; they must
+// never be repaired (NUL stripped, truncated) before the comparison.
+func TestSubmitLiveInputEventIdentityIsComparedExactlyBeforeSanitizing(t *testing.T) {
+	long := strings.Repeat("é", maxRuntimeErrorDetailRunes+44)
+	short := strings.Repeat("é", maxRuntimeErrorDetailRunes)
+	cases := []struct {
+		name     string
+		sent     string
+		upstream string // JSON string body of event_id
+		wantOK   bool
+	}{
+		{"nul inside upstream id does not match the stripped id", "abc", `a\u0000bc`, false},
+		{"nul-only upstream id is a mismatch, not an absent id", "abc", `\u0000`, false},
+		{"256-rune prefix of a longer sent id does not match", long, short, false},
+		{"exact echo of an id longer than 256 runes matches", long, long, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := deliveryProbe(t, `{"accepted":1,"events":[{"event_id":"`+tc.upstream+`","status":"routed"}]}`)
+			req := deliveryRequest()
+			req.IdempotencyKey = tc.sent
+
+			resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", req)
+			if tc.wantOK {
+				if err != nil || resp.Status != domain.LiveChatDeliveryStatusRouted {
+					t.Fatalf("SubmitLiveInput() = %+v/%v, want routed", resp, err)
+				}
+				return
+			}
+			if !errors.Is(err, domain.ErrAIRuntimeUnavailable) {
+				t.Fatalf("SubmitLiveInput() = %+v/%v, want an identity mismatch failure", resp, err)
+			}
+		})
+	}
+}
+
+func TestSubmitLiveInputDoesNotRepairProtocolStatus(t *testing.T) {
+	for _, tc := range []struct{ name, status, notWant string }{
+		{"not_ready with a NUL", `not_\u0000ready`, domain.LiveChatDeliveryStatusNotReady},
+		{"routed with a NUL", `rou\u0000ted`, domain.LiveChatDeliveryStatusRouted},
+		{"unrecognized status", `queued`, "queued"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := deliveryProbe(t, `{"accepted":1,"events":[{"event_id":"idem-1","status":"`+tc.status+`"}]}`)
+
+			resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest())
+			if err != nil {
+				t.Fatalf("SubmitLiveInput() error = %v", err)
+			}
+			if resp.Status == tc.notWant || resp.Status != domain.LiveChatDeliveryStatusUnknown {
+				t.Fatalf("status = %q, want unknown (retryable, never repaired into %q)", resp.Status, tc.notWant)
+			}
+			if !domain.IsLiveChatStatusRetryable(resp.Status) {
+				t.Fatalf("status %q must stay retryable", resp.Status)
+			}
+		})
+	}
+}
+
+func TestSubmitLiveInputKeepsRawCommentIdentity(t *testing.T) {
+	client := deliveryProbe(t, `{"accepted":1,"events":[{"event_id":"idem-1","status":"routed","comment_id":"job\u0000-1"}]}`)
+
+	resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest())
+	if err != nil {
+		t.Fatalf("SubmitLiveInput() error = %v", err)
+	}
+	if resp.AIJobID != "job\x00-1" {
+		t.Fatalf("AIJobID = %q, want the raw Runtime identity (sanitized only where persisted)", resp.AIJobID)
+	}
+}

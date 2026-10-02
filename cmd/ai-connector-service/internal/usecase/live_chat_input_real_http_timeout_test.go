@@ -367,7 +367,9 @@ func realHTTPTimeoutUsecaseWithTimeout(rt *ambiguousRuntime, store domain.AIRequ
 		DefaultAISessionID: "ai-sess-1",
 		IdempotencyStore:   store,
 		RetryBackoffs:      []time.Duration{time.Millisecond, time.Millisecond},
-		RequestTimeout:     5 * time.Second,
+		// The per-attempt context deadline sits above the client timeout so the
+		// client timeout under test is the binding one, not an accidental cap.
+		RequestTimeout: timeout + 5*time.Second,
 		// Real clock: the claim lock is compared against wall time, so a frozen
 		// clock would make every lock look already expired.
 	})
@@ -511,19 +513,20 @@ func TestRealHTTPRedeliveryDuringUnansweredWindowDoesNotDuplicate(t *testing.T) 
 		event := realHTTPTimeoutEvent(b.tenantID, now)
 
 		ctx, cancel := context.WithCancel(context.Background())
-		first := make(chan *domain.LiveChatInputResult, 1)
+		workerDone := make(chan struct{}) // closed, never consumed: any number of waiters
+		var workerResult *domain.LiveChatInputResult
 		go func() {
-			r, _ := uc.HandleChatEvent(ctx, event)
-			first <- r
+			defer close(workerDone)
+			workerResult, _ = uc.HandleChatEvent(ctx, event)
 		}()
 		// Registered after the runtime's cleanup so it runs first: cancel the
 		// worker, release the gate, and join, so a failure cannot leave it
-		// running against closing resources.
+		// running against closing resources. An early failure joins promptly.
 		t.Cleanup(func() {
 			cancel()
 			rt.unblock()
 			select {
-			case <-first:
+			case <-workerDone:
 			case <-time.After(10 * time.Second):
 				t.Error("first worker did not stop")
 			}
@@ -535,8 +538,8 @@ func TestRealHTTPRedeliveryDuringUnansweredWindowDoesNotDuplicate(t *testing.T) 
 			t.Fatal("runtime never received the first request")
 		}
 		select {
-		case res := <-first:
-			t.Fatalf("first worker returned while the runtime still holds its request: %+v", res)
+		case <-workerDone:
+			t.Fatal("first worker returned while the runtime still holds its request")
 		default:
 		}
 
@@ -549,15 +552,14 @@ func TestRealHTTPRedeliveryDuringUnansweredWindowDoesNotDuplicate(t *testing.T) 
 		}
 
 		rt.unblock() // the held request is finally answered: a late success
-		var res *domain.LiveChatInputResult
 		select {
-		case res = <-first:
+		case <-workerDone:
 		case <-time.After(10 * time.Second):
 			t.Fatal("first worker never finished after the gate opened")
 		}
-		first <- res // keep the cleanup join satisfied
-		if res.Status != domain.LiveChatDeliveryStatusRouted {
-			t.Fatalf("first delivery = %q, want routed", res.Status)
+		res := workerResult
+		if res == nil || res.Status != domain.LiveChatDeliveryStatusRouted {
+			t.Fatalf("first delivery = %+v, want routed", res)
 		}
 		reqs := rt.requests()
 		if len(reqs) != 1 {
@@ -617,8 +619,8 @@ func TestRealHTTPRefusedEventReasonIsSanitizedBeforePersistence(t *testing.T) {
 		if status, rows := b.state(t, res.IdempotencyKey); status != string(domain.AIRequestStatusNonDeliverable) || rows != 1 {
 			t.Fatalf("durable identity = %q (%d rows), want one non_deliverable row (the write must not have failed)", status, rows)
 		}
-		if msg := b.errorMessage(t, res.IdempotencyKey); msg == "" || strings.ContainsRune(msg, 0) || !utf8.ValidString(msg) {
-			t.Fatalf("persisted error_message = %q, want a non-empty valid string", msg)
+		if msg := b.errorMessage(t, res.IdempotencyKey); msg == "" || strings.ContainsRune(msg, 0) || !utf8.ValidString(msg) || utf8.RuneCountInString(msg) > maxRuntimeErrorDetailRunes {
+			t.Fatalf("persisted error_message = %q, want a non-empty valid string of at most 256 runes", msg)
 		}
 	})
 }
@@ -628,4 +630,42 @@ func TestRealHTTPRefusedEventReasonIsSanitizedBeforePersistence(t *testing.T) {
 func isExtensionCreateRace(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "pg_extension_name_index"
+}
+
+// The job id is the Runtime identity: the client returns it raw, and the
+// durable write must still succeed when it carries a NUL (ai_job_id is text,
+// the response payload is jsonb, and both refuse NUL).
+func TestRealHTTPJobIDWithNULIsPersistedAsSanitizedCopy(t *testing.T) {
+	forEachTimeoutBackend(t, func(t *testing.T, b timeoutBackend) {
+		now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Events []struct {
+					EventID string `json:"event_id"`
+				} `json:"events"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"accepted":1,"events":[{"event_id":"` + body.Events[0].EventID +
+				`","status":"routed","comment_id":"job\u0000-1"}]}`))
+		}))
+		t.Cleanup(srv.Close)
+		client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{BaseURL: srv.URL, Timeout: realHTTPClientTimeout})
+		uc := NewLiveChatInputUsecase(client, nil, LiveChatInputOptions{
+			DefaultAISessionID: "ai-sess-1",
+			IdempotencyStore:   &countingStore{inner: b.store},
+			RequestTimeout:     5 * time.Second,
+		})
+
+		res, err := uc.HandleChatEvent(context.Background(), realHTTPTimeoutEvent(b.tenantID, now))
+		if err != nil || res.Status != domain.LiveChatDeliveryStatusRouted {
+			t.Fatalf("HandleChatEvent() = %+v/%v, want routed", res, err)
+		}
+		if status, rows := b.state(t, res.IdempotencyKey); status != string(domain.AIRequestStatusCompleted) || rows != 1 {
+			t.Fatalf("durable identity = %q (%d rows), want one completed row (the NUL must not fail the write)", status, rows)
+		}
+		if strings.ContainsRune(res.AIJobID, 0) {
+			t.Fatalf("result AIJobID = %q, want a sanitized copy", res.AIJobID)
+		}
+	})
 }

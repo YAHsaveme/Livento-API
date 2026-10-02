@@ -240,6 +240,11 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 		return u.reportDeliveryFailure(ctx, event, message, aiSessionID, request, claimAttempt, attempts, err)
 	}
 
+	// The job id is the Runtime identity and has no logic here. What reaches the
+	// ai_job_id column, the response payload (jsonb refuses NUL) and the result
+	// is a sanitized copy bounded to the column width.
+	response.AIJobID = truncateRunes(sanitizeRuntimeErrorDetail(response.AIJobID), 255)
+
 	// A retryable outcome must not consume the stable identity: the claim is
 	// released so a later attempt can still deliver.
 	if domain.IsLiveChatStatusRetryable(response.Status) {

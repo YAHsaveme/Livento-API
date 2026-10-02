@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/facebookapi"
@@ -334,6 +336,81 @@ func TestFacebookCollectorFencesStaleOrReboundClaimBeforeIntakeAndCursor(t *test
 	}
 	if len(ingestor.requests) != 0 || repository.completedCursor != "" || repository.backoffCode != "" {
 		t.Fatalf("stale claim wrote intake or cursor: requests=%d cursor=%q backoff=%q", len(ingestor.requests), repository.completedCursor, repository.backoffCode)
+	}
+}
+
+type perCommentFacebookIngestor struct {
+	fakeCanonicalChatIngestor
+	errs map[string]error
+}
+
+func (i *perCommentFacebookIngestor) IngestFacebookChatMessage(ctx context.Context, request domain.ChatMessageRequest, fence domain.FacebookCommentIntakeFence) (*domain.IngestionResult, error) {
+	if err := i.errs[request.PlatformMessageID]; err != nil {
+		return nil, err
+	}
+	return i.fakeCanonicalChatIngestor.IngestFacebookChatMessage(ctx, request, fence)
+}
+
+func TestFacebookCollectorQuarantinesNonRetryableCanonicalErrorsAndAdvancesCursor(t *testing.T) {
+	now := time.Date(2026, time.October, 2, 1, 0, 0, 0, time.UTC)
+	long := strings.Repeat("ế", 1001)
+	cases := []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"over limit", &ValidationError{Message: facebookOverLimitMessage}, domain.FacebookCommentQuarantineOverLimit},
+		{"identity conflict", &ValidationError{Message: domain.ErrCommentIdempotencyConflict.Error(), Cause: domain.ErrCommentIdempotencyConflict}, domain.FacebookCommentQuarantineIdentityConflict},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repository := &fakeLiveCommentBindingRepository{binding: facebookBinding(now.Add(-time.Minute))}
+			ingestor := &perCommentFacebookIngestor{errs: map[string]error{"bad": tc.err}}
+			raw := now.Format(time.RFC3339Nano)
+			collector := testFacebookCollector(repository, &fakeFacebookLiveAPI{page: &facebookapi.LiveVideoCommentPage{
+				AfterCursor: "cursor-2", PollingInterval: 3 * time.Second,
+				Comments: []facebookapi.LiveVideoComment{
+					{ID: "bad", AuthorID: "viewer-1", Message: long, CreatedTime: now, CreatedTimeRaw: raw},
+					{ID: "valid", AuthorID: "viewer-2", Message: "ok", CreatedTime: now, CreatedTimeRaw: raw},
+				},
+			}}, ingestor, &fakeCollectorTokenProvider{token: "page-token"}, now)
+			if err := collector.runCycle(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if len(ingestor.requests) != 1 || ingestor.requests[0].PlatformMessageID != "valid" {
+				t.Fatalf("canonical requests = %#v", ingestor.requests)
+			}
+			if len(repository.quarantines) != 1 || repository.quarantines[0].SourceCommentID != "bad" || repository.quarantines[0].Reason != tc.reason {
+				t.Fatalf("quarantines = %#v", repository.quarantines)
+			}
+			if n := utf8.RuneCountInString(repository.quarantines[0].Message); n != domain.FacebookCommentQuarantineMessageMaxRunes {
+				t.Fatalf("quarantined message runes = %d", n)
+			}
+			if repository.completedCursor != "cursor-2" || repository.backoffCode != "" {
+				t.Fatalf("cursor/backoff = %q/%q", repository.completedCursor, repository.backoffCode)
+			}
+		})
+	}
+}
+
+func TestFacebookCollectorKeepsBackingOffForRetryableCanonicalErrorsAmongOtherComments(t *testing.T) {
+	now := time.Date(2026, time.October, 2, 1, 5, 0, 0, time.UTC)
+	ingestor := &perCommentFacebookIngestor{errs: map[string]error{
+		"transient": errors.New("inbox unavailable"),
+		"mismatch":  &ValidationError{Message: domain.ErrCommentBindingMismatch.Error(), Cause: domain.ErrCommentBindingMismatch},
+	}}
+	raw := now.Format(time.RFC3339Nano)
+	for _, id := range []string{"transient", "mismatch"} {
+		repository := &fakeLiveCommentBindingRepository{binding: facebookBinding(now.Add(-time.Minute))}
+		collector := testFacebookCollector(repository, &fakeFacebookLiveAPI{page: &facebookapi.LiveVideoCommentPage{
+			AfterCursor: "cursor-2", Comments: []facebookapi.LiveVideoComment{{ID: id, Message: "x", CreatedTime: now, CreatedTimeRaw: raw}},
+		}}, ingestor, &fakeCollectorTokenProvider{token: "page-token"}, now)
+		if err := collector.runCycle(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if repository.completedCursor != "" || repository.backoffCode != "canonical_ingestion_failed" || len(repository.quarantines) != 0 {
+			t.Fatalf("%s: cursor/backoff/quarantines = %q/%q/%d", id, repository.completedCursor, repository.backoffCode, len(repository.quarantines))
+		}
 	}
 }
 

@@ -15,6 +15,9 @@ import (
 	"github.com/livento/livento/pkg/eventbus"
 )
 
+// facebookOverLimitMessage is the canonical text-limit violation message.
+const facebookOverLimitMessage = "comment text must be valid UTF-8 and contain at most 1000 Unicode code points"
+
 type ValidationError struct {
 	Message string
 	Cause   error
@@ -295,7 +298,7 @@ func (u *IngestionUsecase) normalizeChat(req domain.ChatMessageRequest) (domain.
 		return domain.NormalizedChatMessage{}, &ValidationError{Message: "message or text is required"}
 	}
 	if !utf8.ValidString(message) || utf8.RuneCountInString(message) > 1000 {
-		return domain.NormalizedChatMessage{}, &ValidationError{Message: "comment text must be valid UTF-8 and contain at most 1000 Unicode code points"}
+		return domain.NormalizedChatMessage{}, &ValidationError{Message: facebookOverLimitMessage}
 	}
 
 	facebookGraphComment := platform == domain.PlatformFacebook && metadataString(req.Metadata, "source") == "facebook_graph_api"

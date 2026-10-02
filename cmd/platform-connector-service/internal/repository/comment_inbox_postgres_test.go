@@ -50,6 +50,21 @@ func TestCanonicalCommentContentHashRejectsTimestampIdentityDrift(t *testing.T) 
 	}
 }
 
+func TestCanonicalCommentContentHashIgnoresClockDerivedTimestampForNonFacebook(t *testing.T) {
+	for _, platform := range []string{domain.PlatformTwitch, "youtube"} {
+		first := domain.NormalizedChatMessage{
+			TenantID: "tenant-1", SessionID: "session-1", Platform: platform,
+			PlatformAccountID: "acct-1", PlatformMessageID: "msg-1", NormalizedText: "hello",
+			ReceivedAt: time.Date(2026, time.October, 2, 1, 0, 0, 0, time.UTC),
+		}
+		redelivered := first
+		redelivered.ReceivedAt = first.ReceivedAt.Add(37 * time.Second)
+		if canonicalCommentContentHash(first) != canonicalCommentContentHash(redelivered) {
+			t.Fatalf("%s redelivery with a different processing-clock timestamp changed the content hash", platform)
+		}
+	}
+}
+
 func TestCommentInboxMigrationEnforcesDurabilityAndTenantBinding(t *testing.T) {
 	path := filepath.Join("..", "..", "..", "..", "migrations", "000028_platform_comment_inbox.up.sql")
 	raw, err := os.ReadFile(path)

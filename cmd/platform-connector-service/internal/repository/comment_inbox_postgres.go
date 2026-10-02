@@ -534,7 +534,7 @@ func canonicalCommentDedupeKey(message domain.NormalizedChatMessage) string {
 }
 
 func canonicalCommentContentHash(message domain.NormalizedChatMessage) string {
-	return sha256Hex(
+	values := []string{
 		message.TenantID,
 		message.SessionID,
 		message.Platform,
@@ -544,8 +544,14 @@ func canonicalCommentContentHash(message domain.NormalizedChatMessage) string {
 		message.UserName,
 		message.NormalizedText,
 		message.Language,
-		message.ReceivedAt.UTC().Format(time.RFC3339Nano),
-	)
+	}
+	// Only Facebook supplies a provider timestamp. Other platforms fall back to
+	// the processing clock, which differs on every redelivery, so their hash
+	// stays exactly as it was before the timestamp was added.
+	if strings.EqualFold(message.Platform, domain.PlatformFacebook) {
+		values = append(values, message.ReceivedAt.UTC().Format(time.RFC3339Nano))
+	}
+	return sha256Hex(values...)
 }
 
 func facebookFenceMatchesMessage(fence domain.FacebookCommentIntakeFence, message domain.NormalizedChatMessage) bool {

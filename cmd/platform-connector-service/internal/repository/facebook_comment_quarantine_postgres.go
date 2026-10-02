@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
@@ -95,7 +96,13 @@ func normalizeFacebookCommentQuarantine(comment domain.FacebookCommentQuarantine
 	if comment.SourceCommentID == "" || comment.Message == "" {
 		return domain.FacebookCommentQuarantine{}, fmt.Errorf("facebook quarantine source comment ID and message are required")
 	}
-	if comment.Reason != domain.FacebookCommentQuarantineMissingCreatedTime && comment.Reason != domain.FacebookCommentQuarantineInvalidCreatedTime {
+	switch comment.Reason {
+	case domain.FacebookCommentQuarantineMissingCreatedTime, domain.FacebookCommentQuarantineInvalidCreatedTime:
+	case domain.FacebookCommentQuarantineOverLimit, domain.FacebookCommentQuarantineIdentityConflict:
+		if utf8.RuneCountInString(comment.Message) > domain.FacebookCommentQuarantineMessageMaxRunes {
+			return domain.FacebookCommentQuarantine{}, fmt.Errorf("facebook quarantine message exceeds the bounded prefix length")
+		}
+	default:
 		return domain.FacebookCommentQuarantine{}, fmt.Errorf("facebook quarantine reason is invalid")
 	}
 	if comment.Reason == domain.FacebookCommentQuarantineMissingCreatedTime && strings.TrimSpace(comment.CreatedTimeRaw) != "" {

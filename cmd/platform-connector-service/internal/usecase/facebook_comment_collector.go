@@ -241,6 +241,18 @@ func (c *FacebookCommentCollector) processClaim(ctx context.Context, binding *do
 				_ = c.repository.MarkEnded(ctx, binding.ID, claimToken, "session_not_found", c.clock.Now().UTC())
 				return
 			}
+			if reason := facebookNonRetryableIngestReason(err); reason != "" {
+				// Retrying cannot fix this comment; quarantine it so the
+				// cursor still advances past it.
+				if qerr := c.repository.QuarantineFacebookComment(ctx, fence, facebookBoundedQuarantine(comment, reason), c.clock.Now().UTC()); qerr != nil {
+					if errors.Is(qerr, domain.ErrLiveCommentBindingClaimLost) {
+						return
+					}
+					c.backoffClaim(ctx, binding, claimToken, "facebook_comment_quarantine_failed", 0)
+					return
+				}
+				continue
+			}
 			c.backoffClaim(ctx, binding, claimToken, "canonical_ingestion_failed", 0)
 			return
 		}
@@ -314,6 +326,33 @@ func facebookCommentQuarantine(comment facebookapi.LiveVideoComment) domain.Face
 		CreatedTimeRaw:  comment.CreatedTimeRaw,
 		Reason:          reason,
 	}
+}
+
+// facebookNonRetryableIngestReason maps canonical-ingest errors that depend only
+// on the comment itself to a quarantine reason. Other validation errors (for
+// example binding mismatch) are not the comment's fault and stay retryable.
+func facebookNonRetryableIngestReason(err error) string {
+	if errors.Is(err, domain.ErrCommentIdempotencyConflict) {
+		return domain.FacebookCommentQuarantineIdentityConflict
+	}
+	var validationErr *ValidationError
+	if errors.As(err, &validationErr) && validationErr.Cause == nil && validationErr.Message == facebookOverLimitMessage {
+		return domain.FacebookCommentQuarantineOverLimit
+	}
+	return ""
+}
+
+// facebookBoundedQuarantine keeps only a bounded message prefix: the full text
+// of an over-limit comment is not needed as non-delivery evidence.
+func facebookBoundedQuarantine(comment facebookapi.LiveVideoComment, reason string) domain.FacebookCommentQuarantine {
+	q := facebookCommentQuarantine(comment)
+	q.Reason = reason
+	message := strings.ToValidUTF8(q.Message, "")
+	if r := []rune(message); len(r) > domain.FacebookCommentQuarantineMessageMaxRunes {
+		message = string(r[:domain.FacebookCommentQuarantineMessageMaxRunes])
+	}
+	q.Message = message
+	return q
 }
 
 func facebookCommentFence(binding *domain.LiveCommentBinding, claimToken string) domain.FacebookCommentIntakeFence {

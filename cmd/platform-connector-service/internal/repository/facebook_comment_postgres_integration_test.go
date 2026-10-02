@@ -223,7 +223,38 @@ func TestPostgresFacebookCommentIntakeFencesWritesDeduplicatesAndQuarantines(t *
 	if err := repositories.bindings.QuarantineFacebookComment(ctx, quarantineFence, poison, now); !errors.Is(err, domain.ErrFacebookCommentQuarantineConflict) {
 		t.Fatalf("quarantine identity conflict = %v", err)
 	}
-	if err := repositories.db.QueryRow(ctx, "SELECT count(*) FROM facebook_comment_quarantine").Scan(&count); err != nil || count != 1 {
+	for _, reason := range []string{domain.FacebookCommentQuarantineOverLimit, domain.FacebookCommentQuarantineIdentityConflict} {
+		bounded := domain.FacebookCommentQuarantine{
+			SourceCommentID: "bounded-" + reason, AuthorID: "viewer-1", Message: strings.Repeat("ế", domain.FacebookCommentQuarantineMessageMaxRunes),
+			CreatedTimeRaw: now.Format(time.RFC3339Nano), Reason: reason,
+		}
+		if err := repositories.bindings.QuarantineFacebookComment(ctx, quarantineFence, bounded, now); err != nil {
+			t.Fatalf("%s quarantine: %v", reason, err)
+		}
+		if err := repositories.bindings.QuarantineFacebookComment(ctx, quarantineFence, bounded, now); err != nil {
+			t.Fatalf("%s idempotent replay: %v", reason, err)
+		}
+		bounded.Message = "different content"
+		if err := repositories.bindings.QuarantineFacebookComment(ctx, quarantineFence, bounded, now); !errors.Is(err, domain.ErrFacebookCommentQuarantineConflict) {
+			t.Fatalf("%s different-content replay = %v", reason, err)
+		}
+		bounded.SourceCommentID += "-long"
+		bounded.Message = strings.Repeat("a", domain.FacebookCommentQuarantineMessageMaxRunes+1)
+		if err := repositories.bindings.QuarantineFacebookComment(ctx, quarantineFence, bounded, now); err == nil {
+			t.Fatalf("%s accepted an unbounded message", reason)
+		}
+		// The database itself must also refuse an unbounded message.
+		if _, err := repositories.db.Exec(ctx, `
+			INSERT INTO facebook_comment_quarantine (
+				tenant_id, session_id, binding_id, platform_connection_id, external_account_id,
+				external_live_id, source_comment_id, message, reason, content_hash, observed_at)
+			SELECT tenant_id, session_id, id, platform_connection_id, external_account_id,
+				COALESCE(external_live_id, 'live'), 'db-long-'||$2::text, repeat('a', 257), $2, repeat('0', 64), now()
+			FROM platform_live_comment_bindings WHERE id = $1`, bindingID, reason); err == nil {
+			t.Fatalf("%s: database accepted a message over the bound", reason)
+		}
+	}
+	if err := repositories.db.QueryRow(ctx, "SELECT count(*) FROM facebook_comment_quarantine").Scan(&count); err != nil || count != 3 {
 		t.Fatalf("quarantine rows = %d/%v", count, err)
 	}
 }

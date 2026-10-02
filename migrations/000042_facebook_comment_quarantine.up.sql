@@ -1,4 +1,6 @@
--- Invalid Facebook provider times are durable non-delivery evidence. They are
+-- Invalid Facebook provider times (and comments canonical intake can never
+-- accept: over-limit text, conflicting identity; message kept as a <=256 char
+-- prefix) are durable non-delivery evidence. They are
 -- intentionally separate from platform_comment_inbox so they cannot be
 -- mistaken for canonical moderation input or receive a generated timestamp.
 
@@ -28,13 +30,18 @@ CREATE TABLE facebook_comment_quarantine (
     CONSTRAINT facebook_comment_quarantine_identity_unique
         UNIQUE (tenant_id, binding_id, source_comment_id),
     CONSTRAINT facebook_comment_quarantine_reason_check
-        CHECK (reason IN ('facebook_created_time_missing', 'facebook_created_time_invalid')),
+        CHECK (reason IN (
+            'facebook_created_time_missing', 'facebook_created_time_invalid',
+            'facebook_comment_over_limit', 'facebook_comment_identity_conflict'
+        )),
     CONSTRAINT facebook_comment_quarantine_message_check
         CHECK (length(btrim(source_comment_id)) > 0 AND length(btrim(message)) > 0),
     CONSTRAINT facebook_comment_quarantine_time_check
         CHECK (
             (reason = 'facebook_created_time_missing' AND provider_created_time = '')
             OR (reason = 'facebook_created_time_invalid' AND length(btrim(provider_created_time)) > 0)
+            OR (reason IN ('facebook_comment_over_limit', 'facebook_comment_identity_conflict')
+                AND char_length(message) <= 256)
         )
 );
 

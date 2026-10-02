@@ -26,6 +26,12 @@ var (
 const (
 	FacebookCommentQuarantineMissingCreatedTime = "facebook_created_time_missing"
 	FacebookCommentQuarantineInvalidCreatedTime = "facebook_created_time_invalid"
+	FacebookCommentQuarantineOverLimit          = "facebook_comment_over_limit"
+	FacebookCommentQuarantineIdentityConflict   = "facebook_comment_identity_conflict"
+
+	// FacebookCommentQuarantineMessageMaxRunes bounds the message kept for
+	// over-limit and identity-conflict evidence (a prefix; not the full text).
+	FacebookCommentQuarantineMessageMaxRunes = 256
 )
 
 // FacebookCommentIntakeFence scopes a Graph-poll result to the exact lease and

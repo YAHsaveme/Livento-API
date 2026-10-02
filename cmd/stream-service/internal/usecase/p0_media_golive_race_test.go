@@ -78,7 +78,7 @@ func TestGoLiveTransitionFailureOnAlreadyLiveSessionIsIdempotentAndDoesNotCleanU
 	}
 	gate.onPrepare = func() { // the other replica wins the transition while this one publishes
 		if _, err := uc.(*streamUsecase).readinessTransition(ctx, s.TenantID, s.ID, domain.StatusLive, "owner-1", "live_started",
-			domain.EventSessionStarted, domain.StatusPatch{}, requireMediaReadiness(goLiveCheck)); err != nil {
+			domain.EventSessionStarted, domain.StatusPatch{}, goLiveCheck("", true)); err != nil {
 			t.Errorf("other replica: %v", err)
 		}
 	}

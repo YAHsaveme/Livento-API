@@ -2,8 +2,11 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -179,6 +182,8 @@ type p0RuntimeProvider struct {
 	*trackingRuntimeProvider
 	capabilities domain.AIRuntimeCapabilities
 	identity     executioncontract.Identity
+	rescue       bool
+	runtimeOff   bool // the Runtime switch is off: it ignores the marker
 	state        executioncontract.State
 }
 
@@ -186,9 +191,11 @@ func (p *p0RuntimeProvider) Readiness(context.Context) (domain.AIRuntimeHealth, 
 	return domain.AIRuntimeHealth{OK: true, Capabilities: p.capabilities}, nil
 }
 
-func (p *p0RuntimeProvider) StartRuntimeExecution(ctx context.Context, avatarID string, sandbox bool, identity executioncontract.Identity) (AIRuntimeProviderSessionStart, error) {
-	p.identity = identity
-	return p.trackingRuntimeProvider.StartRuntimeSession(ctx, avatarID, sandbox)
+func (p *p0RuntimeProvider) StartRuntimeExecution(ctx context.Context, avatarID string, sandbox bool, identity executioncontract.Identity, rescue bool) (AIRuntimeProviderSessionStart, error) {
+	p.identity, p.rescue = identity, rescue
+	started, err := p.trackingRuntimeProvider.StartRuntimeSession(ctx, avatarID, sandbox)
+	started.RescueCommands = rescue && !p.runtimeOff
+	return started, err
 }
 
 func (p *p0RuntimeProvider) GetExecution(context.Context, string) (executioncontract.State, executioncontract.Capabilities, error) {
@@ -228,6 +235,32 @@ func TestP0StartCapabilityGateAndGeneration(t *testing.T) {
 	}
 	if _, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{}); !errors.Is(err, domain.ErrAIRuntimeIdempotency) {
 		t.Fatalf("legacy/P0 idempotency collision: %v", err)
+	}
+}
+
+// F1: the per-session rescue marker is set at start only for a Facebook P0
+// session with the switch on, and is what Runtime and the API both honor.
+func TestP0StartMarksRescueOnlyForFacebookWithSwitchOn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env, platform string
+		want          bool
+	}{"facebook on": {"1", "facebook", true}, "facebook off": {"", "facebook", false}, "tiktok on": {"1", "tiktok", false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(executioncontract.RescueSwitchEnv, tc.env)
+			repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+				TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing", Platform: tc.platform,
+			}}
+			provider := &p0RuntimeProvider{trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)},
+				capabilities: domain.AIRuntimeCapabilities{Version: executioncontract.Version, Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1"}}}
+			control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+			started, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{ExecutionContract: executioncontract.Version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if provider.rescue != tc.want || started.Session.Metadata["execution_rescue"] != tc.want {
+				t.Fatalf("rescue sent=%v metadata=%v want %v", provider.rescue, started.Session.Metadata["execution_rescue"], tc.want)
+			}
+		})
 	}
 }
 
@@ -424,5 +457,53 @@ func TestAIRuntimeStartEvaluatesScheduledDurationAgainstBudget(t *testing.T) {
 	}
 	if got := budgetClient.evaluation.Metadata["duration_seconds"]; got != int64(90*60) {
 		t.Fatalf("duration_seconds = %#v, want 5400", got)
+	}
+}
+
+// R4-R2: API switch on + Runtime switch off => the Runtime does not accept the
+// marker, the session is unmarked and the operator keeps legacy interrupt/stop.
+func TestP0StartFollowsRuntimeAcceptedMarker(t *testing.T) {
+	for name, runtimeOff := range map[string]bool{"api on runtime on": false, "api on runtime off": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(executioncontract.RescueSwitchEnv, "1")
+			repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+				TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing", Platform: "facebook",
+			}}
+			provider := &p0RuntimeProvider{trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}, runtimeOff: runtimeOff,
+				capabilities: domain.AIRuntimeCapabilities{Version: executioncontract.Version, Available: []string{"comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1"}}}
+			control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+			started, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{ExecutionContract: executioncontract.Version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := started.Session.Metadata["execution_rescue"]; got != !runtimeOff {
+				t.Fatalf("execution_rescue=%v runtimeOff=%v", got, runtimeOff)
+			}
+			err = control.Interrupt(context.Background(), "tenant-1", "stream-1")
+			if runtimeOff == errors.Is(err, domain.ErrUseExecutionCommand) {
+				t.Fatalf("interrupt err=%v runtimeOff=%v", err, runtimeOff)
+			}
+		})
+	}
+}
+
+// R4-R3: without the Runtime admin key the API never asks the Runtime to mark.
+func TestHTTPAIRuntimeClientDoesNotRequestRescueWithoutAdminKey(t *testing.T) {
+	for adminKey, want := range map[string]bool{"": false, "admin-secret": true} {
+		var got any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			got = body["rescue_commands"]
+			_, _ = w.Write([]byte(`{"session_id":"runtime-1","rescue_commands":true}`))
+		}))
+		client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{BaseURL: server.URL + "/api/v1/", ViewerKey: "v", AdminKey: adminKey, Timeout: time.Second})
+		if _, err := client.StartRuntimeExecution(context.Background(), "", true, executioncontract.Identity{TenantID: "t", BusinessSessionID: "b", Generation: "g"}, true); err != nil {
+			t.Fatal(err)
+		}
+		server.Close()
+		if got != want {
+			t.Fatalf("admin key %q: rescue_commands=%v want %v", adminKey, got, want)
+		}
 	}
 }

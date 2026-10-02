@@ -29,7 +29,54 @@ func (u *aiRuntimeControlUsecase) Interrupt(ctx context.Context, tenantID, strea
 	if err != nil {
 		return err
 	}
+	// A P0 interrupt must be an audited execution command with applied truth,
+	// but only once the rescue switch is on for a Facebook P0 session.
+	if u.p0RescueActive(ctx, tenantID, streamSessionID, session) {
+		return domain.ErrUseExecutionCommand
+	}
 	return u.runtime().Interrupt(ctx, session.RuntimeSessionID)
+}
+
+// p0RescueActive: the P0 rescue routing applies only to a session that was
+// marked rescue-enabled at start (Facebook P0 with LIVENTO_P0_RESCUE_COMMANDS
+// on then). Unmarked sessions, other platforms and pre-switch sessions keep
+// the legacy behavior; the live switch is deliberately not re-read.
+func (u *aiRuntimeControlUsecase) p0RescueActive(ctx context.Context, tenantID, streamSessionID string, session *domain.AIRuntimeSession) bool {
+	if session == nil || session.Metadata["execution_contract"] != executioncontract.Version || session.Metadata["execution_rescue"] != true {
+		return false
+	}
+	binding, err := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+	return err == nil && binding != nil && strings.EqualFold(binding.Platform, "facebook")
+}
+
+// GuardLegacyStop is used only by the tenant facade /stop. On a P0 session it
+// allows pre-live and post-end cleanup but refuses an untracked stop of live
+// speech (or when the phase cannot be read). Internal lifecycle Stop is not
+// guarded.
+func (u *aiRuntimeControlUsecase) GuardLegacyStop(ctx context.Context, tenantID, streamSessionID string) error {
+	session, err := u.GetSession(ctx, tenantID, streamSessionID)
+	if err != nil || !u.p0RescueActive(ctx, tenantID, streamSessionID, session) {
+		return nil // legacy/off/non-Facebook session, or Stop reports the lookup error itself
+	}
+	state, _, err := u.GetExecution(ctx, tenantID, streamSessionID)
+	if err != nil {
+		// Phase unreadable: fail closed only for a live/paused stream; an
+		// orphaned or pre-live/ended one must stay cleanable through the facade.
+		binding, bErr := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+		if bErr == nil && binding != nil {
+			switch strings.ToLower(strings.TrimSpace(binding.StreamStatus)) {
+			case "live", "paused":
+				return domain.ErrUseExecutionCommand
+			}
+			return nil
+		}
+		return domain.ErrUseExecutionCommand
+	}
+	switch state.Phase {
+	case executioncontract.Preparing, executioncontract.Ready, executioncontract.Ending, executioncontract.Ended, executioncontract.Failed:
+		return nil
+	}
+	return domain.ErrUseExecutionCommand
 }
 
 func (u *aiRuntimeControlUsecase) Stop(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error) {

@@ -290,12 +290,217 @@ func TestCreateSessionDefaultsToScheduledTikTok(t *testing.T) {
 	if session.Platform != domain.PlatformTikTok {
 		t.Fatalf("platform = %s, want %s", session.Platform, domain.PlatformTikTok)
 	}
+	if session.PlatformConnectionID != "" {
+		t.Fatalf("platform_connection_id = %q, want historical TikTok empty value", session.PlatformConnectionID)
+	}
 	if !session.AutoStart {
 		t.Fatal("auto_start = false, want true")
 	}
 	if len(publisher.events) != 2 {
 		t.Fatalf("published events = %d, want 2", len(publisher.events))
 	}
+}
+
+func TestCreateFacebookSessionProvisionsVerifiedBindingWithoutReadiness(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	publisher := &recordingPublisher{}
+	uc := NewStreamUsecase(repo, publisher, nil, Options{Clock: fixedClock{now: now}})
+	endAt := now.Add(2 * time.Hour)
+	req := domain.CreateSessionRequest{
+		AIHostID:             "host-1",
+		AIHostConfigID:       "config-1",
+		Title:                "Facebook guided launch",
+		Platform:             domain.PlatformFacebook,
+		PlatformAccountID:    "facebook-page-1",
+		PlatformConnectionID: "61f22b58-d3b3-4a64-a274-680dfddc0e11",
+		ScheduledStartAt:     now.Add(time.Hour),
+		ScheduledEndAt:       &endAt,
+		IdempotencyKey:       "facebook-create-1",
+		Metadata: map[string]any{
+			"tenant_id":              "forged-tenant",
+			"platform_connection_id": "forged-connection",
+			"page_id":                "forged-page",
+			"media_ready":            true,
+			"custom_note":            "keep me",
+		},
+	}
+
+	session, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", req)
+	if err != nil {
+		t.Fatalf("CreateSession returned error: %v", err)
+	}
+	if session.AutoStart {
+		t.Fatal("Facebook session auto_start = true, want false during Phase A provisioning")
+	}
+	if session.PlatformConnectionID != req.PlatformConnectionID || session.PlatformAccountID != req.PlatformAccountID {
+		t.Fatalf("Facebook binding = %q/%q, want %q/%q", session.PlatformConnectionID, session.PlatformAccountID, req.PlatformConnectionID, req.PlatformAccountID)
+	}
+	if session.Metadata["custom_note"] != "keep me" {
+		t.Fatalf("metadata custom_note = %#v, want preserved value", session.Metadata["custom_note"])
+	}
+	for _, key := range []string{"tenant_id", "platform_connection_id", "page_id", "media_ready"} {
+		if _, exists := session.Metadata[key]; exists {
+			t.Fatalf("client-controlled %s survived Facebook canonicalization: %#v", key, session.Metadata)
+		}
+	}
+	provisioning, ok := session.Metadata["facebook_provisioning"].(map[string]any)
+	if !ok {
+		t.Fatalf("facebook_provisioning metadata = %#v, want server-owned map", session.Metadata["facebook_provisioning"])
+	}
+	for _, key := range []string{"runtime_ready", "media_ready", "viewer_ready", "runnable"} {
+		if provisioning[key] != nil {
+			t.Fatalf("facebook provisioning %s = %#v, want omitted", key, provisioning[key])
+		}
+	}
+	if _, err := uc.StartSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.TransitionRequest{}); !errors.Is(err, domain.ErrPlatformBindingDenied) {
+		t.Fatalf("StartSession error = %v, want unverified binding denied", err)
+	}
+	if len(publisher.events) != 2 || publisher.events[0].Payload["platform_connection_id"] != req.PlatformConnectionID {
+		t.Fatalf("creation events = %#v, want authoritative Facebook connection audit payload", publisher.events)
+	}
+
+	replay, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", req)
+	if err != nil {
+		t.Fatalf("idempotent CreateSession replay returned error: %v", err)
+	}
+	if replay.ID != session.ID {
+		t.Fatalf("idempotent replay session = %s, want %s", replay.ID, session.ID)
+	}
+	req.Title = "different request"
+	if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", req); !errors.Is(err, domain.ErrIdempotencyConflict) {
+		t.Fatalf("conflicting idempotent replay error = %v, want ErrIdempotencyConflict", err)
+	}
+}
+
+func TestCreateFacebookSessionRejectsUnboundAndAutoStartRequests(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	uc := NewStreamUsecase(newMemoryRepo(), &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	endAt := now.Add(time.Hour)
+	base := domain.CreateSessionRequest{
+		AIHostID:          "host-1",
+		AIHostConfigID:    "config-1",
+		Title:             "Facebook guided launch",
+		Platform:          domain.PlatformFacebook,
+		PlatformAccountID: "facebook-page-1",
+		ScheduledStartAt:  now.Add(time.Hour),
+		ScheduledEndAt:    &endAt,
+	}
+	if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", base); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("unbound Facebook create error = %v, want validation error", err)
+	}
+	base.PlatformConnectionID = "61f22b58-d3b3-4a64-a274-680dfddc0e11"
+	base.AutoStart = boolPtr(true)
+	if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", base); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("auto-start Facebook create error = %v, want validation error", err)
+	}
+}
+
+func TestFacebookSessionCannotChangePageOrCreateAnUnboundDuplicate(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	endAt := now.Add(time.Hour)
+	session := &domain.StreamSession{
+		ID:                   "facebook-session-1",
+		TenantID:             "tenant-1",
+		AIHostID:             "host-1",
+		AIHostConfigID:       "config-1",
+		Title:                "Facebook guided launch",
+		Platform:             domain.PlatformFacebook,
+		PlatformAccountID:    "facebook-page-1",
+		PlatformConnectionID: "61f22b58-d3b3-4a64-a274-680dfddc0e11",
+		Status:               domain.StatusScheduled,
+		ScheduledStartAt:     now.Add(time.Hour),
+		ScheduledEndAt:       &endAt,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}
+	repo.sessions[session.ID] = cloneSession(session)
+
+	otherPage := "facebook-page-2"
+	if _, err := uc.UpdateSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.UpdateSessionRequest{PlatformAccountID: &otherPage}); !errors.Is(err, domain.ErrPlatformBindingDenied) {
+		t.Fatalf("Facebook Page update error = %v, want ErrPlatformBindingDenied", err)
+	}
+	if _, err := uc.DuplicateSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.DuplicateSessionRequest{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("Facebook duplicate error = %v, want validation error", err)
+	}
+}
+
+func TestFacebookSessionPatchCannotForgeServerOwnedMetadata(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	endAt := now.Add(2 * time.Hour)
+	session, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", domain.CreateSessionRequest{
+		AIHostID: "host-1", AIHostConfigID: "config-1", Title: "Facebook guided launch",
+		Platform: domain.PlatformFacebook, PlatformAccountID: "facebook-page-1",
+		PlatformConnectionID: "61f22b58-d3b3-4a64-a274-680dfddc0e11",
+		ScheduledStartAt:     now.Add(time.Hour), ScheduledEndAt: &endAt,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession returned error: %v", err)
+	}
+	title := "Renamed"
+	for name, req := range map[string]domain.UpdateSessionRequest{
+		"forged metadata": {Metadata: map[string]any{
+			"custom_note": "keep me",
+			"tenant_id":   "tenant-2", "platform_connection_id": "forged", "page_id": "forged", "runnable": true,
+			"facebook_provisioning": map[string]any{
+				"connection_id": "forged", "page_id": "forged",
+				"runtime_ready": true, "media_ready": true, "viewer_ready": true, "runnable": true,
+			},
+		}},
+		"metadata cleared": {Metadata: map[string]any{}},
+		"title only":       {Title: &title},
+	} {
+		updated, err := uc.UpdateSession(context.Background(), session.TenantID, session.ID, "owner-1", req)
+		if err != nil {
+			t.Fatalf("%s: UpdateSession returned error: %v", name, err)
+		}
+		for _, got := range []*domain.StreamSession{updated, repo.sessions[session.ID]} {
+			for _, key := range []string{"tenant_id", "platform_connection_id", "page_id", "runnable"} {
+				if _, exists := got.Metadata[key]; exists {
+					t.Fatalf("%s: forged %s persisted: %#v", name, key, got.Metadata)
+				}
+			}
+			provisioning, _ := got.Metadata["facebook_provisioning"].(map[string]any)
+			if provisioning["connection_id"] != session.PlatformConnectionID || provisioning["page_id"] != session.PlatformAccountID {
+				t.Fatalf("%s: provisioning binding = %#v, want canonical connection/Page", name, provisioning)
+			}
+			for _, key := range []string{"runtime_ready", "media_ready", "viewer_ready", "runnable"} {
+				if provisioning[key] != nil {
+					t.Fatalf("%s: provisioning %s = %#v, want omitted", name, key, provisioning[key])
+				}
+			}
+		}
+		if name == "forged metadata" && updated.Metadata["custom_note"] != "keep me" {
+			t.Fatalf("editable metadata was not preserved: %#v", updated.Metadata)
+		}
+	}
+}
+
+func TestNonFacebookCreateRejectsPlatformConnectionID(t *testing.T) {
+	now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	for _, platform := range []string{"", domain.PlatformTikTok} {
+		_, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", domain.CreateSessionRequest{
+			AIHostID: "host-1", AIHostConfigID: "config-1", Title: "TikTok launch", Platform: platform,
+			PlatformAccountID: "tiktok-account", PlatformConnectionID: "61f22b58-d3b3-4a64-a274-680dfddc0e11",
+			ScheduledStartAt: now.Add(time.Hour),
+		})
+		if !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("platform %q with connection error = %v, want ErrValidation", platform, err)
+		}
+	}
+	if len(repo.sessions) != 0 {
+		t.Fatalf("rejected creates persisted %d sessions", len(repo.sessions))
+	}
+}
+
+func boolPtr(value bool) *bool {
+	return &value
 }
 
 func TestCreateSessionIdempotencyReplaysOriginalAndRejectsKeyReuse(t *testing.T) {

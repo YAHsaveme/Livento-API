@@ -161,7 +161,7 @@ func TestAutonomousStartPreservesConsumerRejectionAndChecksReceipt(t *testing.T)
 	if _, _, err := control.RequestAutonomousStart(context.Background(), id.TenantID, id.BusinessSessionID, "owner", id); err == nil {
 		t.Fatal("forged receipt accepted")
 	}
-	if _, _, err := control.RequestExecutionCommand(context.Background(), id.TenantID, id.BusinessSessionID, "owner", "arbitrary", executioncontract.Start, time.Now()); err == nil {
+	if _, _, err := control.RequestExecutionCommand(context.Background(), id.TenantID, id.BusinessSessionID, "owner", "arbitrary", executioncontract.Start, time.Now(), id.Generation); err == nil {
 		t.Fatal("start bypassed pinned identity")
 	}
 }

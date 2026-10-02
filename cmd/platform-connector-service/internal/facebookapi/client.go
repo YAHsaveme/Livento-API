@@ -60,11 +60,12 @@ type LiveVideoCommentPage struct {
 }
 
 type LiveVideoComment struct {
-	ID          string
-	AuthorID    string
-	AuthorName  string
-	Message     string
-	CreatedTime time.Time
+	ID             string
+	AuthorID       string
+	AuthorName     string
+	Message        string
+	CreatedTime    time.Time
+	CreatedTimeRaw string
 }
 
 // LiveVideo contains only provider state and identity. SecureStreamURL is
@@ -179,7 +180,7 @@ func (c *Client) ListLiveVideoComments(
 		comment := LiveVideoComment{
 			ID: strings.TrimSpace(item.ID), AuthorID: strings.TrimSpace(item.From.ID),
 			AuthorName: strings.TrimSpace(item.From.Name), Message: strings.TrimSpace(item.Message),
-			CreatedTime: parseTime(item.CreatedTime),
+			CreatedTime: parseTime(item.CreatedTime), CreatedTimeRaw: strings.TrimSpace(item.CreatedTime),
 		}
 		if comment.ID == "" || comment.Message == "" {
 			continue
@@ -202,8 +203,33 @@ func (c *Client) CreateUnpublishedLiveVideo(ctx context.Context, accessToken, pa
 	return c.liveVideoRequest(ctx, http.MethodPost, pageID+"/live_videos", accessToken, form)
 }
 
-// GetPageLiveVideo verifies ownership by resolving the ID from the intended
-// Page's Live Video edge. A supplied ID is never accepted from a global lookup.
+// GetLiveVideo reads a Live Video by ID. It proves nothing about ownership; it
+// is only for resolving the authoritative state of an ID that a successful
+// create response just returned. The create response itself carries no
+// `status` (observed on real Graph v26.0), so status must come from this GET.
+func (c *Client) GetLiveVideo(ctx context.Context, accessToken, liveVideoID string) (*LiveVideo, error) {
+	liveVideoID = strings.TrimSpace(liveVideoID)
+	if liveVideoID == "" {
+		return nil, errors.New("facebook live video id is required")
+	}
+	return c.liveVideoRequest(ctx, http.MethodGet, liveVideoID, accessToken, url.Values{"fields": {"id,status,secure_stream_url"}})
+}
+
+// GetPageLiveVideo verifies that liveVideoID belongs to pageID. A supplied ID is
+// never accepted from a global lookup without ownership proof.
+//
+// The Page's /live_videos list edge does NOT include UNPUBLISHED videos (real
+// Graph v26.0), so it cannot be the only proof. Proof order:
+//  1. GET /{id}?fields=id,status,secure_stream_url,video{from{id}}: the owner
+//     (video.from.id) must equal pageID. Assumption (UNVERIFIED against real
+//     Meta, official docs were not reachable): the LiveVideo node exposes
+//     `video` and the Video node exposes `from`. A different owner is rejected.
+//  2. If the node answers but exposes no owner, fall back to the list edge
+//     (proves ownership for non-unpublished videos only).
+//  3. Anything else fails closed with ErrLiveVideoNotFound.
+//
+// A failing GET (including an invalid-field 400) is returned as an error; it is
+// never treated as proof.
 func (c *Client) GetPageLiveVideo(ctx context.Context, accessToken, pageID, liveVideoID string) (*LiveVideo, error) {
 	accessToken = strings.TrimSpace(accessToken)
 	pageID = strings.TrimSpace(pageID)
@@ -214,6 +240,19 @@ func (c *Client) GetPageLiveVideo(ctx context.Context, accessToken, pageID, live
 	if pageID == "" || liveVideoID == "" {
 		return nil, errors.New("facebook page and live video id are required")
 	}
+	live, ownerID, err := c.liveVideoWithOwner(ctx, accessToken, liveVideoID)
+	if err != nil {
+		return nil, err
+	}
+	if live.ID != liveVideoID {
+		return nil, ErrLiveVideoNotFound
+	}
+	if ownerID != "" {
+		if ownerID != pageID {
+			return nil, ErrLiveVideoNotFound
+		}
+		return live, nil
+	}
 	endpoint := *c.baseURL
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + url.PathEscape(pageID) + "/live_videos"
 	endpoint.RawQuery = url.Values{"fields": {"id"}, "limit": {"100"}}.Encode()
@@ -223,9 +262,7 @@ func (c *Client) GetPageLiveVideo(ctx context.Context, accessToken, pageID, live
 	}
 	var payload struct {
 		Data []struct {
-			ID              string `json:"id"`
-			Status          string `json:"status"`
-			SecureStreamURL string `json:"secure_stream_url"`
+			ID string `json:"id"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -233,7 +270,7 @@ func (c *Client) GetPageLiveVideo(ctx context.Context, accessToken, pageID, live
 	}
 	for _, item := range payload.Data {
 		if strings.TrimSpace(item.ID) == liveVideoID {
-			return c.liveVideoRequest(ctx, http.MethodGet, liveVideoID, accessToken, url.Values{"fields": {"id,status,secure_stream_url"}})
+			return live, nil
 		}
 	}
 	return nil, ErrLiveVideoNotFound
@@ -285,6 +322,30 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 		}
 	}
 	return health, nil
+}
+
+func (c *Client) liveVideoWithOwner(ctx context.Context, accessToken, liveVideoID string) (*LiveVideo, string, error) {
+	endpoint := *c.baseURL
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + url.PathEscape(liveVideoID)
+	endpoint.RawQuery = url.Values{"fields": {"id,status,secure_stream_url,video{from{id}}"}}.Encode()
+	body, err := c.do(ctx, http.MethodGet, endpoint, accessToken, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	var payload struct {
+		ID              string `json:"id"`
+		Status          string `json:"status"`
+		SecureStreamURL string `json:"secure_stream_url"`
+		Video           struct {
+			From struct {
+				ID string `json:"id"`
+			} `json:"from"`
+		} `json:"video"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, "", errors.New("decode Facebook live video response")
+	}
+	return &LiveVideo{ID: strings.TrimSpace(payload.ID), Status: strings.TrimSpace(payload.Status), SecureStreamURL: strings.TrimSpace(payload.SecureStreamURL)}, strings.TrimSpace(payload.Video.From.ID), nil
 }
 
 func (c *Client) PublishLiveVideo(ctx context.Context, accessToken, liveVideoID string) error {

@@ -25,6 +25,7 @@ import (
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/database"
 	"github.com/livento/livento/pkg/eventbus"
+	"github.com/livento/livento/pkg/executioncontract"
 	"github.com/livento/livento/pkg/httpserver"
 	"github.com/livento/livento/pkg/livekit"
 	"github.com/livento/livento/pkg/middleware"
@@ -119,10 +120,24 @@ func main() {
 		mediaGate = p0MediaJoin
 	}
 
+	if executioncontract.RescueCommandsEnabled() {
+		if err := executioncontract.ValidateProbeTiming(executioncontract.ProbeTimingFromEnv()); err != nil {
+			logger.Error("invalid rescue probe timing", "error", err)
+			os.Exit(1)
+		}
+	}
+	executionProbeTimeout := config.GetEnvDuration("STREAM_EXECUTION_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout)
 	streamUsecase := usecase.NewStreamUsecase(streamRepo, publisher, streamEngine, usecase.Options{
-		DefaultMaxDuration: streamCfg.MaxDuration,
-		StartGracePeriod:   streamCfg.StartGracePeriod,
-		MediaGate:          mediaGate,
+		DefaultMaxDuration:        streamCfg.MaxDuration,
+		StartGracePeriod:          streamCfg.StartGracePeriod,
+		ExecutionUnreachableGrace: config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),
+		ExecutionProbeTimeout:     executionProbeTimeout,
+		MediaGate:                 mediaGate,
+		ExecutionProber: usecase.NewAIRuntimeProbeClient(
+			config.GetEnv("AI_CONNECTOR_INTERNAL_URL", "http://ai-connector-service:8006"),
+			resolveAIConnectorInternalSecret(),
+			executionProbeTimeout+2*time.Second,
+		),
 	})
 	broadcastDestinationClient := usecase.NewBroadcastDestinationClient(
 		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_URL", "http://platform-connector-service:8005"),

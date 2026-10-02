@@ -130,11 +130,23 @@ func (r *postgresLiveCommentBindingRepository) EnsureEligibleFacebookBindings(ct
 				WHEN EXCLUDED.external_live_id IS DISTINCT FROM platform_live_comment_bindings.external_live_id
 					OR EXCLUDED.connection_revision_at > platform_live_comment_bindings.connection_revision_at
 				THEN $6 ELSE platform_live_comment_bindings.next_poll_at END,
-			ended_at = CASE
-				WHEN EXCLUDED.external_live_id IS DISTINCT FROM platform_live_comment_bindings.external_live_id
-					OR EXCLUDED.connection_revision_at > platform_live_comment_bindings.connection_revision_at
-				THEN NULL ELSE platform_live_comment_bindings.ended_at END,
-			updated_at = $6`,
+		ended_at = CASE
+			WHEN EXCLUDED.external_live_id IS DISTINCT FROM platform_live_comment_bindings.external_live_id
+				OR EXCLUDED.connection_revision_at > platform_live_comment_bindings.connection_revision_at
+			THEN NULL ELSE platform_live_comment_bindings.ended_at END,
+		lease_owner = CASE
+			WHEN EXCLUDED.external_live_id IS DISTINCT FROM platform_live_comment_bindings.external_live_id
+				OR EXCLUDED.connection_revision_at > platform_live_comment_bindings.connection_revision_at
+			THEN NULL ELSE platform_live_comment_bindings.lease_owner END,
+		lease_token = CASE
+			WHEN EXCLUDED.external_live_id IS DISTINCT FROM platform_live_comment_bindings.external_live_id
+				OR EXCLUDED.connection_revision_at > platform_live_comment_bindings.connection_revision_at
+			THEN NULL ELSE platform_live_comment_bindings.lease_token END,
+		lease_until = CASE
+			WHEN EXCLUDED.external_live_id IS DISTINCT FROM platform_live_comment_bindings.external_live_id
+				OR EXCLUDED.connection_revision_at > platform_live_comment_bindings.connection_revision_at
+			THEN NULL ELSE platform_live_comment_bindings.lease_until END,
+		updated_at = $6`,
 		domain.PlatformFacebook,
 		domain.ConnectionStatusActive,
 		limit,

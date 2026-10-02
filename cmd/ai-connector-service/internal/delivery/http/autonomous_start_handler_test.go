@@ -24,7 +24,7 @@ type startHandlerControl struct {
 func (c *startHandlerControl) GetExecution(context.Context, string, string) (executioncontract.State, executioncontract.Capabilities, error) {
 	return executioncontract.State{}, executioncontract.Capabilities{}, nil
 }
-func (c *startHandlerControl) RequestExecutionCommand(context.Context, string, string, string, string, executioncontract.Command, time.Time) (executioncontract.CommandOutcome, bool, error) {
+func (c *startHandlerControl) RequestExecutionCommand(context.Context, string, string, string, string, executioncontract.Command, time.Time, string) (executioncontract.CommandOutcome, bool, error) {
 	panic("start used unpinned legacy path")
 }
 func (c *startHandlerControl) RequestAutonomousStart(_ context.Context, tenant, session, actor string, id executioncontract.Identity) (executioncontract.CommandOutcome, bool, error) {

@@ -249,6 +249,14 @@ type AIRuntimeEventPayload struct {
 
 type AIRuntimeEventsRequest struct {
 	Events []AIRuntimePlatformEvent `json:"events"`
+	// DeliveryOutcomesV1 opts this request into the AI Runtime's truthful
+	// per-event delivery outcomes (P0-FB-013). The Runtime reads the opt-in at
+	// the request root and defaults it to false, so a producer that leaves it
+	// unset keeps the legacy accepted/duplicate/rejected contract verbatim.
+	// Only the Facebook live-chat path sets it: its consumer retries on an
+	// unresolved outcome, so it needs the truth, while the Studio paths consume
+	// the legacy counters.
+	DeliveryOutcomesV1 bool `json:"delivery_outcomes_v1,omitempty"`
 }
 
 type AIRuntimeEventOutcome struct {

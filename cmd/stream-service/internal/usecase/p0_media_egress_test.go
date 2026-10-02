@@ -130,8 +130,7 @@ func (g *gateDouble) PrepareGoLive(context.Context, string, string) error {
 func (g *gateDouble) FaultCleanup(context.Context, string, string, string) { g.faults++ }
 
 func p0ReadinessWithMedia(media bool) domain.RuntimeReadiness {
-	r := p0Readiness(true)
-	r.Platform = domain.MediaFacebookPlatform
+	r := facebookReadiness() // 012: Facebook READY/GoLive also need a verified Live binding
 	if media {
 		r.RuntimeMetadata[executioncontract.MediaReadinessKey] = map[string]any{"generation": "gen-1", "runtime_session_id": "rt-1", "readiness_id": "mr:x"}
 	}
@@ -187,7 +186,12 @@ func TestGoLiveRunsGatePublishesOnlyFromReadyAndCleansUpOnTransitionFailure(t *t
 		t.Fatalf("err=%v faults=%d", err, gate.faults)
 	}
 	gate.prepareErr = nil
-	got, err := uc.GoLive(context.Background(), s.TenantID, s.ID, "owner-1", domain.TransitionRequest{ExternalSessionID: "client-supplied"})
+	// 012 binding gate kept: a client-supplied Live id is a 403, raised BEFORE anything is published.
+	before := gate.prepared
+	if _, err := uc.GoLive(context.Background(), s.TenantID, s.ID, "owner-1", domain.TransitionRequest{ExternalSessionID: "client-supplied"}); !errors.Is(err, domain.ErrPlatformBindingDenied) || gate.prepared != before || gate.faults != 0 {
+		t.Fatalf("client live id: err=%v prepared=%d faults=%d", err, gate.prepared, gate.faults)
+	}
+	got, err := uc.GoLive(context.Background(), s.TenantID, s.ID, "owner-1", domain.TransitionRequest{})
 	if err != nil || got.Status != domain.StatusLive || got.ExternalSessionID == "client-supplied" || gate.prepared != 2 {
 		t.Fatalf("got=%+v err=%v prepared=%d", got, err, gate.prepared)
 	}

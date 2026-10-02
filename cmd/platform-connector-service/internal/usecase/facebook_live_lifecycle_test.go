@@ -387,6 +387,9 @@ type fakeFacebookLifecycleAPI struct {
 	createCalls         int
 	publishResultStatus string
 	endCalls            int
+	createNoStatus      bool  // real Graph: create response omits status
+	getErr              error // GetLiveVideo failure
+	getOverride         *facebookapi.LiveVideo
 }
 
 func (a *fakeFacebookLifecycleAPI) CreateUnpublishedLiveVideo(_ context.Context, _ string, pageID, _, _ string) (*facebookapi.LiveVideo, error) {
@@ -397,6 +400,24 @@ func (a *fakeFacebookLifecycleAPI) CreateUnpublishedLiveVideo(_ context.Context,
 		return nil, a.createErr
 	}
 	if pageID != a.pageID {
+		return nil, facebookapi.ErrLiveVideoNotFound
+	}
+	created := cloneLiveVideo(a.live)
+	if a.createNoStatus {
+		created.Status = ""
+	}
+	return created, nil
+}
+func (a *fakeFacebookLifecycleAPI) GetLiveVideo(_ context.Context, _ string, liveID string) (*facebookapi.LiveVideo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.getErr != nil {
+		return nil, a.getErr
+	}
+	if a.getOverride != nil {
+		return cloneLiveVideo(*a.getOverride), nil
+	}
+	if liveID != a.live.ID {
 		return nil, facebookapi.ErrLiveVideoNotFound
 	}
 	return cloneLiveVideo(a.live), nil
@@ -460,3 +481,83 @@ func ptrTime(value time.Time) *time.Time { return &value }
 type facebookLiveTestClock struct{ now time.Time }
 
 func (c facebookLiveTestClock) Now() time.Time { return c.now }
+
+func TestFacebookLiveLifecycleRealGraphCreateWithoutStatusResolvesByID(t *testing.T) {
+	request := domain.FacebookLiveBindingRequest{TenantID: "tenant-a", SessionID: "session-a", PlatformConnectionID: "connection-a", PageID: "page-a"}
+	t.Run("bound", func(t *testing.T) {
+		service, _, api := newTestFacebookLiveLifecycle()
+		api.createNoStatus = true
+		binding, err := service.CreateOrVerifyBinding(context.Background(), request, "title", "")
+		if err != nil || binding.State != domain.FacebookLiveBindingStateBound {
+			t.Fatalf("binding = %#v, %v", binding, err)
+		}
+	})
+	t.Run("create_without_id", func(t *testing.T) {
+		service, repo, api := newTestFacebookLiveLifecycle()
+		api.live.ID = ""
+		if _, err := service.CreateOrVerifyBinding(context.Background(), request, "title", ""); err == nil || repo.binding.State != domain.FacebookLiveBindingStateReconciliationRequired {
+			t.Fatalf("err = %v binding = %#v", err, repo.binding)
+		}
+	})
+	for name, getErr := range map[string]error{
+		"followup_ambiguous":  &facebookapi.APIError{StatusCode: http.StatusBadGateway, Transient: true},
+		"followup_definitive": &facebookapi.APIError{StatusCode: http.StatusBadRequest},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, repo, api := newTestFacebookLiveLifecycle()
+			api.createNoStatus = true
+			api.getErr = getErr
+			if _, err := service.CreateOrVerifyBinding(context.Background(), request, "title", ""); !errors.Is(err, domain.ErrFacebookLiveReconciliationRequired) {
+				t.Fatalf("err = %v", err)
+			}
+			if repo.binding.State != domain.FacebookLiveBindingStateReconciliationRequired {
+				t.Fatalf("state = %q", repo.binding.State)
+			}
+			if _, err := service.CreateOrVerifyBinding(context.Background(), request, "title", ""); !errors.Is(err, domain.ErrFacebookLiveReconciliationRequired) || api.createCalls != 1 {
+				t.Fatalf("retry err = %v creates = %d", err, api.createCalls)
+			}
+		})
+	}
+}
+
+func TestFacebookLiveLifecycleExistingLiveNotFoundFailsBinding(t *testing.T) {
+	service, repo, _ := newTestFacebookLiveLifecycle()
+	request := domain.FacebookLiveBindingRequest{TenantID: "tenant-a", SessionID: "session-a", PlatformConnectionID: "connection-a", PageID: "page-a", ExistingLiveID: "nope"}
+	if _, err := service.CreateOrVerifyBinding(context.Background(), request, "", ""); !errors.Is(err, facebookapi.ErrLiveVideoNotFound) || repo.binding.State != domain.FacebookLiveBindingStateFailed {
+		t.Fatalf("err = %v binding = %#v", err, repo.binding)
+	}
+}
+
+func TestFacebookLiveLifecycleCreateFollowUpResultHandling(t *testing.T) {
+	request := domain.FacebookLiveBindingRequest{TenantID: "tenant-a", SessionID: "session-a", PlatformConnectionID: "connection-a", PageID: "page-a"}
+	const createURL = "rtmps://live-api-s.facebook.com:443/rtmp/opaque"
+	for _, test := range []struct {
+		name       string
+		got        facebookapi.LiveVideo
+		wantState  string
+		wantErr    error
+		wantStored string
+	}{
+		{"get_omits_url_uses_create_url", facebookapi.LiveVideo{ID: "live-a", Status: "UNPUBLISHED"}, domain.FacebookLiveBindingStateBound, nil, createURL},
+		{"live_now_published", facebookapi.LiveVideo{ID: "live-a", Status: "LIVE_NOW", SecureStreamURL: createURL}, domain.FacebookLiveBindingStatePublished, nil, createURL},
+		{"live_published", facebookapi.LiveVideo{ID: "live-a", Status: "LIVE", SecureStreamURL: createURL}, domain.FacebookLiveBindingStatePublished, nil, createURL},
+		{"vod_failed", facebookapi.LiveVideo{ID: "live-a", Status: "VOD", SecureStreamURL: createURL}, domain.FacebookLiveBindingStateFailed, domain.ErrFacebookLiveProviderStateIncompatible, ""},
+		{"empty_status_fenced", facebookapi.LiveVideo{ID: "live-a", SecureStreamURL: createURL}, domain.FacebookLiveBindingStateReconciliationRequired, domain.ErrFacebookLiveProviderStateIncompatible, ""},
+		{"unknown_status_fenced", facebookapi.LiveVideo{ID: "live-a", Status: "WEIRD", SecureStreamURL: createURL}, domain.FacebookLiveBindingStateReconciliationRequired, domain.ErrFacebookLiveProviderStateIncompatible, ""},
+		{"mismatched_id_fenced", facebookapi.LiveVideo{ID: "live-other", Status: "UNPUBLISHED", SecureStreamURL: createURL}, domain.FacebookLiveBindingStateReconciliationRequired, domain.ErrFacebookLiveReconciliationRequired, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, repo, api := newTestFacebookLiveLifecycle()
+			api.createNoStatus = true
+			got := test.got
+			api.getOverride = &got
+			_, err := service.CreateOrVerifyBinding(context.Background(), request, "title", "")
+			if test.wantErr == nil && err != nil || test.wantErr != nil && !errors.Is(err, test.wantErr) {
+				t.Fatalf("err = %v, want %v", err, test.wantErr)
+			}
+			if repo.binding.State != test.wantState || repo.destinationURL != test.wantStored {
+				t.Fatalf("state = %q stored-destination-set = %v", repo.binding.State, repo.destinationURL != "")
+			}
+		})
+	}
+}

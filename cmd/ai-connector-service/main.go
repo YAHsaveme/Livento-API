@@ -24,6 +24,7 @@ import (
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/database"
 	"github.com/livento/livento/pkg/eventbus"
+	"github.com/livento/livento/pkg/executioncontract"
 	"github.com/livento/livento/pkg/httpserver"
 	liventomw "github.com/livento/livento/pkg/middleware"
 	"github.com/livento/livento/pkg/observability"
@@ -127,13 +128,25 @@ func main() {
 	})
 	runtimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
 	defer closeRuntimeObserver()
-	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
-		Logger:      logger,
-		Observer:    runtimeObserver,
-		BudgetGuard: budgetGuard,
-
+	if executioncontract.RescueCommandsEnabled() {
+		if err := executioncontract.ValidateProbeTiming(executioncontract.ProbeTimingFromEnv()); err != nil {
+			logger.Error("invalid rescue probe timing", "error", err)
+			os.Exit(1)
+		}
+	}
+	runtimeControlOptions := usecase.AIRuntimeControlOptions{
+		Logger:                   logger,
+		Observer:                 runtimeObserver,
+		BudgetGuard:              budgetGuard,
 		RequireLiveForFacebookP0: getEnvBool("P0_MEDIA_JOIN_ENABLED", false),
-	})
+		// Must stay below stream-service STREAM_EXECUTION_PROBE_TIMEOUT.
+		ExecutionProbeTimeout: config.GetEnvDuration("AI_RUNTIME_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout),
+	}
+	if ending := newStreamRuntimeNotifier(streamServiceURL); ending != nil {
+		runtimeControlOptions.ExecutionEnding = ending
+		runtimeControlOptions.ExecutionFailed = ending
+	}
+	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, runtimeControlOptions)
 	runtimeAvatarUsecase := usecase.NewAIRuntimeAvatarUsecase(aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
 		Logger: logger,
 	})
@@ -316,6 +329,10 @@ func buildAIRuntime(logger *slog.Logger) interface {
 	adminToken := strings.TrimSpace(os.Getenv("AI_RUNTIME_ADMIN_TOKEN"))
 	operatorSecret := strings.TrimSpace(os.Getenv("AI_RUNTIME_OPERATOR_SECRET"))
 	mediaSecret := aiRuntimeMediaSecret()
+	if executioncontract.RescueCommandsEnabled() && adminToken == "" {
+		logger.Error("AI_RUNTIME_ADMIN_TOKEN is required when LIVENTO_P0_RESCUE_COMMANDS is on")
+		os.Exit(1)
+	}
 	if strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production") {
 		if viewerToken == "" {
 			logger.Error("AI_RUNTIME_VIEWER_TOKEN is required in production")

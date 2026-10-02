@@ -116,8 +116,21 @@ paths:
         approved opening was scheduled, never viewer-live. Supply the exact
         tenant/business/runtime/generation identity previously read from execution.
         The server derives command_id and requested_at for one semantic start;
-        retries return the original outcome. Other commands retain their original
-        command_id/requested_at and truthful unsupported-capability behavior.
+        retries return the original outcome. Rescue commands (hold, resume,
+        interrupt, end, emergency_end; C-RESCUE-CMD-001) require a caller command_id,
+        requested_at and expected_generation (the generation the operator was
+        shown). The body is strict: unknown fields, including actor_id, return 400;
+        the actor comes from authentication. Only outcome.status=applied is operator
+        success. An applied outcome carries `effect` (held_at_safe_boundary, resumed,
+        speech_cancelled, closing_started, ending_started) and, after the command,
+        `held`. A stale expected_generation is recorded as rejected/stale_generation
+        and never reaches the Runtime. Reusing a command_id with another intent
+        returns 409 DUPLICATE_COMMAND_CONFLICT; the same intent replays the recorded
+        outcome. Rescue commands exist only for a session marked rescue-enabled at start
+        (Facebook P0 with LIVENTO_P0_RESCUE_COMMANDS on then; the API refuses others
+        with 409 and the Runtime never advertises command.* for them). A command the
+        Runtime does not advertise is rejected unsupported_capability. Note: `end` at P0 ends the session
+        immediately with no spoken closing (open product decision F4).
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -127,12 +140,13 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [command]
               oneOf:
                 - required: [tenant_id, business_session_id, runtime_session_id, generation]
                   properties:
                     command: { const: start }
-                - required: [command_id, requested_at]
+                - required: [command_id, requested_at, expected_generation]
                   properties:
                     command: { enum: [hold, resume, interrupt, end, emergency_end] }
               properties:
@@ -143,9 +157,16 @@ paths:
                 business_session_id: { type: string, minLength: 1 }
                 runtime_session_id: { type: string, minLength: 1 }
                 generation: { type: string, minLength: 1 }
+                expected_generation:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: Generation the operator was shown; required for rescue commands.
       responses:
         "200":
-          $ref: "#/components/responses/ObjectResponse"
+          $ref: "#/components/responses/ExecutionCommandResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/say:
@@ -174,6 +195,10 @@ paths:
       tags: [AI Runtime Sessions]
       operationId: interruptAIRuntime
       summary: Interrupt the active AI host turn
+      description: >-
+        On a Facebook P0 session marked rescue-enabled at start, this legacy route
+        returns 409 USE_EXECUTION_COMMAND (interrupt always; stop while warming, selling
+        or closing, or when the phase is unreadable for a live or paused stream). Use the execution command instead. Unchanged otherwise.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -187,6 +212,10 @@ paths:
       tags: [AI Runtime Sessions]
       operationId: stopAIRuntimeSession
       summary: Stop an active AI runtime session
+      description: >-
+        On a Facebook P0 session marked rescue-enabled at start, this legacy route
+        returns 409 USE_EXECUTION_COMMAND (interrupt always; stop while warming, selling
+        or closing, or when the phase is unreadable for a live or paused stream). Use the execution command instead. Unchanged otherwise.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -686,6 +715,12 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/AvatarListEnvelope"
+    ExecutionCommandResponse:
+      description: Recorded command outcome; only outcome.status=applied is operator success
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ExecutionCommandEnvelope"
     ObjectResponse:
       description: Successful operation
       content:
@@ -732,6 +767,14 @@ components:
       additionalProperties: false
       required: [events]
       properties:
+        delivery_outcomes_v1:
+          type: boolean
+          default: false
+          description: >-
+            Opt in to the AI Runtime's truthful per-event delivery outcomes
+            (P0-FB-013). False keeps the legacy accepted/duplicate/rejected
+            contract verbatim. The live-chat path sets this because its consumer
+            retries on an unresolved outcome and therefore needs the truth.
         events:
           type: array
           minItems: 1
@@ -1192,6 +1235,42 @@ components:
               type: boolean
         request_id:
           type: string
+    ExecutionCommandEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data:
+          type: object
+          required: [outcome, replayed]
+          properties:
+            outcome: { $ref: "#/components/schemas/CommandOutcome" }
+            replayed: { type: boolean }
+        request_id: { type: string }
+    CommandOutcome:
+      type: object
+      required: [tenant_id, business_session_id, runtime_session_id, generation, command_id, command, actor_id, requested_at, status, result_at]
+      properties:
+        tenant_id: { type: string }
+        business_session_id: { type: string }
+        runtime_session_id: { type: string }
+        generation: { type: string }
+        command_id: { type: string }
+        command: { type: string, enum: [start, hold, resume, interrupt, end, emergency_end] }
+        actor_id: { type: string }
+        requested_at: { type: string, format: date-time }
+        status: { type: string, enum: [accepted, applied, rejected] }
+        reason_code: { type: string }
+        result_at: { type: string, format: date-time }
+        sequence: { type: integer, minimum: 1 }
+        opening_turn_id: { type: string }
+        effect:
+          type: string
+          enum: [held_at_safe_boundary, resumed, speech_cancelled, closing_started, ending_started]
+          description: Present only when status is applied (rescue commands).
+        held:
+          type: boolean
+          description: Post-command AI Hold flag; never business pause.
     ObjectEnvelope:
       type: object
       required: [success, data]

@@ -55,10 +55,10 @@ func (r *serviceRuntime) Readiness(context.Context) (domain.AIRuntimeHealth, err
 }
 
 func (r *serviceRuntime) StartRuntimeSession(ctx context.Context, avatarID string, sandbox bool) (AIRuntimeProviderSessionStart, error) {
-	return r.StartRuntimeExecution(ctx, avatarID, sandbox, executioncontract.Identity{})
+	return r.StartRuntimeExecution(ctx, avatarID, sandbox, executioncontract.Identity{}, false)
 }
 
-func (r *serviceRuntime) StartRuntimeExecution(_ context.Context, _ string, _ bool, identity executioncontract.Identity) (AIRuntimeProviderSessionStart, error) {
+func (r *serviceRuntime) StartRuntimeExecution(_ context.Context, _ string, _ bool, identity executioncontract.Identity, _ bool) (AIRuntimeProviderSessionStart, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.starts++

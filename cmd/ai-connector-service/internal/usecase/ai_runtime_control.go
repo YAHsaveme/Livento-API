@@ -48,19 +48,30 @@ type AIRuntimeControlOptions struct {
 	Observer    RuntimeSessionObserver
 	BudgetGuard *BudgetGuard
 	Logger      *slog.Logger
+	// ExecutionEnding moves a P0 business stream to ending on Runtime ending
+	// evidence after an applied End/Emergency End (C-RESCUE-CMD-001).
+	ExecutionEnding StreamExecutionEndingNotifier
+	// ExecutionFailed reports a Runtime-reported failed execution so stream-service
+	// can fail the marked live stream through its system path.
+	ExecutionFailed StreamRuntimeFailedNotifier
+	// ExecutionProbeTimeout bounds the end-time probe read (default 8s).
+	ExecutionProbeTimeout time.Duration
 	// RequireLiveForFacebookP0 (P0_MEDIA_JOIN_ENABLED) makes autonomous start
 	// for Facebook P0 wait for business status live (P0-FB-010, FLAG-010-3).
 	RequireLiveForFacebookP0 bool
 }
 
 type aiRuntimeControlUsecase struct {
-	sessions domain.AIRuntimeSessionRepository
-	avatars  domain.AIRuntimeAvatarRepository
-	provider AIRuntimeProviderClient
-	clock    func() time.Time
-	observer RuntimeSessionObserver
-	budget   *BudgetGuard
-	logger   *slog.Logger
+	sessions        domain.AIRuntimeSessionRepository
+	avatars         domain.AIRuntimeAvatarRepository
+	provider        AIRuntimeProviderClient
+	clock           func() time.Time
+	observer        RuntimeSessionObserver
+	budget          *BudgetGuard
+	logger          *slog.Logger
+	executionEnding StreamExecutionEndingNotifier
+	executionFailed StreamRuntimeFailedNotifier
+	probeTimeout    time.Duration
 
 	requireLiveFacebook bool
 }
@@ -74,6 +85,10 @@ func NewAIRuntimeControlUsecase(
 	if opts.Clock == nil {
 		opts.Clock = func() time.Time { return time.Now().UTC() }
 	}
+	probeTimeout := opts.ExecutionProbeTimeout
+	if probeTimeout <= 0 {
+		probeTimeout = DefaultExecutionProbeTimeout
+	}
 	if opts.Observer == nil {
 		opts.Observer = NoopRuntimeSessionObserver{}
 	}
@@ -81,13 +96,16 @@ func NewAIRuntimeControlUsecase(
 		opts.Logger = slog.Default()
 	}
 	return &aiRuntimeControlUsecase{
-		sessions: sessions,
-		avatars:  avatars,
-		provider: provider,
-		clock:    opts.Clock,
-		observer: opts.Observer,
-		budget:   opts.BudgetGuard,
-		logger:   opts.Logger,
+		sessions:        sessions,
+		avatars:         avatars,
+		provider:        provider,
+		clock:           opts.Clock,
+		observer:        opts.Observer,
+		budget:          opts.BudgetGuard,
+		logger:          opts.Logger,
+		executionEnding: opts.ExecutionEnding,
+		executionFailed: opts.ExecutionFailed,
+		probeTimeout:    probeTimeout,
 
 		requireLiveFacebook: opts.RequireLiveForFacebookP0,
 	}
@@ -142,6 +160,10 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		req.ExecutionContract = executioncontract.Version
 	}
 	p0Execution := req.ExecutionContract != ""
+	// The per-session rescue marker (F1): set only for a Facebook P0 session
+	// while the switch is on. Runtime, stream-service and the legacy-route
+	// guards all read this one marker, never the live switch or a global.
+	rescue := p0Execution && executioncontract.RescueCommandsEnabled() && strings.EqualFold(binding.Platform, "facebook")
 	if p0Execution {
 		if req.ExecutionContract != executioncontract.Version {
 			return nil, fmt.Errorf("%w: unsupported execution contract", domain.ErrAIRuntimeInvalidTransition)
@@ -155,7 +177,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			return nil, fmt.Errorf("%w: incompatible runtime capabilities", domain.ErrAIRuntimeUnavailable)
 		}
 		if _, ok := u.runtime().(interface {
-			StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity) (AIRuntimeProviderSessionStart, error)
+			StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
 		}); !ok {
 			return nil, fmt.Errorf("%w: execution identity transport unavailable", domain.ErrAIRuntimeUnavailable)
 		}
@@ -286,6 +308,8 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	}
 
 	startedMembers := make([]domain.AIRuntimeSessionMember, 0, len(memberSpecs))
+	// R4-R2: the marker is what every Runtime member accepted, not what was asked.
+	rescueAccepted := rescue
 	mediaSources := make([]domain.AIRuntimeMediaSource, 0, len(memberSpecs))
 	for _, spec := range memberSpecs {
 		avatarID := ""
@@ -298,11 +322,11 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		var startErr error
 		if p0Execution {
 			starter := u.runtime().(interface {
-				StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity) (AIRuntimeProviderSessionStart, error)
+				StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
 			})
 			started, startErr = starter.StartRuntimeExecution(ctx, avatarID, isSandbox, executioncontract.Identity{
 				TenantID: tenantID, BusinessSessionID: streamSessionID, Generation: record.ID,
-			})
+			}, rescue)
 		} else {
 			started, startErr = u.runtime().StartRuntimeSession(ctx, avatarID, isSandbox)
 		}
@@ -312,6 +336,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			u.releaseRuntimeBudget(ctx, tenantID, budgetRequestID, "ai_runtime_cast_start_failed")
 			return nil, startErr
 		}
+		rescueAccepted = rescueAccepted && started.RescueCommands
 		member := domain.AIRuntimeSessionMember{
 			AIHostID: spec.Cast.AIHostID, AIHostConfigID: spec.Cast.AIHostConfigID,
 			RuntimeAvatarMappingID: mappingID, RuntimeAvatarID: avatarID,
@@ -349,7 +374,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		RuntimeSessionID: primaryMember.RuntimeSessionID,
 		Mode:             primaryMember.Mode,
 		LiveKitURL:       primaryMember.LiveKitURL,
-		MetadataPatch: map[string]any{"runtime_members": startedMembers, "execution_contract": req.ExecutionContract, "execution_generation": func() string {
+		MetadataPatch: map[string]any{"runtime_members": startedMembers, "execution_contract": req.ExecutionContract, "execution_rescue": rescueAccepted, "execution_generation": func() string {
 			if p0Execution {
 				return record.ID
 			}

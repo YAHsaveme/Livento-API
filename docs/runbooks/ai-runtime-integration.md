@@ -287,3 +287,84 @@ cho tới khi account/workflow thật đã được chấp thuận.
 5. Chỉ chạy migration down khi không còn code nào đọc mapping.
 
 Không xóa hoặc chỉnh sửa source/data của AI runtime trong quy trình rollback này.
+
+## P0 rescue commands (P0-FB-016)
+
+`LIVENTO_P0_RESCUE_COMMANDS` (default off) is read only when a session **starts**: by
+ai-connector-service (which decides) and by the AI Runtime (which must agree). The
+per-session rescue marker is the single gate afterwards. ai-connector sets it only for a
+Facebook P0 session with the switch on, sends `rescue_commands` to the Runtime and stores
+`execution_rescue` in the runtime session metadata. Runtime stores `p0_rescue` only if its
+own switch is also on. Everything downstream reads the marker, never the live switch:
+Runtime capabilities (`GET .../execution` advertises `command.*` per session), the Runtime
+command endpoint and legacy-interrupt guard, the API command endpoint and legacy
+interrupt/stop guard, stream-service (business pause, emergency stop) and Web.
+Unmarked sessions (TikTok, legacy, started while off) never see any new behavior, and
+flipping the switch does not change a running session.
+
+Partial deployment is "both or neither": the Runtime start response echoes
+`rescue_commands` (whether it accepted the marker) and the API sets `execution_rescue`
+from that echo. API on / Runtime off therefore yields an unmarked session that stays fully
+legacy (interrupt, stop, emergency-stop work); API off / Runtime on never marks.
+
+Required configuration with the switch on: Runtime `ADMIN_API_TOKEN` (the Runtime refuses to
+boot without it, in every APP_ENV) and the same value as the API `AI_RUNTIME_ADMIN_TOKEN`
+(ai-connector exits at startup without it; the client never asks the Runtime to mark
+without it). The API's internal lifecycle Stop sends it in `X-Livento-Internal-Cleanup`;
+the Runtime accepts that header on a marked session's legacy `/stop` only when it equals a
+non-empty admin token.
+
+When marked: legacy interrupt and in-flight stop return `USE_EXECUTION_COMMAND`; business
+pause is rejected; the business `/emergency-stop`, `/stop`, `/complete` and `/fail` are
+refused with `use_execution_command` for a live or paused stream (use `end` or
+`emergency_end`) and only act on a pre-live stream. The refusal holds only while the execution is alive. It is lifted
+(the owner routes work, with `scheduled_end_at` null or not) when server-held evidence
+says the execution is dead: the `ai_runtime_sessions` row is `stopped` or `failed`; the
+Runtime reported phase `failed` or `ended` for the current generation
+(`execution_terminal_phase` + `execution_terminal_generation`); or stored unreachable
+evidence (`execution_unreachable_since` + `_generation`, written by ai-connector from its own
+Runtime reads) is at least `STREAM_EXECUTION_UNREACHABLE_GRACE` old (default 2m, compared with
+stream-service's own clock only; future, unparseable, other-generation or generation-less
+evidence is ignored). Stored unreachable evidence is never trusted alone. Final rule:
+- Evidence: ai-connector records `execution_unreachable_since` from a Runtime read the caller did
+  not cancel when the Runtime gave no response within the read timeout (hung or black-holed host),
+  refused or reset the connection, answered 404 (session gone), or a proxy/load balancer answered
+  502 or 504 (gateway could not reach the Runtime). A 503 (a healthy Runtime that is not ready
+  answers it) and every other HTTP answer are `unknown` and record nothing. Behind a proxy, the
+  Runtime's gateway-failure codes (502/504) are what make a dead Runtime detectable; a proxy that
+  turns outages into 503 keeps the owner routes closed until the scheduler's overdue stop.
+- First owner end attempt on a marked live stream with no evidence: one end-time probe records it and
+  the route stays 409 `use_execution_command`.
+- A later attempt, once the evidence is at least `STREAM_EXECUTION_UNREACHABLE_GRACE` (2m) old, triggers
+  a fresh probe (`POST /internal/v1/ai-runtime/sessions/{tenant}/{stream}/execution-probe`, shared
+  internal secret, detached Runtime read, so the owner request cannot fake or suppress it); only a probe
+  answer of `unreachable` (or a terminal phase) opens the route. Alive, unknown, a failed probe or no
+  prober configured keep it closed.
+- Timeouts: `AI_RUNTIME_PROBE_TIMEOUT` 8s (ai-connector probe read) < `STREAM_EXECUTION_PROBE_TIMEOUT` 12s
+  (stream-service wait; its HTTP client allows +2s) < `STREAM_EXECUTION_UNREACHABLE_GRACE` 2m. With the
+  rescue switch on, ai-connector and stream-service exit at startup with an ERROR if this order is
+  violated. While the Runtime is alive an owner end attempt on a marked live stream costs one probe
+  (up to 12s) before the 409.
+The probe route and media-sources share the internal media secret (`AI_CONNECTOR_INTERNAL_SECRET`,
+development fallback outside production): use a strong secret in production and never expose
+`/internal/v1/ai-runtime` publicly. A read the caller cancelled or timed out records nothing. Any good read clears the
+evidence. A Runtime-reported failed phase is reported to stream-service
+`/internal/ai/runtime-failed` (record-then-notify: retried on later reads until acknowledged),
+which fails the marked live stream through the system path. No evidence means alive.
+Emergency stop on a dead execution takes the legacy FAILED path.
+System-originated ends are not
+refused: the scheduler's overdue stop (`scheduled_end_reached`), Runtime-evidence ends,
+and lifecycle/entitlement consumers. Runtime `PUT /sessions/{id}/script-set` (authoring
+rebind, viewer auth, also reachable via the operator proxy) still interrupts playback on a
+marked session without an audited command: a documented P0-FB-018/019 dependency.
+The facade `/stop` is refused when the phase is unreadable only for a live or paused
+stream; orphaned or pre-live ones can still be cleaned up. Enable order: API
+(migration 000045 first) -> Runtime -> Web -> flip the switch on both backends, then
+start new sessions. End ends the session immediately with no spoken closing (approved
+closing is deferred; C-RESCUE-CMD-001 amendment recorded by Main Management). Rollback:
+unset the switch; new sessions start unmarked.
+
+End recovery: the Runtime completes a lost `closing -> ending` on the next execution
+read; the API reconciles a lost End watcher on the next `GetExecution`. There is no
+API startup scan for pending Ends: that is a P0-FB-019 dependency (durable terminal
+reconciliation).

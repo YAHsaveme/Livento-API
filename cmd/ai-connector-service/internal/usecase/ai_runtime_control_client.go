@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -51,6 +52,9 @@ type AIRuntimeProviderSessionStart struct {
 	LiveKitURL         string `json:"livekit_url"`
 	LiveKitClientToken string `json:"livekit_client_token"`
 	Mode               string `json:"mode"`
+	// RescueCommands echoes whether the Runtime accepted the per-session rescue
+	// marker (R4-R2); the API marks the session from this, never from its request.
+	RescueCommands bool `json:"rescue_commands"`
 }
 
 type AIRuntimeProviderAvatarRequest struct {
@@ -110,10 +114,48 @@ func newAIRuntimeHTTPError(statusCode int, body []byte) error {
 	if detail == "" {
 		detail = strings.TrimSpace(string(body))
 	}
-	if len(detail) > 512 {
-		detail = detail[:512]
+	return &AIRuntimeHTTPError{StatusCode: statusCode, Detail: truncateRunes(sanitizeRuntimeErrorDetail(detail), maxRuntimeErrorDetailRunes)}
+}
+
+// maxRuntimeErrorDetailRunes bounds the upstream detail kept on an error. The
+// value is persisted as an audit reason, so it has to stay readable and be a
+// valid string in its own right, not a fragment.
+const maxRuntimeErrorDetailRunes = 256
+
+// sanitizeRuntimeErrorDetail makes a detail safe to persist.
+//
+// Not every upstream is the AI Runtime: a gateway or proxy can answer with
+// plain text, HTML, or malformed bytes. Postgres refuses a text column that
+// carries invalid UTF-8 or a NUL, and this value is written straight into
+// error_message, so both are removed here rather than discovered at write time.
+// The replacement character keeps the text readable instead of truncating the
+// damage away.
+func sanitizeRuntimeErrorDetail(detail string) string {
+	detail = strings.ToValidUTF8(detail, "�")
+	detail = strings.ReplaceAll(detail, "\x00", "")
+	// Both of the above can leave whitespace behind, which would otherwise
+	// count toward the rune budget as empty runes.
+	return strings.TrimSpace(detail)
+}
+
+// truncateRunes shortens s to at most limit runes. Cutting by byte index would
+// split a multi-byte rune in half and leave invalid UTF-8, which then fails on
+// the way into a text column — so the boundary is measured in runes.
+func truncateRunes(s string, limit int) string {
+	if limit <= 0 {
+		return ""
 	}
-	return &AIRuntimeHTTPError{StatusCode: statusCode, Detail: detail}
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	count := 0
+	for index := range s {
+		if count == limit {
+			return s[:index]
+		}
+		count++
+	}
+	return s
 }
 
 func (c *HTTPAIRuntimeClient) Health(ctx context.Context) (domain.AIRuntimeHealth, error) {
@@ -145,13 +187,16 @@ func (c *HTTPAIRuntimeClient) StartRuntimeSession(ctx context.Context, avatarID 
 
 // StartRuntimeExecution sends the Livento-owned identity before runtime work
 // begins. A legacy runtime cannot silently accept a P0 start.
-func (c *HTTPAIRuntimeClient) StartRuntimeExecution(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity) (AIRuntimeProviderSessionStart, error) {
+func (c *HTTPAIRuntimeClient) StartRuntimeExecution(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity, rescue bool) (AIRuntimeProviderSessionStart, error) {
 	var response AIRuntimeProviderSessionStart
+	// Marked sessions need the admin key for internal cleanup (R4-R3): without
+	// it never ask the Runtime to mark, so the session stays fully legacy.
+	rescue = rescue && c.adminAPIKey != ""
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", map[string]any{
 		"avatar_id": emptyStringAsNil(avatarID), "is_sandbox": isSandbox,
 		"execution_contract": executioncontract.Version,
 		"tenant_id":          identity.TenantID, "business_session_id": identity.BusinessSessionID,
-		"generation": identity.Generation,
+		"generation": identity.Generation, "rescue_commands": rescue,
 	}, &response, runtimeAuthViewer, "", "")
 	if err != nil {
 		return AIRuntimeProviderSessionStart{}, err
@@ -191,9 +236,18 @@ func (c *HTTPAIRuntimeClient) Interrupt(ctx context.Context, runtimeSessionID st
 	return c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/interrupt", nil, &response, runtimeAuthViewer, "", "")
 }
 
+// RuntimeInternalCleanupHeader authenticates API-internal lifecycle cleanup.
+const RuntimeInternalCleanupHeader = "X-Livento-Internal-Cleanup"
+
 func (c *HTTPAIRuntimeClient) Stop(ctx context.Context, runtimeSessionID string) error {
 	var response map[string]any
-	return c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/stop", nil, &response, runtimeAuthViewer, "", "")
+	// Internal cleanup marker: a marked P0 session's Runtime /stop needs the
+	// admin token in this header; the viewer token alone gets use_execution_command.
+	h := http.Header{}
+	if c.adminAPIKey != "" {
+		h.Set(RuntimeInternalCleanupHeader, c.adminAPIKey)
+	}
+	return c.doJSONWithHeaders(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/stop", nil, &response, runtimeAuthViewer, "", "", h)
 }
 
 func (c *HTTPAIRuntimeClient) Attach(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeAttachRequest) (map[string]any, error) {

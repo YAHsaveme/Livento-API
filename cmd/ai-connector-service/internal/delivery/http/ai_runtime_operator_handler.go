@@ -42,6 +42,34 @@ func (h *AIRuntimeOperatorHandler) RegisterRoutes(r chi.Router) {
 	})
 	r.With(h.authorizeMedia).Get("/sessions/{tenantID}/{sessionID}/media-sources", h.MediaSources)
 	h.registerMediaEvidenceRoutes(r)
+	r.With(h.authorizeMedia).Post("/sessions/{tenantID}/{sessionID}/execution-probe", h.ExecutionProbe)
+}
+
+type executionProber interface {
+	ProbeExecution(ctx context.Context, tenantID, streamSessionID string) (string, error)
+}
+
+// ExecutionProbe is stream-service's end-time liveness check (shared secret).
+// It answers alive, dead, unreachable or unknown from a fresh detached Runtime read.
+func (h *AIRuntimeOperatorHandler) ExecutionProbe(w http.ResponseWriter, r *http.Request) {
+	prober, ok := h.control.(executionProber)
+	if !ok {
+		response.Error(w, r, http.StatusServiceUnavailable, "AI_RUNTIME_CONTROL_DISABLED", "AI runtime control is not configured")
+		return
+	}
+	state, err := prober.ProbeExecution(
+		r.Context(),
+		strings.TrimSpace(chi.URLParam(r, "tenantID")),
+		strings.TrimSpace(chi.URLParam(r, "sessionID")),
+	)
+	if errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
+		state, err = "unreachable", nil // no Runtime session row: nothing can accept a command
+	}
+	if err != nil {
+		response.Error(w, r, http.StatusBadGateway, "AI_RUNTIME_PROBE_FAILED", "AI runtime probe failed")
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]string{"state": state})
 }
 
 func (h *AIRuntimeOperatorHandler) MediaSources(w http.ResponseWriter, r *http.Request) {

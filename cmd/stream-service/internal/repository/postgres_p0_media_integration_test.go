@@ -107,8 +107,12 @@ func newP0Env(t *testing.T, mode string) *p0Env {
 	e.exec(`INSERT INTO tenants (id, name, slug, created_by) VALUES ($1, 'T', $2, $3)`, e.tenant, "t-"+e.tenant, e.user)
 	e.exec(`INSERT INTO ai_hosts (id, tenant_id, name) VALUES ($1, $2, 'h')`, e.host, e.tenant)
 	e.exec(`INSERT INTO ai_host_configs (id, ai_host_id, tenant_id, version, status) VALUES ($1, $2, $3, 1, 'active')`, e.config, e.host, e.tenant)
-	e.exec(`INSERT INTO stream_sessions (id, tenant_id, ai_host_id, ai_host_config_id, title, platform, platform_account_id, status, scheduled_start_at)
-		VALUES ($1, $2, $3, $4, 'p010', 'facebook', 'page', 'preparing', now())`, e.session, e.tenant, e.host, e.config)
+	// 012 database fence: a Facebook session needs a verified Page connection of the same tenant.
+	connection := uuid.NewString()
+	e.exec(`INSERT INTO platform_connections (id, tenant_id, platform, external_account_id, account_name, status)
+		VALUES ($1, $2, 'facebook', 'page', 'p010 Page', 'active')`, connection, e.tenant)
+	e.exec(`INSERT INTO stream_sessions (id, tenant_id, ai_host_id, ai_host_config_id, title, platform, platform_account_id, platform_connection_id, status, scheduled_start_at)
+		VALUES ($1, $2, $3, $4, 'p010', 'facebook', 'page', $5, 'preparing', now())`, e.session, e.tenant, e.host, e.config, connection)
 	return e
 }
 

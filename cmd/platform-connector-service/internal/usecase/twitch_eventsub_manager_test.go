@@ -118,6 +118,10 @@ func (r *fakeTwitchEventSubRepository) MarkProviderSubscriptionRevoked(_ context
 func (r *fakeTwitchEventSubRepository) CompletePoll(context.Context, string, string, string, time.Duration, time.Time) error {
 	return nil
 }
+
+func (r *fakeTwitchEventSubRepository) CompleteFacebookPoll(context.Context, string, string, string, time.Duration, time.Time) error {
+	return nil
+}
 func (r *fakeTwitchEventSubRepository) MarkBackoff(context.Context, string, string, string, time.Time) error {
 	return nil
 }
@@ -125,5 +129,9 @@ func (r *fakeTwitchEventSubRepository) MarkAuthRequired(context.Context, string,
 	return nil
 }
 func (r *fakeTwitchEventSubRepository) MarkEnded(context.Context, string, string, string, time.Time) error {
+	return nil
+}
+
+func (r *fakeTwitchEventSubRepository) QuarantineFacebookComment(context.Context, domain.FacebookCommentIntakeFence, domain.FacebookCommentQuarantine, time.Time) error {
 	return nil
 }

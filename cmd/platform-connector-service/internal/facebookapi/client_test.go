@@ -43,6 +43,38 @@ func TestListLiveVideoCommentsUsesServerOwnedLiveIDAndCursor(t *testing.T) {
 	if !comment.CreatedTime.Equal(time.Date(2026, time.August, 27, 5, 0, 0, 0, time.UTC)) {
 		t.Fatalf("created_time = %s", comment.CreatedTime)
 	}
+	if comment.CreatedTimeRaw != "2026-08-27T05:00:00Z" {
+		t.Fatalf("created_time raw = %q", comment.CreatedTimeRaw)
+	}
+}
+
+func TestListLiveVideoCommentsRetainsMissingAndMalformedProviderTimesForQuarantine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[
+			{"id":"missing","from":{"id":"viewer-1"},"message":"missing time"},
+			{"id":"malformed","from":{"id":"viewer-2"},"message":"bad time","created_time":"not-a-facebook-time"}
+		]}`))
+	}))
+	defer server.Close()
+
+	client, err := NewClient(Config{BaseURL: server.URL + "/v25.0", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := client.ListLiveVideoComments(context.Background(), "page-token", "live-123", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Comments) != 2 {
+		t.Fatalf("comments = %#v", page.Comments)
+	}
+	if !page.Comments[0].CreatedTime.IsZero() || page.Comments[0].CreatedTimeRaw != "" {
+		t.Fatalf("missing provider time was altered: %#v", page.Comments[0])
+	}
+	if !page.Comments[1].CreatedTime.IsZero() || page.Comments[1].CreatedTimeRaw != "not-a-facebook-time" {
+		t.Fatalf("malformed provider time was altered: %#v", page.Comments[1])
+	}
 }
 
 func TestListLiveVideoCommentsReturnsSanitizedProviderError(t *testing.T) {

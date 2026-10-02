@@ -68,7 +68,7 @@ func (r *postgresLiveCommentBindingRepository) CompletePoll(
 			last_error_code = NULL,
 			last_success_at = $7,
 			updated_at = $7
-		WHERE id = $1 AND lease_token = $2`,
+		WHERE id = $1 AND lease_token = $2 AND lease_until > $7`,
 		bindingID,
 		claimToken,
 		domain.LiveCommentBindingActive,
@@ -97,7 +97,7 @@ func (r *postgresLiveCommentBindingRepository) MarkBackoff(
 			consecutive_failures = consecutive_failures + 1,
 			last_error_code = $5,
 			updated_at = CURRENT_TIMESTAMP
-		WHERE id = $1 AND lease_token = $2`,
+		WHERE id = $1 AND lease_token = $2 AND lease_until > CURRENT_TIMESTAMP`,
 		bindingID,
 		claimToken,
 		domain.LiveCommentBindingBackoff,
@@ -125,7 +125,7 @@ func (r *postgresLiveCommentBindingRepository) MarkAuthRequired(
 			consecutive_failures = consecutive_failures + 1,
 			last_error_code = $5,
 			updated_at = $4
-		WHERE id = $1 AND lease_token = $2`,
+		WHERE id = $1 AND lease_token = $2 AND lease_until > $4`,
 		bindingID,
 		claimToken,
 		domain.LiveCommentBindingAuthRequired,
@@ -152,7 +152,7 @@ func (r *postgresLiveCommentBindingRepository) MarkEnded(
 			last_error_code = $4,
 			ended_at = $5,
 			updated_at = $5
-		WHERE id = $1 AND lease_token = $2`,
+		WHERE id = $1 AND lease_token = $2 AND lease_until > $5`,
 		bindingID,
 		claimToken,
 		domain.LiveCommentBindingEnded,

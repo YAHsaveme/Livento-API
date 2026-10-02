@@ -420,7 +420,9 @@ For items the chat gate sent to review, the gate stores the canonical approved-e
 `moderation_chat_approvals` (same transaction as the item). Approving then, in one transaction,
 records the decision plus either a `pending` publication or an audited `approved_not_delivered`
 queue event with reason `hard_expired`, `session_not_live`, `binding_inactive`,
-`missing_original_time` (no original source time) or `no_canonical_message` (no ledger row, so a
+`missing_original_time` (no original source time), `item_deleted` (the item was soft-deleted
+before the relay published; deleting resolves a pending row in the same transaction and the relay
+re-checks at claim time) or `no_canonical_message` (no ledger row, so a
 reviewer-created or pre-ledger item can never publish). The relay (inside the chat gate process)
 claims pending rows with `FOR UPDATE SKIP LOCKED` leases, re-checks eligibility, publishes to
 `livestream.chat.message.approved` with `approvedEventID(item)` (tenant + idempotency key, the
@@ -441,6 +443,10 @@ This is the only hard-expiry rejection the Runtime has. The Director selection w
 event: a manually approved comment older than 75s can still be accepted by the Runtime and then
 not selected; that is Runtime evidence (013), not an API outcome. If the Runtime constant changes,
 change the default and the pinned test `TestDefaultHardExpiryMatchesRuntimeIngestionRule`.
+The relay and the decision refuse `MODERATION_CHAT_APPROVAL_HARD_EXPIRY` minus
+`MODERATION_CHAT_APPROVAL_EXPIRY_MARGIN` (default **5m**, so 23h55m) as `hard_expired`, so a
+near-boundary approval is not published only to be rejected by the Runtime after relay latency or
+clock skew. A negative margin disables it; a margin not smaller than the hard expiry is ignored.
 `session_not_live` counts only status `live`: a paused stream is NOT live, so approvals are
 recorded `session_not_live` while paused. The relay runs only while `MODERATION_CHAT_GATE_ENABLED`
 is true; with the gate off, moderation-service logs a warning at startup if approvals are still

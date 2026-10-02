@@ -360,6 +360,11 @@ func (r *PostgresQueueRepository) SoftDelete(ctx context.Context, tenantID, item
 	if err := insertEvent(ctx, tx, event); err != nil {
 		return err
 	}
+	// A manual approval that is still waiting for the relay must not publish a
+	// deleted item: resolve it as an audited non-delivery in this transaction.
+	if err := resolveDeletedChatApproval(ctx, tx, tenantID, itemID, actorID, now); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 

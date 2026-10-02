@@ -23,6 +23,25 @@ import (
 // (MODERATION_CHAT_APPROVAL_HARD_EXPIRY); keep in step with the Runtime value.
 const DefaultChatApprovalHardExpiry = 24 * time.Hour
 
+// DefaultChatApprovalExpiryMargin is the safety margin the relay and the
+// decision keep before the Runtime's 24h ingestion limit: an approval older than
+// HardExpiry-margin is recorded not_delivered(hard_expired) instead of being
+// published only to be rejected by the Runtime (clock skew, Kafka and relay
+// latency). Configurable (MODERATION_CHAT_APPROVAL_EXPIRY_MARGIN); a negative
+// value disables it, and a margin not smaller than the hard expiry is ignored.
+const DefaultChatApprovalExpiryMargin = 5 * time.Minute
+
+// effectiveHardExpiry is the age beyond which an approval is not delivered.
+func effectiveHardExpiry(hardExpiry, margin time.Duration) time.Duration {
+	if margin == 0 {
+		margin = DefaultChatApprovalExpiryMargin
+	}
+	if margin < 0 || margin >= hardExpiry {
+		return hardExpiry
+	}
+	return hardExpiry - margin
+}
+
 // chatApprovalIneligible reports why an approved chat item can no longer be
 // delivered to the AI, or "". The hard expiry is measured from the ORIGINAL
 // comment time and never reset by the approval time. A session that is not
@@ -79,7 +98,7 @@ func (u *queueUsecase) approveChatItem(ctx context.Context, item *domain.Moderat
 		if err != nil {
 			return err
 		}
-		reason = chatApprovalIneligible(now, u.hardExpiry, approval, session)
+		reason = chatApprovalIneligible(now, effectiveHardExpiry(u.hardExpiry, u.expiryMargin), approval, session)
 		decision.Approval = approval
 	}
 	if reason != "" {
@@ -130,9 +149,11 @@ type ChatApprovalRelayOptions struct {
 	ApprovedTopic string
 	Clock         Clock
 	HardExpiry    time.Duration
-	Lease         time.Duration
-	BatchSize     int
-	Logger        *slog.Logger
+	// ExpiryMargin: see DefaultChatApprovalExpiryMargin (zero = default).
+	ExpiryMargin time.Duration
+	Lease        time.Duration
+	BatchSize    int
+	Logger       *slog.Logger
 }
 
 // ChatApprovalRelay publishes pending manual approvals to the approved topic.
@@ -191,7 +212,11 @@ func (r *ChatApprovalRelay) resolve(ctx context.Context, approval *domain.ChatAp
 		_ = r.store.FailChatApproval(ctx, approval.ID, "session state: "+err.Error())
 		return fmt.Errorf("chat approval %s session state: %w", approval.ID, err)
 	}
-	if reason := chatApprovalIneligible(now, r.opts.HardExpiry, approval, session); reason != "" {
+	reason := chatApprovalIneligible(now, effectiveHardExpiry(r.opts.HardExpiry, r.opts.ExpiryMargin), approval, session)
+	if approval.ItemDeleted {
+		reason = domain.NotDeliveredItemDeleted
+	}
+	if reason != "" {
 		event := buildNotDeliveredEvent(&domain.ModerationQueueItem{ID: approval.ItemID, TenantID: approval.TenantID}, "system:chat_approval_relay", reason, "relay", approval.ApprovedEventID, now)
 		r.opts.Logger.Warn("manual chat approval not delivered", "item_id", approval.ItemID, "reason", reason, "approved_event_id", approval.ApprovedEventID)
 		return r.store.CompleteNotDeliveredChatApproval(ctx, approval.ID, reason, event, now)

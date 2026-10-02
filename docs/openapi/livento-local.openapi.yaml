@@ -972,8 +972,10 @@ paths:
         Approving a chat_message item records, in one transaction, the decision and either one pending
         publication of the approved event (deterministic identity, published by a relay while the comment is
         still AI-eligible) or an audited approved_not_delivered event with reason hard_expired, session_not_live,
-        binding_inactive, missing_original_time or no_canonical_message. Approved never implies delivered.
-        Hard expiry is measured from the original comment time.
+        binding_inactive, missing_original_time, item_deleted (item soft-deleted before the relay published) or
+        no_canonical_message. Approved never implies delivered.
+        Hard expiry is measured from the original comment time, minus a safety margin
+        (MODERATION_CHAT_APPROVAL_EXPIRY_MARGIN, default 5m).
       security:
         - bearerAuth: []
       parameters:

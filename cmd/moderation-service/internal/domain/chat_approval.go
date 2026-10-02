@@ -31,6 +31,9 @@ const (
 	NotDeliveredBindingInactive     = "binding_inactive"
 	NotDeliveredNoCanonicalMessage  = "no_canonical_message"
 	NotDeliveredMissingOriginalTime = "missing_original_time"
+	// NotDeliveredItemDeleted: the reviewer (or anyone) soft-deleted the queue
+	// item after approving it and before the relay published.
+	NotDeliveredItemDeleted = "item_deleted"
 )
 
 const EventApprovedNotDelivered QueueEventType = "approved_not_delivered"
@@ -67,6 +70,9 @@ type ChatApproval struct {
 	CreatedAt   time.Time
 	DecidedAt   *time.Time
 	PublishedAt *time.Time
+	// ItemDeleted is set by ClaimChatApprovals when the queue item was
+	// soft-deleted; the relay then records not_delivered(item_deleted).
+	ItemDeleted bool
 }
 
 // ChatSessionState is the live state of the business stream a comment belongs to.

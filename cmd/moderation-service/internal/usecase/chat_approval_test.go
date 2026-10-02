@@ -22,6 +22,7 @@ type approvalRepo struct {
 	failComplete  error
 	sessionErr    error
 	decideCommits int
+	deleted       map[string]bool // item ids soft-deleted after approval
 }
 
 func newApprovalRepo() *approvalRepo {
@@ -49,6 +50,23 @@ func (r *approvalRepo) Get(_ context.Context, tenantID, itemID string, _ bool) (
 		return nil, domain.ErrQueueItemNotFound
 	}
 	return r.clone(item), nil
+}
+
+// The duplicate lookups must see the current (decided) item like PostgreSQL does.
+func (r *approvalRepo) GetByIdempotencyKey(ctx context.Context, tenantID, key string) (*domain.ModerationQueueItem, error) {
+	item, err := r.chatGateRepository.GetByIdempotencyKey(ctx, tenantID, key)
+	if err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, tenantID, item.ID, false)
+}
+
+func (r *approvalRepo) GetBySource(ctx context.Context, tenantID string, sourceType domain.QueueSourceType, sourceID string) (*domain.ModerationQueueItem, error) {
+	item, err := r.chatGateRepository.GetBySource(ctx, tenantID, sourceType, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	return r.Get(ctx, tenantID, item.ID, false)
 }
 
 func (r *approvalRepo) Update(_ context.Context, item *domain.ModerationQueueItem, event *domain.QueueEvent) error {
@@ -109,6 +127,7 @@ func (r *approvalRepo) ClaimChatApprovals(_ context.Context, now time.Time, leas
 		if row.Status == domain.ChatApprovalPending && len(claimed) < limit {
 			row.Attempts++
 			c := *row
+			c.ItemDeleted = r.deleted[row.ItemID]
 			claimed = append(claimed, &c)
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/livento/livento/cmd/moderation-service/internal/domain"
 )
@@ -46,18 +47,19 @@ func (r *PostgresQueueRepository) CreateChatGateItem(ctx context.Context, item *
 	return r.create(ctx, item, event, approval)
 }
 
-func scanChatApproval(row pgx.Row) (*domain.ChatApproval, error) {
+func scanChatApproval(row pgx.Row, extra ...any) (*domain.ChatApproval, error) {
 	var approval domain.ChatApproval
 	var correlationID, reason, lastError sql.NullString
 	var receivedAt, decidedAt, publishedAt sql.NullTime
 	var payload []byte
 	var status string
-	if err := row.Scan(
+	dest := []any{
 		&approval.ID, &approval.TenantID, &approval.ItemID, &approval.SessionID,
 		&approval.ApprovedEventID, &correlationID, &approval.Platform,
 		&approval.PlatformAccountID, &approval.ExternalSessionID, &receivedAt, &payload,
 		&status, &reason, &approval.Attempts, &lastError, &approval.CreatedAt, &decidedAt, &publishedAt,
-	); err != nil {
+	}
+	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(payload, &approval.Payload); err != nil {
@@ -151,17 +153,21 @@ func (r *PostgresQueueRepository) ClaimChatApprovals(ctx context.Context, now ti
 			LIMIT $3
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING `+chatApprovalColumns, now, now.Add(lease), limit)
+		RETURNING `+chatApprovalColumns+`,
+			COALESCE((SELECT q.deleted_at IS NOT NULL FROM moderation_queue_items q
+				WHERE q.id = moderation_chat_approvals.item_id), false)`, now, now.Add(lease), limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var claimed []*domain.ChatApproval
 	for rows.Next() {
-		approval, err := scanChatApproval(rows)
+		var deleted bool
+		approval, err := scanChatApproval(rows, &deleted)
 		if err != nil {
 			return nil, err
 		}
+		approval.ItemDeleted = deleted
 		claimed = append(claimed, approval)
 	}
 	return claimed, rows.Err()
@@ -208,4 +214,36 @@ func (r *PostgresQueueRepository) CountPendingChatApprovals(ctx context.Context)
 	var n int
 	err := r.db.QueryRow(ctx, `SELECT count(*) FROM moderation_chat_approvals WHERE status = 'pending'`).Scan(&n)
 	return n, err
+}
+
+// resolveDeletedChatApproval turns a pending (approved, unpublished) ledger row
+// of a just-deleted item into not_delivered(item_deleted) with an audit event.
+func resolveDeletedChatApproval(ctx context.Context, tx pgx.Tx, tenantID, itemID, actorID string, now time.Time) error {
+	var eventID string
+	err := tx.QueryRow(ctx, `
+		UPDATE moderation_chat_approvals
+		SET status = 'not_delivered', reason = $3, claimed_until = NULL, last_error = NULL
+		WHERE tenant_id = $1 AND item_id = $2 AND status = 'pending'
+		RETURNING approved_event_id`, tenantID, itemID, domain.NotDeliveredItemDeleted).Scan(&eventID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return insertEvent(ctx, tx, &domain.QueueEvent{
+		ID:         uuid.NewString(),
+		TenantID:   tenantID,
+		ItemID:     itemID,
+		EventType:  domain.EventApprovedNotDelivered,
+		FromStatus: domain.StatusApproved,
+		ToStatus:   domain.StatusApproved,
+		ActorID:    actorID,
+		Reason:     domain.NotDeliveredItemDeleted,
+		Metadata: map[string]any{
+			"reason": domain.NotDeliveredItemDeleted, "stage": "delete",
+			"approved_event_id": eventID, "delivered": false,
+		},
+		OccurredAt: now,
+	})
 }

@@ -34,6 +34,8 @@ type Options struct {
 	// TEMPORARY_IMPLEMENTATION_DEFAULT (DR-CONFIG-001): zero means
 	// DefaultChatApprovalHardExpiry.
 	ChatApprovalHardExpiry time.Duration
+	// ChatApprovalExpiryMargin: see DefaultChatApprovalExpiryMargin (zero = default).
+	ChatApprovalExpiryMargin time.Duration
 }
 
 type RuleEvaluator interface {
@@ -41,11 +43,12 @@ type RuleEvaluator interface {
 }
 
 type queueUsecase struct {
-	repo       domain.QueueRepository
-	access     domain.TenantAccessRepository
-	clock      Clock
-	ruleEngine RuleEvaluator
-	hardExpiry time.Duration
+	repo         domain.QueueRepository
+	access       domain.TenantAccessRepository
+	clock        Clock
+	ruleEngine   RuleEvaluator
+	hardExpiry   time.Duration
+	expiryMargin time.Duration
 }
 
 func NewQueueUsecase(repo domain.QueueRepository, access domain.TenantAccessRepository, opts Options) domain.QueueUsecase {
@@ -59,11 +62,12 @@ func NewQueueUsecase(repo domain.QueueRepository, access domain.TenantAccessRepo
 		opts.ChatApprovalHardExpiry = DefaultChatApprovalHardExpiry
 	}
 	return &queueUsecase{
-		repo:       repo,
-		access:     access,
-		clock:      opts.Clock,
-		ruleEngine: opts.RuleEngine,
-		hardExpiry: opts.ChatApprovalHardExpiry,
+		repo:         repo,
+		access:       access,
+		clock:        opts.Clock,
+		ruleEngine:   opts.RuleEngine,
+		hardExpiry:   opts.ChatApprovalHardExpiry,
+		expiryMargin: opts.ChatApprovalExpiryMargin,
 	}
 }
 

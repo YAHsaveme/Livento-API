@@ -118,6 +118,21 @@ func (g *ChatModerationGate) Moderate(ctx context.Context, event eventbus.Event)
 	if item.Status != domain.StatusApproved {
 		return result, nil
 	}
+	if result.Duplicate {
+		// A duplicate whose item has a ledger row was approved manually: the
+		// relay owns its publication (eligibility re-check, audited
+		// non-delivery), so the gate must not publish the same event ID again.
+		// Legacy approved duplicates without a ledger row publish as before.
+		if store, ok := g.repo.(domain.ChatApprovalStore); ok {
+			_, lerr := store.GetChatApproval(ctx, item.TenantID, item.ID)
+			if lerr == nil {
+				return result, nil
+			}
+			if !errors.Is(lerr, domain.ErrChatApprovalNotFound) {
+				return nil, fmt.Errorf("load chat approval ledger for duplicate: %w", lerr)
+			}
+		}
+	}
 	if g.publisher == nil {
 		return nil, errors.New("approved chat publisher is not configured")
 	}

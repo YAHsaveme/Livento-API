@@ -76,9 +76,10 @@ func main() {
 	queueRepo := repository.NewPostgresQueueRepository(dbPool)
 	accessRepo := repository.NewPostgresTenantAccessRepository(dbPool)
 	chatApprovalHardExpiry := config.GetEnvDuration("MODERATION_CHAT_APPROVAL_HARD_EXPIRY", usecase.DefaultChatApprovalHardExpiry)
-	queueUsecase := usecase.NewQueueUsecase(queueRepo, accessRepo, usecase.Options{ChatApprovalHardExpiry: chatApprovalHardExpiry})
+	chatApprovalExpiryMargin := config.GetEnvDuration("MODERATION_CHAT_APPROVAL_EXPIRY_MARGIN", usecase.DefaultChatApprovalExpiryMargin)
+	queueUsecase := usecase.NewQueueUsecase(queueRepo, accessRepo, usecase.Options{ChatApprovalHardExpiry: chatApprovalHardExpiry, ChatApprovalExpiryMargin: chatApprovalExpiryMargin})
 	queueHandler := httpdelivery.NewQueueHandler(queueUsecase, jwtCfg, logger)
-	chatGateConsumer, closeChatGate, err := startChatModerationGate(rootCtx, queueRepo, chatApprovalHardExpiry, logger)
+	chatGateConsumer, closeChatGate, err := startChatModerationGate(rootCtx, queueRepo, chatApprovalHardExpiry, chatApprovalExpiryMargin, logger)
 	if err != nil {
 		logger.Error("failed to start chat moderation gate", "error", err)
 		os.Exit(1)
@@ -127,7 +128,7 @@ func main() {
 	}
 }
 
-func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, chatApprovalHardExpiry time.Duration, logger *slog.Logger) (*eventbus.Consumer, func(), error) {
+func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, chatApprovalHardExpiry, chatApprovalExpiryMargin time.Duration, logger *slog.Logger) (*eventbus.Consumer, func(), error) {
 	if !config.GetEnvBool("MODERATION_CHAT_GATE_ENABLED", true) {
 		logger.Info("chat moderation gate disabled")
 		warnPendingChatApprovals(ctx, repo, logger)
@@ -157,6 +158,7 @@ func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, c
 		relay := usecase.NewChatApprovalRelay(store, producer, usecase.ChatApprovalRelayOptions{
 			ApprovedTopic: approvedTopic,
 			HardExpiry:    chatApprovalHardExpiry,
+			ExpiryMargin:  chatApprovalExpiryMargin,
 			Logger:        logger,
 		})
 		go func() {

@@ -55,3 +55,14 @@ go test -race ./internal/repository/ -run TestPostgresAI -v
 Khi không có biến test database, suite báo `SKIP` chứ không pass. Ghi rõ skip so với pass trong báo cáo.
 Không có Postgres thì các test này **không** chạy — suy ra hành vi từ unit test trên fake là không đủ,
 vì fence, transaction rollback và tranh chấp claim đều là hành vi của Postgres.
+
+## CI hiện chưa chạy suite này
+
+`.github/workflows/ci.yml` **không** khai báo `services:` Postgres và **không** set
+`LIVENTO_AI_REQUEST_TEST_DATABASE_URL`. CI chạy `go test -race ./...` không có database, nên toàn bộ
+suite `TestPostgresAI*` và `TestReviewStaleWorker*` báo `SKIP` ở **mọi** lần chạy.
+
+Nghĩa là CI xanh **không** nói gì về claim fence, transaction rollback hay tranh chấp claim. Xanh
+lúc đó chỉ phản ánh unit test trên fake store. Đừng đọc một CI xanh là bằng chứng fence đúng.
+
+Việc nối Postgres vào CI là PR riêng, không nằm trong P0-FB-013. Tới lúc đó xoá mục này.

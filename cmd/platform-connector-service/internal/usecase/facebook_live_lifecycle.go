@@ -14,6 +14,7 @@ import (
 
 type FacebookLiveLifecycleAPI interface {
 	CreateUnpublishedLiveVideo(context.Context, string, string, string, string) (*facebookapi.LiveVideo, error)
+	GetLiveVideo(context.Context, string, string) (*facebookapi.LiveVideo, error)
 	GetPageLiveVideo(context.Context, string, string, string) (*facebookapi.LiveVideo, error)
 	PublishLiveVideo(context.Context, string, string) error
 	EndLiveVideo(context.Context, string, string) error
@@ -79,7 +80,19 @@ func (s *FacebookLiveLifecycle) CreateOrVerifyBinding(ctx context.Context, reque
 		}
 		return nil, fmt.Errorf("create Facebook live video: %w", err)
 	}
-	return s.completeUsableFacebookLiveBinding(ctx, binding, live, request.ActorID)
+	// The create response proves the ID but carries no status (real Graph
+	// v26.0), so resolve authoritative state by ID. Once create succeeded a Live
+	// may exist: any failure here stays fenced (never a blind re-create).
+	if live == nil || strings.TrimSpace(live.ID) == "" {
+		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, "")
+		return nil, domain.ErrFacebookLiveProviderStateIncompatible
+	}
+	verified, err := s.api.GetLiveVideo(ctx, token, live.ID)
+	if err != nil || verified == nil || strings.TrimSpace(verified.ID) != strings.TrimSpace(live.ID) {
+		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, "")
+		return nil, domain.ErrFacebookLiveReconciliationRequired
+	}
+	return s.completeUsableFacebookLiveBinding(ctx, binding, verified, request.ActorID)
 }
 
 func (s *FacebookLiveLifecycle) completeUsableFacebookLiveBinding(ctx context.Context, binding *domain.FacebookLiveBinding, live *facebookapi.LiveVideo, actorID string) (*domain.FacebookLiveBinding, error) {

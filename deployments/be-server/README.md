@@ -1,0 +1,212 @@
+# Livento BE server - Docker Compose bundle (DRAFT)
+
+Single Linux VM (8 vCPU, 10 GB RAM, 60 GB SSD) running every Livento backend service needed by the
+P0 Facebook flow, the two Livento-Web containers and the reverse proxy.
+**Status: never started end-to-end by its author.** See [What is NOT verified](#what-is-not-verified).
+Vietnamese one-pager for the operator: [README.vi.md](README.vi.md).
+
+## Topology
+
+```
+                         Internet (only 80/tcp, 443/tcp+udp)
+                                      |
+ +------------------ THIS VM ---------v---------------------------------------------+
+ |  caddy (auto-HTTPS)   STUDIO_DOMAIN  SITE_DOMAIN  API_DOMAIN                       |
+ |     |   /api,/webhooks      |               |               |                      |
+ |  [edge net]                 v               v               v                      |
+ |     +--------------> studio:8080      site:4180        gateway:8080 (nginx;        |
+ |                      (nginx SPA)       (Next.js)        alias "nginx" for studio)  |
+ |                                                              |                      |
+ |  [private net: egress allowed]    auth tenant ai-host stream platform-connector    |
+ |                                   ai-connector realtime usage moderation           |
+ |                                   (+ audit customer | analytics+clickhouse: opt.)  |
+ |  [data net: internal, no egress]          redis        kafka (KRaft, 1 node)       |
+ +--------+---------------------+--------------------+-------------------------------+
+          | TLS, DATABASE_URL   | HTTPS, tokens      | HTTPS/WSS, API key       | HTTPS
+          v                     v                    v                          v
+   DB server (PostgreSQL)   AI-runtime server    LiveKit Cloud            Meta Graph API
+   EXTERNAL                 Runtime + TTS GPU    EXTERNAL                 (+ LemonSlice, LLM
+                            EXTERNAL                                       via the Runtime)
+```
+
+Services included (from `cmd/*`): `auth`, `tenant`, `ai-host`, `stream`, `platform-connector`,
+`ai-connector`, `realtime-gateway`, `usage`, `moderation` (default) and `audit`, `customer`
+(profile `extras`), `analytics` + ClickHouse (profile `analytics`). There is no separate "user" or
+"workspace-type" service in `cmd/`: users/auth are `auth-service`, workspaces are `tenant-service`.
+Not on the P0 Facebook path, hence optional: `audit-service` (read API for audit logs; every service
+already writes its own HMAC-signed audit file), `customer-service` (billing/MoMo/support),
+`analytics-service` + ClickHouse (dashboards; ~1.9 GB RAM). Left out entirely: `ai-publisher-agent`
+(needs ffmpeg and a different runtime model; not part of the P0 flow), LiveKit server/egress (LiveKit
+Cloud), PostgreSQL, MinIO (the free-preview bundle runs without it; S3 settings are not wired here, so anything needing object storage is untested), Kafka UI, Swagger UI.
+Kafka stays: `stream-service` event publishing, `realtime-gateway`, `usage-service`, `moderation`
+and the `ai-connector` Runtime bridge/lifecycle/chat consumers all use it.
+Redis stays: auth refresh tokens, comment-relay grants, comment de-dup, rate limiting.
+
+## Resource budget (limits are hard caps; `docker compose config` verified)
+
+| Service | mem_limit | cpus | Go runtime / heap cap |
+|---|---:|---:|---|
+| kafka | 1280m | 1.50 | `-Xms512m -Xmx768m` |
+| redis | 448m | 0.50 | `maxmemory 320mb`, `noeviction`, AOF |
+| ai-connector-service | 448m | 0.75 | `GOMEMLIMIT=380MiB` |
+| stream-service | 384m | 0.75 | `GOMEMLIMIT=320MiB` |
+| platform-connector-service | 384m | 0.75 | `GOMEMLIMIT=320MiB` |
+| site (Next.js) | 384m | 1.00 | `--max-old-space-size=224` |
+| realtime-gateway | 320m | 0.50 | `GOMEMLIMIT=270MiB` |
+| auth / tenant / ai-host / usage / moderation (5 x) | 256m each = 1280m | 0.50 each | `GOMEMLIMIT=210MiB` |
+| caddy | 128m | 0.50 | - |
+| gateway (nginx) | 96m | 0.50 | - |
+| studio (nginx) | 64m | 0.25 | - |
+| **Default set total** | **5216m (5.1 GiB)** | 9.5 (ceilings, not reservations) | |
+| `extras`: audit + customer | +512m | +1.0 | `GOMEMLIMIT=210MiB` |
+| `analytics`: analytics + clickhouse | +1920m | +1.5 | 320MiB / ClickHouse 1536m |
+| `migrate` job (transient) | 128m | 0.5 | |
+| **Everything incl. migrate** | **7776m (7.6 GiB)** | | under the 8.5 GB target |
+
+Headroom for OS, page cache and Docker is >= 2.4 GiB even with every profile on. CPU limits sum
+above 8 because they are burst ceilings; typical load is far below. `GOMEMLIMIT` is ~82% of each cap
+so the Go GC works before the kernel OOM-kills. Verify under real load (`docker stats --no-stream`)
+and adjust: that has not been measured.
+
+Disk (60 GB): json-file logs are rotated (10-20 MB x 3 per container, ~0.8 GB worst case); Kafka keeps
+48 h or 1 GiB per partition; images ~3-4 GB; Redis AOF < 1 GB. Also set the Docker daemon default
+(`/etc/docker/daemon.json`: `{"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}`)
+and run `docker image prune -f` after upgrades.
+
+## Hardening that is in the bundle
+
+- Only Caddy publishes ports (80, 443/tcp, 443/udp). Redis, Kafka, services have no `ports:`.
+- Three networks: `edge` (caddy/gateway/studio/site), `private` (services + gateway, egress for
+  Meta/LiveKit/Runtime/DB), `data` (Redis, Kafka: `internal: true`, no route out).
+- Go services: image user uid 65532, `read_only`, `cap_drop: ALL`, `no-new-privileges`, tmpfs `/tmp`.
+  Redis runs as uid 999, read-only rootfs, all caps dropped, password + `noeviction`.
+  nginx (gateway, studio) read-only with tmpfs. Caddy runs as root inside the container but
+  `cap_drop: ALL` + `NET_BIND_SERVICE` only. Kafka runs as uid 1001 (image default), caps dropped, not
+  read-only (Bitnami writes config at start). The migrate job is uid 65532, read-only.
+- Secrets: compose interpolates `.env` into per-service `environment:`; `.env` is NOT mounted or passed
+  wholesale (no `env_file:`), so a service only receives what it needs. The owner DSN uses Docker
+  secrets (`secrets/`). The Go services have no `*_FILE` support (verified in `pkg/config`), so Docker
+  secrets cannot be used for their runtime secrets; keep `.env` at `chmod 600`, root-owned.
+- Gateway: per-IP rate limits, 1 MB body (2 MB on the AI-runtime operations route), `X-Livento-*`
+  internal-secret headers stripped, real client IP taken from Caddy's `X-Forwarded-For`.
+- Caddy: studio gets the same CSP/HSTS/XFO/Permissions-Policy as `apps/studio/vercel.json` (the nginx
+  Studio image sets none); site sets none (Next `proxy.ts` owns a per-request CSP nonce: do not add
+  one); api adds HSTS only (gateway sets the rest). Body limit 1-2 MB.
+
+## Bring-up order
+
+0. **Prerequisites**: Docker Engine 24+ with Compose v2; DNS A/AAAA for the 3 names -> this VM;
+   firewall: 80, 443 (tcp+udp), 22 from admin IPs only; DB server reachable from this VM on 5432;
+   LiveKit Cloud project; Meta app; Runtime URL + tokens (can be placeholders at first).
+1. **DB server** (DBA): PostgreSQL 16+, TLS enabled, `pg_hba` allows only this VM's IP. Create roles
+   with [db/roles.sql.example](db/roles.sql.example) (owner/migrator vs non-owner `livento_app`).
+2. **This VM**: `cd deployments/be-server && cp .env.example .env && chmod 600 .env`, fill it in
+   (generate each secret with `openssl rand -hex 32`). Create `secrets/migrate_database_url`
+   (owner DSN) and `secrets/db-ca.pem` (see `secrets/README.md`).
+3. `scripts/preflight.sh` until it reports 0 failures.
+4. **Images**: set `LIVENTO_IMAGE_TAG` etc. and `docker compose pull`, or build:
+   - Go services: `docker compose build` (context = this repo root).
+   - Web (needs a Livento-Web checkout at `LIVENTO_WEB_CONTEXT`): `docker compose build studio site`.
+     The site image bakes `LIVENTO_API_ORIGIN=https://API_DOMAIN` and
+     `NEXT_PUBLIC_LIVENTO_VITE_ORIGIN=https://STUDIO_DOMAIN` at build time; changing a domain means
+     rebuilding it. Equivalent manual build, from the Livento-Web root:
+     `docker build -f deployments/studio/Dockerfile -t <img>:<tag> .` and
+     `docker build -f deployments/site/Dockerfile --build-arg LIVENTO_API_ORIGIN=https://<api> --build-arg NEXT_PUBLIC_LIVENTO_VITE_ORIGIN=https://<studio> -t <img>:<tag> .`
+5. **Migrations** (backup first, see below): `docker compose --profile migrate run --rm migrate version`,
+   then `... run --rm migrate up`, then `version` again (expect the repo's latest number, clean).
+   The job mounts `../../migrations` read-only, so run it from a checkout of the SAME tag you deploy.
+6. `docker compose up -d redis kafka`, wait until healthy, then `docker compose up -d`.
+   Compose orders the rest by health (`depends_on: service_healthy`): services -> gateway -> studio/site -> caddy.
+7. Verify (next section). 8. Complete the first-run checklist.
+
+## First-run checklist (Facebook P0, Meta app in Development mode)
+
+1. `.env`: `FACEBOOK_APP_ID/SECRET`, `FACEBOOK_GRAPH_API_VERSION`, `FACEBOOK_WEBHOOK_VERIFY_TOKEN`,
+   modes `development_test`, collector `true`, **inert allowlist entries as shipped** (empty allowlist =
+   connector exits). `docker compose up -d platform-connector-service`.
+2. Meta app > Facebook Login > Valid OAuth Redirect URIs: `https://<STUDIO_DOMAIN>/platforms/oauth/callback`.
+   Webhook callback (if used): `https://<API_DOMAIN>/api/v1/webhooks/facebook` + the verify token.
+3. Register an owner in Studio, create a workspace, **log in again** (workspace list lives in the JWT),
+   create an AI host + approved/active config, connect the Facebook Page (needs a Page admin with an app role).
+4. Read the workspace id, connection id and Page id; replace BOTH allowlists in `.env` with
+   `[{"tenant_id":..,"connection_id":..,"page_id":..,"app_id":<FACEBOOK_APP_ID>,"environment":"production"}]`
+   (`environment` must equal `APP_ENV`), then `docker compose up -d platform-connector-service`; logs must show
+   the collector enabled and no allowlist error.
+5. Only then create the stream session and follow `docs/runbooks/facebook-controlled-live-acceptance.md`.
+6. Flags (all default OFF, change one at a time, never mid-session; read at session start):
+   - `AI_RUNTIME_CONFIGURED=true` once Runtime URL/tokens are real and reachable.
+   - `LIVENTO_P0_RESCUE_COMMANDS=true` (needs `AI_RUNTIME_ADMIN_TOKEN`; same value on the Runtime). In API main.
+   - `P0_MEDIA_JOIN_ENABLED=true` **only after API PR #22 (P0-FB-010) is merged and the deployed tag contains it**,
+     migration 000046 is applied (needs PostgreSQL 16 and a CREATEROLE/superuser migrator; the non-superuser
+     `livento_app` needs the grants from that PR's `docs/runbooks/p0-media-join-database-roles.md`), and the
+     Runtime runs the LemonSlice avatar on the same LiveKit project. On current main the `P0_MEDIA_*` and
+     `P0_EGRESS_*` variables are accepted and ignored.
+   - `FACEBOOK_LIVE_RTMP_ENABLED=true` only with the Page owner's go-ahead for a real broadcast.
+
+## Verify
+
+```bash
+docker compose ps                                  # everything (healthy)
+curl -fsS https://$API_DOMAIN/healthz              # {"status":"ok","service":"livento-api-gateway"}
+curl -fsS https://$STUDIO_DOMAIN/healthz           # {"status":"ok","service":"livento-frontend"}
+curl -sI  https://$STUDIO_DOMAIN/ | grep -i -E 'content-security|strict-transport'
+curl -sI  https://$SITE_DOMAIN/ | head -1
+for s in auth-service:8001 stream-service:8004 platform-connector-service:8005 ai-connector-service:8006; do
+  docker compose exec -T "${s%%:*}" curl -fsS "http://127.0.0.1:${s##*:}/readyz" >/dev/null && echo "$s ready"; done
+docker compose exec -T redis redis-cli info memory | grep -E 'used_memory_human|maxmemory_human'
+docker compose exec -T kafka kafka-topics.sh --bootstrap-server 127.0.0.1:9094 --list
+# from ANOTHER machine: only 80 and 443 may answer (nmap -Pn -p 1-10000 <vm-ip>)
+```
+
+## Backup and restore (DB server)
+
+Everything durable is in PostgreSQL; the VM can be rebuilt from `.env` + images. Back up:
+- **PostgreSQL**: nightly `pg_dump -Fc -d livento -f livento-$(date +%F).dump` (as a read-capable role, over TLS)
+  at 02:00, keep 7 daily + 4 weekly, copy off the DB host; add WAL archiving / PITR if the DB host supports it.
+  Restore drill monthly: `createdb livento_restore && pg_restore -d livento_restore --no-owner --role=livento_migrator file.dump`.
+  Take a manual dump immediately before every `migrate up`.
+- **`.env` and `PLATFORM_TOKEN_ENCRYPTION_KEY`** in a password manager: without that key the encrypted
+  platform tokens in the DB are unreadable (users must reconnect their Pages).
+- Redis (`redis-data`) is optional: losing it logs users out and drops active comment-relay grants.
+  Kafka (`kafka-data`) is transient (48 h) and not backed up.
+- `caddy-data` holds the certificates (rebuildable; Let's Encrypt rate limits apply to repeated re-issue).
+
+## Logs and disk
+
+`docker compose logs --tail 200 <service>`; `docker system df`; `df -h /var/lib/docker`.
+Alert at 70% disk, Redis `used_memory` > 70% of 320 MB, any container restart count rising
+(`docker inspect -f '{{.RestartCount}}' <id>`). The audit file lives in tmpfs `/tmp` (lost on restart; ship it elsewhere if it must be retained). If Kafka disk grows, lower `KAFKA_CFG_LOG_RETENTION_HOURS/BYTES` in the compose file.
+
+## Upgrade and rollback
+
+1. Pick the new immutable tag (git SHA); record the digest: `docker buildx imagetools inspect <img>:<tag>`;
+   you may write `TAG@sha256:...` as `LIVENTO_IMAGE_TAG` to pin by digest.
+2. Dump the DB. Run `migrate up` from the checkout of the new tag (forward-only; no auto-rollback).
+3. Edit the tags in `.env`, `docker compose pull`, `scripts/preflight.sh`, `docker compose up -d` (recreates only changed services).
+4. **Rollback**: restore the previous tag in `.env` and `docker compose up -d`. Schema: the previous code
+   normally tolerates the new schema when the migration was additive; if a migration must be undone use its
+   `.down.sql` only after reading it (some drop data) or restore the pre-upgrade dump. Keep the previous
+   tag's images on disk until the new release is accepted.
+
+## Assumptions
+
+- Gateway = the nginx from `deployments/free-preview/gateway.conf`, adapted; the Studio image's hard-coded
+  `proxy_pass http://nginx:8080/api/` is satisfied by the network alias `nginx` on the `gateway` service
+  (no Livento-Web change needed). Caddy sends `/api`, `/webhooks` straight to the gateway.
+- Image names: `ghcr.io/yahsaveme/livento/<service>` (as free-preview) and
+  `ghcr.io/yahsaveme/livento-web/{studio,site}` (invented; set to what CI actually publishes).
+- `APP_ENV=production` => DB `sslmode=verify-full` is enforced by `pkg/database`; set otherwise only for trials.
+- The Runtime is reachable from this VM at `AI_RUNTIME_BASE_URL` and shares `AI_RUNTIME_MEDIA_SECRET`,
+  `AI_WEBHOOK_SECRET`, viewer/operator tokens with ai-connector.
+- Facebook webhook path `/api/v1/webhooks/facebook` and OAuth callback `/platforms/oauth/callback` are taken
+  from the gateway routes and Studio source; not exercised.
+
+## What is NOT verified
+
+Nothing here was deployed, started, or pointed at a real DB, LiveKit, Meta or Runtime. Docker daemon was
+not running when this was written: only `docker compose config` (parse/interpolation) was run, plus
+`bash -n` on the script. Not done: `nginx -t` on `gateway.conf`, Caddy config validation, image pulls/builds,
+healthchecks, `read_only` + tmpfs sufficiency per image, Kafka/Redis start under `cap_drop: ALL` and the
+non-root users, `shellcheck` (not installed), memory figures under load, TLS issuance, DB role SQL
+(`db/roles.sql.example` is a template for the DBA to review), Studio-side CSP with LiveKit Cloud WSS
+(`connect-src https: wss:` is assumed to cover it), and everything on the Meta side.

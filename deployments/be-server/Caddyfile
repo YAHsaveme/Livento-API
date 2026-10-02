@@ -1,0 +1,80 @@
+# Caddy: automatic HTTPS for three hostnames. Only 80/443 are published by compose.
+# Values come from the container environment (docker-compose.yml): API_DOMAIN, STUDIO_DOMAIN,
+# SITE_DOMAIN, ACME_EMAIL. DNS A/AAAA records for all three must point at this VM first.
+{
+	email {$ACME_EMAIL}
+	admin off
+}
+
+(common) {
+	encode zstd gzip
+	log {
+		output stdout
+		format json
+	}
+}
+
+# Internal-only health listener for the container healthcheck (not published).
+:8081 {
+	bind 127.0.0.1
+	respond /healthz "ok" 200
+}
+
+# ---- Studio (Vite SPA in nginx). /api goes straight to the gateway. ----
+{$STUDIO_DOMAIN} {
+	import common
+	request_body {
+		max_size 1MB
+	}
+	# Studio is served by a plain nginx image; its CSP/HSTS are normally set by Vercel
+	# (Livento-Web apps/studio/vercel.json). Same values here so behaviour is identical.
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' https: wss:; media-src 'self' blob: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://www.tiktok.com; upgrade-insecure-requests"
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(self), microphone=(self), geolocation=(), payment=(self), usb=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		-Server
+	}
+	@api path /api/* /webhooks/* /webhook/*
+	handle @api {
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy gateway:8080 {
+			flush_interval -1
+		}
+	}
+	handle {
+		reverse_proxy studio:8080
+	}
+}
+
+# ---- Site (Next.js). It sets its own CSP (per-request nonce) and security headers: do NOT add any here. ----
+{$SITE_DOMAIN} {
+	import common
+	request_body {
+		max_size 1MB
+	}
+	header -Server
+	header -X-Powered-By
+	reverse_proxy site:4180
+}
+
+# ---- API (nginx gateway -> Go services). The gateway sets its own CORS/security headers. ----
+{$API_DOMAIN} {
+	import common
+	request_body {
+		max_size 2MB
+	}
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		-Server
+	}
+	# SSE / WebSocket (realtime) must not be buffered.
+	reverse_proxy gateway:8080 {
+		flush_interval -1
+	}
+}

@@ -1,0 +1,30 @@
+-- DRAFT / UNVERIFIED template. Run on the DB server (external PostgreSQL 16+), as a superuser,
+-- once, BEFORE the first migration. Review with the DBA; replace the placeholders.
+-- Why two roles: the tenant row-level-security policies only bind a role that is NOT a superuser
+-- and NOT BYPASSRLS. Services must therefore connect as livento_app, never as the schema owner.
+-- Migration 000046 (P0 media join, PR #22) additionally needs PostgreSQL 16 and a migrator that is
+-- a superuser or has CREATEROLE (see docs/runbooks/p0-media-join-database-roles.md once merged).
+
+CREATE ROLE livento_migrator LOGIN PASSWORD 'REPLACE_ME_MIGRATOR' CREATEROLE;   -- owns schema, runs migrate
+CREATE ROLE livento_app      LOGIN PASSWORD 'REPLACE_ME_APP' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+
+CREATE DATABASE livento OWNER livento_migrator;
+\c livento
+REVOKE ALL ON DATABASE livento FROM PUBLIC;
+GRANT CONNECT ON DATABASE livento TO livento_app;
+GRANT USAGE ON SCHEMA public TO livento_app;
+
+-- Anything livento_migrator creates later is usable by the app role automatically.
+ALTER DEFAULT PRIVILEGES FOR ROLE livento_migrator IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO livento_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE livento_migrator IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO livento_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE livento_migrator IN SCHEMA public
+  GRANT EXECUTE ON FUNCTIONS TO livento_app;
+
+-- Migration 000001 runs CREATE EXTENSION pgcrypto (a trusted extension on PG13+, so the database
+-- owner may create it). If your PostgreSQL build refuses, pre-create it once as superuser:
+-- CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- After the first `migrate up`, verify as livento_app:
+--   SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;   -- f | f

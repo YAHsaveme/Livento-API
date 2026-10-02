@@ -1,0 +1,745 @@
+name: livento-be
+
+# =============================================================================
+# Livento "BE server" - single Linux VM (8 vCPU / 10 GB RAM / 60 GB SSD)
+#
+# This server runs: Caddy (public 80/443) -> {studio, site, gateway} -> Go backend
+# services + Redis + Kafka. It does NOT run PostgreSQL, the AI Runtime / TTS GPU
+# box, LiveKit or Meta/LemonSlice/LLM: those are external and only configured
+# through environment variables (see .env.example).
+#
+# DRAFT: never started end-to-end by the author. Validate with
+#   scripts/preflight.sh            (checks .env, then `docker compose config -q`)
+# Bring-up order is in README.md. Nothing here is deployed by this repository.
+#
+# Compose profiles (default = P0 Facebook core, no profile flag needed):
+#   migrate    one-shot DB migration job (owner DSN from a Docker secret)
+#   extras     audit-service + customer-service (billing/support; not on the P0 path)
+#   analytics  analytics-service + ClickHouse (not on the P0 path; +~1.9 GB RAM)
+# =============================================================================
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-logging-large: &logging-large
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: "3"
+
+# ---------------------------------------------------------------------------
+# Environment shared by every Go service. Values come from .env (compose
+# interpolation); .env is NOT passed wholesale into containers, so a service only
+# sees what is listed here or in its own block.
+# ---------------------------------------------------------------------------
+x-base-env: &base-env
+  APP_ENV: ${APP_ENV:-production}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+  DATABASE_TLS_REQUIRED: ${DATABASE_TLS_REQUIRED:-true}
+  DATABASE_TLS_CA_PEM: ${DATABASE_TLS_CA_PEM:-}
+  DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-6}
+  DB_MIN_CONNS: ${DB_MIN_CONNS:-1}
+  DB_CONN_MAX_LIFETIME: ${DB_CONN_MAX_LIFETIME:-15m}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
+  KAFKA_BROKERS: kafka:9094
+  KAFKA_CONSUMER_MAX_ATTEMPTS: ${KAFKA_CONSUMER_MAX_ATTEMPTS:-8}
+  KAFKA_CONSUMER_INITIAL_BACKOFF: ${KAFKA_CONSUMER_INITIAL_BACKOFF:-1s}
+  KAFKA_CONSUMER_MAX_BACKOFF: ${KAFKA_CONSUMER_MAX_BACKOFF:-30s}
+  KAFKA_DLQ_ENABLED: ${KAFKA_DLQ_ENABLED:-true}
+  KAFKA_DLQ_TOPIC_SUFFIX: ${KAFKA_DLQ_TOPIC_SUFFIX:-.dlq}
+  PUBLIC_BASE_URL: https://${API_DOMAIN:?API_DOMAIN is required}
+  PUBLIC_WEB_URL: https://${STUDIO_DOMAIN:?STUDIO_DOMAIN is required}
+  ALLOWED_ORIGINS: https://${STUDIO_DOMAIN},https://${SITE_DOMAIN:?SITE_DOMAIN is required}
+  OTEL_TRACING_ENABLED: ${OTEL_TRACING_ENABLED:-false}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OTEL_TRACE_SAMPLE_RATIO: ${OTEL_TRACE_SAMPLE_RATIO:-0.1}
+  OTEL_DEPLOYMENT_ENVIRONMENT: ${OTEL_DEPLOYMENT_ENVIRONMENT:-production}
+  OTEL_SERVICE_VERSION: ${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+  JWT_ISSUER: livento-auth
+  JWT_AUDIENCE: livento-api
+  JWT_REQUIRE_TOKEN_TYPE: "true"
+  JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+  JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-168h}
+  CSRF_KEY: ${CSRF_KEY:?CSRF_KEY is required}
+  METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:?METRICS_BEARER_TOKEN is required}
+  AUDIT_LOG_PATH: /tmp/livento-audit.jsonl
+  AUDIT_LOG_HMAC_SECRET: ${AUDIT_LOG_HMAC_SECRET:?AUDIT_LOG_HMAC_SECRET is required}
+  AUDIT_LOG_SYNC: "true"
+  AUDIT_LOG_MAX_METADATA_BYTES: "32768"
+  HTTP_MAX_BODY_BYTES: "1048576"
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  GOOGLE_REDIRECT_URL: https://${API_DOMAIN}/api/v1/auth/google/callback
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASS: ${SMTP_PASS:-}
+  SMTP_SENDER: ${SMTP_SENDER:-}
+  WORKSPACE_INVITATION_TTL: 72h
+
+# Every Go service: non-root image user (uid 65532), read-only rootfs, no caps.
+x-go-service: &go-service
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  networks:
+    - private
+    - data
+  logging: *logging
+  stop_grace_period: 30s
+  healthcheck:
+    test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${PORT}/healthz"]
+    interval: 15s
+    timeout: 5s
+    start_period: 45s
+    retries: 8
+  depends_on:
+    redis:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+
+services:
+  # ---------------------------------------------------------------------------
+  # Data plane (internal only; never published)
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Stores auth refresh tokens, comment-relay grants, comment de-dup keys and
+    # rate-limit counters. Durable-ish data => noeviction (never silently drop a
+    # session or a relay grant). Writes fail loudly if the 320mb cap is hit;
+    # alert at ~70% (README). Fork/AOF-rewrite headroom is why the container
+    # limit is larger than maxmemory.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 320mb
+      - --maxmemory-policy
+      - noeviction
+      - --save
+      - "300"
+      - "100"
+      - --loglevel
+      - warning
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    user: "999:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - redis-data:/data
+    networks:
+      - data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 8
+    logging: *logging
+    mem_limit: 448m
+    cpus: 0.5
+
+  kafka:
+    # Same single-node KRaft image/convention as the root compose + free-preview.
+    image: bitnamilegacy/kafka:3.7
+    restart: unless-stopped
+    environment:
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx768m
+      KAFKA_CFG_NODE_ID: "0"
+      KAFKA_CFG_PROCESS_ROLES: controller,broker
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+      KAFKA_CFG_LISTENERS: PLAINTEXT://:9094,CONTROLLER://:9093
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9094
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CFG_NUM_PARTITIONS: "3"
+      KAFKA_CFG_DEFAULT_REPLICATION_FACTOR: "1"
+      KAFKA_CFG_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_CFG_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_CFG_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      # Bounded retention so the 60 GB SSD cannot fill: 48 h OR 1 GiB per partition.
+      KAFKA_CFG_LOG_RETENTION_HOURS: "48"
+      KAFKA_CFG_LOG_RETENTION_BYTES: "1073741824"
+      KAFKA_CFG_LOG_SEGMENT_BYTES: "268435456"
+      KAFKA_CFG_LOG_RETENTION_CHECK_INTERVAL_MS: "300000"
+      KAFKA_CFG_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+    volumes:
+      - kafka-data:/bitnami/kafka
+    networks:
+      - data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server 127.0.0.1:9094 --list"]
+      interval: 15s
+      timeout: 10s
+      start_period: 60s
+      retries: 10
+    logging: *logging-large
+    mem_limit: 1280m
+    cpus: 1.5
+
+  # ---------------------------------------------------------------------------
+  # Backend services (core set for the P0 Facebook flow)
+  # ---------------------------------------------------------------------------
+  auth-service:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/auth-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: auth-service } }
+    environment:
+      <<: *base-env
+      PORT: "8001"
+      GOMEMLIMIT: 210MiB
+    mem_limit: 256m
+    cpus: 0.5
+
+  tenant-service:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/tenant-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: tenant-service } }
+    environment:
+      <<: *base-env
+      PORT: "8002"
+      GOMEMLIMIT: 210MiB
+    mem_limit: 256m
+    cpus: 0.5
+
+  ai-host-service:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/ai-host-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: ai-host-service } }
+    environment:
+      <<: *base-env
+      PORT: "8003"
+      GOMEMLIMIT: 210MiB
+    mem_limit: 256m
+    cpus: 0.5
+
+  stream-service:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/stream-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: stream-service } }
+    environment:
+      <<: *base-env
+      PORT: "8004"
+      GOMEMLIMIT: 320MiB
+      # LiveKit Cloud (external). No livekit / egress container on this server.
+      LIVEKIT_HOST: ${LIVEKIT_HOST:?LIVEKIT_HOST is required}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?LIVEKIT_API_KEY is required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET is required}
+      LIVEKIT_TIMEOUT: 10s
+      LIVEKIT_DIRECT_OUTPUT_SECRETS_ENABLED: "false"
+      LIVEKIT_RECORDING_REQUIRED: ${LIVEKIT_RECORDING_REQUIRED:-false}
+      STUDIO_EGRESS_LAYOUT_URL: https://${STUDIO_DOMAIN}/studio-layout.html
+      STUDIO_LAYOUT_SIGNING_SECRET: ${STUDIO_LAYOUT_SIGNING_SECRET:?STUDIO_LAYOUT_SIGNING_SECRET is required}
+      AI_CONNECTOR_INTERNAL_URL: http://ai-connector-service:8006
+      AI_CONNECTOR_INTERNAL_SECRET: ${AI_RUNTIME_MEDIA_SECRET:?AI_RUNTIME_MEDIA_SECRET is required}
+      AI_CONNECTOR_INTERNAL_TIMEOUT: 5s
+      AI_RUNTIME_MEDIA_SECRET: ${AI_RUNTIME_MEDIA_SECRET}
+      PLATFORM_CONNECTOR_INTERNAL_URL: http://platform-connector-service:8005
+      PLATFORM_CONNECTOR_INTERNAL_TIMEOUT: 5s
+      PLATFORM_CONNECTOR_INTERNAL_SECRET: ${PLATFORM_CONNECTOR_INTERNAL_SECRET:?PLATFORM_CONNECTOR_INTERNAL_SECRET is required}
+      STREAM_EVENT_PUBLISHING_ENABLED: "true"
+      STREAM_AI_WEBHOOK_SECRET: ${STREAM_SERVICE_WEBHOOK_SECRET:?STREAM_SERVICE_WEBHOOK_SECRET is required}
+      STREAM_SERVICE_WEBHOOK_SECRET: ${STREAM_SERVICE_WEBHOOK_SECRET}
+      STREAM_SCHEDULER_ENABLED: "true"
+      STREAM_PREPARATION_TIMEOUT: ${STREAM_PREPARATION_TIMEOUT:-10m}
+      CHAT_SIMULATOR_ENABLED: "false"
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      FACEBOOK_WEBHOOK_VERIFY_TOKEN: ${FACEBOOK_WEBHOOK_VERIFY_TOKEN:-}
+      # --- P0 flags (default OFF; see .env.example before flipping) ---
+      LIVENTO_P0_RESCUE_COMMANDS: ${LIVENTO_P0_RESCUE_COMMANDS:-false}
+      P0_MEDIA_JOIN_ENABLED: ${P0_MEDIA_JOIN_ENABLED:-false}
+      P0_MEDIA_AVATAR_IDENTITY: ${P0_MEDIA_AVATAR_IDENTITY:-lemonslice-avatar-agent}
+      P0_MEDIA_RUNTIME_AUDIO_IDENTITY: ${P0_MEDIA_RUNTIME_AUDIO_IDENTITY:-}
+      AVATAR_AUDIO_FALLBACK_PUBLISH: ${AVATAR_AUDIO_FALLBACK_PUBLISH:-false}
+      P0_MEDIA_ACCEPTED_INGEST_HEALTH: ${P0_MEDIA_ACCEPTED_INGEST_HEALTH:-good,excellent}
+      P0_MEDIA_AVATAR_WAIT_BOUND: ${P0_MEDIA_AVATAR_WAIT_BOUND:-}
+      P0_MEDIA_EGRESS_ACTIVE_BOUND: ${P0_MEDIA_EGRESS_ACTIVE_BOUND:-}
+      P0_MEDIA_OPENING_PLAYBACK_BOUND: ${P0_MEDIA_OPENING_PLAYBACK_BOUND:-}
+      P0_MEDIA_JOIN_INTERVAL: ${P0_MEDIA_JOIN_INTERVAL:-}
+      P0_EGRESS_KEYFRAME_INTERVAL_SEC: ${P0_EGRESS_KEYFRAME_INTERVAL_SEC:-2}
+      P0_EGRESS_AUDIO_CODEC: ${P0_EGRESS_AUDIO_CODEC:-AAC}
+      P0_EGRESS_CANVAS: ${P0_EGRESS_CANVAS:-}
+    mem_limit: 384m
+    cpus: 0.75
+
+  platform-connector-service:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/platform-connector-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: platform-connector-service } }
+    environment:
+      <<: *base-env
+      PORT: "8005"
+      GOMEMLIMIT: 320MiB
+      PLATFORM_EVENT_SIMULATOR_ENABLED: "false"
+      PLATFORM_TOKEN_ENCRYPTION_KEY_ID: ${PLATFORM_TOKEN_ENCRYPTION_KEY_ID:-v1}
+      PLATFORM_TOKEN_ENCRYPTION_KEY: ${PLATFORM_TOKEN_ENCRYPTION_KEY:?PLATFORM_TOKEN_ENCRYPTION_KEY is required}
+      PLATFORM_TOKEN_ENCRYPTION_PREVIOUS_KEYS: ${PLATFORM_TOKEN_ENCRYPTION_PREVIOUS_KEYS:-}
+      PLATFORM_CONNECTOR_INTERNAL_SECRET: ${PLATFORM_CONNECTOR_INTERNAL_SECRET:?PLATFORM_CONNECTOR_INTERNAL_SECRET is required}
+      PLATFORM_OAUTH_STATE_SECRET: ${PLATFORM_OAUTH_STATE_SECRET:?PLATFORM_OAUTH_STATE_SECRET is required}
+      # Origin(s) allowed in the OAuth redirect_uri = the Studio origin.
+      PLATFORM_OAUTH_ALLOWED_REDIRECT_ORIGINS: https://${STUDIO_DOMAIN}
+      BROADCAST_RTMP_ALLOWED_HOST_SUFFIXES: ${BROADCAST_RTMP_ALLOWED_HOST_SUFFIXES:-}
+      COMMENT_DISPATCHER_ENABLED: "true"
+      COMMENT_RELAY_DEFAULT_TTL: ${COMMENT_RELAY_DEFAULT_TTL:-4h}
+      COMMENT_RELAY_MAX_ACTIVE_GRANTS: ${COMMENT_RELAY_MAX_ACTIVE_GRANTS:-3}
+      # --- Facebook (the only platform enabled on this server) ---
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      FACEBOOK_GRAPH_API_VERSION: ${FACEBOOK_GRAPH_API_VERSION:-}
+      FACEBOOK_GRAPH_API_BASE_URL: ${FACEBOOK_GRAPH_API_BASE_URL:-}
+      FACEBOOK_WEBHOOK_VERIFY_TOKEN: ${FACEBOOK_WEBHOOK_VERIFY_TOKEN:-}
+      FACEBOOK_COMMENT_COLLECTOR_ENABLED: ${FACEBOOK_COMMENT_COLLECTOR_ENABLED:-false}
+      FACEBOOK_COMMENT_ACCESS_MODE: ${FACEBOOK_COMMENT_ACCESS_MODE:-production}
+      FACEBOOK_COMMENT_REQUIRED_PERMISSIONS: ${FACEBOOK_COMMENT_REQUIRED_PERMISSIONS:-pages_read_user_content}
+      FACEBOOK_COMMENT_DEVELOPMENT_TEST_ALLOWLIST: ${FACEBOOK_COMMENT_DEVELOPMENT_TEST_ALLOWLIST:-}
+      FACEBOOK_COMMENT_APP_REVIEW_APPROVED: ${FACEBOOK_COMMENT_APP_REVIEW_APPROVED:-false}
+      FACEBOOK_COMMENT_COLLECTOR_SCAN_INTERVAL: ${FACEBOOK_COMMENT_COLLECTOR_SCAN_INTERVAL:-3s}
+      FACEBOOK_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE: ${FACEBOOK_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE:-10s}
+      FACEBOOK_LIVE_ACCESS_MODE: ${FACEBOOK_LIVE_ACCESS_MODE:-production}
+      FACEBOOK_LIVE_REQUIRED_PERMISSIONS: ${FACEBOOK_LIVE_REQUIRED_PERMISSIONS:-pages_read_engagement,pages_manage_posts}
+      FACEBOOK_LIVE_DEVELOPMENT_TEST_ALLOWLIST: ${FACEBOOK_LIVE_DEVELOPMENT_TEST_ALLOWLIST:-}
+      FACEBOOK_LIVE_APP_REVIEW_APPROVED: ${FACEBOOK_LIVE_APP_REVIEW_APPROVED:-false}
+      FACEBOOK_LIVE_RTMP_ENABLED: ${FACEBOOK_LIVE_RTMP_ENABLED:-false}
+      FACEBOOK_LIVE_INGEST_HOST_SUFFIXES: ${FACEBOOK_LIVE_INGEST_HOST_SUFFIXES:-}
+      FACEBOOK_LIVE_AI_DISCLOSURE_TEXT: ${FACEBOOK_LIVE_AI_DISCLOSURE_TEXT:-}
+    mem_limit: 384m
+    cpus: 0.75
+
+  ai-connector-service:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/ai-connector-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: ai-connector-service } }
+    environment:
+      <<: *base-env
+      PORT: "8006"
+      GOMEMLIMIT: 380MiB
+      STREAM_SERVICE_URL: http://stream-service:8004
+      STREAM_SERVICE_WEBHOOK_SECRET: ${STREAM_SERVICE_WEBHOOK_SECRET}
+      AI_CONNECTOR_PUBLIC_URL: https://${API_DOMAIN}
+      # External AI-runtime server (Runtime + TTS GPU). Only its URL and tokens live here.
+      AI_RUNTIME_BASE_URL: ${AI_RUNTIME_BASE_URL:?AI_RUNTIME_BASE_URL is required}
+      AI_RUNTIME_API_KEY: ${AI_RUNTIME_API_KEY:-}
+      AI_RUNTIME_VIEWER_TOKEN: ${AI_RUNTIME_VIEWER_TOKEN:?AI_RUNTIME_VIEWER_TOKEN is required}
+      AI_RUNTIME_ADMIN_TOKEN: ${AI_RUNTIME_ADMIN_TOKEN:-}
+      AI_RUNTIME_OPERATOR_USER_IDS: ${AI_RUNTIME_OPERATOR_USER_IDS:-}
+      AI_RUNTIME_OPERATOR_SECRET: ${AI_RUNTIME_OPERATOR_SECRET:?AI_RUNTIME_OPERATOR_SECRET is required}
+      AI_RUNTIME_MEDIA_SECRET: ${AI_RUNTIME_MEDIA_SECRET}
+      AI_RUNTIME_TIMEOUT: ${AI_RUNTIME_TIMEOUT:-30s}
+      AI_RUNTIME_GENERATION_ENABLED: ${AI_RUNTIME_GENERATION_ENABLED:-false}
+      AI_CONNECTOR_WRITE_TIMEOUT: ${AI_CONNECTOR_WRITE_TIMEOUT:-60s}
+      # Kafka bridges/consumers only make sense once the Runtime is reachable.
+      AI_RUNTIME_EVENT_BRIDGE_ENABLED: ${AI_RUNTIME_CONFIGURED:-false}
+      AI_RUNTIME_LIFECYCLE_CONSUMER_ENABLED: ${AI_RUNTIME_CONFIGURED:-false}
+      AI_CHAT_CONSUMER_ENABLED: ${AI_RUNTIME_CONFIGURED:-false}
+      AI_RUNTIME_SESSION_SANDBOX: "false"
+      AI_RUNTIME_AUTO_CREATE_PLAN: ${AI_RUNTIME_AUTO_CREATE_PLAN:-true}
+      AI_RUNTIME_CALLBACK_URL: https://${API_DOMAIN}/webhooks/ai/events/
+      AI_CONTEXT_ENABLED: "true"
+      AI_CONTEXT_ALLOW_AI_WITHOUT_CONTEXT: "false"
+      AI_WEBHOOK_SECRET: ${AI_WEBHOOK_SECRET:?AI_WEBHOOK_SECRET is required}
+      AI_SIGNATURE_SECRET: ${AI_WEBHOOK_SECRET}
+      AI_WEBHOOK_SIGNATURE_REQUIRED: "true"
+      AI_WEBHOOK_EVENT_PUBLISHING_ENABLED: "true"
+      USAGE_SERVICE_URL: http://usage-service:8008
+      BUDGET_POLICY_ENABLED: "true"
+      BUDGET_INTERNAL_SECRET: ${BUDGET_INTERNAL_SECRET:?BUDGET_INTERNAL_SECRET is required}
+      BUDGET_FAIL_OPEN: "false"
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      FACEBOOK_WEBHOOK_VERIFY_TOKEN: ${FACEBOOK_WEBHOOK_VERIFY_TOKEN:-}
+      # Optional LiveAvatar / TTS pipeline (disabled unless set in .env)
+      LIVEAVATAR_ENABLED: ${LIVEAVATAR_ENABLED:-false}
+      LIVEAVATAR_API_BASE_URL: ${LIVEAVATAR_API_BASE_URL:-https://api.liveavatar.com}
+      LIVEAVATAR_API_KEY: ${LIVEAVATAR_API_KEY:-}
+      LIVEAVATAR_LLM_BASE_URL: ${LIVEAVATAR_LLM_BASE_URL:-}
+      LIVEAVATAR_LLM_API_KEY: ${LIVEAVATAR_LLM_API_KEY:-}
+      LIVEAVATAR_LLM_MODEL: ${LIVEAVATAR_LLM_MODEL:-}
+      LIVEAVATAR_TTS_BASE_URL: ${LIVEAVATAR_TTS_BASE_URL:-}
+      LIVEAVATAR_TTS_API_KEY: ${LIVEAVATAR_TTS_API_KEY:-}
+      LIVEAVATAR_TTS_MODEL: ${LIVEAVATAR_TTS_MODEL:-}
+      LIVEAVATAR_TTS_PROVIDER: ${LIVEAVATAR_TTS_PROVIDER:-openai-compatible}
+      # --- P0 flags (default OFF) ---
+      LIVENTO_P0_RESCUE_COMMANDS: ${LIVENTO_P0_RESCUE_COMMANDS:-false}
+      P0_MEDIA_JOIN_ENABLED: ${P0_MEDIA_JOIN_ENABLED:-false}
+    mem_limit: 448m
+    cpus: 0.75
+
+  realtime-gateway:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/realtime-gateway:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: realtime-gateway } }
+    environment:
+      <<: *base-env
+      PORT: "8007"
+      GOMEMLIMIT: 270MiB
+      REALTIME_KAFKA_ENABLED: "true"
+      REALTIME_KAFKA_GROUP_ID: realtime-gateway
+      REALTIME_KAFKA_GROUP_SCOPE: shared
+      REALTIME_INSTANCE_ID: livento-be-server
+      REALTIME_REQUIRE_AUTH: "true"
+      REALTIME_TENANT_VALIDATION_MODE: strict
+      REALTIME_TENANT_ACCESS_SOURCE: database
+      REALTIME_ALLOW_QUERY_TOKEN: "false"
+      REALTIME_INTERNAL_ROUTES_ENABLED: "true"
+      REALTIME_INTERNAL_SECRET: ${REALTIME_INTERNAL_SECRET:?REALTIME_INTERNAL_SECRET is required}
+    mem_limit: 320m
+    cpus: 0.5
+
+  usage-service:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/usage-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: usage-service } }
+    environment:
+      <<: *base-env
+      PORT: "8008"
+      GOMEMLIMIT: 210MiB
+      USAGE_BILLING_CONSUMER_ENABLED: "true"
+      USAGE_BILLING_PUBLISH_RECORDED_EVENTS: "true"
+      BUDGET_INTERNAL_SECRET: ${BUDGET_INTERNAL_SECRET}
+    mem_limit: 256m
+    cpus: 0.5
+
+  moderation-service:
+    <<: *go-service
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/moderation-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: moderation-service } }
+    environment:
+      <<: *base-env
+      PORT: "8010"
+      GOMEMLIMIT: 210MiB
+      MODERATION_CHAT_GATE_ENABLED: "true"
+      MODERATION_CHAT_RAW_TOPIC: livestream.chat.message.received
+      MODERATION_CHAT_APPROVED_TOPIC: livestream.chat.message.approved
+      MODERATION_CHAT_CONSUMER_GROUP_ID: moderation-chat-gate
+    mem_limit: 256m
+    cpus: 0.5
+
+  # ---------------------------------------------------------------------------
+  # Optional: profile "extras" (not on the P0 Facebook path)
+  # ---------------------------------------------------------------------------
+  audit-service:
+    <<: *go-service
+    profiles: [extras]
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/audit-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: audit-service } }
+    environment:
+      <<: *base-env
+      PORT: "8011"
+      GOMEMLIMIT: 210MiB
+    mem_limit: 256m
+    cpus: 0.5
+
+  customer-service:
+    <<: *go-service
+    profiles: [extras]
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/customer-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: customer-service } }
+    environment:
+      <<: *base-env
+      PORT: "8012"
+      GOMEMLIMIT: 210MiB
+      PUBLIC_API_URL: https://${API_DOMAIN}
+      SUPPORT_NOTIFICATION_EMAIL: ${SUPPORT_NOTIFICATION_EMAIL:-}
+      SUPPORT_AI_API_URL: ${SUPPORT_AI_API_URL:-}
+      SUPPORT_AI_API_KEY: ${SUPPORT_AI_API_KEY:-}
+      SUPPORT_AI_MODEL: ${SUPPORT_AI_MODEL:-}
+      MOMO_ENDPOINT: ${MOMO_ENDPOINT:-}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      CUSTOMER_INTERNAL_SECRET: ${CUSTOMER_INTERNAL_SECRET:-}
+    mem_limit: 256m
+    cpus: 0.5
+
+  # ---------------------------------------------------------------------------
+  # Optional: profile "analytics" (not on the P0 Facebook path)
+  # ---------------------------------------------------------------------------
+  clickhouse:
+    profiles: [analytics]
+    image: clickhouse/clickhouse-server:24-alpine
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-livento_analytics}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-livento}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    networks:
+      - data
+    security_opt:
+      - no-new-privileges:true
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+    logging: *logging-large
+    mem_limit: 1536m
+    cpus: 1.0
+
+  analytics-service:
+    <<: *go-service
+    profiles: [analytics]
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/analytics-service:${LIVENTO_IMAGE_TAG}
+    build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: analytics-service } }
+    environment:
+      <<: *base-env
+      PORT: "8009"
+      GOMEMLIMIT: 320MiB
+      CLICKHOUSE_DSN: clickhouse://${CLICKHOUSE_USER:-livento}:${CLICKHOUSE_PASSWORD:-}@clickhouse:9000/${CLICKHOUSE_DB:-livento_analytics}
+      ANALYTICS_MIGRATIONS_ENABLED: "true"
+      ANALYTICS_CONSUMER_ENABLED: "true"
+      ANALYTICS_RAW_RETENTION_DAYS: "30"
+      ANALYTICS_FACT_RETENTION_DAYS: "180"
+      ANALYTICS_QUERY_MAX_RANGE_DAYS: "180"
+      ANALYTICS_VIEWER_HASH_SALT: ${ANALYTICS_VIEWER_HASH_SALT:-}
+      ANALYTICS_WEB_TRAFFIC_ENABLED: "false"
+    depends_on:
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    mem_limit: 384m
+    cpus: 0.5
+
+  # ---------------------------------------------------------------------------
+  # Edge: API gateway (nginx), frontends, reverse proxy
+  # ---------------------------------------------------------------------------
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    user: "101:101"
+    read_only: true
+    volumes:
+      - ./gateway.conf:/etc/nginx/nginx.conf:ro
+      - ./gateway-cors.conf:/etc/nginx/gateway-cors.conf:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /var/cache/nginx:size=32m,mode=0755
+      - /var/log/nginx:size=16m,mode=0755
+    networks:
+      edge:
+        # Livento-Web's studio nginx.conf proxies /api/ to http://nginx:8080/api/.
+        aliases: [nginx]
+      private: {}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      auth-service: { condition: service_healthy }
+      tenant-service: { condition: service_healthy }
+      ai-host-service: { condition: service_healthy }
+      stream-service: { condition: service_healthy }
+      platform-connector-service: { condition: service_healthy }
+      ai-connector-service: { condition: service_healthy }
+      realtime-gateway: { condition: service_healthy }
+      usage-service: { condition: service_healthy }
+      moderation-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 8
+    logging: *logging
+    mem_limit: 96m
+    cpus: 0.5
+
+  studio:
+    # Vite SPA served by nginx (Livento-Web deployments/studio/Dockerfile), port 8080.
+    image: ${LIVENTO_STUDIO_IMAGE:-ghcr.io/yahsaveme/livento-web/studio}:${LIVENTO_STUDIO_TAG:?LIVENTO_STUDIO_TAG is required}
+    build:
+      context: ${LIVENTO_WEB_CONTEXT:-../../../Livento-Web}
+      dockerfile: deployments/studio/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /var/cache/nginx:size=32m,mode=0755
+      - /var/log/nginx:size=16m,mode=0755
+    networks:
+      - edge
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      gateway: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+    logging: *logging
+    mem_limit: 64m
+    cpus: 0.25
+
+  site:
+    # Next.js standalone (Livento-Web deployments/site/Dockerfile), port 4180.
+    # LIVENTO_API_ORIGIN / NEXT_PUBLIC_LIVENTO_VITE_ORIGIN are BUILD args (baked in).
+    image: ${LIVENTO_SITE_IMAGE:-ghcr.io/yahsaveme/livento-web/site}:${LIVENTO_SITE_TAG:?LIVENTO_SITE_TAG is required}
+    build:
+      context: ${LIVENTO_WEB_CONTEXT:-../../../Livento-Web}
+      dockerfile: deployments/site/Dockerfile
+      args:
+        LIVENTO_API_ORIGIN: https://${API_DOMAIN}
+        NEXT_PUBLIC_LIVENTO_VITE_ORIGIN: https://${STUDIO_DOMAIN}
+    restart: unless-stopped
+    read_only: true
+    environment:
+      NODE_OPTIONS: --max-old-space-size=224
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    networks:
+      - edge
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:4180/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    logging: *logging
+    mem_limit: 384m
+    cpus: 1.0
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      API_DOMAIN: ${API_DOMAIN}
+      STUDIO_DOMAIN: ${STUDIO_DOMAIN}
+      SITE_DOMAIN: ${SITE_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp"
+    networks:
+      edge:
+        # The site container's /api rewrite targets https://API_DOMAIN; resolve it
+        # to Caddy on the internal network instead of hairpinning via the public IP.
+        aliases:
+          - ${API_DOMAIN}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    depends_on:
+      gateway: { condition: service_healthy }
+      studio: { condition: service_healthy }
+      site: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8081/healthz"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+    logging: *logging
+    mem_limit: 128m
+    cpus: 0.5
+
+  # ---------------------------------------------------------------------------
+  # One-shot DB migration job:  docker compose --profile migrate run --rm migrate version
+  # Uses the OWNER/migrator DSN from a Docker secret; the app DSN is never used here.
+  # ---------------------------------------------------------------------------
+  migrate:
+    profiles: [migrate]
+    image: migrate/migrate:${MIGRATE_IMAGE_TAG:-v4.18.1}
+    restart: "no"
+    user: "65532:65532"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - exec migrate -source file:///migrations -database "$$(cat /run/secrets/migrate_database_url)" "$$@"
+      - migrate
+    command: ["version"]
+    volumes:
+      - ../../migrations:/migrations:ro
+    secrets:
+      - migrate_database_url
+      - db_ca_pem
+    networks:
+      - private
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *logging
+    mem_limit: 128m
+    cpus: 0.5
+
+secrets:
+  migrate_database_url:
+    file: ./secrets/migrate_database_url
+  db_ca_pem:
+    file: ./secrets/db-ca.pem
+
+volumes:
+  redis-data:
+  kafka-data:
+  clickhouse-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  # Caddy <-> gateway/studio/site. Nothing else.
+  edge:
+    driver: bridge
+  # Go services + gateway: needs outbound internet (Meta, LiveKit Cloud, AI Runtime, DB server).
+  private:
+    driver: bridge
+  # Redis + Kafka (+ ClickHouse): no route in or out of the host.
+  data:
+    driver: bridge
+    internal: true

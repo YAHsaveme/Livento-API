@@ -1,0 +1,5 @@
+# Never commit real configuration or secrets.
+.env
+secrets/*
+!secrets/README.md
+!secrets/*.example

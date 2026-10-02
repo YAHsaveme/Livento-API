@@ -19,9 +19,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/repository"
@@ -35,21 +37,29 @@ type seenRequest struct {
 }
 
 // ambiguousRuntime stands in for the Runtime events route. Every request is
-// recorded the moment it is received. The first answerFrom-1 requests are then
-// never answered (the response is "lost"); later ones get a normal routed
-// outcome.
+// recorded the moment it is received, and the handler then signals on received.
+// The first answerFrom-1 requests are held: they are not answered until the
+// client gives up (the response is "lost") or the test calls unblock(), after
+// which they answer normally. Later requests answer immediately. No outcome
+// depends on a wall-clock margin: the client timeout only has to be longer
+// than connection setup, and holds end by an explicit gate.
 type ambiguousRuntime struct {
 	server     *httptest.Server
 	answerFrom int
+	received   chan struct{} // one send per request, after it is recorded
+	gate       chan struct{}
+	gateOnce   sync.Once
 
 	mu   sync.Mutex
 	seen []seenRequest
 }
 
+func (rt *ambiguousRuntime) unblock() { rt.gateOnce.Do(func() { close(rt.gate) }) }
+
 func newAmbiguousRuntime(t *testing.T, answerFrom int) *ambiguousRuntime {
 	t.Helper()
-	rt := &ambiguousRuntime{answerFrom: answerFrom}
-	done := make(chan struct{})
+	rt := &ambiguousRuntime{answerFrom: answerFrom, received: make(chan struct{}, 64), gate: make(chan struct{})}
+	done := rt.gate
 	rt.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Events []struct {
@@ -70,18 +80,19 @@ func newAmbiguousRuntime(t *testing.T, answerFrom int) *ambiguousRuntime {
 		})
 		n := len(rt.seen)
 		rt.mu.Unlock()
+		rt.received <- struct{}{}
 
 		if n < rt.answerFrom {
-			select { // accepted-or-not is unknowable to the client: no response, ever
+			select { // accepted-or-not is unknowable to the client: no response until it gives up
 			case <-r.Context().Done():
+				return
 			case <-done:
 			}
-			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"accepted":1,"events":[{"event_id":"` + eventID + `","status":"routed"}]}`))
 	}))
-	t.Cleanup(func() { close(done); rt.server.Close() })
+	t.Cleanup(func() { rt.unblock(); rt.server.Close() })
 	return rt
 }
 
@@ -165,19 +176,20 @@ func (m *memAIRequestStore) ClaimAIRequest(_ context.Context, rec *domain.AIRequ
 	return &domain.AIRequestClaim{Record: &out, Duplicate: true}, nil
 }
 
-func (m *memAIRequestStore) close(attempt int, status domain.AIRequestStatus) (*domain.AIRequestRecord, error) {
+func (m *memAIRequestStore) close(attempt int, status domain.AIRequestStatus, msg string) (*domain.AIRequestRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.rec == nil || m.rec.Status != domain.AIRequestStatusProcessing || m.rec.AttemptCount != attempt {
 		return nil, domain.ErrAIRequestStaleClaim
 	}
 	m.rec.Status = status
+	m.rec.ErrorMessage = msg
 	out := *m.rec
 	return &out, nil
 }
 
 func (m *memAIRequestStore) CompleteAIRequest(_ context.Context, _, _ string, attempt int, _ domain.AIRequestCompletion) (*domain.AIRequestRecord, error) {
-	return m.close(attempt, domain.AIRequestStatusCompleted)
+	return m.close(attempt, domain.AIRequestStatusCompleted, "")
 }
 
 func (m *memAIRequestStore) FailAIRequest(_ context.Context, _, _ string, attempt int, p domain.AIRequestFailure) (*domain.AIRequestRecord, error) {
@@ -185,7 +197,7 @@ func (m *memAIRequestStore) FailAIRequest(_ context.Context, _, _ string, attemp
 	if status == "" {
 		status = domain.AIRequestStatusFailed
 	}
-	return m.close(attempt, status)
+	return m.close(attempt, status, p.ErrorMessage)
 }
 
 func (m *memAIRequestStore) ReleaseAIRequestClaim(_ context.Context, _, _ string, attempt int, _ time.Time) (*domain.AIRequestRecord, error) {
@@ -203,6 +215,8 @@ type timeoutBackend struct {
 	tenantID string
 	// state returns the status of the identity and how many rows exist for it.
 	state func(t *testing.T, key string) (string, int)
+	// errorMessage returns the persisted error_message of the identity.
+	errorMessage func(t *testing.T, key string) string
 }
 
 func memoryTimeoutBackend(*testing.T) timeoutBackend {
@@ -217,6 +231,11 @@ func memoryTimeoutBackend(*testing.T) timeoutBackend {
 				return "", 0
 			}
 			return string(m.rec.Status), 1
+		},
+		errorMessage: func(_ *testing.T, _ string) string {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return m.rec.ErrorMessage
 		},
 	}
 }
@@ -273,7 +292,7 @@ func postgresTimeoutBackend(t *testing.T) timeoutBackend {
 		// Exec is one implicit transaction, so a lost race rolled back cleanly.
 		var execErr error
 		for try := 0; try < 10; try++ {
-			if _, execErr = pool.Exec(ctx, string(sql)); execErr == nil || !strings.Contains(execErr.Error(), "pg_extension_name_index") {
+			if _, execErr = pool.Exec(ctx, string(sql)); execErr == nil || !isExtensionCreateRace(execErr) {
 				break
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -306,6 +325,17 @@ func postgresTimeoutBackend(t *testing.T) timeoutBackend {
 			}
 			return status, n
 		},
+		errorMessage: func(t *testing.T, key string) string {
+			t.Helper()
+			var msg *string
+			if err := pool.QueryRow(ctx, "SELECT error_message FROM ai_requests WHERE tenant_id=$1 AND idempotency_key=$2", tenantID, key).Scan(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg == nil {
+				return ""
+			}
+			return *msg
+		},
 	}
 }
 
@@ -316,13 +346,22 @@ func realHTTPTimeoutEvent(tenantID string, now time.Time) eventbus.Event {
 	return e
 }
 
+// realHTTPClientTimeout must comfortably exceed connection setup and scheduling on
+// a loaded runner; the held handler outlives it because it waits for the client
+// to give up, so correctness never rests on a small wall-clock margin.
+const realHTTPClientTimeout = time.Second
+
 // realHTTPTimeoutUsecase wires the real HTTP client the way main.go does
 // (NewHTTPAIRuntimeClientWithOptions with a Timeout, usecase RequestTimeout
 // above it), with a short timeout so the "no answer" window is real but fast.
 func realHTTPTimeoutUsecase(rt *ambiguousRuntime, store domain.AIRequestRepository, now time.Time) *LiveChatInputUsecase {
+	return realHTTPTimeoutUsecaseWithTimeout(rt, store, realHTTPClientTimeout)
+}
+
+func realHTTPTimeoutUsecaseWithTimeout(rt *ambiguousRuntime, store domain.AIRequestRepository, timeout time.Duration) *LiveChatInputUsecase {
 	client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{
 		BaseURL: rt.server.URL,
-		Timeout: 150 * time.Millisecond,
+		Timeout: timeout,
 	})
 	return NewLiveChatInputUsecase(client, nil, LiveChatInputOptions{
 		DefaultAISessionID: "ai-sess-1",
@@ -355,7 +394,7 @@ func assertSameIdentityOnEveryAttempt(t *testing.T, reqs []seenRequest, wantKey 
 // never as a delivered outcome.
 func TestRealHTTPUnansweredRequestIsTransportAmbiguousNeverDelivered(t *testing.T) {
 	rt := newAmbiguousRuntime(t, 100)
-	client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{BaseURL: rt.server.URL, Timeout: 150 * time.Millisecond})
+	client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{BaseURL: rt.server.URL, Timeout: realHTTPClientTimeout})
 
 	resp, err := client.SubmitLiveInput(context.Background(), "ai-sess-1", deliveryRequest())
 	if !errors.Is(err, domain.ErrAIRuntimeUnavailable) {
@@ -458,50 +497,135 @@ func TestRealHTTPLateSuccessAfterTimeoutCompletesExactlyOnce(t *testing.T) {
 	})
 }
 
-// While the first delivery sits in its unanswered window, a concurrent
-// redelivery of the same identity must be a duplicate: no second claim and no
-// second action of its own.
+// While the first delivery is provably mid-flight, a concurrent redelivery of
+// the same identity must be refused as already_processing: no second claim and
+// no second action of its own. The window is held open by the runtime gate, not
+// by a timing margin, so the assertion cannot pass after the worker has ended.
 func TestRealHTTPRedeliveryDuringUnansweredWindowDoesNotDuplicate(t *testing.T) {
 	forEachTimeoutBackend(t, func(t *testing.T, b timeoutBackend) {
 		now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
-		rt := newAmbiguousRuntime(t, 100)
+		rt := newAmbiguousRuntime(t, 2) // request 1 is held until unblock()
 		store := &countingStore{inner: b.store}
-		uc := realHTTPTimeoutUsecase(rt, store, now)
+		// Client timeout far above the hold: the gate, not the clock, ends it.
+		uc := realHTTPTimeoutUsecaseWithTimeout(rt, store, 30*time.Second)
 		event := realHTTPTimeoutEvent(b.tenantID, now)
 
+		ctx, cancel := context.WithCancel(context.Background())
 		first := make(chan *domain.LiveChatInputResult, 1)
 		go func() {
-			r, _ := uc.HandleChatEvent(context.Background(), event)
+			r, _ := uc.HandleChatEvent(ctx, event)
 			first <- r
 		}()
-		deadline := time.Now().Add(5 * time.Second)
-		for len(rt.requests()) == 0 {
-			if time.Now().After(deadline) {
-				t.Fatal("runtime never received the first request")
+		// Registered after the runtime's cleanup so it runs first: cancel the
+		// worker, release the gate, and join, so a failure cannot leave it
+		// running against closing resources.
+		t.Cleanup(func() {
+			cancel()
+			rt.unblock()
+			select {
+			case <-first:
+			case <-time.After(10 * time.Second):
+				t.Error("first worker did not stop")
 			}
-			time.Sleep(time.Millisecond)
+		})
+
+		select {
+		case <-rt.received: // the worker's request is in the runtime's hands and held
+		case <-time.After(10 * time.Second):
+			t.Fatal("runtime never received the first request")
+		}
+		select {
+		case res := <-first:
+			t.Fatalf("first worker returned while the runtime still holds its request: %+v", res)
+		default:
 		}
 
 		dup, err := uc.HandleChatEvent(context.Background(), event)
-		if err != nil || dup.Status != "duplicate" {
-			t.Fatalf("concurrent redelivery = %v/%v, want duplicate", dup, err)
+		if err != nil || dup.Status != "duplicate" || dup.Reason != "already_processing" {
+			t.Fatalf("concurrent redelivery = %+v/%v, want duplicate/already_processing", dup, err)
+		}
+		if got := len(rt.requests()); got != 1 {
+			t.Fatalf("runtime received %d requests, want only the first worker's 1", got)
 		}
 
-		res := <-first
-		if res.Status != domain.LiveChatDeliveryStatusNonDeliverable {
-			t.Fatalf("first delivery = %q, want non_deliverable after exhaustion", res.Status)
+		rt.unblock() // the held request is finally answered: a late success
+		var res *domain.LiveChatInputResult
+		select {
+		case res = <-first:
+		case <-time.After(10 * time.Second):
+			t.Fatal("first worker never finished after the gate opened")
 		}
-		// Only the first worker's own bounded attempts ever reached the Runtime.
+		first <- res // keep the cleanup join satisfied
+		if res.Status != domain.LiveChatDeliveryStatusRouted {
+			t.Fatalf("first delivery = %q, want routed", res.Status)
+		}
 		reqs := rt.requests()
-		if len(reqs) != 3 {
-			t.Fatalf("runtime received %d requests, want 3 (the redelivery added none)", len(reqs))
+		if len(reqs) != 1 {
+			t.Fatalf("runtime received %d requests, want 1", len(reqs))
 		}
 		assertSameIdentityOnEveryAttempt(t, reqs, res.IdempotencyKey)
-		if store.acquired != 1 || store.completes != 0 {
-			t.Fatalf("acquired/completes = %d/%d, want 1/0 (second claim rejected, nothing completed)", store.acquired, store.completes)
+		if store.acquired != 1 || store.completes != 1 || store.fails != 0 {
+			t.Fatalf("acquired/completes/fails = %d/%d/%d, want 1/1/0", store.acquired, store.completes, store.fails)
 		}
-		if status, rows := b.state(t, res.IdempotencyKey); status != string(domain.AIRequestStatusNonDeliverable) || rows != 1 {
-			t.Fatalf("durable identity = %q (%d rows), want one non_deliverable row", status, rows)
+		if status, rows := b.state(t, res.IdempotencyKey); status != string(domain.AIRequestStatusCompleted) || rows != 1 {
+			t.Fatalf("durable identity = %q (%d rows), want one completed row", status, rows)
 		}
 	})
+}
+
+// A 200 response carries per-event strings (reason, comment id) that end up in
+// error_message and logs. A NUL or invalid UTF-8 in one must not make the
+// durable write fail, which would leave the identity stuck in processing.
+func TestRealHTTPRefusedEventReasonIsSanitizedBeforePersistence(t *testing.T) {
+	forEachTimeoutBackend(t, func(t *testing.T, b timeoutBackend) {
+		now := time.Date(2026, 9, 28, 10, 0, 0, 0, time.UTC)
+		long := strings.Repeat("é", maxRuntimeErrorDetailRunes+40)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Events []struct {
+					EventID string `json:"event_id"`
+				} `json:"events"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			// \u0000 is a NUL; the raw \xff byte is invalid UTF-8 on the wire.
+			_, _ = w.Write([]byte(`{"accepted":0,"events":[{"event_id":"` + body.Events[0].EventID +
+				`","status":"rejected","reason":"mod\u0000era` + "\xff" + `tion ` + long + `"}]}`))
+		}))
+		t.Cleanup(srv.Close)
+		client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{BaseURL: srv.URL, Timeout: realHTTPClientTimeout})
+		store := &countingStore{inner: b.store}
+		uc := NewLiveChatInputUsecase(client, nil, LiveChatInputOptions{
+			DefaultAISessionID: "ai-sess-1",
+			IdempotencyStore:   store,
+			RequestTimeout:     5 * time.Second,
+		})
+
+		res, err := uc.HandleChatEvent(context.Background(), realHTTPTimeoutEvent(b.tenantID, now))
+		if err != nil {
+			t.Fatalf("HandleChatEvent() error = %v", err)
+		}
+		if res.Status != domain.LiveChatDeliveryStatusRejected {
+			t.Fatalf("status = %q, want rejected", res.Status)
+		}
+		if strings.ContainsRune(res.Reason, 0) || !utf8.ValidString(res.Reason) || utf8.RuneCountInString(res.Reason) > maxRuntimeErrorDetailRunes {
+			t.Fatalf("reason is not safe to persist: %q", res.Reason)
+		}
+		if !strings.HasPrefix(res.Reason, "moderation") && !strings.HasPrefix(res.Reason, "mod") {
+			t.Fatalf("reason lost its content: %q", res.Reason)
+		}
+		if status, rows := b.state(t, res.IdempotencyKey); status != string(domain.AIRequestStatusNonDeliverable) || rows != 1 {
+			t.Fatalf("durable identity = %q (%d rows), want one non_deliverable row (the write must not have failed)", status, rows)
+		}
+		if msg := b.errorMessage(t, res.IdempotencyKey); msg == "" || strings.ContainsRune(msg, 0) || !utf8.ValidString(msg) {
+			t.Fatalf("persisted error_message = %q, want a non-empty valid string", msg)
+		}
+	})
+}
+
+// isExtensionCreateRace is true only for the unique violation two concurrent
+// CREATE EXTENSION statements produce, matched by SQLSTATE and constraint.
+func isExtensionCreateRace(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "pg_extension_name_index"
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 )
@@ -78,7 +79,7 @@ func isolatedAIRequestRepository(t *testing.T) (*postgresAIRequestRepo, string) 
 		// multi-statement Exec is one implicit transaction, so a lost race rolled back.
 		var execErr error
 		for try := 0; try < 10; try++ {
-			if _, execErr = pool.Exec(ctx, string(contents)); execErr == nil || !strings.Contains(execErr.Error(), "pg_extension_name_index") {
+			if _, execErr = pool.Exec(ctx, string(contents)); execErr == nil || !isExtensionCreateRace(execErr) {
 				break
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -468,4 +469,11 @@ func TestReviewStaleWorkerReleasesNewerClaim(t *testing.T) {
 	if _, err := repo.ReleaseAIRequestClaim(t.Context(), tenantID, key, b.Record.AttemptCount, now); err != nil {
 		t.Fatalf("the claim holder must still be able to release: %v", err)
 	}
+}
+
+// isExtensionCreateRace is true only for the unique violation two concurrent
+// CREATE EXTENSION statements produce, matched by SQLSTATE and constraint.
+func isExtensionCreateRace(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "pg_extension_name_index"
 }

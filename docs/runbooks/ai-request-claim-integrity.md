@@ -49,8 +49,14 @@ docker run -d --name livento-ai-request-pg -e POSTGRES_USER=<user> -e POSTGRES_P
 export LIVENTO_AI_REQUEST_TEST_DATABASE_URL="<scheme>://<user>:<pass>@127.0.0.1:<port>/livento_ai_request_test?sslmode=disable"
 
 cd cmd/ai-connector-service
-go test -race ./internal/repository/ -run TestPostgresAI -v
+# Chay CA package (khong dung -run): moi test co Postgres deu chay khi co bien env.
+go test -race -count=1 -v ./internal/repository/ ./internal/usecase/
 ```
+
+Hai package dung Postgres: `internal/repository` (`TestPostgresAI*`, `TestReviewStaleWorker*`)
+va `internal/usecase` (`TestRealHTTP*`, nhanh `postgres` cua tung test). Khong loc bang `-run`
+vi se bo sot test moi. Hai package tranh nhau `CREATE EXTENSION` tren cung database; helper da
+retry dung loi 23505 `pg_extension_name_index`, nhung neu thay loi do thi chay lai voi `-p 1`.
 
 Khi không có biến test database, suite báo `SKIP` chứ không pass. Ghi rõ skip so với pass trong báo cáo.
 Không có Postgres thì các test này **không** chạy — suy ra hành vi từ unit test trên fake là không đủ,

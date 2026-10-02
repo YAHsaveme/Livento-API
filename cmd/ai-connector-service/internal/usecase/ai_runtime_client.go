@@ -158,6 +158,13 @@ func resolveLiveInputOutcome(eventID string, upstream *domain.AIRuntimeEventsRes
 		)
 	}
 	outcome := upstream.Events[0]
+	// Every upstream string below reaches error_message, ai_job_id, a status
+	// column or a log line. A 2xx body is as untrusted as an error body: a NUL
+	// or invalid UTF-8 would fail the durable write and strand the identity.
+	outcome.EventID = cleanUpstreamText(outcome.EventID)
+	outcome.Status = cleanUpstreamText(outcome.Status)
+	outcome.Reason = cleanUpstreamText(outcome.Reason)
+	outcome.CommentID = cleanUpstreamText(outcome.CommentID)
 	if got := firstNonEmpty(outcome.EventID); got != "" && got != eventID {
 		return domain.AIRuntimeEventOutcome{}, fmt.Errorf(
 			"%w: ai runtime per-event outcome is for event %q, want %q",
@@ -301,4 +308,10 @@ func (d *DummyAIRuntime) SubmitLiveInput(ctx context.Context, aiSessionID string
 		Status:    "accepted",
 		AIJobID:   "ai_job_" + uuid.NewString(),
 	}, nil
+}
+
+// cleanUpstreamText applies the same persistence-safety rules as an upstream
+// error detail: valid UTF-8, no NUL, trimmed, bounded by runes.
+func cleanUpstreamText(s string) string {
+	return truncateRunes(sanitizeRuntimeErrorDetail(s), maxRuntimeErrorDetailRunes)
 }

@@ -328,10 +328,10 @@ func deliveryFailureReason(cause error) string {
 // durable identity. The Runtime's reason is the message, so the row explains
 // itself long after the log has scrolled away.
 func nonDeliverableCause(response domain.LiveChatInputResponse) error {
-	return errors.New(firstNonEmpty(
+	return errors.New(cleanUpstreamText(firstNonEmpty(
 		response.Reason,
 		"ai runtime refused delivery: "+response.Status,
-	))
+	)))
 }
 
 // reportDeliveryFailure turns a bounded retry exhaustion into an explicit,

@@ -732,6 +732,14 @@ components:
       additionalProperties: false
       required: [events]
       properties:
+        delivery_outcomes_v1:
+          type: boolean
+          default: false
+          description: >-
+            Opt in to the AI Runtime's truthful per-event delivery outcomes
+            (P0-FB-013). False keeps the legacy accepted/duplicate/rejected
+            contract verbatim. The live-chat path sets this because its consumer
+            retries on an unresolved outcome and therefore needs the truth.
         events:
           type: array
           minItems: 1

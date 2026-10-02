@@ -59,3 +59,29 @@ func TestBuildRoomCompositeEgressRequestPropagatesRoleOnlyS3Upload(t *testing.T)
 		t.Fatalf("role-only LiveKit S3 upload = %#v", s3)
 	}
 }
+
+func TestAdvancedEncodingKeyFrameAndAudioCodecOverridesAreOptIn(t *testing.T) {
+	outputs := []StreamOutputOptions{{Protocol: "rtmp", URLs: []string{"rtmps://example.test/live/key"}}}
+	base, err := buildRoomCompositeEgressRequest(EgressOptions{RoomName: "r", VideoWidth: 1080, VideoHeight: 1920, StreamOutputs: outputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := base.GetAdvanced(); got.KeyFrameInterval != 4 || got.AudioCodec != lkproto.AudioCodec_OPUS {
+		t.Fatalf("defaults changed: %#v", got)
+	}
+	p0, err := buildRoomCompositeEgressRequest(EgressOptions{RoomName: "r", VideoWidth: 1080, VideoHeight: 1920, KeyFrameIntervalSec: 2, AudioCodec: "aac", StreamOutputs: outputs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p0.GetAdvanced(); got.KeyFrameInterval != 2 || got.AudioCodec != lkproto.AudioCodec_AAC || got.Width != 1080 || got.Height != 1920 {
+		t.Fatalf("P0 profile = %#v", got)
+	}
+	for _, bad := range []EgressOptions{
+		{RoomName: "r", VideoWidth: 1080, VideoHeight: 1920, AudioCodec: "mp3", StreamOutputs: outputs},
+		{RoomName: "r", VideoWidth: 1080, VideoHeight: 1920, KeyFrameIntervalSec: 30, StreamOutputs: outputs},
+	} {
+		if _, err := buildRoomCompositeEgressRequest(bad); err == nil {
+			t.Fatalf("accepted %#v", bad)
+		}
+	}
+}

@@ -7,8 +7,7 @@ import (
 	lkproto "github.com/livekit/protocol/livekit"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	liventoLiveKit "github.com/livento/livento/pkg/livekit"
-	"net/url"
-	"regexp"
+	"github.com/livento/livento/pkg/safeerr"
 	"strings"
 )
 
@@ -147,13 +146,13 @@ func mapLiveKitEgress(info *lkproto.EgressInfo) *domain.LiveKitEgressInfo {
 			StartedAt: unixNanoPtr(stream.GetStartedAt()),
 			EndedAt:   unixNanoPtr(stream.GetEndedAt()),
 			Status:    stream.GetStatus().String(),
-			Error:     redactOutputSecrets(stream.GetError()),
+			Error:     providerErrorClass(stream.GetError()),
 		})
 	}
 	files := make([]domain.LiveKitFileInfo, 0, len(info.GetFileResults()))
 	for _, file := range info.GetFileResults() {
 		files = append(files, domain.LiveKitFileInfo{
-			Filename: file.GetFilename(),
+			Filename: safeerr.SafeFilename(file.GetFilename()),
 			Location: redactOutputLocation(file.GetLocation()),
 			Size:     file.GetSize(),
 		})
@@ -169,36 +168,18 @@ func mapLiveKitEgress(info *lkproto.EgressInfo) *domain.LiveKitEgressInfo {
 		StreamResults:    streams,
 		FileResults:      files,
 		ManifestLocation: redactOutputLocation(info.GetManifestLocation()),
-		Error:            redactOutputSecrets(info.GetError()),
+		Error:            providerErrorClass(info.GetError()),
 		ErrorCode:        info.GetErrorCode(),
-		Details:          redactOutputSecrets(info.GetDetails()),
+		Details:          providerErrorClass(info.GetDetails()),
 	}
 }
 
-var outputURLPattern = regexp.MustCompile(`(?i)rtmps?://[^\s"']+`)
+// providerErrorClass is the only form of a provider-reported error or detail text that reaches a
+// response: a stable class. The free text (which can echo the destination or a stream key) is dropped.
+func providerErrorClass(text string) string { return safeerr.ClassOfText(text) }
 
-func redactOutputSecrets(value string) string {
-	return outputURLPattern.ReplaceAllStringFunc(value, redactOutputLocation)
-}
-
-func redactOutputLocation(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return ""
-	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return "[redacted]"
-	}
-	parsed.User = nil
-	parsed.RawQuery = ""
-	parsed.Fragment = ""
-	redacted := parsed.Scheme + "://" + parsed.Host
-	if parsed.Path != "" && parsed.Path != "/" {
-		redacted += "/…"
-	}
-	return redacted
-}
+// redactOutputLocation is the allowlisted public form of a provider location: scheme://host[:port][/…].
+func redactOutputLocation(value string) string { return safeerr.HostOnlyLocation(value) }
 
 func containsDirectOutputSecrets(req domain.LiveKitStartEgressRequest) bool {
 	if len(req.RTMPURLs) > 0 || len(req.StreamOutputs) > 0 {

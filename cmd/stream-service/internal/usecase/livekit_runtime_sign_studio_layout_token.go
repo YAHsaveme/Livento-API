@@ -236,6 +236,11 @@ func (u *liveKitRuntimeUsecase) UpdateEgressStream(ctx context.Context, tenantID
 	if err != nil {
 		return nil, err
 	}
+	if p0, err := u.isFacebookP0(ctx, session); err != nil {
+		return nil, err
+	} else if p0 {
+		return nil, domain.ErrServerOrchestratedEgress
+	}
 	if err := u.assertSessionEgress(ctx, session, egressID); err != nil {
 		return nil, err
 	}

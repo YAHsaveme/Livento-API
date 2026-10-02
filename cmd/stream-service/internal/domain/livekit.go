@@ -273,6 +273,56 @@ type LiveKitRuntimeUsecase interface {
 	ReconcilePendingRecordings(ctx context.Context, limit int) error
 }
 
+// GoLiveLocker serializes GoLive per session across replicas (P0-FB-010 F2).
+type GoLiveLocker interface {
+	WithGoLiveLock(ctx context.Context, tenantID, sessionID string, operation func() error) error
+}
+
+// EgressLedger is the durable record of egress started for a session (written by the egress start
+// under the egress lock). It lets terminal-session cleanup skip sessions that never had an egress,
+// carries the `stop_pending` marker when a stop failed, and feeds the reconciler.
+type EgressLedger interface {
+	// RecordEgressIntent writes the row that exists BEFORE LiveKit is called (state starting), with
+	// the room the egress will be composed in.
+	RecordEgressIntent(ctx context.Context, tenantID, sessionID, intentID, roomName string) error
+	// ResolveEgressIntent closes the intent row once the real row (or a definite failure) is known.
+	ResolveEgressIntent(ctx context.Context, tenantID, sessionID, intentID string) error
+	RecordEgressStarted(ctx context.Context, tenantID, sessionID, egressID, roomName string) error
+	// ActiveEgressRecords returns the session's rows that are not stopped (including intents).
+	ActiveEgressRecords(ctx context.Context, tenantID, sessionID string) ([]EgressRecord, error)
+	// MarkEgressStopped closes the open rows of one stored room ("" = rows without a stored room):
+	// egress was seen and stopped there.
+	MarkEgressStopped(ctx context.Context, tenantID, sessionID, roomName string) error
+	// SettleEgressRecords handles a cleanup whose listing of roomName was empty: rows of a stored room
+	// close only when the session is terminal and the row is older than settle, the rest are re-checked
+	// after settle. For roomName "" (unknown room) the listing is inconclusive: rows never close, they
+	// are only re-checked after settle.
+	SettleEgressRecords(ctx context.Context, tenantID, sessionID, roomName string, settle time.Duration) error
+	// MarkEgressStopPending records a failed stop (attempts+1, exponential backoff before the next try).
+	MarkEgressStopPending(ctx context.Context, tenantID, sessionID, lastError string) error
+	// ListTerminalEgressToReconcile returns terminal sessions that still carry non-stopped rows whose
+	// next attempt is due, oldest due first. (`now` serves test doubles; PostgreSQL uses database time.)
+	ListTerminalEgressToReconcile(ctx context.Context, now time.Time, limit int) ([]EgressCleanupItem, error)
+}
+
+// EgressRecord is an open ledger row. RoomName is empty for rows written before the room was stored.
+type EgressRecord struct {
+	EgressID string
+	RoomName string
+}
+
+type EgressCleanupItem struct {
+	TenantID  string
+	SessionID string
+}
+
+// SessionEgressLocker holds the per-session egress lock (the same lock WithEgressStartLock
+// takes) while fn runs. Terminal session transitions stop the session's egress under it, so an
+// egress start either sees the terminal state or is seen by the stop (round-4 final review).
+type SessionEgressLocker interface {
+	WithEgressLock(ctx context.Context, tenantID, sessionID string, fn func() error) error
+}
+
 // LiveKitEgressStartLocker serializes the semantic "check active then start"
 // operation across stream-service replicas. The PostgreSQL repository holds a
 // transaction-scoped advisory lock while operation runs.

@@ -135,9 +135,10 @@ func main() {
 		}
 	}
 	runtimeControlOptions := usecase.AIRuntimeControlOptions{
-		Logger:      logger,
-		Observer:    runtimeObserver,
-		BudgetGuard: budgetGuard,
+		Logger:                   logger,
+		Observer:                 runtimeObserver,
+		BudgetGuard:              budgetGuard,
+		RequireLiveForFacebookP0: getEnvBool("P0_MEDIA_JOIN_ENABLED", false),
 		// Must stay below stream-service STREAM_EXECUTION_PROBE_TIMEOUT.
 		ExecutionProbeTimeout: config.GetEnvDuration("AI_RUNTIME_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout),
 	}

@@ -30,7 +30,7 @@ func (u *streamUsecase) ConfirmRuntimeReady(ctx context.Context, tenantID, sessi
 			"ai_runtime_session_id":  strings.TrimSpace(callback.AISessionID),
 			"ai_runtime_livekit_url": strings.TrimSpace(callback.LiveKitURL),
 		}},
-		readyCheck(callback),
+		u.mediaReadyCheck(readyCheck(callback)),
 	)
 }
 
@@ -181,6 +181,9 @@ func (u *streamUsecase) readinessTransition(ctx context.Context, tenantID, sessi
 		return nil, err
 	}
 	u.publish(ctx, eventType, session, actorID, reason, patch.Metadata)
+	if egressCleanupStatus(to) {
+		u.afterTerminalCommit(ctx, tenantID, sessionID, false, false)
+	}
 	return session, nil
 }
 
@@ -214,30 +217,73 @@ func readyCheck(callback domain.RuntimeCallback) domain.ReadinessCheck {
 	}
 }
 
+// mediaReadyCheck adds the P0-FB-010 media requirement. With the media join
+// disabled (MediaGate nil) it is the identity, so READY behaves as before.
+// For Facebook P0 the API-produced media readiness for the current generation
+// must be recorded (D6); Owner/Admin MarkReady cannot bypass it.
+func (u *streamUsecase) mediaReadyCheck(inner domain.ReadinessCheck) domain.ReadinessCheck {
+	if u.options.MediaGate == nil {
+		return inner
+	}
+	return requireMediaReadiness(inner)
+}
+
+func requireMediaReadiness(inner domain.ReadinessCheck) domain.ReadinessCheck {
+	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+		evidence, err := inner(from, readiness)
+		if err != nil || !readiness.FacebookP0() {
+			return evidence, err
+		}
+		if _, ok := readiness.MediaReadyGeneration(); !ok {
+			return nil, domain.ErrMediaReadinessRequired
+		}
+		evidence["media_readiness_evidence"] = mediaEvidenceSource
+		return evidence, nil
+	}
+}
+
+const mediaEvidenceSource = "server_verified_media_join"
+
 // goLiveCheck closes the P0 preparing -> live shortcut and re-verifies the
 // evidence, so a runtime stopped after READY cannot be taken live.
-func goLiveCheck(requestedExternalID string) domain.ReadinessCheck {
+//
+// Facebook: a client-supplied Live id is always refused (403). Without the
+// P0-FB-010 media gate (mediaGated false, P0_MEDIA_JOIN_ENABLED off) or for a
+// non-P0 Facebook session no media evidence can exist, so GoLive stays closed
+// with MEDIA_CAPABILITY_REQUIRED. With the gate on, a Facebook P0 session goes
+// live only on a verified 012 binding AND the API-recorded media readiness for
+// the current generation (requireMediaReadiness); READY or a binding alone is
+// never proof of broadcast.
+func goLiveCheck(requestedExternalID string, mediaGated bool) domain.ReadinessCheck {
 	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
 		if readiness.Platform == domain.PlatformFacebook {
 			if requestedExternalID != "" {
 				return nil, domain.ErrPlatformBindingDenied
 			}
-			// ponytail: P0-FB-010 replaces this gate with server-owned correlated
-			// media evidence. A Live binding or READY alone cannot prove broadcast.
-			return nil, domain.ErrMediaCapabilityRequired
+			if !mediaGated || !readiness.FacebookP0() {
+				return nil, domain.ErrMediaCapabilityRequired
+			}
+			if err := readiness.FacebookBindingError(); err != nil {
+				return nil, err
+			}
+			return requireMediaReadiness(goLiveRuntimeCheck)(from, readiness)
 		}
-		if readiness.Legacy() {
-			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady)
-		}
-		if err := requireFrom(from, domain.StatusReady); err != nil {
-			return nil, err
-		}
-		generation, ok := readiness.BoundGeneration()
-		if !ok {
-			return nil, domain.ErrReadinessEvidenceRequired
-		}
-		return map[string]any{"runtime_generation": generation, "readiness_evidence": readinessEvidenceSource}, nil
+		return goLiveRuntimeCheck(from, readiness)
 	}
+}
+
+func goLiveRuntimeCheck(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+	if readiness.Legacy() {
+		return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady)
+	}
+	if err := requireFrom(from, domain.StatusReady); err != nil {
+		return nil, err
+	}
+	generation, ok := readiness.BoundGeneration()
+	if !ok {
+		return nil, domain.ErrReadinessEvidenceRequired
+	}
+	return map[string]any{"runtime_generation": generation, "readiness_evidence": readinessEvidenceSource}, nil
 }
 
 func facebookStartCheck(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {

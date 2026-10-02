@@ -2,9 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	streamconfig "github.com/livento/livento/cmd/stream-service/internal/config"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 )
@@ -13,6 +15,8 @@ type Runner struct {
 	usecase domain.StreamUsecase
 	cfg     streamconfig.StreamConfig
 	logger  *slog.Logger
+
+	lastGrantWarning time.Time // rate limit of the missing-grant message
 }
 
 func NewRunner(usecase domain.StreamUsecase, cfg streamconfig.StreamConfig, logger *slog.Logger) *Runner {
@@ -93,6 +97,18 @@ func (r *Runner) tick(ctx context.Context) {
 	} else if len(staleEnding) > 0 {
 		r.logger.Warn("stream scheduler failed stale ending sessions", "count", len(staleEnding))
 	}
+
+	// Guarantees "no egress outlives a terminal session" even if an inline stop failed, a client
+	// disconnected or the process crashed between the commit and the stop.
+	// Its own budget, derived from the process context and not from the sweepers' tickCtx: a hung
+	// LiveKit that ate the sweepers' budget must not starve the reconciler (or the other way round).
+	reconcileCtx, reconcileCancel := context.WithTimeout(ctx, minDuration(r.cfg.PollInterval, 30*time.Second))
+	defer reconcileCancel()
+	if n, err := r.usecase.ReconcileTerminalEgress(reconcileCtx, r.cfg.BatchSize); err != nil {
+		r.logReconcileError(err)
+	} else if n > 0 {
+		r.logger.Info("stream scheduler stopped leftover egress of terminal sessions", "sessions", n)
+	}
 }
 
 func minDuration(a, b time.Duration) time.Duration {
@@ -103,4 +119,20 @@ func minDuration(a, b time.Duration) time.Duration {
 		return a
 	}
 	return b
+}
+
+// logReconcileError names the missing grant when the service role cannot run p0_egress_due_v1 (the
+// ledger table and that function are required for every stream-service, whether the media-join flag
+// is on or not) and rate-limits that message to one per 10 minutes instead of one error per tick.
+func (r *Runner) logReconcileError(err error) {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		if time.Since(r.lastGrantWarning) >= 10*time.Minute {
+			r.lastGrantWarning = time.Now()
+			r.logger.Error("stream scheduler egress reconcile cannot run: the service database role lacks EXECUTE on p0_egress_due_v1(integer) or SELECT/INSERT/UPDATE on session_egress_ledger; grant them as described in docs/runbooks/p0-media-join-database-roles.md",
+				"error", err)
+		}
+		return
+	}
+	r.logger.Error("stream scheduler egress reconcile failed", "error", err)
 }

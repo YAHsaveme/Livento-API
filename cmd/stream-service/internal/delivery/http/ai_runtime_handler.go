@@ -110,8 +110,17 @@ func (h *InternalAIRuntimeHandler) MarkFailed(w http.ResponseWriter, r *http.Req
 	response.JSON(w, r, http.StatusOK, session)
 }
 
+// ai-connector treats 409 as a final rejection and retries anything else, so
+// a revoked binding is a conflict and a contended binding lock is a 503.
 func (h *InternalAIRuntimeHandler) writeReadinessError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
+	case errors.Is(err, domain.ErrPlatformBindingDenied):
+		response.Error(w, r, http.StatusConflict, "PLATFORM_BINDING_FORBIDDEN", "Facebook connection or Page is not authorized")
+	case errors.Is(err, domain.ErrFacebookLiveBindingRequired):
+		response.Error(w, r, http.StatusConflict, "FACEBOOK_LIVE_BINDING_REQUIRED", "a usable Facebook Live binding is required")
+	case errors.Is(err, domain.ErrFacebookLiveBindingBusy):
+		w.Header().Set("Retry-After", "1")
+		response.Error(w, r, http.StatusServiceUnavailable, "FACEBOOK_LIVE_BINDING_BUSY", "Facebook Live binding is being updated; retry")
 	case errors.Is(err, domain.ErrStaleRuntimeGeneration):
 		response.Error(w, r, http.StatusConflict, "STALE_GENERATION", "runtime generation does not match current execution")
 	case errors.Is(err, domain.ErrReadinessEvidenceRequired):

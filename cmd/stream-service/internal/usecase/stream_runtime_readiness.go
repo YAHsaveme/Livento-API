@@ -189,6 +189,11 @@ func (u *streamUsecase) readinessTransition(ctx context.Context, tenantID, sessi
 // stream is already READY so a replay cannot be mistaken for confirmation.
 func readyCheck(callback domain.RuntimeCallback) domain.ReadinessCheck {
 	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+		if readiness.Platform == domain.PlatformFacebook {
+			if err := readiness.FacebookBindingError(); err != nil {
+				return nil, err
+			}
+		}
 		if readiness.Legacy() {
 			return nil, requireFrom(from, domain.StatusPreparing)
 		}
@@ -211,18 +216,35 @@ func readyCheck(callback domain.RuntimeCallback) domain.ReadinessCheck {
 
 // goLiveCheck closes the P0 preparing -> live shortcut and re-verifies the
 // evidence, so a runtime stopped after READY cannot be taken live.
-func goLiveCheck(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
-	if readiness.Legacy() {
-		return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady)
+func goLiveCheck(requestedExternalID string) domain.ReadinessCheck {
+	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+		if readiness.Platform == domain.PlatformFacebook {
+			if requestedExternalID != "" {
+				return nil, domain.ErrPlatformBindingDenied
+			}
+			// ponytail: P0-FB-010 replaces this gate with server-owned correlated
+			// media evidence. A Live binding or READY alone cannot prove broadcast.
+			return nil, domain.ErrMediaCapabilityRequired
+		}
+		if readiness.Legacy() {
+			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady)
+		}
+		if err := requireFrom(from, domain.StatusReady); err != nil {
+			return nil, err
+		}
+		generation, ok := readiness.BoundGeneration()
+		if !ok {
+			return nil, domain.ErrReadinessEvidenceRequired
+		}
+		return map[string]any{"runtime_generation": generation, "readiness_evidence": readinessEvidenceSource}, nil
 	}
-	if err := requireFrom(from, domain.StatusReady); err != nil {
+}
+
+func facebookStartCheck(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+	if err := requireFrom(from, domain.StatusDraft, domain.StatusScheduled); err != nil {
 		return nil, err
 	}
-	generation, ok := readiness.BoundGeneration()
-	if !ok {
-		return nil, domain.ErrReadinessEvidenceRequired
-	}
-	return map[string]any{"runtime_generation": generation, "readiness_evidence": readinessEvidenceSource}, nil
+	return nil, readiness.FacebookBindingError()
 }
 
 // runtimeFailedCheck lets a runtime failure report fail a P0 stream only for

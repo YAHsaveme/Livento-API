@@ -72,13 +72,6 @@ func TestEndFromExecutionAlreadyEndingIsNotAReplayedTransition(t *testing.T) {
 	}
 }
 
-// facebookReadiness is the platform-neutral P0 helper plus Platform "facebook".
-func facebookReadiness() domain.RuntimeReadiness {
-	r := p0Readiness(true)
-	r.Platform = "facebook"
-	return r
-}
-
 // rescueReadiness is a Facebook P0 stream whose Runtime session was marked
 // rescue-enabled at start (the one per-session gate).
 func rescueReadiness() domain.RuntimeReadiness {

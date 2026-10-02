@@ -137,6 +137,14 @@ Nếu bất kỳ AI cast start, attach catalog hoặc create plan thất bại, 
 `failed`; hệ thống không phát sang một LiveKit room sai. Stop/terminal event là
 idempotent ở lớp Livento.
 
+`/internal/ai/runtime-ready` và `/internal/ai/runtime-failed` trả `409` cho mọi
+từ chối cuối cùng (`STALE_GENERATION`, `READINESS_EVIDENCE_REQUIRED`,
+`FACEBOOK_LIVE_BINDING_REQUIRED`, `PLATFORM_BINDING_FORBIDDEN`); ai-connector
+không thử lại `409`. Khi binding Facebook Live đang bị P0-FB-009 khóa, `runtime-ready`
+nhận `503 FACEBOOK_LIVE_BINDING_BUSY` để broker giao lại sự kiện. Chỉ chuyển sang
+`preparing`/`ready`/`live` mới khóa binding; `runtime-failed` và các chuyển kết thúc
+đọc binding không khóa nên không bị writer 009 chặn.
+
 ## Event và realtime
 
 ai-connector giữ WebSocket tới AI ở backend. Mỗi event được bọc bằng canonical

@@ -17,8 +17,8 @@ AI backend hiện lưu entity và script set dùng chung. Vì vậy `/van-hanh-a
 | Dữ liệu sản phẩm | Danh sách, chi tiết, lưu, xóa, gợi ý, xem trước | Viewer token của backend |
 | Kịch bản | Tạo bộ, bản nháp, kiểm tra, tạo/sửa/tạo lại, duyệt, batch, theo dõi và hủy batch | Viewer token; actor được Livento gán |
 | Nhân vật | Danh sách, tạo/sửa/xóa, tái tạo idle | Viewer token |
-| Phiên | Tạo, attach, config, events, plan, say, interrupt, script-set, stop | Viewer token; phạm vi toàn cục chỉ dành operator |
-| Xem và nghe | Cấp thông tin xem LiveKit | Viewer token |
+| Phiên | Chỉ tạo phiên. Attach, config, events, plan, say, interrupt, script-set, stop và phòng media LiveKit đã bị loại khỏi danh mục (P0-FB-015); dùng facade tenant | Viewer token; phạm vi toàn cục chỉ dành operator |
+| Xem và nghe | Không còn trong danh mục: cấp thông tin xem LiveKit (`/media/livekit/room/{session_id}`) đã bị loại (P0-FB-015); dùng facade tenant `media/token` | Viewer token |
 | Cấu hình AI | Health/config đã che secret, engine LLM/TTS, preset, nghe thử | Admin token |
 
 Biểu mẫu tạo từ snapshot hợp đồng đã review. Các object/array có thể nhập JSON; chế độ nội dung nâng cao hỗ trợ đầy đủ nested schema và các giá trị rỗng/null. Backend AI xác thực nghiệp vụ và phiên bản. Lỗi 409/422 không được biến thành thành công. Khi duyệt, trường `actor` do frontend gửi không được tin cậy; Livento thay bằng user ID trong JWT.

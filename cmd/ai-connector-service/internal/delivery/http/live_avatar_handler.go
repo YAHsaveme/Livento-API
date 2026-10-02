@@ -174,6 +174,8 @@ func (h *LiveAvatarHandler) runCommand(
 func (h *LiveAvatarHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var providerErr *usecase.LiveAvatarProviderError
 	switch {
+	case errors.Is(err, domain.ErrDirectInputDisabled):
+		response.Error(w, r, http.StatusConflict, "DIRECT_INPUT_DISABLED", "P0 sessions accept viewer input only through the moderated approved path")
 	case errors.Is(err, domain.ErrValidation):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 	case errors.Is(err, domain.ErrLiveAvatarDisabled):

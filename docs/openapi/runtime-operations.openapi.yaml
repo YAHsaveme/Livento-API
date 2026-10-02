@@ -6,6 +6,12 @@ info:
     Explicit platform operators only. Workspace ownership never grants access.
     Upstream resources are global. Provider credentials stay on the server.
     The reviewed AI backend snapshot determines every allowed operation and schema.
+    Execution control and every session-scoped mutation (events, say, attach,
+    config, script-set, interrupt, stop, plan/create and the LiveKit media room)
+    are excluded from the catalog: they take a caller-chosen runtime session ID
+    with no tenant check, and must go through the tenant-scoped facade, which
+    rejects direct input on P0 sessions (P0-FB-015). Authoring operations and the
+    isolated admin TTS preview remain.
 servers:
   - url: http://localhost:8080
 security:

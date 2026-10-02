@@ -29,6 +29,13 @@ func (realClock) Now() time.Time {
 type Options struct {
 	Clock      Clock
 	RuleEngine RuleEvaluator
+	// ChatApprovalHardExpiry is how long after its ORIGINAL comment time a
+	// manually approved chat item may still be delivered to the AI.
+	// TEMPORARY_IMPLEMENTATION_DEFAULT (DR-CONFIG-001): zero means
+	// DefaultChatApprovalHardExpiry.
+	ChatApprovalHardExpiry time.Duration
+	// ChatApprovalExpiryMargin: see DefaultChatApprovalExpiryMargin (zero = default).
+	ChatApprovalExpiryMargin time.Duration
 }
 
 type RuleEvaluator interface {
@@ -36,10 +43,12 @@ type RuleEvaluator interface {
 }
 
 type queueUsecase struct {
-	repo       domain.QueueRepository
-	access     domain.TenantAccessRepository
-	clock      Clock
-	ruleEngine RuleEvaluator
+	repo         domain.QueueRepository
+	access       domain.TenantAccessRepository
+	clock        Clock
+	ruleEngine   RuleEvaluator
+	hardExpiry   time.Duration
+	expiryMargin time.Duration
 }
 
 func NewQueueUsecase(repo domain.QueueRepository, access domain.TenantAccessRepository, opts Options) domain.QueueUsecase {
@@ -49,11 +58,16 @@ func NewQueueUsecase(repo domain.QueueRepository, access domain.TenantAccessRepo
 	if opts.RuleEngine == nil {
 		opts.RuleEngine, _ = ruleengine.NewDefaultEngine()
 	}
+	if opts.ChatApprovalHardExpiry <= 0 {
+		opts.ChatApprovalHardExpiry = DefaultChatApprovalHardExpiry
+	}
 	return &queueUsecase{
-		repo:       repo,
-		access:     access,
-		clock:      opts.Clock,
-		ruleEngine: opts.RuleEngine,
+		repo:         repo,
+		access:       access,
+		clock:        opts.Clock,
+		ruleEngine:   opts.RuleEngine,
+		hardExpiry:   opts.ChatApprovalHardExpiry,
+		expiryMargin: opts.ChatApprovalExpiryMargin,
 	}
 }
 
@@ -246,6 +260,11 @@ func (u *queueUsecase) Update(ctx context.Context, tenantID, actorID, itemID str
 	}
 	if req.Status != nil {
 		status := *req.Status
+		// One publication path: a chat item is approved only through Decide, the
+		// path that records delivery (or an audited non-delivery).
+		if status == domain.StatusApproved && item.SourceType == domain.SourceTypeChatMessage {
+			return nil, domain.ErrChatApprovalRequiresDecision
+		}
 		if err := validateTransition(item.Status, status); err != nil {
 			return nil, err
 		}

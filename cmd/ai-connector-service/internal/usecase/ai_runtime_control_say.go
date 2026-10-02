@@ -10,6 +10,9 @@ import (
 )
 
 func (u *aiRuntimeControlUsecase) Say(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeSayRequest) (*domain.AIRuntimeSayResponse, error) {
+	if err := u.rejectDirectInput(ctx, tenantID, streamSessionID, "say"); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(req.Text) == "" || !runtimeStringLengthBetween(req.Text, 1, maxRuntimeSayLength) {
 		return nil, fmt.Errorf("%w: text must contain 1-%d characters", domain.ErrValidation, maxRuntimeSayLength)
 	}
@@ -108,6 +111,9 @@ func (u *aiRuntimeControlUsecase) Stop(ctx context.Context, tenantID, streamSess
 }
 
 func (u *aiRuntimeControlUsecase) Attach(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeAttachRequest) (map[string]any, error) {
+	if err := u.rejectDirectInput(ctx, tenantID, streamSessionID, "attach"); err != nil {
+		return nil, err
+	}
 	if len(req.Products) == 0 || len(req.Products) > maxRuntimeProducts {
 		return nil, fmt.Errorf("%w: products must contain 1-%d items", domain.ErrValidation, maxRuntimeProducts)
 	}
@@ -122,6 +128,9 @@ func (u *aiRuntimeControlUsecase) Attach(ctx context.Context, tenantID, streamSe
 }
 
 func (u *aiRuntimeControlUsecase) Events(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeEventsRequest) (*domain.AIRuntimeEventsResponse, error) {
+	if err := u.rejectDirectInput(ctx, tenantID, streamSessionID, "events"); err != nil {
+		return nil, err
+	}
 	if len(req.Events) == 0 || len(req.Events) > maxRuntimeCommentBatch {
 		return nil, fmt.Errorf("%w: events must contain 1-%d items", domain.ErrValidation, maxRuntimeCommentBatch)
 	}
@@ -241,6 +250,9 @@ func (u *aiRuntimeControlUsecase) BindScriptSet(ctx context.Context, tenantID, s
 }
 
 func (u *aiRuntimeControlUsecase) Ingest(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeIngestRequest) (map[string]any, error) {
+	if err := u.rejectDirectInput(ctx, tenantID, streamSessionID, "ingest"); err != nil {
+		return nil, err
+	}
 	if len(req.Comments) == 0 || len(req.Comments) > maxRuntimeCommentBatch {
 		return nil, fmt.Errorf("%w: comments must contain 1-%d items", domain.ErrValidation, maxRuntimeCommentBatch)
 	}
@@ -274,6 +286,9 @@ func (u *aiRuntimeControlUsecase) Ingest(ctx context.Context, tenantID, streamSe
 }
 
 func (u *aiRuntimeControlUsecase) Chat(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeChatRequest) (*domain.AIRuntimeChatResponse, error) {
+	if err := u.rejectDirectInput(ctx, tenantID, streamSessionID, "chat"); err != nil {
+		return nil, err
+	}
 	req.Text = strings.TrimSpace(req.Text)
 	req.Author = strings.TrimSpace(req.Author)
 	if req.Author == "" {
@@ -310,6 +325,9 @@ func (u *aiRuntimeControlUsecase) Chat(ctx context.Context, tenantID, streamSess
 }
 
 func (u *aiRuntimeControlUsecase) CreatePlan(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimePlanRequest) (*domain.AIRuntimePlanResponse, error) {
+	if err := u.rejectDirectInput(ctx, tenantID, streamSessionID, "plan_create"); err != nil {
+		return nil, err
+	}
 	if len(req.Products) > maxRuntimeProducts {
 		return nil, fmt.Errorf("%w: products exceeds %d items", domain.ErrValidation, maxRuntimeProducts)
 	}

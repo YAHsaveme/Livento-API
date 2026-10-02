@@ -68,7 +68,7 @@ func loadCatalog() (Catalog, error) {
 			continue
 		}
 		for method, definition := range methods {
-			if definition.OperationID == "" {
+			if definition.OperationID == "" || sessionScopedMutation(path, method) {
 				continue
 			}
 			catalog.Operations = append(catalog.Operations, Operation{
@@ -81,6 +81,19 @@ func loadCatalog() (Catalog, error) {
 	}
 	sort.Slice(catalog.Operations, func(i, j int) bool { return catalog.Operations[i].ID < catalog.Operations[j].ID })
 	return catalog, nil
+}
+
+// sessionScopedMutation reports a Runtime operation that mutates one live
+// session by caller-chosen ID (events, say, attach, config, script-set,
+// interrupt, stop, plan/create, media room). The generic operator proxy has no
+// tenant or P0 check, so these go only through the tenant-scoped facade that
+// P0-FB-015 gates; a viewer-shaped event or free speech must never be injected
+// into a P0 session from here.
+func sessionScopedMutation(path, method string) bool {
+	if strings.EqualFold(method, "get") {
+		return false
+	}
+	return strings.HasPrefix(path, "/api/v1/sessions/{") || strings.HasPrefix(path, "/api/v1/media/livekit/room/{")
 }
 
 var resourceID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,256}$`)

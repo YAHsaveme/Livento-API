@@ -58,6 +58,12 @@ func (u *queueUsecase) Decide(ctx context.Context, tenantID, actorID, itemID str
 	}
 	eventMetadata["action"] = string(req.Action)
 	event := buildEvent(item, domain.EventDecision, fromStatus, toStatus, actorID, reason, eventMetadata, now)
+	if toStatus == domain.StatusApproved && item.SourceType == domain.SourceTypeChatMessage {
+		if err := u.approveChatItem(ctx, item, fromStatus, event, actorID, now); err != nil {
+			return nil, err
+		}
+		return item, nil
+	}
 	if err := u.repo.Update(ctx, item, event); err != nil {
 		return nil, err
 	}

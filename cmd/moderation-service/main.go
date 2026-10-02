@@ -75,9 +75,11 @@ func main() {
 
 	queueRepo := repository.NewPostgresQueueRepository(dbPool)
 	accessRepo := repository.NewPostgresTenantAccessRepository(dbPool)
-	queueUsecase := usecase.NewQueueUsecase(queueRepo, accessRepo, usecase.Options{})
+	chatApprovalHardExpiry := config.GetEnvDuration("MODERATION_CHAT_APPROVAL_HARD_EXPIRY", usecase.DefaultChatApprovalHardExpiry)
+	chatApprovalExpiryMargin := config.GetEnvDuration("MODERATION_CHAT_APPROVAL_EXPIRY_MARGIN", usecase.DefaultChatApprovalExpiryMargin)
+	queueUsecase := usecase.NewQueueUsecase(queueRepo, accessRepo, usecase.Options{ChatApprovalHardExpiry: chatApprovalHardExpiry, ChatApprovalExpiryMargin: chatApprovalExpiryMargin})
 	queueHandler := httpdelivery.NewQueueHandler(queueUsecase, jwtCfg, logger)
-	chatGateConsumer, closeChatGate, err := startChatModerationGate(rootCtx, queueRepo, logger)
+	chatGateConsumer, closeChatGate, err := startChatModerationGate(rootCtx, queueRepo, chatApprovalHardExpiry, chatApprovalExpiryMargin, logger)
 	if err != nil {
 		logger.Error("failed to start chat moderation gate", "error", err)
 		os.Exit(1)
@@ -126,9 +128,10 @@ func main() {
 	}
 }
 
-func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, logger *slog.Logger) (*eventbus.Consumer, func(), error) {
+func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, chatApprovalHardExpiry, chatApprovalExpiryMargin time.Duration, logger *slog.Logger) (*eventbus.Consumer, func(), error) {
 	if !config.GetEnvBool("MODERATION_CHAT_GATE_ENABLED", true) {
 		logger.Info("chat moderation gate disabled")
+		warnPendingChatApprovals(ctx, repo, logger)
 		return nil, func() {}, nil
 	}
 
@@ -147,6 +150,24 @@ func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, l
 	gate := usecase.NewChatModerationGate(repo, producer, usecase.ChatModerationGateOptions{
 		ApprovedTopic: approvedTopic,
 	})
+	// Manual approvals publish through a durable ledger relay (P0-FB-015), the
+	// only publisher besides the automatic gate, using the same approved topic.
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	relayDone := make(chan struct{})
+	if store, ok := repo.(domain.ChatApprovalStore); ok {
+		relay := usecase.NewChatApprovalRelay(store, producer, usecase.ChatApprovalRelayOptions{
+			ApprovedTopic: approvedTopic,
+			HardExpiry:    chatApprovalHardExpiry,
+			ExpiryMargin:  chatApprovalExpiryMargin,
+			Logger:        logger,
+		})
+		go func() {
+			defer close(relayDone)
+			relay.Run(relayCtx, config.GetEnvDuration("MODERATION_CHAT_APPROVAL_RELAY_INTERVAL", 2*time.Second))
+		}()
+	} else {
+		close(relayDone)
+	}
 	consumer := eventbus.NewConsumer(kafkaCfg, rawTopic, gate.Handle, logger)
 	go func() {
 		if err := consumer.Start(ctx); err != nil && ctx.Err() == nil {
@@ -156,6 +177,8 @@ func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, l
 	logger.Info("chat moderation gate started", "raw_topic", rawTopic, "approved_topic", approvedTopic, "group_id", kafkaCfg.GroupID)
 
 	closeGate := func() {
+		stopRelay()
+		<-relayDone
 		if err := consumer.Close(); err != nil {
 			logger.Warn("failed to close chat moderation consumer", "error", err)
 		}
@@ -164,4 +187,20 @@ func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, l
 		}
 	}
 	return consumer, closeGate, nil
+}
+
+// warnPendingChatApprovals: the manual-approval relay runs only with the chat
+// gate, so pending approvals would not publish while it is disabled.
+func warnPendingChatApprovals(ctx context.Context, repo domain.QueueRepository, logger *slog.Logger) {
+	counter, ok := repo.(interface {
+		CountPendingChatApprovals(context.Context) (int, error)
+	})
+	if !ok {
+		return
+	}
+	if n, err := counter.CountPendingChatApprovals(ctx); err != nil {
+		logger.Warn("could not count pending chat approvals", "error", err)
+	} else if n > 0 {
+		logger.Warn("chat moderation gate is disabled but manual approvals are pending and will not publish", "pending", n)
+	}
 }

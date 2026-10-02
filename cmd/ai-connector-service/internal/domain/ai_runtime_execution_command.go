@@ -12,6 +12,11 @@ var (
 	ErrExecutionCommandConflict = errors.New("duplicate_command_conflict: command_id was already used with another intent")
 	// ErrUseExecutionCommand: a legacy control route was used on a P0 session.
 	ErrUseExecutionCommand = errors.New("use_execution_command: P0 sessions accept only authorized execution commands")
+	// ErrDirectInputDisabled: a direct viewer-shaped input or free-speech route
+	// (events, chat, ingest, say, attach, plan/create, live-avatar speak/chat)
+	// was used on a P0 session. P0-FB-015: only the moderated approved topic may
+	// deliver viewer input, and merchant free speech is disabled.
+	ErrDirectInputDisabled = errors.New("direct_input_disabled: P0 sessions accept viewer input only through the moderated approved path")
 )
 
 // AIRuntimeExecutionCommandRecord is the durable C-RESCUE-CMD-001 record of

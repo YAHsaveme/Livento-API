@@ -150,7 +150,7 @@ func main() {
 	runtimeAvatarUsecase := usecase.NewAIRuntimeAvatarUsecase(aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
 		Logger: logger,
 	})
-	liveAvatarUsecase, ttsVoiceProfileUsecase, ttsVoiceReconciler, closeLiveAvatar := buildLiveAvatar(aiRuntimeRepo, aiRuntimeRepo, logger)
+	liveAvatarUsecase, ttsVoiceProfileUsecase, ttsVoiceReconciler, closeLiveAvatar := buildLiveAvatar(aiRuntimeRepo, aiRuntimeRepo, aiRuntimeRepo, logger)
 	defer closeLiveAvatar()
 	if ttsVoiceReconciler != nil {
 		go ttsVoiceReconciler.Run(ctx)
@@ -424,6 +424,7 @@ func aiRuntimeViewerToken() string {
 func buildLiveAvatar(
 	repo domain.LiveAvatarSessionRepository,
 	voiceRepo domain.TTSVoiceProfileRepository,
+	runtimeSessions domain.AIRuntimeSessionRepository,
 	logger *slog.Logger,
 ) (domain.LiveAvatarControlUsecase, domain.TTSVoiceProfileUsecase, *usecase.TTSVoiceProfileReconciler, func()) {
 	enabled := getEnvBool("LIVEAVATAR_ENABLED", false)
@@ -568,6 +569,7 @@ func buildLiveAvatar(
 			MaxTextBytes:    config.GetEnvInt("LIVEAVATAR_MAX_TEXT_BYTES", 5000),
 			Logger:          logger,
 			VoiceProfiles:   voiceRepo,
+			P0Sessions:      runtimeSessions,
 		},
 	)
 	logger.Info("LiveAvatar LITE integration initialized",
@@ -663,14 +665,21 @@ func startChatConsumers(ctx context.Context, handler *usecase.LiveChatInputUseca
 	return consumers
 }
 
+// validateAIChatConsumerTopics refuses the unmoderated raw chat topic in every
+// environment (P0-FB-015 F1): P0 Facebook development runs are not production,
+// and no viewer text may reach a session except through the moderated approved
+// topic. Production can never opt in; a non-production run must opt in
+// explicitly with AI_CHAT_CONSUMER_ALLOW_RAW_TOPIC=true. Events from the raw
+// topic are additionally skipped per event as unsupported_event_type.
 func validateAIChatConsumerTopics(appEnv string, topics []string) error {
-	if !strings.EqualFold(strings.TrimSpace(appEnv), "production") {
+	production := strings.EqualFold(strings.TrimSpace(appEnv), "production")
+	if !production && getEnvBool("AI_CHAT_CONSUMER_ALLOW_RAW_TOPIC", false) {
 		return nil
 	}
 	for _, topic := range topics {
 		switch strings.TrimSpace(topic) {
 		case domain.TopicChatMessageReceived, domain.TopicChatMessageReceivedAlias:
-			return fmt.Errorf("production AI chat consumer cannot subscribe to unmoderated topic %q", strings.TrimSpace(topic))
+			return fmt.Errorf("AI chat consumer cannot subscribe to unmoderated topic %q (production never; other environments need AI_CHAT_CONSUMER_ALLOW_RAW_TOPIC=true)", strings.TrimSpace(topic))
 		}
 	}
 	return nil

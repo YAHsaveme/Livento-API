@@ -16,12 +16,15 @@ func TestEveryReviewedOperationUsesItsMethodRouteAndCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(catalog.Operations) != 44 {
+	if len(catalog.Operations) != 35 {
 		t.Fatal("AI contract changed; review all capability mappings before updating this expected count")
 	}
 	for _, op := range catalog.Operations {
 		if strings.Contains(op.Path, "/execution") {
 			t.Fatal("execution control escaped the tenant-scoped facade")
+		}
+		if sessionScopedMutation(op.Path, op.Method) {
+			t.Fatalf("session-scoped mutation %s %s escaped the tenant-scoped facade", op.Method, op.Path)
 		}
 	}
 	for _, op := range catalog.Operations {

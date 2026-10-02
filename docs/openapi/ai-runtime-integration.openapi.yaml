@@ -174,6 +174,8 @@ paths:
       tags: [AI Runtime Sessions]
       operationId: sayWithAIRuntime
       summary: Ask the active AI host to say a specific line
+      description: >-
+        On a P0 session (runtime mapping with execution contract p0.execution.v1) this route is disabled and returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any Runtime call; viewer input reaches a P0 session only through the moderated approved topic. Unchanged for legacy sessions.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -229,6 +231,8 @@ paths:
       tags: [AI Runtime Sessions]
       operationId: ingestAIRuntimeComments
       summary: Compatibility input normalized by Livento into canonical events
+      description: >-
+        On a P0 session (runtime mapping with execution contract p0.execution.v1) this route is disabled and returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any Runtime call; viewer input reaches a P0 session only through the moderated approved topic. Unchanged for legacy sessions.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -243,11 +247,15 @@ paths:
           $ref: "#/components/responses/ObjectResponse"
         "400":
           $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/chat:
     post:
       tags: [AI Runtime Sessions]
       operationId: sendAIRuntimeChat
       summary: Compatibility input normalized by Livento into one canonical viewer.comment event
+      description: >-
+        On a P0 session (runtime mapping with execution contract p0.execution.v1) this route is disabled and returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any Runtime call; viewer input reaches a P0 session only through the moderated approved topic. Unchanged for legacy sessions.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -262,11 +270,15 @@ paths:
           $ref: "#/components/responses/ChatResponse"
         "400":
           $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/events:
     post:
       tags: [AI Runtime Sessions]
       operationId: sendAIRuntimeEvents
       summary: Send canonical idempotent viewer events to the AI Director
+      description: >-
+        On a P0 session (runtime mapping with execution contract p0.execution.v1) this route is disabled and returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any Runtime call; viewer input reaches a P0 session only through the moderated approved topic. Unchanged for legacy sessions.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -278,6 +290,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/ObjectResponse" }
         "400": { $ref: "#/components/responses/ErrorResponse" }
+        "409": { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/config:
     patch:
       tags: [AI Runtime Sessions]
@@ -321,6 +334,7 @@ paths:
       operationId: attachAIRuntimeProducts
       summary: Freeze an explicit tenant-approved product snapshot in the runtime
       description: Owner/admin only. Prefer catalog/prepare from Livento Studio.
+        On a P0 session (runtime mapping with execution contract p0.execution.v1) this route is disabled and returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any Runtime call; viewer input reaches a P0 session only through the moderated approved topic. Unchanged for legacy sessions.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -343,6 +357,7 @@ paths:
       operationId: createAIRuntimeRunPlan
       summary: Create and attach a deterministic AI Director run plan
       description: Owner/admin only.
+        On a P0 session (runtime mapping with execution contract p0.execution.v1) this route is disabled and returns 409 DIRECT_INPUT_DISABLED (audited with the actor) before any Runtime call; viewer input reaches a P0 session only through the moderated approved topic. Unchanged for legacy sessions.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"

@@ -368,3 +368,92 @@ End recovery: the Runtime completes a lost `closing -> ending` on the next execu
 read; the API reconciles a lost End watcher on the next `GetExecution`. There is no
 API startup scan for pending Ends: that is a P0-FB-019 dependency (durable terminal
 reconciliation).
+
+## P0 direct-input closure (P0-FB-015, API half)
+
+Viewer-origin text reaches a P0 session only through platform adapter -> durable inbox ->
+automated moderation -> approved topic -> delivery. A **P0 session** is a runtime mapping
+whose server-owned metadata has `execution_contract == "p0.execution.v1"` (the 003/016
+selector; client metadata and request-supplied `p0.v1` markers never select it).
+
+Disabled for P0 sessions (default decision D1, FLAG-015-1 pending Product), each returning
+**409 `DIRECT_INPUT_DISABLED`** before any Runtime, LLM, TTS or transport call and writing a
+structured audit log line (`audit_event=direct_input_rejected`, `reason`, `route`, `actor_id`,
+`tenant_id`, `stream_session_id`):
+
+| Facade | Routes |
+|---|---|
+| `/workspaces/{tenantID}/ai-runtime/sessions/{sessionID}/` | `events`, `chat`, `ingest`, `say` (plain and `generate=true`), `attach`, `plan/create` |
+| `/workspaces/{tenantID}/live-avatar/sessions/{sessionID}/` | `speak`, `chat` |
+
+Legacy sessions are unchanged. A mapping lookup failure fails closed (no Runtime call). Chat and
+ingest never answer `202 Accepted:false` for a P0 session. `config` and `script-set` are not
+input routes and are unchanged (`script-set` is the approved 004/005 binding path).
+The audit is a structured log line; there is no durable audit table in ai-connector yet.
+
+Operator proxy (`/api/v1/operations/ai-runtime`): every session-scoped mutation
+(`/sessions/{id}/...` except GET, and `/media/livekit/room/{id}`) is removed from the catalog
+like `/execution` (35 operations; the filter is in `runtimeops/catalog.go`, so the reviewed
+upstream snapshot and its provenance hash are untouched). Such an operation id now answers
+400 `UNKNOWN_OPERATION` with no upstream call. `POST /sessions` (start) and authoring operations
+remain. The admin `POST /engines/tts/preview` stays: it needs the admin token, returns a WAV
+only in the HTTP response to the calling browser, and in Runtime `voices.py` it neither takes a
+session id nor touches a room, egress or session speech evidence. It shares the loaded TTS
+engine with live speech (capacity only, not a content path).
+
+Live-avatar transport (B1): only `speak` and `chat` push audio (`transport.Speak`); both are
+gated. `media` returns the live-avatar provider's own viewer token, not the P0 session media.
+The C-MEDIA-001 proof that the live-avatar room can never be the P0 selected media belongs to
+P0-FB-010.
+
+Raw topic (F1): `AI_CHAT_CONSUMER_TOPICS` containing `livestream.chat.message.received` (or the
+`chat.message.received` alias) now fails startup in every environment unless a non-production
+run sets `AI_CHAT_CONSUMER_ALLOW_RAW_TOPIC=true`; production never accepts it. Raw events are
+also skipped per event as `unsupported_event_type`. The stream-service chat simulator publishes
+only to its SSE broker (`NO_AI_PATH`, test-enforced).
+
+### Manual chat approval (moderation-service, migration 000048)
+
+`PATCH .../moderation/queue/{id}` with `status=approved` on a `chat_message` item is rejected
+(400 `CHAT_APPROVAL_REQUIRES_DECISION`). `POST .../decision` `approve` is the only approval path.
+For items the chat gate sent to review, the gate stores the canonical approved-event payload in
+`moderation_chat_approvals` (same transaction as the item). Approving then, in one transaction,
+records the decision plus either a `pending` publication or an audited `approved_not_delivered`
+queue event with reason `hard_expired`, `session_not_live`, `binding_inactive`,
+`missing_original_time` (no original source time), `item_deleted` (the item was soft-deleted
+before the relay published; deleting resolves a pending row in the same transaction and the relay
+re-checks at claim time) or `no_canonical_message` (no ledger row, so a
+reviewer-created or pre-ledger item can never publish). The relay (inside the chat gate process)
+claims pending rows with `FOR UPDATE SKIP LOCKED` leases, re-checks eligibility, publishes to
+`livestream.chat.message.approved` with `approvedEventID(item)` (tenant + idempotency key, the
+same identity as the automatic path, so the 013 `ai_requests` dedup collapses duplicates), then
+marks the row `published`. A crash before publish is retried after the lease; a crash after
+publish republishes the same identity. "Approved" on the queue item never implies delivery: read
+the ledger status. No-human automatic allow/block/review is unchanged and REVIEW items nobody
+approves never speak.
+
+Hard expiry is measured from the ORIGINAL comment time, never reset by approval time, and uses
+the absolute difference like the Runtime. The window `MODERATION_CHAT_APPROVAL_HARD_EXPIRY`
+defaults to **24h**, the Runtime ingestion rule: `backend_service/application/platform_events/models.py`
+`MAX_STALENESS_SEC = 24 * 60 * 60`, enforced in `ingestion.py` `_reject_reason` as reason
+`occurred_at_out_of_range` (Runtime main 7c39c23). An approval older than that is recorded
+`approved_not_delivered(hard_expired)` instead of publishing an event the Runtime would reject.
+This is the only hard-expiry rejection the Runtime has. The Director selection window (75s,
+`director/config.py` `selection_window_sec`) is a later Q&A horizon that does not reject the
+event: a manually approved comment older than 75s can still be accepted by the Runtime and then
+not selected; that is Runtime evidence (013), not an API outcome. If the Runtime constant changes,
+change the default and the pinned test `TestDefaultHardExpiryMatchesRuntimeIngestionRule`.
+The relay and the decision refuse `MODERATION_CHAT_APPROVAL_HARD_EXPIRY` minus
+`MODERATION_CHAT_APPROVAL_EXPIRY_MARGIN` (default **5m**, so 23h55m) as `hard_expired`, so a
+near-boundary approval is not published only to be rejected by the Runtime after relay latency or
+clock skew. A negative margin disables it; a margin not smaller than the hard expiry is ignored.
+`session_not_live` counts only status `live`: a paused stream is NOT live, so approvals are
+recorded `session_not_live` while paused. The relay runs only while `MODERATION_CHAT_GATE_ENABLED`
+is true; with the gate off, moderation-service logs a warning at startup if approvals are still
+pending. `MODERATION_CHAT_APPROVAL_RELAY_INTERVAL` (default 2s) sets the poll.
+
+Migration 000048 down refuses to run while ledger or `approved_not_delivered` rows exist; archive
+and delete them deliberately first. Disposable PostgreSQL tests:
+`LIVENTO_MODERATION_TEST_DATABASE_URL=postgres://...@127.0.0.1:<port>/livento_moderation_test
+go test -p 1 ./cmd/moderation-service/internal/repository/`. They skip when unset, like the other
+repository suites, and are not run by CI without a database.

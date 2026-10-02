@@ -31,6 +31,7 @@ func (g *blockingGate) PrepareGoLive(context.Context, string, string) error {
 	}
 	return nil
 }
+func (g *blockingGate) MediaLive(context.Context, string, string, string) bool { return true }
 func (g *blockingGate) FaultCleanup(context.Context, string, string, string) {
 	g.mu.Lock()
 	g.faults++

@@ -58,6 +58,7 @@ func TestReadinessViewMediaReadyOnlyFromRecordedEvidence(t *testing.T) {
 		{"evidence and gate", true, &gateDouble{}, true},
 		{"no evidence", false, &gateDouble{}, false},
 		{"evidence but gate off", true, nil, false},
+		{"evidence but media row cleaned", true, &gateDouble{cleaned: true}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			uc, s := gatedUsecase(t, p0ReadinessWithMedia(c.media), c.gate)

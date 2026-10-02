@@ -52,7 +52,9 @@ func (u *streamUsecase) GetSessionReadiness(ctx context.Context, tenantID, sessi
 	// require), with the media join enabled and every dependency gate passing. No
 	// client metadata, runtime binding or stream status can establish it. Viewer
 	// readiness needs first-broadcast evidence and is never claimed here.
-	if _, mediaOK := readiness.MediaReadyGeneration(); u.options.MediaGate != nil && readiness.FacebookP0() && mediaOK && view.DependencyReady {
+	generation, mediaOK := readiness.MediaReadyGeneration()
+	if u.options.MediaGate != nil && readiness.FacebookP0() && mediaOK && view.DependencyReady &&
+		u.options.MediaGate.MediaLive(ctx, tenantID, sessionID, generation) {
 		view.MediaReady = true
 		view.Blockers = append(view.Blockers, "viewer_readiness_unverified")
 		return view, nil

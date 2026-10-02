@@ -9,6 +9,7 @@ import (
 
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"github.com/livento/livento/pkg/executioncontract"
+	"github.com/twitchtv/twirp"
 )
 
 var _ domain.MediaGoLiveGate = (*P0MediaJoin)(nil)
@@ -110,6 +111,11 @@ func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID str
 		// A replayed GoLive after a crash: the Live is already confirmed.
 		return j.hold(ctx, row, nil)
 	}
+	// Defense in depth: the recheck above can take seconds; a session fenced, ended or unbound since
+	// the caller's read must not publish.
+	if err := j.freshSessionOK(ctx, tenantID, sessionID); err != nil {
+		return j.hold(ctx, row, err)
+	}
 	now := j.clock.Now()
 	// Recorded before the call: an ambiguous publish must still be ended.
 	row.PublishRequestedAt = &now
@@ -137,6 +143,44 @@ func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID str
 	row.LiveConfirmedAt = &confirmed
 	j.setState(row, domain.MediaStatePublished)
 	return j.hold(ctx, row, nil)
+}
+
+func (j *P0MediaJoin) freshSessionOK(ctx context.Context, tenantID, sessionID string) error {
+	session, readiness, err := j.sessions.GetSessionReadiness(ctx, tenantID, sessionID)
+	if err != nil {
+		return err
+	}
+	if err := requireFrom(session.Status, domain.StatusReady); err != nil {
+		return err
+	}
+	if !readiness.FacebookP0() {
+		return nil
+	}
+	if err := readiness.FacebookBindingError(); err != nil {
+		return err
+	}
+	if _, ok := readiness.MediaReadyGeneration(); !ok {
+		return domain.ErrMediaReadinessRequired
+	}
+	return nil
+}
+
+// MediaLive is read-only: the runtime metadata keeps its readiness evidence after recovery or fault
+// cleanup ended the Live and stopped the egress, so the view also needs a live media row.
+func (j *P0MediaJoin) MediaLive(ctx context.Context, tenantID, sessionID, generation string) bool {
+	rows, err := j.repo.ListMediaSessions(ctx, tenantID, sessionID)
+	if err != nil {
+		return false
+	}
+	for _, row := range rows {
+		switch row.State {
+		case domain.MediaStateReady, domain.MediaStatePublished, domain.MediaStateBroadcastEvidenced:
+			if row.Generation == generation {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // FaultCleanup runs when publish succeeded but ready -> live did not: stop
@@ -385,10 +429,14 @@ func doneRef(value string) bool {
 	return value == "stopped" || value == "absent" || value == "ended" || value == "not_published"
 }
 
+// benignEgressStop trusts only the provider's own twirp code: NotFound (gone) or FailedPrecondition
+// (already complete). Error text is never inspected: a proxy "404 page not found" or "intended" proves nothing.
 func benignEgressStop(err error) bool {
-	text := strings.ToLower(err.Error())
-	return strings.Contains(text, "not found") || strings.Contains(text, "not_found") ||
-		strings.Contains(text, "already") || strings.Contains(text, "egress_complete") || strings.Contains(text, "ended")
+	var te twirp.Error
+	if !errors.As(err, &te) {
+		return false
+	}
+	return te.Code() == twirp.NotFound || te.Code() == twirp.FailedPrecondition
 }
 
 // ---- publish recovery (F2) ----

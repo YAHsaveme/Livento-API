@@ -237,3 +237,19 @@ readings at least 30 s apart were recorded (`cleanup.refs.unpublished_first_at` 
 throttled to one per 15 s). Any other reading (live, unknown status, read error) takes the end-the-Live and
 stop-the-egress path. Residual: a publish request the provider delays beyond the window plus the second reading is outside the
 design; the window is configuration (`PublishObservationWindow`).
+
+## Deploy notes and known follow-ups (review round 4)
+
+- Migration 000046 and its grants are required even with `P0_MEDIA_JOIN_ENABLED` off. Once applied anywhere, a later
+  schema change (including the claim-token column) needs a new migration, not an edit of 000046.
+- Before enabling the media join, wire an alert on the log line `audit=publish_recovery outcome=unresolved`.
+- The unfenced media writes (`RecordMediaEvidence`, `Open/CloseMediaInterval`, `MarkMediaObservedOK`) are safe without
+  the claim token: immutable-once, conflict-free or close-once, or monotonic; none touches state, cleanup refs or the lease.
+- The readiness view reports `media_ready` only while a READY, PUBLISHED or BROADCAST_EVIDENCED media row exists for the
+  current generation; a cleaned or failed row clears it. `benignEgressStop` trusts only the twirp codes NotFound and
+  FailedPrecondition. PrepareGoLive re-reads the session (READY, binding, media generation) right before it records the
+  publish request.
+- Follow-ups: LOW-2 (a cleanup that cannot succeed retries every 5 minutes forever; no operator close action); LOW-3 (a
+  single LiveHealth read error ends the Live); LOW-4 (an egress never recorded is not stopped by recovery); LOW-6
+  (`safeerr.Redact` can leak a key tail when the key is split by zero-width characters; it is only a second line of
+  defence behind the allowlists); LOW-7 (`OpenMediaInterval` is unfenced after cleanup).

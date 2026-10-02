@@ -118,6 +118,7 @@ func TestNonP0EgressBehaviorIsUnchanged(t *testing.T) {
 
 type gateDouble struct {
 	applies          bool
+	cleaned          bool
 	prepareErr       error
 	prepared, faults int
 }
@@ -127,7 +128,8 @@ func (g *gateDouble) PrepareGoLive(context.Context, string, string) error {
 	g.prepared++
 	return g.prepareErr
 }
-func (g *gateDouble) FaultCleanup(context.Context, string, string, string) { g.faults++ }
+func (g *gateDouble) MediaLive(context.Context, string, string, string) bool { return !g.cleaned }
+func (g *gateDouble) FaultCleanup(context.Context, string, string, string)   { g.faults++ }
 
 func p0ReadinessWithMedia(media bool) domain.RuntimeReadiness {
 	r := facebookReadiness() // 012: Facebook READY/GoLive also need a verified Live binding

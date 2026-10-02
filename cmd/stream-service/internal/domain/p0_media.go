@@ -228,6 +228,9 @@ type MediaGoLiveGate interface {
 	// PrepareGoLive re-checks media, publishes the Live and confirms LIVE. On
 	// error the Live has not been (successfully) published.
 	PrepareGoLive(ctx context.Context, tenantID, sessionID string) error
+	// MediaLive is a read-only check that a non-terminal, non-cleaning media row of the
+	// generation is READY, PUBLISHED or BROADCAST_EVIDENCED (a cleaned row has no egress).
+	MediaLive(ctx context.Context, tenantID, sessionID, generation string) bool
 	// FaultCleanup runs after a publish that could not be followed by ready -> live.
 	FaultCleanup(ctx context.Context, tenantID, sessionID, reason string)
 }

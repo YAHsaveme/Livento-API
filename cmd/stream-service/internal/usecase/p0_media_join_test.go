@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"github.com/twitchtv/twirp"
 	"strings"
 	"sync"
 	"testing"
@@ -695,7 +696,7 @@ func TestCleanupOfAPublishedLiveNeverGivesUpAndBacksOff(t *testing.T) {
 
 func TestCleanupTreatsAlreadyEndedEgressAsDone(t *testing.T) {
 	h := liveHarness(t)
-	h.lk.stopErr = errors.New("egress not found")
+	h.lk.stopErr = twirp.NewError(twirp.NotFound, "egress not found")
 	h.setStatus(domain.StatusEnding)
 	h.tick()
 	if row := h.repo.only(t); row.State != domain.MediaStateCleaned || row.Cleanup.Refs["egress"] != "stopped" {

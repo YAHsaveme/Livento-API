@@ -548,3 +548,40 @@ func TestPublishedEventCarriesProvenanceTheConsumerRequires(t *testing.T) {
 		t.Fatalf("envelope = %+v", ev)
 	}
 }
+
+// Pins the alignment with the Runtime: backend_service platform_events/models.py
+// MAX_STALENESS_SEC = 24h, rejected as occurred_at_out_of_range (Runtime 7c39c23).
+// An approval the Runtime would reject must be recorded hard_expired, not published.
+func TestDefaultHardExpiryMatchesRuntimeIngestionRule(t *testing.T) {
+	const runtimeMaxStalenessSec = 24 * 60 * 60
+	if DefaultChatApprovalHardExpiry != runtimeMaxStalenessSec*time.Second {
+		t.Fatalf("default %v != Runtime MAX_STALENESS_SEC %ds", DefaultChatApprovalHardExpiry, runtimeMaxStalenessSec)
+	}
+	for _, tc := range []struct {
+		age  time.Duration
+		want string
+	}{
+		{23 * time.Hour, ""},
+		{DefaultChatApprovalHardExpiry, ""},
+		{DefaultChatApprovalHardExpiry + time.Second, domain.NotDeliveredHardExpired},
+		{-DefaultChatApprovalHardExpiry - time.Second, domain.NotDeliveredHardExpired},
+	} {
+		now := time.Now().UTC()
+		received := now.Add(-tc.age)
+		approval := &domain.ChatApproval{ReceivedAt: &received, Platform: "facebook"}
+		session := domain.ChatSessionState{Found: true, Status: "live", Platform: "facebook"}
+		if got := chatApprovalIneligible(now, DefaultChatApprovalHardExpiry, approval, session); got != tc.want {
+			t.Fatalf("age %v: got %q want %q", tc.age, got, tc.want)
+		}
+	}
+	// A paused stream is not live.
+	now := time.Now().UTC()
+	approval := &domain.ChatApproval{ReceivedAt: &now, Platform: "facebook"}
+	if got := chatApprovalIneligible(now, time.Hour, approval, domain.ChatSessionState{Found: true, Status: "paused", Platform: "facebook"}); got != domain.NotDeliveredSessionNotLive {
+		t.Fatalf("paused = %q", got)
+	}
+	// Default option is applied by the usecase and relay.
+	if NewQueueUsecase(newApprovalRepo(), staticAccess{}, Options{}).(*queueUsecase).hardExpiry != DefaultChatApprovalHardExpiry {
+		t.Fatal("usecase default not applied")
+	}
+}

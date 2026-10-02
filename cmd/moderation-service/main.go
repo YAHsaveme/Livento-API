@@ -130,6 +130,7 @@ func main() {
 func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, chatApprovalHardExpiry time.Duration, logger *slog.Logger) (*eventbus.Consumer, func(), error) {
 	if !config.GetEnvBool("MODERATION_CHAT_GATE_ENABLED", true) {
 		logger.Info("chat moderation gate disabled")
+		warnPendingChatApprovals(ctx, repo, logger)
 		return nil, func() {}, nil
 	}
 
@@ -184,4 +185,20 @@ func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, c
 		}
 	}
 	return consumer, closeGate, nil
+}
+
+// warnPendingChatApprovals: the manual-approval relay runs only with the chat
+// gate, so pending approvals would not publish while it is disabled.
+func warnPendingChatApprovals(ctx context.Context, repo domain.QueueRepository, logger *slog.Logger) {
+	counter, ok := repo.(interface {
+		CountPendingChatApprovals(context.Context) (int, error)
+	})
+	if !ok {
+		return
+	}
+	if n, err := counter.CountPendingChatApprovals(ctx); err != nil {
+		logger.Warn("could not count pending chat approvals", "error", err)
+	} else if n > 0 {
+		logger.Warn("chat moderation gate is disabled but manual approvals are pending and will not publish", "pending", n)
+	}
 }

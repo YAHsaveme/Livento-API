@@ -203,3 +203,9 @@ func (r *PostgresQueueRepository) FailChatApproval(ctx context.Context, id, last
 		WHERE id = $1 AND status = 'pending'`, id, lastError)
 	return err
 }
+
+func (r *PostgresQueueRepository) CountPendingChatApprovals(ctx context.Context) (int, error) {
+	var n int
+	err := r.db.QueryRow(ctx, `SELECT count(*) FROM moderation_chat_approvals WHERE status = 'pending'`).Scan(&n)
+	return n, err
+}

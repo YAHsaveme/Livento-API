@@ -412,7 +412,7 @@ run sets `AI_CHAT_CONSUMER_ALLOW_RAW_TOPIC=true`; production never accepts it. R
 also skipped per event as `unsupported_event_type`. The stream-service chat simulator publishes
 only to its SSE broker (`NO_AI_PATH`, test-enforced).
 
-### Manual chat approval (moderation-service, migration 000046)
+### Manual chat approval (moderation-service, migration 000048)
 
 `PATCH .../moderation/queue/{id}` with `status=approved` on a `chat_message` item is rejected
 (400 `CHAT_APPROVAL_REQUIRES_DECISION`). `POST .../decision` `approve` is the only approval path.
@@ -430,14 +430,23 @@ publish republishes the same identity. "Approved" on the queue item never implie
 the ledger status. No-human automatic allow/block/review is unchanged and REVIEW items nobody
 approves never speak.
 
-Hard expiry is measured from the ORIGINAL comment time, never reset by approval time. The window
-is `MODERATION_CHAT_APPROVAL_HARD_EXPIRY` (default 75s, the Runtime Director selection window;
-TEMPORARY_IMPLEMENTATION_DEFAULT, DR-CONFIG-001, FLAG-015-3, not a Product Rule). Because a human
-rarely approves within that window, most manual approvals will be recorded as `hard_expired` until
-the validated value replaces the default. The relay runs only while `MODERATION_CHAT_GATE_ENABLED`
-is true; `MODERATION_CHAT_APPROVAL_RELAY_INTERVAL` (default 2s) sets its poll.
+Hard expiry is measured from the ORIGINAL comment time, never reset by approval time, and uses
+the absolute difference like the Runtime. The window `MODERATION_CHAT_APPROVAL_HARD_EXPIRY`
+defaults to **24h**, the Runtime ingestion rule: `backend_service/application/platform_events/models.py`
+`MAX_STALENESS_SEC = 24 * 60 * 60`, enforced in `ingestion.py` `_reject_reason` as reason
+`occurred_at_out_of_range` (Runtime main 7c39c23). An approval older than that is recorded
+`approved_not_delivered(hard_expired)` instead of publishing an event the Runtime would reject.
+This is the only hard-expiry rejection the Runtime has. The Director selection window (75s,
+`director/config.py` `selection_window_sec`) is a later Q&A horizon that does not reject the
+event: a manually approved comment older than 75s can still be accepted by the Runtime and then
+not selected; that is Runtime evidence (013), not an API outcome. If the Runtime constant changes,
+change the default and the pinned test `TestDefaultHardExpiryMatchesRuntimeIngestionRule`.
+`session_not_live` counts only status `live`: a paused stream is NOT live, so approvals are
+recorded `session_not_live` while paused. The relay runs only while `MODERATION_CHAT_GATE_ENABLED`
+is true; with the gate off, moderation-service logs a warning at startup if approvals are still
+pending. `MODERATION_CHAT_APPROVAL_RELAY_INTERVAL` (default 2s) sets the poll.
 
-Migration 000046 down refuses to run while ledger or `approved_not_delivered` rows exist; archive
+Migration 000048 down refuses to run while ledger or `approved_not_delivered` rows exist; archive
 and delete them deliberately first. Disposable PostgreSQL tests:
 `LIVENTO_MODERATION_TEST_DATABASE_URL=postgres://...@127.0.0.1:<port>/livento_moderation_test
 go test -p 1 ./cmd/moderation-service/internal/repository/`. They skip when unset, like the other

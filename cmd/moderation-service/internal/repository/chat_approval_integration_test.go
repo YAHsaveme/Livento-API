@@ -34,7 +34,7 @@ func migration(t *testing.T, name string) string {
 // This suite needs an explicitly named disposable loopback database
 // (LIVENTO_MODERATION_TEST_DATABASE_URL, database livento_moderation_test).
 // Each test gets a fresh schema and the real moderation migrations
-// 000013 and 000046; it never targets a shared or remote database.
+// 000013 and 000048; it never targets a shared or remote database.
 func approvalDBForTest(t *testing.T) approvalDB {
 	t.Helper()
 	raw := os.Getenv("LIVENTO_MODERATION_TEST_DATABASE_URL")
@@ -87,7 +87,7 @@ func approvalDBForTest(t *testing.T) approvalDB {
 		BEGIN NEW.updated_at = CURRENT_TIMESTAMP; RETURN NEW; END $$;`); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"000013_moderation_queue.up.sql", "000046_moderation_chat_approval_ledger.up.sql"} {
+	for _, name := range []string{"000013_moderation_queue.up.sql", "000048_moderation_chat_approval_ledger.up.sql"} {
 		if _, err := pool.Exec(ctx, migration(t, name)); err != nil {
 			t.Fatalf("apply %s: %v", name, err)
 		}
@@ -360,6 +360,24 @@ func TestPostgresRelayClaimLeaseAndCompletion(t *testing.T) {
 	_ = seeds
 }
 
+func TestPostgresCountPendingChatApprovals(t *testing.T) {
+	d := approvalDBForTest(t)
+	tenantID, sessionID := d.seedTenantSession(t, "live")
+	s := newSeed(tenantID, sessionID, time.Now().UTC().Truncate(time.Microsecond))
+	if err := d.repo.CreateChatGateItem(t.Context(), s.item, s.event, s.approval); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.repo.CountPendingChatApprovals(t.Context()); err != nil || n != 0 {
+		t.Fatalf("awaiting counted as pending: %d %v", n, err)
+	}
+	if err := d.decide(t, s, domain.StatusInReview, domain.ChatApprovalPending, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := d.repo.CountPendingChatApprovals(t.Context()); err != nil || n != 1 {
+		t.Fatalf("pending = %d %v", n, err)
+	}
+}
+
 func TestPostgresSessionStateForEligibility(t *testing.T) {
 	d := approvalDBForTest(t)
 	tenantID, sessionID := d.seedTenantSession(t, "live")
@@ -372,14 +390,14 @@ func TestPostgresSessionStateForEligibility(t *testing.T) {
 	}
 }
 
-func TestMigration000046DownRefusesToDropAuditRowsThenUpDownUp(t *testing.T) {
+func TestMigration000048DownRefusesToDropAuditRowsThenUpDownUp(t *testing.T) {
 	d := approvalDBForTest(t)
 	tenantID, sessionID := d.seedTenantSession(t, "live")
 	s := newSeed(tenantID, sessionID, time.Now().UTC().Truncate(time.Microsecond))
 	if err := d.repo.CreateChatGateItem(t.Context(), s.item, s.event, s.approval); err != nil {
 		t.Fatal(err)
 	}
-	down := migration(t, "000046_moderation_chat_approval_ledger.down.sql")
+	down := migration(t, "000048_moderation_chat_approval_ledger.down.sql")
 	if _, err := d.db.Exec(t.Context(), down); err == nil || !strings.Contains(err.Error(), "refusing to drop") {
 		t.Fatalf("down with audit rows = %v, want refusal", err)
 	}
@@ -396,7 +414,7 @@ func TestMigration000046DownRefusesToDropAuditRowsThenUpDownUp(t *testing.T) {
 	if _, err := d.db.Exec(t.Context(), `INSERT INTO moderation_queue_events (tenant_id, item_id, event_type) VALUES ($1,$2,'approved_not_delivered')`, tenantID, s.itemID); err == nil {
 		t.Fatal("down must restore the narrower event type constraint")
 	}
-	if _, err := d.db.Exec(t.Context(), migration(t, "000046_moderation_chat_approval_ledger.up.sql")); err != nil {
+	if _, err := d.db.Exec(t.Context(), migration(t, "000048_moderation_chat_approval_ledger.up.sql")); err != nil {
 		t.Fatalf("up after down: %v", err)
 	}
 	// With an approved_not_delivered event present the down refuses as well.

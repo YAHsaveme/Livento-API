@@ -12,11 +12,16 @@ import (
 	"github.com/livento/livento/pkg/eventbus"
 )
 
-// DefaultChatApprovalHardExpiry matches the Runtime Director selection window
-// (75s) used as its hard-expiry horizon. TEMPORARY_IMPLEMENTATION_DEFAULT
-// (DR-CONFIG-001, FLAG-015-3): exact values require validation, so it is
-// configurable and is not a Product Rule.
-const DefaultChatApprovalHardExpiry = 75 * time.Second
+// DefaultChatApprovalHardExpiry is the Runtime ingestion rule: backend_service
+// application/platform_events/models.py MAX_STALENESS_SEC = 24h, enforced in
+// ingestion.py _reject_reason as |now - occurred_at| > 24h -> reason
+// occurred_at_out_of_range. An approval older than this would be rejected by
+// the Runtime, so it is recorded approved_not_delivered(hard_expired) instead of
+// published. The Runtime Director selection window (75s, director/config.py
+// selection_window_sec) is a later, separate Q&A horizon that does not reject
+// the event; it is not mirrored here. Configurable
+// (MODERATION_CHAT_APPROVAL_HARD_EXPIRY); keep in step with the Runtime value.
+const DefaultChatApprovalHardExpiry = 24 * time.Hour
 
 // chatApprovalIneligible reports why an approved chat item can no longer be
 // delivered to the AI, or "". The hard expiry is measured from the ORIGINAL
@@ -27,7 +32,7 @@ func chatApprovalIneligible(now time.Time, hardExpiry time.Duration, approval *d
 	if approval.ReceivedAt == nil || approval.ReceivedAt.IsZero() {
 		return domain.NotDeliveredMissingOriginalTime
 	}
-	if now.Sub(*approval.ReceivedAt) > hardExpiry {
+	if age := now.Sub(*approval.ReceivedAt); age > hardExpiry || age < -hardExpiry {
 		return domain.NotDeliveredHardExpired
 	}
 	if !session.Found || !strings.EqualFold(strings.TrimSpace(session.Status), "live") {

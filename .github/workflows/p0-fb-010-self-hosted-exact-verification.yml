@@ -684,8 +684,12 @@ jobs:
           # Known unrelated TikTok fixture bug (outside P0): exactly this one test is excluded.
           (cd cmd/platform-connector-service && go test -race -p 1 -count=1 -v \
             -skip '^TestPostgresTikTokRevocationPreservesNewGrantAndOtherPlatforms$' ./... 2>&1 | tee "$RUNNER_TEMP/platform.log")
-          if grep -E -- '--- SKIP: (TestP0Media|TestEgress|TestCancelWithEndedRequestContext|TestWithGoLiveLock|TestWithEgress|TestPostgresAI|TestReviewStaleWorker|TestExecutionCommand|TestFacebook012|TestRealHTTP.*/postgres|TestTerminal)' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/platform.log"; then
+          if grep -E -- '--- SKIP: (TestP0Media|TestEgress|TestCancelWithEndedRequestContext|TestWithGoLiveLock|TestWithEgress|TestPostgresAI|TestReviewStaleWorker|TestExecutionCommand|TestRealHTTP.*/postgres|TestTerminal)' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/platform.log"; then
             echo "A Postgres-backed fence test was skipped" >&2
+            exit 1
+          fi
+          if grep -E -- '--- SKIP: TestFacebook012' "$RUNNER_TEMP/stream.log"; then
+            echo "A 012 fixture-driven stream suite was skipped" >&2
             exit 1
           fi
           if grep -E -- 'set LIVENTO_(P010|016|AI_REQUEST|STREAM|WEBHOOK|FACEBOOK_COMMENT)_TEST_DATABASE_URL' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/platform.log"; then

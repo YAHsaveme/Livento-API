@@ -271,6 +271,7 @@ type StreamUsecase interface {
 	GoLive(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	ConfirmRuntimeReady(ctx context.Context, tenantID, sessionID string, callback RuntimeCallback) (*StreamSession, error)
 	FailFromRuntime(ctx context.Context, tenantID, sessionID string, callback RuntimeCallback) (*StreamSession, error)
+	EndFromExecution(ctx context.Context, tenantID, sessionID string, callback RuntimeCallback) (*StreamSession, error)
 	PauseSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	ResumeSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	RequestStopSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)

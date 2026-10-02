@@ -38,15 +38,25 @@ const (
 	schedulerMetadataTimeoutStatus = "timeout_status"
 )
 
+// DefaultExecutionProbeTimeout must exceed ai-connector AI_RUNTIME_PROBE_TIMEOUT
+// (8s) so the probe classification reaches stream-service.
+const DefaultExecutionProbeTimeout = 12 * time.Second
+
 type Clock interface {
 	Now() time.Time
 }
 
 type Options struct {
-	Clock                Clock
-	DefaultMaxDuration   time.Duration
-	StartGracePeriod     time.Duration
-	DefaultListPageLimit int
+	Clock              Clock
+	DefaultMaxDuration time.Duration
+	StartGracePeriod   time.Duration
+	// ExecutionUnreachableGrace bounds how long an unreachable Runtime keeps a
+	// marked live stream closed to the owner business routes (default 2m).
+	ExecutionUnreachableGrace time.Duration
+	// ExecutionProber answers the end-time probe; nil fails closed.
+	ExecutionProber       domain.ExecutionProber
+	ExecutionProbeTimeout time.Duration
+	DefaultListPageLimit  int
 }
 
 type realClock struct{}
@@ -78,6 +88,12 @@ func NewStreamUsecase(repo domain.StreamRepository, publisher domain.EventPublis
 	}
 	if opts.StartGracePeriod <= 0 {
 		opts.StartGracePeriod = defaultStartGracePeriod
+	}
+	if opts.ExecutionUnreachableGrace <= 0 {
+		opts.ExecutionUnreachableGrace = defaultExecutionUnreachableGrace
+	}
+	if opts.ExecutionProbeTimeout <= 0 {
+		opts.ExecutionProbeTimeout = DefaultExecutionProbeTimeout
 	}
 	if opts.DefaultListPageLimit <= 0 {
 		opts.DefaultListPageLimit = defaultListLimit

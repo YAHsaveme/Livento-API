@@ -47,6 +47,7 @@ func NewInternalAIRuntimeHandler(streams domain.StreamUsecase, secret string, lo
 func (h *InternalAIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/runtime-ready", h.MarkReady)
 	r.Post("/runtime-failed", h.MarkFailed)
+	r.Post("/execution-ending", h.MarkExecutionEnding)
 }
 
 func (h *InternalAIRuntimeHandler) MarkReady(w http.ResponseWriter, r *http.Request) {
@@ -151,4 +152,39 @@ func (h *InternalAIRuntimeHandler) writeTransitionError(w http.ResponseWriter, r
 		h.logger.Error("AI runtime stream transition failed", "error", err)
 		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "AI runtime stream transition failed")
 	}
+}
+
+// MarkExecutionEnding: ai-connector observed Runtime ENDING after an applied
+// End/Emergency End (C-RESCUE-CMD-001). Idempotent for an already-ending stream.
+func (h *InternalAIRuntimeHandler) MarkExecutionEnding(w http.ResponseWriter, r *http.Request) {
+	if !h.authorized(w, r) {
+		return
+	}
+	var req runtimeFailedRequest
+	if err := decodeJSON(r, &req); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid execution-ending payload")
+		return
+	}
+	if strings.TrimSpace(req.TenantID) == "" || strings.TrimSpace(req.StreamSessionID) == "" || strings.TrimSpace(req.Generation) == "" {
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id, stream_session_id and generation are required")
+		return
+	}
+	session, err := h.streams.EndFromExecution(r.Context(), req.TenantID, req.StreamSessionID, domain.RuntimeCallback{
+		Generation: req.Generation, Reason: req.Reason,
+	})
+	if err != nil {
+		if h.writeReadinessError(w, r, err) {
+			return
+		}
+		if errors.Is(err, domain.ErrInvalidStatusTransition) {
+			existing, getErr := h.streams.GetSession(r.Context(), req.TenantID, req.StreamSessionID)
+			if getErr == nil && existing.Status == domain.StatusEnding {
+				response.JSON(w, r, http.StatusOK, existing)
+				return
+			}
+		}
+		h.writeTransitionError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, session)
 }

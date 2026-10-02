@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -187,6 +188,14 @@ func (h *AIRuntimeHandler) Stop(w http.ResponseWriter, r *http.Request) {
 	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
 	if !ok {
 		return
+	}
+	if guard, ok := h.control.(interface {
+		GuardLegacyStop(context.Context, string, string) error
+	}); ok {
+		if err := guard.GuardLegacyStop(r.Context(), tenantID, sessionID); err != nil {
+			h.writeError(w, r, err)
+			return
+		}
 	}
 	result, err := h.control.Stop(r.Context(), tenantID, sessionID)
 	if err != nil {
@@ -445,6 +454,10 @@ func (h *AIRuntimeHandler) RegenerateAvatarIdle(w http.ResponseWriter, r *http.R
 func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var runtimeErr *usecase.AIRuntimeHTTPError
 	switch {
+	case errors.Is(err, domain.ErrExecutionCommandConflict):
+		response.Error(w, r, http.StatusConflict, "DUPLICATE_COMMAND_CONFLICT", "command_id was already used with another intent")
+	case errors.Is(err, domain.ErrUseExecutionCommand):
+		response.Error(w, r, http.StatusConflict, "USE_EXECUTION_COMMAND", "P0 sessions accept only authorized execution commands")
 	case errors.Is(err, domain.ErrValidation):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 	case errors.Is(err, domain.ErrAIRuntimeSessionNotFound):

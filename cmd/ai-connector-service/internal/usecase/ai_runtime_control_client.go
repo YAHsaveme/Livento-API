@@ -52,6 +52,9 @@ type AIRuntimeProviderSessionStart struct {
 	LiveKitURL         string `json:"livekit_url"`
 	LiveKitClientToken string `json:"livekit_client_token"`
 	Mode               string `json:"mode"`
+	// RescueCommands echoes whether the Runtime accepted the per-session rescue
+	// marker (R4-R2); the API marks the session from this, never from its request.
+	RescueCommands bool `json:"rescue_commands"`
 }
 
 type AIRuntimeProviderAvatarRequest struct {
@@ -184,13 +187,16 @@ func (c *HTTPAIRuntimeClient) StartRuntimeSession(ctx context.Context, avatarID 
 
 // StartRuntimeExecution sends the Livento-owned identity before runtime work
 // begins. A legacy runtime cannot silently accept a P0 start.
-func (c *HTTPAIRuntimeClient) StartRuntimeExecution(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity) (AIRuntimeProviderSessionStart, error) {
+func (c *HTTPAIRuntimeClient) StartRuntimeExecution(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity, rescue bool) (AIRuntimeProviderSessionStart, error) {
 	var response AIRuntimeProviderSessionStart
+	// Marked sessions need the admin key for internal cleanup (R4-R3): without
+	// it never ask the Runtime to mark, so the session stays fully legacy.
+	rescue = rescue && c.adminAPIKey != ""
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", map[string]any{
 		"avatar_id": emptyStringAsNil(avatarID), "is_sandbox": isSandbox,
 		"execution_contract": executioncontract.Version,
 		"tenant_id":          identity.TenantID, "business_session_id": identity.BusinessSessionID,
-		"generation": identity.Generation,
+		"generation": identity.Generation, "rescue_commands": rescue,
 	}, &response, runtimeAuthViewer, "", "")
 	if err != nil {
 		return AIRuntimeProviderSessionStart{}, err
@@ -230,9 +236,18 @@ func (c *HTTPAIRuntimeClient) Interrupt(ctx context.Context, runtimeSessionID st
 	return c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/interrupt", nil, &response, runtimeAuthViewer, "", "")
 }
 
+// RuntimeInternalCleanupHeader authenticates API-internal lifecycle cleanup.
+const RuntimeInternalCleanupHeader = "X-Livento-Internal-Cleanup"
+
 func (c *HTTPAIRuntimeClient) Stop(ctx context.Context, runtimeSessionID string) error {
 	var response map[string]any
-	return c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/stop", nil, &response, runtimeAuthViewer, "", "")
+	// Internal cleanup marker: a marked P0 session's Runtime /stop needs the
+	// admin token in this header; the viewer token alone gets use_execution_command.
+	h := http.Header{}
+	if c.adminAPIKey != "" {
+		h.Set(RuntimeInternalCleanupHeader, c.adminAPIKey)
+	}
+	return c.doJSONWithHeaders(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/stop", nil, &response, runtimeAuthViewer, "", "", h)
 }
 
 func (c *HTTPAIRuntimeClient) Attach(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeAttachRequest) (map[string]any, error) {

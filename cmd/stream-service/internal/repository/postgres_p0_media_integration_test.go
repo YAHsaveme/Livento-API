@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"testing"
@@ -574,6 +575,64 @@ func TestP0MediaWorkRotatesWhenBacklogExceedsBatch(t *testing.T) {
 		}
 		if len(seen) < len(all) {
 			t.Fatalf("starvation: saw %d of %d sessions", len(seen), len(all))
+		}
+	})
+}
+
+// F3: two workers. A claims, its lease expires, B claims and works, then A resumes and saves. A's
+// save (checkpoint or release) must be rejected as stale, change nothing, and leave B's lease in place.
+func TestP0MediaStaleClaimCannotOverwriteOrReleaseTheNewerClaim(t *testing.T) {
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		now := time.Now().UTC()
+		id := e.id(uuid.NewString())
+
+		a, ok, err := e.repo.ClaimMediaSession(ctx, id, now, 45*time.Second)
+		if err != nil || !ok || a.ClaimToken == "" {
+			t.Fatalf("A claim: %+v ok=%v err=%v", a, ok, err)
+		}
+		later := now.Add(time.Minute) // A's lease expired
+		b, ok, err := e.repo.ClaimMediaSession(ctx, id, later, 45*time.Second)
+		if err != nil || !ok || b.ClaimToken == "" || b.ClaimToken == a.ClaimToken {
+			t.Fatalf("B claim: %+v ok=%v err=%v", b, ok, err)
+		}
+		b.State, b.StateEnteredAt, b.EgressID = domain.MediaStateCleaning, later, "EG_B"
+		b.Cleanup.Refs["egress"] = "stopped"
+		b.Cleanup.Refs["platform_live"] = "ended"
+		if err := e.repo.SaveMediaSession(ctx, b, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// A resumes (slow worker) and tries a checkpoint, then a release.
+		a.State, a.StateEnteredAt, a.EgressID = domain.MediaStateIngestCheck, later, "EG_A"
+		a.Cleanup.Refs["egress"] = "error"
+		for _, release := range []bool{false, true} {
+			if err := e.repo.SaveMediaSession(ctx, a, release); !errors.Is(err, domain.ErrMediaClaimStale) {
+				t.Fatalf("stale save (release=%v) = %v, want ErrMediaClaimStale", release, err)
+			}
+		}
+		rows, err := e.repo.ListMediaSessions(ctx, e.tenant, e.session)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("rows: %v %v", rows, err)
+		}
+		got := rows[0]
+		if got.State != domain.MediaStateCleaning || got.EgressID != "EG_B" || got.Cleanup.Refs["egress"] != "stopped" || got.Cleanup.Refs["platform_live"] != "ended" {
+			t.Fatalf("the stale save overwrote B: %+v", got)
+		}
+		if _, ok, _ := e.repo.ClaimMediaSession(ctx, id, later.Add(time.Second), time.Second); ok {
+			t.Fatal("A's stale release cleared B's lease")
+		}
+		// B still owns the row and finishes; a save after the release is stale too.
+		b.State = domain.MediaStateCleaned
+		if err := e.repo.SaveMediaSession(ctx, b, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.repo.SaveMediaSession(ctx, b, false); !errors.Is(err, domain.ErrMediaClaimStale) {
+			t.Fatalf("save after release = %v, want ErrMediaClaimStale", err)
+		}
+		// Rows that were only read carry no token and cannot be saved at all.
+		if err := e.repo.SaveMediaSession(ctx, rows[0], true); !errors.Is(err, domain.ErrMediaClaimStale) {
+			t.Fatalf("save of a listed row = %v", err)
 		}
 	})
 }

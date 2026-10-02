@@ -47,6 +47,9 @@ var (
 	ErrMediaDeploymentMismatch  = errors.New("LIVEKIT_DEPLOYMENT_MISMATCH: runtime and stream-service use different LiveKit deployments")
 	ErrMediaEvidenceRejected    = errors.New("media evidence rejected")
 	ErrMediaSessionNotFound     = errors.New("p0 media session not found")
+	// ErrMediaClaimStale: the save came from a claim that another worker has since replaced (or that
+	// was released). The save changed nothing.
+	ErrMediaClaimStale = errors.New("p0 media session claim is stale: another worker owns the row")
 )
 
 // MediaEvidenceError carries the Runtime rejection code (for example
@@ -93,9 +96,12 @@ type P0MediaSession struct {
 	FirstBroadcastAt    *time.Time
 	Cleanup             MediaCleanup
 	LastErrorClass      string
-	StateEnteredAt      time.Time
-	CreatedAt           time.Time
-	UpdatedAt           time.Time
+	// ClaimToken is set by ClaimMediaSession and required by SaveMediaSession; rows read any other
+	// way carry none and cannot be saved.
+	ClaimToken     string
+	StateEnteredAt time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 type MediaInterval struct {

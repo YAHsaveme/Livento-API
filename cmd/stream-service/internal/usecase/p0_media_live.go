@@ -97,6 +97,8 @@ func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID str
 	if err != nil {
 		return err
 	}
+	ctx, cancel := j.opCtx(ctx)
+	defer cancel()
 	if reason := j.recheck(ctx, row, rt); reason != "" {
 		j.blocker(row, "recheck_"+reason)
 		_ = j.hold(ctx, row, nil)
@@ -157,6 +159,8 @@ func (j *P0MediaJoin) monitor(ctx context.Context, session *domain.StreamSession
 	if err != nil || !ok {
 		return err
 	}
+	ctx, cancel := j.opCtx(ctx)
+	defer cancel()
 	if row.State != domain.MediaStatePublished && row.State != domain.MediaStateBroadcastEvidenced {
 		return j.hold(ctx, row, nil)
 	}
@@ -270,6 +274,16 @@ func (j *P0MediaJoin) cleanup(ctx context.Context, id domain.MediaIdentity, reas
 	if err != nil || !ok {
 		return err
 	}
+	return j.cleanupClaimed(ctx, row, reason, true)
+}
+
+// cleanupClaimed runs the cleanup steps for a row this worker holds the claim on. capped=false never
+// gives up (state stays cleaning, retried every tick): used where a Facebook Live may still be
+// broadcasting while the business session cannot end it (publish recovery on a READY session).
+func (j *P0MediaJoin) cleanupClaimed(ctx context.Context, row *domain.P0MediaSession, reason string, capped bool) error {
+	ctx, cancel := j.opCtx(ctx)
+	defer cancel()
+	id := row.MediaIdentity
 	if row.State.Terminal() {
 		return j.hold(ctx, row, nil)
 	}
@@ -316,7 +330,7 @@ func (j *P0MediaJoin) cleanup(ctx context.Context, id domain.MediaIdentity, reas
 		row.LastErrorClass = strings.TrimSpace(reason)
 		j.setState(row, domain.MediaStateCleaned)
 		row.LastErrorClass = ""
-	case c.Attempts >= j.cfg.MaxCleanupAttempts:
+	case capped && c.Attempts >= j.cfg.MaxCleanupAttempts:
 		c.Status, c.LastErrorClass = domain.MediaCleanupFailed, "cleanup_failed"
 		j.setState(row, domain.MediaStateFailed)
 		row.LastErrorClass = "cleanup_failed"
@@ -335,4 +349,110 @@ func benignEgressStop(err error) bool {
 	text := strings.ToLower(err.Error())
 	return strings.Contains(text, "not found") || strings.Contains(text, "not_found") ||
 		strings.Contains(text, "already") || strings.Contains(text, "egress_complete") || strings.Contains(text, "ended")
+}
+
+// ---- publish recovery (F2) ----
+
+// pendingPublish reports a row whose Facebook publish was requested but whose business LIVE never
+// committed: publish_requested_at is set on a READY session. Such a row is either still being worked
+// by a GoLive (recent) or an ambiguous publish: the request was sent and the response, the
+// confirmation GET or the persistence failed, so a Live may be broadcasting under a READY session.
+func (j *P0MediaJoin) pendingPublish(row *domain.P0MediaSession) bool {
+	if row.State.Terminal() || row.PublishRequestedAt == nil {
+		return false
+	}
+	if row.State == domain.MediaStateCleaning {
+		return true // recovery (or a fault cleanup) started and is not finished: keep going
+	}
+	return j.clock.Now().Sub(*row.PublishRequestedAt) >= j.cfg.PublishRecoveryGrace
+}
+
+// recoverPendingPublish is durable and idempotent: all of its state is in the media row (state
+// cleaning plus cleanup.refs), so a restart or a second reconciler continues where it stopped and
+// never ends the Live or stops the egress twice (each step records its result).
+func (j *P0MediaJoin) recoverPendingPublish(ctx context.Context, session *domain.StreamSession, rows []*domain.P0MediaSession) error {
+	pending := false
+	for _, row := range rows {
+		pending = pending || j.pendingPublish(row)
+	}
+	if !pending {
+		return nil
+	}
+	run := func() error { return j.recoverPendingPublishLocked(ctx, session) }
+	// Take the same per-session lock GoLive holds, so a GoLive that is still publishing is never
+	// recovered under its feet, and the session status below is read inside the lock.
+	if locker, ok := j.sessions.(domain.GoLiveLocker); ok {
+		return locker.WithGoLiveLock(ctx, session.TenantID, session.ID, run)
+	}
+	return run()
+}
+
+func (j *P0MediaJoin) recoverPendingPublishLocked(ctx context.Context, session *domain.StreamSession) error {
+	current, err := j.sessions.GetSession(ctx, session.TenantID, session.ID)
+	if err != nil {
+		return err
+	}
+	if current.Status != domain.StatusReady {
+		return nil // LIVE: the monitor owns it; terminal: the terminal cleanup owns it
+	}
+	rows, err := j.repo.ListMediaSessions(ctx, session.TenantID, session.ID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, listed := range rows {
+		if !j.pendingPublish(listed) {
+			continue
+		}
+		row, ok, err := j.repo.ClaimMediaSession(ctx, listed.MediaIdentity, j.clock.Now(), j.cfg.Lease)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !ok {
+			continue // another worker holds it
+		}
+		if !j.pendingPublish(row) { // resolved by someone else meanwhile
+			errs = append(errs, j.hold(ctx, row, nil))
+			continue
+		}
+		errs = append(errs, j.resolvePublish(ctx, row))
+	}
+	return errors.Join(errs...)
+}
+
+// resolvePublish decides from Facebook's own state, read through the ownership-proven route (the
+// platform-connector verifies the Live belongs to the bound Page before it answers):
+//   - UNPUBLISHED: the publish never took effect. The marker is cleared and the READY session and
+//     its egress stay as they are (the owner can GoLive again).
+//   - anything else, including a failed read: the Live may be broadcasting under a READY session.
+//     It is ended and the egress stopped (cleanup refs make each step run once), never completed
+//     into LIVE from here: a business LIVE is the owner's GoLive, not a worker's guess.
+func (j *P0MediaJoin) resolvePublish(ctx context.Context, row *domain.P0MediaSession) error {
+	ctx, cancel := j.opCtx(ctx)
+	defer cancel()
+	if row.Cleanup.Refs == nil {
+		row.Cleanup.Refs = map[string]string{}
+	}
+	if row.State != domain.MediaStateCleaning {
+		health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
+		if err == nil && strings.EqualFold(strings.TrimSpace(health.ProviderStatus), "UNPUBLISHED") {
+			j.logger.Warn("p0 media publish recovery: the publish did not take effect; marker cleared",
+				"audit", "publish_recovery", "outcome", "publish_not_applied", "stream_session_id", row.StreamSessionID, "generation", row.Generation)
+			row.PublishRequestedAt = nil
+			row.Cleanup.Refs["recovery"] = "publish_not_applied"
+			j.blocker(row, "publish_recovered_not_applied")
+			return j.hold(ctx, row, nil)
+		}
+		j.logger.Error("p0 media publish recovery: ending the Live and stopping the egress",
+			"audit", "publish_recovery", "outcome", "ending_live", "stream_session_id", row.StreamSessionID,
+			"generation", row.Generation, "provider_read", errClass(err))
+	}
+	row.Cleanup.Refs["recovery"] = "ended_by_publish_recovery"
+	if err := j.cleanupClaimed(ctx, row, "publish_recovery", false); err != nil {
+		j.logger.Error("p0 media publish recovery incomplete; retried every tick",
+			"audit", "publish_recovery", "outcome", "unresolved", "stream_session_id", row.StreamSessionID, "error_class", errClass(err))
+		return err
+	}
+	return nil
 }

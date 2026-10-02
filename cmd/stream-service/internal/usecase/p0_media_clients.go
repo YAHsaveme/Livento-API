@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/livento/livento/pkg/safeerr"
 	"io"
 	"net/http"
 	"net/url"
@@ -64,7 +65,7 @@ func (c *internalJSONClient) do(ctx context.Context, method, path string, body a
 	c.auth(req)
 	res, err := c.client.Do(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("%w: %v", domain.ErrMediaRuntimeUnavailable, errors.Unwrap(err))
+		return 0, "", fmt.Errorf("%w: %s", domain.ErrMediaRuntimeUnavailable, safeerr.Detail(errors.Unwrap(err)))
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxMediaClientResponseBytes))

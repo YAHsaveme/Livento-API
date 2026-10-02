@@ -2,6 +2,7 @@ package httpdelivery
 
 import (
 	"errors"
+	"github.com/livento/livento/pkg/safeerr"
 	"net/http"
 	"strconv"
 
@@ -195,28 +196,28 @@ func (h *LiveKitRuntimeHandler) identity(w http.ResponseWriter, r *http.Request)
 func (h *LiveKitRuntimeHandler) handleLiveKitError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, domain.ErrMediaRuntimeUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "MEDIA_RUNTIME_UNAVAILABLE", err.Error())
+		response.Error(w, r, http.StatusServiceUnavailable, "MEDIA_RUNTIME_UNAVAILABLE", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrDirectOutputSecretsDisabled):
-		response.Error(w, r, http.StatusForbidden, "DIRECT_OUTPUT_SECRETS_DISABLED", err.Error())
+		response.Error(w, r, http.StatusForbidden, "DIRECT_OUTPUT_SECRETS_DISABLED", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrServerOrchestratedEgress):
-		response.Error(w, r, http.StatusConflict, "SERVER_ORCHESTRATED_EGRESS", err.Error())
+		response.Error(w, r, http.StatusConflict, "SERVER_ORCHESTRATED_EGRESS", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrBroadcastDestinationUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "BROADCAST_DESTINATION_UNAVAILABLE", err.Error())
+		response.Error(w, r, http.StatusServiceUnavailable, "BROADCAST_DESTINATION_UNAVAILABLE", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrRecordingStorageUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "RECORDING_STORAGE_UNAVAILABLE", err.Error())
+		response.Error(w, r, http.StatusServiceUnavailable, "RECORDING_STORAGE_UNAVAILABLE", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrStudioLayoutUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "STUDIO_LAYOUT_UNAVAILABLE", err.Error())
+		response.Error(w, r, http.StatusServiceUnavailable, "STUDIO_LAYOUT_UNAVAILABLE", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrSessionNotFound):
-		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", err.Error())
+		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrEgressStopFailed):
-		response.Error(w, r, http.StatusBadGateway, "EGRESS_STOP_FAILED", err.Error())
+		response.Error(w, r, http.StatusBadGateway, "EGRESS_STOP_FAILED", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrEgressNotFound):
-		response.Error(w, r, http.StatusNotFound, "EGRESS_NOT_FOUND", err.Error())
+		response.Error(w, r, http.StatusNotFound, "EGRESS_NOT_FOUND", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrInvalidStatus):
-		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrInvalidStatusTransition), errors.Is(err, domain.ErrTerminalSession):
-		response.Error(w, r, http.StatusConflict, "INVALID_TRANSITION", err.Error())
+		response.Error(w, r, http.StatusConflict, "INVALID_TRANSITION", safeerr.Detail(err))
 	default:
-		response.Error(w, r, http.StatusInternalServerError, "LIVEKIT_ERROR", err.Error())
+		response.Error(w, r, http.StatusInternalServerError, "LIVEKIT_ERROR", safeerr.Detail(err))
 	}
 }

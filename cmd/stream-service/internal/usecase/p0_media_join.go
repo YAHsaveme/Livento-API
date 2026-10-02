@@ -30,6 +30,10 @@ type P0MediaJoinConfig struct {
 	OpeningPlaybackBound time.Duration
 	Lease                time.Duration
 	MaxCleanupAttempts   int
+	// PublishRecoveryGrace is how long a publish request may stay without a committed business LIVE
+	// before the recovery resolves it (default 30s). GoLive also holds the per-session GoLive lock,
+	// which recovery takes, so the grace only keeps recovery out of the way of a running GoLive.
+	PublishRecoveryGrace time.Duration
 	Interval             time.Duration
 	BatchSize            int
 }
@@ -52,6 +56,9 @@ func (c P0MediaJoinConfig) withDefaults() P0MediaJoinConfig {
 	}
 	if c.Lease <= 0 {
 		c.Lease = 45 * time.Second
+	}
+	if c.PublishRecoveryGrace <= 0 {
+		c.PublishRecoveryGrace = 30 * time.Second
 	}
 	if c.MaxCleanupAttempts <= 0 {
 		c.MaxCleanupAttempts = 5
@@ -182,6 +189,9 @@ func (j *P0MediaJoin) ProcessSession(ctx context.Context, tenantID, sessionID st
 	switch session.Status {
 	case domain.StatusPreparing, domain.StatusReady:
 		if current != "" {
+			if session.Status == domain.StatusReady {
+				errs = append(errs, j.recoverPendingPublish(ctx, session, rows))
+			}
 			errs = append(errs, j.advance(ctx, session, rt, current))
 		}
 	case domain.StatusLive, domain.StatusPaused:
@@ -190,6 +200,12 @@ func (j *P0MediaJoin) ProcessSession(ctx context.Context, tenantID, sessionID st
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// opCtx bounds one claimed operation below the lease, so a worker normally finishes (or gives up)
+// before another worker can take the row over. The claim token is what makes the leftover case safe.
+func (j *P0MediaJoin) opCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, j.cfg.Lease*2/3)
 }
 
 func (j *P0MediaJoin) identity(session *domain.StreamSession, rt domain.RuntimeMediaInfo, generation string) domain.MediaIdentity {
@@ -224,6 +240,8 @@ func (j *P0MediaJoin) advance(ctx context.Context, session *domain.StreamSession
 	if err != nil || !ok {
 		return err
 	}
+	ctx, cancel := j.opCtx(ctx)
+	defer cancel()
 	for i := 0; i < 8; i++ {
 		before := row.State
 		switch row.State {
@@ -550,6 +568,8 @@ func errClass(err error) string {
 		return ""
 	case errors.Is(err, domain.ErrMediaEvidenceRejected):
 		return "evidence_rejected"
+	case errors.Is(err, domain.ErrMediaClaimStale):
+		return "stale_claim"
 	case errors.Is(err, domain.ErrSessionNotFound):
 		return "session_not_found"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/livento/livento/pkg/safeerr"
 	"net/http"
 	"strings"
 
@@ -76,7 +77,7 @@ func (h *AIRuntimeOperatorHandler) writeMediaError(w http.ResponseWriter, r *htt
 	case errors.Is(err, domain.ErrAIRuntimeSessionNotFound):
 		response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_SESSION_NOT_FOUND", "AI runtime session was not found")
 	case errors.Is(err, domain.ErrValidation):
-		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", safeerr.Detail(err))
 	case errors.Is(err, domain.ErrAIRuntimeInvalidTransition):
 		response.Error(w, r, http.StatusConflict, string(executioncontract.ReasonInvalidLifecycleState), "execution is not in a state that accepts this evidence")
 	default:

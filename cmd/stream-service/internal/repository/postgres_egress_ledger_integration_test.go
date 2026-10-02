@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -410,6 +411,31 @@ func TestEgressSettleNeverClosesRowsOfAnotherOrUnknownRoom(t *testing.T) {
 		}
 		if got := open(); len(got) != 0 {
 			t.Fatalf("rows left: %v", got)
+		}
+	})
+}
+
+// F1: whatever a caller passes, a destination URL or stream key never lands in last_error.
+func TestEgressLedgerNeverStoresADestinationOrStreamKey(t *testing.T) {
+	forEachRole(t, func(t *testing.T, e *p0Env) {
+		ctx := context.Background()
+		repo := &postgresStreamRepo{db: e.app}
+		if err := repo.RecordEgressStarted(ctx, e.tenant, e.session, "EG_1", "room-a"); err != nil {
+			t.Fatal(err)
+		}
+		key := strings.Repeat("kq9z", 8) // built at run time: no key-shaped literal in the source
+		raw := "stop failed rtmps://live-api-s.facebook.com:443/rtmp/" + key + "?s_bl=1&a=" + key
+		if err := repo.MarkEgressStopPending(ctx, e.tenant, e.session, raw); err != nil {
+			t.Fatal(err)
+		}
+		var stored string
+		if err := e.ledgerTx(func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `SELECT last_error FROM session_egress_ledger WHERE stream_session_id = $1 AND egress_id = 'EG_1'`, e.session).Scan(&stored)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if stored == "" || strings.Contains(stored, key) || strings.Contains(stored, "rtmps://") || strings.Contains(stored, "facebook.com") {
+			t.Fatalf("last_error = %q", stored)
 		}
 	})
 }

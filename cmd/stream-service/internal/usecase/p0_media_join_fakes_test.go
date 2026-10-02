@@ -42,13 +42,16 @@ type memMediaRepo struct {
 	intervals []domain.MediaInterval
 	open      map[string]int
 	lease     map[string]time.Time
+	tokens    map[string]string
+	nextToken int
+	saveHook  func(m *domain.P0MediaSession) error
 	lastOK    map[string]time.Time
 	clock     *stepClock
 }
 
 func newMemMediaRepo(clock *stepClock) *memMediaRepo {
 	return &memMediaRepo{rows: map[string]*domain.P0MediaSession{}, runtime: map[string]domain.RuntimeMediaInfo{},
-		p0: map[string]bool{}, open: map[string]int{}, lease: map[string]time.Time{}, clock: clock}
+		p0: map[string]bool{}, open: map[string]int{}, lease: map[string]time.Time{}, tokens: map[string]string{}, clock: clock}
 }
 
 func rowKey(id domain.MediaIdentity) string {
@@ -106,7 +109,11 @@ func (r *memMediaRepo) ClaimMediaSession(_ context.Context, id domain.MediaIdent
 		return nil, false, nil
 	}
 	r.lease[rowKey(id)] = now.Add(lease)
-	return cloneRow(row), true, nil
+	r.nextToken++
+	r.tokens[rowKey(id)] = fmt.Sprintf("claim-%d", r.nextToken)
+	claimed := cloneRow(row)
+	claimed.ClaimToken = r.tokens[rowKey(id)]
+	return claimed, true, nil
 }
 
 func (r *memMediaRepo) SaveMediaSession(_ context.Context, m *domain.P0MediaSession, release bool) error {
@@ -116,8 +123,17 @@ func (r *memMediaRepo) SaveMediaSession(_ context.Context, m *domain.P0MediaSess
 	if !ok {
 		return domain.ErrMediaSessionNotFound
 	}
+	if m.ClaimToken == "" || m.ClaimToken != r.tokens[rowKey(m.MediaIdentity)] {
+		return domain.ErrMediaClaimStale
+	}
+	if r.saveHook != nil {
+		if err := r.saveHook(m); err != nil {
+			return err
+		}
+	}
 	evidence := row.MediaEvidenceID
 	stored := cloneRow(m)
+	stored.ClaimToken = ""
 	if evidence != "" { // never rewritten by Save
 		stored.MediaEvidenceID, stored.OpeningTurnID, stored.MediaUtteranceID, stored.FirstBroadcastAt =
 			evidence, row.OpeningTurnID, row.MediaUtteranceID, row.FirstBroadcastAt
@@ -125,6 +141,7 @@ func (r *memMediaRepo) SaveMediaSession(_ context.Context, m *domain.P0MediaSess
 	r.rows[rowKey(m.MediaIdentity)] = stored
 	if release {
 		delete(r.lease, rowKey(m.MediaIdentity))
+		delete(r.tokens, rowKey(m.MediaIdentity))
 	}
 	return nil
 }
@@ -292,12 +309,15 @@ func (f *fakeEgressStarter) StartMediaEgress(_ context.Context, _, _, destinatio
 // fakePlatform is a DOUBLE of the platform-connector Facebook Live routes and
 // of Facebook ingest health.
 type fakePlatform struct {
-	mu                                sync.Mutex
-	binding                           domain.MediaLiveBinding
-	health                            domain.MediaLiveHealth
-	bindErr, healthErr, publishErr    error
-	endErr                            error
-	publishState                      string
+	mu                             sync.Mutex
+	binding                        domain.MediaLiveBinding
+	health                         domain.MediaLiveHealth
+	bindErr, healthErr, publishErr error
+	endErr                         error
+	publishState                   string
+	// effect: a failing Publish nevertheless reached Facebook (response lost / confirmation failed).
+	// track: LiveHealth reports the provider status of the modelled Live.
+	effect, track, live               bool
 	publishCalls, endCalls, bindCalls int
 }
 
@@ -310,15 +330,26 @@ func (f *fakePlatform) LiveBinding(context.Context, string, string) (domain.Medi
 func (f *fakePlatform) LiveHealth(context.Context, string, string) (domain.MediaLiveHealth, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.health, f.healthErr
+	h := f.health
+	if f.track {
+		h.ProviderStatus = "UNPUBLISHED"
+		if f.live {
+			h.ProviderStatus = "LIVE_NOW"
+		}
+	}
+	return h, f.healthErr
 }
 func (f *fakePlatform) Publish(context.Context, string, string) (domain.MediaLiveBinding, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.publishCalls++
+	if f.effect {
+		f.live = true
+	}
 	if f.publishErr != nil {
 		return domain.MediaLiveBinding{}, f.publishErr
 	}
+	f.live = true
 	b := f.binding
 	b.State = f.publishState
 	return b, nil
@@ -327,6 +358,9 @@ func (f *fakePlatform) End(context.Context, string, string) (domain.MediaLiveBin
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.endCalls++
+	if f.endErr == nil {
+		f.live = false
+	}
 	return f.binding, f.endErr
 }
 

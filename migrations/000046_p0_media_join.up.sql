@@ -33,6 +33,9 @@ CREATE TABLE p0_media_sessions (
     cleanup JSONB NOT NULL DEFAULT '{"status":"pending","attempts":0,"last_error_class":"","refs":{"media":"","livekit_room":"","egress":"","platform_live":""}}'::jsonb,
     last_error_class TEXT NOT NULL DEFAULT '',
     lease_until TIMESTAMPTZ,
+    -- Generated at every claim and required by every save: a worker whose lease expired and whose row
+    -- was claimed by another worker can no longer overwrite it or clear the new lease.
+    claim_token UUID,
     state_entered_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

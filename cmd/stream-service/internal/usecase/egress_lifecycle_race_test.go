@@ -22,6 +22,7 @@ type ledgerRow struct {
 	next     time.Time
 	created  time.Time
 	room     string
+	lastErr  string
 }
 
 // lockingRepo gives memoryRepo what the PostgreSQL repository has: a per-session egress lock whose
@@ -192,12 +193,12 @@ func (r *lockingRepo) MarkEgressStopped(_ context.Context, t, s, room string) er
 	return nil
 }
 
-func (r *lockingRepo) MarkEgressStopPending(_ context.Context, t, s, _ string) error {
+func (r *lockingRepo) MarkEgressStopPending(_ context.Context, t, s, lastErr string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for k, row := range r.ledger {
 		if strings.HasPrefix(k, t+"|"+s+"|") && row.state != "stopped" {
-			row.state, row.attempts = "stop_pending", row.attempts+1
+			row.state, row.attempts, row.lastErr = "stop_pending", row.attempts+1, lastErr
 			row.next = time.Now().Add(30 * time.Second * time.Duration(1<<min(row.attempts-1, 5)))
 		}
 	}
@@ -547,6 +548,17 @@ func (r *lockingRepo) allRows() map[string]ledgerRow {
 	out := map[string]ledgerRow{}
 	for k, v := range r.ledger {
 		out[k] = *v
+	}
+	return out
+}
+
+// ledgerErrors returns every last_error stored in the fake ledger.
+func (r *lockingRepo) ledgerErrors() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, row := range r.ledger {
+		out = append(out, row.lastErr)
 	}
 	return out
 }

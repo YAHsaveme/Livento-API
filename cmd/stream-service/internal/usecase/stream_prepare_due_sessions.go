@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
+	"github.com/livento/livento/pkg/safeerr"
 	"strings"
 	"time"
 )
@@ -163,7 +164,7 @@ func (u *streamUsecase) terminateRuntimeWithResult(ctx context.Context, tenantID
 		return runtimeTerminationResult{Attempted: false, Status: runtimeTerminationSkipped}
 	}
 	if err := u.cleanupEgress(ctx, tenantID, sessionID, true, false); err != nil {
-		return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationFailed, Error: err.Error()}
+		return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationFailed, Error: safeerr.Detail(err)}
 	}
 	return runtimeTerminationResult{Attempted: true, Status: runtimeTerminationSucceeded}
 }

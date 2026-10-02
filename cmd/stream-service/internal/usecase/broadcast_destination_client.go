@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/livento/livento/pkg/safeerr"
 	"io"
 	"net/http"
 	"strings"
@@ -60,7 +61,7 @@ func (c *BroadcastDestinationClient) ResolveBroadcastDestinationURLs(
 
 	res, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", domain.ErrBroadcastDestinationUnavailable, err)
+		return nil, fmt.Errorf("%w: %s", domain.ErrBroadcastDestinationUnavailable, safeerr.Detail(err))
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {

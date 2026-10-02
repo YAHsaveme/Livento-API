@@ -45,12 +45,16 @@ func (r *PostgresP0MediaRepository) scopedTx(ctx context.Context, tenantID strin
 	return tx.Commit(ctx)
 }
 
-const p0MediaColumns = `id::text, tenant_id::text, stream_session_id::text, runtime_session_id, generation, state,
+const p0MediaColumnsBase = `id::text, tenant_id::text, stream_session_id::text, runtime_session_id, generation, state,
 	COALESCE(binding_id::text, ''), COALESCE(destination_id::text, ''), COALESCE(external_live_id, ''),
 	COALESCE(room_name, ''), COALESCE(avatar_identity, ''), COALESCE(source_id, ''), COALESCE(egress_id, ''),
 	COALESCE(readiness_id, ''), readiness_recorded_at, publish_requested_at, live_confirmed_at,
 	COALESCE(opening_turn_id, ''), COALESCE(media_utterance_id, ''), COALESCE(media_evidence_id, ''), first_broadcast_at,
 	cleanup, last_error_class, state_entered_at, created_at, updated_at`
+
+// p0MediaColumns is read without the claim token; only a claim returns it (p0MediaClaimColumns).
+const p0MediaColumns = p0MediaColumnsBase + `, ''::text`
+const p0MediaClaimColumns = p0MediaColumnsBase + `, claim_token::text`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -62,7 +66,7 @@ func scanP0Media(row rowScanner) (*domain.P0MediaSession, error) {
 		&m.BindingID, &m.DestinationID, &m.ExternalLiveID, &m.RoomName, &m.AvatarIdentity, &m.SourceID, &m.EgressID,
 		&m.ReadinessID, &m.ReadinessRecordedAt, &m.PublishRequestedAt, &m.LiveConfirmedAt,
 		&m.OpeningTurnID, &m.MediaUtteranceID, &m.MediaEvidenceID, &m.FirstBroadcastAt,
-		&cleanup, &m.LastErrorClass, &m.StateEnteredAt, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		&cleanup, &m.LastErrorClass, &m.StateEnteredAt, &m.CreatedAt, &m.UpdatedAt, &m.ClaimToken); err != nil {
 		return nil, err
 	}
 	m.State = domain.MediaState(state)
@@ -168,10 +172,10 @@ func (r *PostgresP0MediaRepository) ClaimMediaSession(ctx context.Context, id do
 		}
 		var err error
 		row, err = scanP0Media(tx.QueryRow(ctx, `
-			UPDATE p0_media_sessions SET lease_until = $5
+			UPDATE p0_media_sessions SET lease_until = $5, claim_token = gen_random_uuid()
 			WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3
 			  AND (lease_until IS NULL OR lease_until < $4)
-			RETURNING `+p0MediaColumns, id.TenantID, id.StreamSessionID, id.Generation, now, now.Add(lease)))
+			RETURNING `+p0MediaClaimColumns, id.TenantID, id.StreamSessionID, id.Generation, now, now.Add(lease)))
 		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -183,13 +187,20 @@ func (r *PostgresP0MediaRepository) ClaimMediaSession(ctx context.Context, id do
 	return row, true, nil
 }
 
+// SaveMediaSession persists the row only for the claim that still owns it. The claim token, not the
+// lease clock, is the fence: a lease expiring changes nothing by itself (a slow worker nobody has
+// replaced may still finish), but the moment another worker claims the row its token replaces ours
+// and every later save of ours matches no row. A release clears the token, so a save after a release
+// is stale as well. A stale save changes nothing and returns ErrMediaClaimStale.
 func (r *PostgresP0MediaRepository) SaveMediaSession(ctx context.Context, m *domain.P0MediaSession, releaseLease bool) error {
+	if m.ClaimToken == "" {
+		return domain.ErrMediaClaimStale
+	}
 	cleanup, err := json.Marshal(m.Cleanup)
 	if err != nil {
 		return err
 	}
-	var affected int64
-	err = r.tenantTx(ctx, m.TenantID, func(tx pgx.Tx) error {
+	return r.tenantTx(ctx, m.TenantID, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
 			UPDATE p0_media_sessions SET
 				state = $4, state_entered_at = $5,
@@ -197,22 +208,27 @@ func (r *PostgresP0MediaRepository) SaveMediaSession(ctx context.Context, m *dom
 				room_name = NULLIF($9, ''), avatar_identity = NULLIF($10, ''), source_id = NULLIF($11, ''), egress_id = NULLIF($12, ''),
 				readiness_id = NULLIF($13, ''), readiness_recorded_at = $14, publish_requested_at = $15, live_confirmed_at = $16,
 				cleanup = $17, last_error_class = $18,
-				lease_until = CASE WHEN $19 THEN NULL ELSE lease_until END
-			WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3`,
+				lease_until = CASE WHEN $19 THEN NULL ELSE lease_until END,
+				claim_token = CASE WHEN $19 THEN NULL ELSE claim_token END
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3
+			  AND claim_token = $20::uuid`,
 			m.TenantID, m.StreamSessionID, m.Generation, string(m.State), m.StateEnteredAt,
 			m.BindingID, m.DestinationID, m.ExternalLiveID, m.RoomName, m.AvatarIdentity, m.SourceID, m.EgressID,
 			m.ReadinessID, m.ReadinessRecordedAt, m.PublishRequestedAt, m.LiveConfirmedAt,
-			cleanup, m.LastErrorClass, releaseLease)
-		affected = tag.RowsAffected()
-		return err
+			cleanup, m.LastErrorClass, releaseLease, m.ClaimToken)
+		if err != nil || tag.RowsAffected() == 1 {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT true FROM p0_media_sessions
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3`, m.TenantID, m.StreamSessionID, m.Generation).Scan(&exists); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domain.ErrMediaSessionNotFound
+			}
+			return err
+		}
+		return domain.ErrMediaClaimStale
 	})
-	if err != nil {
-		return err
-	}
-	if affected != 1 {
-		return domain.ErrMediaSessionNotFound
-	}
-	return nil
 }
 
 func (r *PostgresP0MediaRepository) RecordMediaEvidence(ctx context.Context, id domain.MediaIdentity, evidenceID, openingTurnID, utteranceID string, firstBroadcastAt time.Time) (*domain.P0MediaSession, bool, error) {

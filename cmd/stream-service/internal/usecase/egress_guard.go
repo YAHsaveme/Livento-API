@@ -66,7 +66,7 @@ func ledgerCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func logLedger(op string, err error, tenantID, sessionID string) {
 	if err != nil {
-		slog.Error("egress ledger write failed", "op", op, "tenant_id", tenantID, "session_id", sessionID, "error", err)
+		slog.Error("egress ledger write failed", "op", op, "tenant_id", tenantID, "session_id", sessionID, "error", egressErrText(err))
 	}
 }
 
@@ -123,7 +123,7 @@ func (u *liveKitRuntimeUsecase) recordOrStop(ctx context.Context, tenantID, sess
 		return nil
 	}
 	if stopErr := u.stopEgressBounded(ctx, tenantID, sessionID, egressID, roomName); stopErr != nil {
-		return fmt.Errorf("%w; %v", stopErr, err)
+		return fmt.Errorf("%w; %s", stopErr, egressErrText(err))
 	}
 	return err
 }
@@ -138,14 +138,14 @@ func (u *liveKitRuntimeUsecase) stopEgressBounded(ctx context.Context, tenantID,
 		lctx, lcancel := ledgerCtx(ctx)
 		defer lcancel()
 		if err != nil {
-			logLedger("mark_pending", l.MarkEgressStopPending(lctx, tenantID, sessionID, err.Error()), tenantID, sessionID)
+			logLedger("mark_pending", l.MarkEgressStopPending(lctx, tenantID, sessionID, egressErrText(err)), tenantID, sessionID)
 		} else {
 			logLedger("mark_stopped", l.MarkEgressStopped(lctx, tenantID, sessionID, roomName), tenantID, sessionID)
 		}
 	}
 	if err != nil {
-		slog.Error("compensating egress stop failed; the reconciler will retry", "tenant_id", tenantID, "session_id", sessionID, "egress_id", egressID, "error", err)
-		return fmt.Errorf("%w: egress %s: %v", domain.ErrEgressStopFailed, egressID, err)
+		slog.Error("compensating egress stop failed; the reconciler will retry", "tenant_id", tenantID, "session_id", sessionID, "egress_id", egressID, "error", egressErrText(err))
+		return fmt.Errorf("%w: egress %s: %s", domain.ErrEgressStopFailed, egressID, egressErrText(err))
 	}
 	return nil
 }
@@ -237,7 +237,7 @@ func (u *streamUsecase) cleanupEgress(ctx context.Context, tenantID, sessionID s
 		lctx, lcancel := ledgerCtx(ctx)
 		defer lcancel()
 		if err != nil {
-			logLedger("mark_pending", ledger.MarkEgressStopPending(lctx, tenantID, sessionID, err.Error()), tenantID, sessionID)
+			logLedger("mark_pending", ledger.MarkEgressStopPending(lctx, tenantID, sessionID, egressErrText(err)), tenantID, sessionID)
 		} else {
 			for room, n := range foundByRoom {
 				if n > 0 {
@@ -262,8 +262,8 @@ func (u *streamUsecase) cleanupEgress(ctx context.Context, tenantID, sessionID s
 	}
 	if err != nil {
 		slog.Error("egress cleanup of an ended session failed; the reconciler will retry",
-			"tenant_id", tenantID, "session_id", sessionID, "error", err)
-		return fmt.Errorf("%w: session %s: %v", domain.ErrEgressStopFailed, sessionID, err)
+			"tenant_id", tenantID, "session_id", sessionID, "error", egressErrText(err))
+		return fmt.Errorf("%w: session %s: %s", domain.ErrEgressStopFailed, sessionID, egressErrText(err))
 	}
 	return nil
 }

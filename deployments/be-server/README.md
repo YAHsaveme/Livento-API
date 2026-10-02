@@ -98,20 +98,29 @@ and run `docker image prune -f` after upgrades.
 0. **Prerequisites**: Docker Engine 24+ with Compose v2; DNS A/AAAA for the 3 names -> this VM;
    firewall: 80, 443 (tcp+udp), 22 from admin IPs only; DB server reachable from this VM on 5432;
    LiveKit Cloud project; Meta app; Runtime URL + tokens (can be placeholders at first).
-1. **DB server** (DBA): PostgreSQL 16+, TLS enabled, `pg_hba` allows only this VM's IP. Create roles
-   with [db/roles.sql.example](db/roles.sql.example) (owner/migrator vs non-owner `livento_app`).
+1. **DB server** (owner: Anh / the team's DB-server owner, who runs [db/roles.sql.example](db/roles.sql.example)).
+   Checklist: PostgreSQL **16**; TLS **required** (server certificate whose name matches the host in `DATABASE_URL`, so
+   `sslmode=verify-full` works); `pg_hba.conf` accepts only this VM's IP via `hostssl ... scram-sha-256`;
+   firewall on 5432 limited to this VM; roles `livento_migrator` (owner, CREATEROLE) and `livento_app`
+   (NOSUPERUSER NOBYPASSRLS) created, database owned by the migrator; `max_connections` above services x `DB_MAX_OPEN_CONNS`
+   (+16 per stream-service replica for advisory locks); backups scheduled (below). If the certificate is from a private CA,
+   save the CA as `secrets/db-ca.pem` on this VM and run `scripts/render-db-ca-env.sh` (writes the single-line escaped
+   `DATABASE_TLS_CA_PEM` into `.env`, idempotent, prints nothing; re-run after a CA change).
 2. **This VM**: `cd deployments/be-server && cp .env.example .env && chmod 600 .env`, fill it in
    (generate each secret with `openssl rand -hex 32`). Create `secrets/migrate_database_url`
    (owner DSN) and `secrets/db-ca.pem` (see `secrets/README.md`).
-3. `scripts/preflight.sh` until it reports 0 failures.
-4. **Images**: set `LIVENTO_IMAGE_TAG` etc. and `docker compose pull`, or build:
-   - Go services: `docker compose build` (context = this repo root).
-   - Web (needs a Livento-Web checkout at `LIVENTO_WEB_CONTEXT`): `docker compose build studio site`.
-     The site image bakes `LIVENTO_API_ORIGIN=https://API_DOMAIN` and
-     `NEXT_PUBLIC_LIVENTO_VITE_ORIGIN=https://STUDIO_DOMAIN` at build time; changing a domain means
-     rebuilding it. Equivalent manual build, from the Livento-Web root:
-     `docker build -f deployments/studio/Dockerfile -t <img>:<tag> .` and
-     `docker build -f deployments/site/Dockerfile --build-arg LIVENTO_API_ORIGIN=https://<api> --build-arg NEXT_PUBLIC_LIVENTO_VITE_ORIGIN=https://<studio> -t <img>:<tag> .`
+3. `scripts/preflight.sh` until it reports 0 failures (it also prints the pinned `LIVENTO_API_REF` / `LIVENTO_WEB_REF` and compares them with the checkouts).
+4. **Images (no registry; hosted CI is not used)**: everything is built from source on this VM (or the dev
+   machine, then `docker save | docker load`). Check out the pinned refs first (see *Upgrade and rollback*),
+   record them as `LIVENTO_API_REF` / `LIVENTO_WEB_REF` in `.env`, then `docker compose build`.
+   - Go services: built from this repo's root `Dockerfile` as `livento/<svc>:${LIVENTO_TAG:-local}`.
+   - Web: built from the sibling checkout `WEB_REPO_DIR` (default `../../../Livento-Web`) as `livento/studio` and `livento/site`.
+     The site image bakes `LIVENTO_API_ORIGIN=https://API_DOMAIN` and `NEXT_PUBLIC_LIVENTO_VITE_ORIGIN=https://STUDIO_DOMAIN`
+     at build time: **a domain change needs `docker compose build site`**.
+   - A registry can be adopted later with no file edits: set `LIVENTO_IMAGE_REPOSITORY`, `LIVENTO_STUDIO_IMAGE`,
+     `LIVENTO_SITE_IMAGE`, `LIVENTO_TAG` in `.env` and use `docker compose pull`.
+   - Building 9+ Go images and two Node images on 8 vCPU / 10 GB is slow and competes with running services:
+     build before the first `up`, or one service at a time (`docker compose build stream-service`).
 5. **Migrations** (backup first, see below): `docker compose --profile migrate run --rm migrate version`,
    then `... run --rm migrate up`, then `version` again (expect the repo's latest number, clean).
    The job mounts `../../migrations` read-only, so run it from a checkout of the SAME tag you deploy.
@@ -136,11 +145,10 @@ and run `docker image prune -f` after upgrades.
 6. Flags (all default OFF, change one at a time, never mid-session; read at session start):
    - `AI_RUNTIME_CONFIGURED=true` once Runtime URL/tokens are real and reachable.
    - `LIVENTO_P0_RESCUE_COMMANDS=true` (needs `AI_RUNTIME_ADMIN_TOKEN`; same value on the Runtime). In API main.
-   - `P0_MEDIA_JOIN_ENABLED=true` **only after API PR #22 (P0-FB-010) is merged and the deployed tag contains it**,
+   - `P0_MEDIA_JOIN_ENABLED=true`: API PR #22 (P0-FB-010) is merged (API main a0f0580, migration 000046); the checked-out `LIVENTO_API_REF` must contain it;
      migration 000046 is applied (needs PostgreSQL 16 and a CREATEROLE/superuser migrator; the non-superuser
      `livento_app` needs the grants from that PR's `docs/runbooks/p0-media-join-database-roles.md`), and the
-     Runtime runs the LemonSlice avatar on the same LiveKit project. On current main the `P0_MEDIA_*` and
-     `P0_EGRESS_*` variables are accepted and ignored.
+     Runtime (main 4d0f4d3 has `cloud_lemonslice`) runs the LemonSlice avatar on the same LiveKit project. Not yet verified on the real services.
    - `FACEBOOK_LIVE_RTMP_ENABLED=true` only with the Page owner's go-ahead for a real broadcast.
 
 ## Verify
@@ -179,22 +187,33 @@ Alert at 70% disk, Redis `used_memory` > 70% of 320 MB, any container restart co
 
 ## Upgrade and rollback
 
-1. Pick the new immutable tag (git SHA); record the digest: `docker buildx imagetools inspect <img>:<tag>`;
-   you may write `TAG@sha256:...` as `LIVENTO_IMAGE_TAG` to pin by digest.
-2. Dump the DB. Run `migrate up` from the checkout of the new tag (forward-only; no auto-rollback).
-3. Edit the tags in `.env`, `docker compose pull`, `scripts/preflight.sh`, `docker compose up -d` (recreates only changed services).
-4. **Rollback**: restore the previous tag in `.env` and `docker compose up -d`. Schema: the previous code
+Pinned release = a git tag or commit SHA in each repo, recorded in `.env`.
+1. `git fetch && git checkout <new-ref>` in Livento-API and in Livento-Web. Set `LIVENTO_API_REF`, `LIVENTO_WEB_REF` and a
+   unique `LIVENTO_TAG` (e.g. the short SHA) in `.env`; note the old values.
+2. Dump the DB. Run `migrate up` (the job mounts the checkout's `../../migrations`, so it matches the new ref; forward-only).
+3. `scripts/preflight.sh` (refs must match the checkouts), `docker compose build`, `docker compose up -d`
+   (recreates only changed services).
+4. **Rollback**: `git checkout` the previous refs in both repos, restore the previous `LIVENTO_*_REF` and `LIVENTO_TAG`
+   in `.env`, `docker compose build`, `docker compose up -d`. Previous `LIVENTO_TAG` images still on disk
+   (`docker image ls 'livento/*'`) make this instant. Schema: the previous code
    normally tolerates the new schema when the migration was additive; if a migration must be undone use its
    `.down.sql` only after reading it (some drop data) or restore the pre-upgrade dump. Keep the previous
-   tag's images on disk until the new release is accepted.
+   `LIVENTO_TAG` images on disk until the new release is accepted.
 
 ## Assumptions
 
 - Gateway = the nginx from `deployments/free-preview/gateway.conf`, adapted; the Studio image's hard-coded
   `proxy_pass http://nginx:8080/api/` is satisfied by the network alias `nginx` on the `gateway` service
   (no Livento-Web change needed). Caddy sends `/api`, `/webhooks` straight to the gateway.
-- Image names: `ghcr.io/yahsaveme/livento/<service>` (as free-preview) and
-  `ghcr.io/yahsaveme/livento-web/{studio,site}` (invented; set to what CI actually publishes).
+- No registry: images are built locally (`livento/<svc>:local` by default). Three subdomains: studio, www (site), api.
+- The AI Runtime is reached over the public internet by default: HTTPS + the shared bearer/internal secrets + a firewall
+  allow-list on the AI-runtime server limited to THIS VM's IP; Runtime admin routes must never be exposed publicly.
+  A private link (WireGuard / VPC peering) is a later improvement: only `AI_RUNTIME_BASE_URL` changes.
+- Optional services (customer, audit, analytics, ClickHouse) stay OFF: not needed for the Facebook demo.
+- `STREAM_PREPARATION_TIMEOUT` stays 10m (accept-011's 2h was only because ai-connector was absent).
+- `APP_ENV` and the allowlist `environment` are both `production` by default. If the Facebook connector rejects the
+  dev-mode app/Page under production mode, change `APP_ENV` and both allowlist `environment` values TOGETHER to the value
+  accept-011 used (`development`) and record the change; preflight warns when they differ.
 - `APP_ENV=production` => DB `sslmode=verify-full` is enforced by `pkg/database`; set otherwise only for trials.
 - The Runtime is reachable from this VM at `AI_RUNTIME_BASE_URL` and shares `AI_RUNTIME_MEDIA_SECRET`,
   `AI_WEBHOOK_SECRET`, viewer/operator tokens with ai-connector.

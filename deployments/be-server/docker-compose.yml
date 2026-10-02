@@ -10,7 +10,7 @@ name: livento-be
 #
 # DRAFT: never started end-to-end by the author. Validate with
 #   scripts/preflight.sh            (checks .env, then `docker compose config -q`)
-# Bring-up order is in README.md. Nothing here is deployed by this repository.
+# Images are built from source (no registry): `docker compose build`. Bring-up order is in README.md. Nothing here is deployed by this repository.
 #
 # Compose profiles (default = P0 Facebook core, no profile flag needed):
 #   migrate    one-shot DB migration job (owner DSN from a Docker secret)
@@ -58,7 +58,7 @@ x-base-env: &base-env
   OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
   OTEL_TRACE_SAMPLE_RATIO: ${OTEL_TRACE_SAMPLE_RATIO:-0.1}
   OTEL_DEPLOYMENT_ENVIRONMENT: ${OTEL_DEPLOYMENT_ENVIRONMENT:-production}
-  OTEL_SERVICE_VERSION: ${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+  OTEL_SERVICE_VERSION: ${LIVENTO_TAG:-local}
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
   JWT_ISSUER: livento-auth
   JWT_AUDIENCE: livento-api
@@ -210,7 +210,7 @@ services:
   # ---------------------------------------------------------------------------
   auth-service:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/auth-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/auth-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: auth-service } }
     environment:
       <<: *base-env
@@ -221,7 +221,7 @@ services:
 
   tenant-service:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/tenant-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/tenant-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: tenant-service } }
     environment:
       <<: *base-env
@@ -232,7 +232,7 @@ services:
 
   ai-host-service:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/ai-host-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/ai-host-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: ai-host-service } }
     environment:
       <<: *base-env
@@ -243,7 +243,7 @@ services:
 
   stream-service:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/stream-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/stream-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: stream-service } }
     environment:
       <<: *base-env
@@ -292,7 +292,7 @@ services:
 
   platform-connector-service:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/platform-connector-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/platform-connector-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: platform-connector-service } }
     environment:
       <<: *base-env
@@ -335,7 +335,7 @@ services:
 
   ai-connector-service:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/ai-connector-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/ai-connector-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: ai-connector-service } }
     environment:
       <<: *base-env
@@ -393,7 +393,7 @@ services:
 
   realtime-gateway:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/realtime-gateway:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/realtime-gateway:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: realtime-gateway } }
     environment:
       <<: *base-env
@@ -414,7 +414,7 @@ services:
 
   usage-service:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/usage-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/usage-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: usage-service } }
     environment:
       <<: *base-env
@@ -428,7 +428,7 @@ services:
 
   moderation-service:
     <<: *go-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/moderation-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/moderation-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: moderation-service } }
     environment:
       <<: *base-env
@@ -447,7 +447,7 @@ services:
   audit-service:
     <<: *go-service
     profiles: [extras]
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/audit-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/audit-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: audit-service } }
     environment:
       <<: *base-env
@@ -459,7 +459,7 @@ services:
   customer-service:
     <<: *go-service
     profiles: [extras]
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/customer-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/customer-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: customer-service } }
     environment:
       <<: *base-env
@@ -513,7 +513,7 @@ services:
   analytics-service:
     <<: *go-service
     profiles: [analytics]
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/analytics-service:${LIVENTO_IMAGE_TAG}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-livento}/analytics-service:${LIVENTO_TAG:-local}
     build: { context: ../.., dockerfile: Dockerfile, args: { SERVICE_NAME: analytics-service } }
     environment:
       <<: *base-env
@@ -583,9 +583,9 @@ services:
 
   studio:
     # Vite SPA served by nginx (Livento-Web deployments/studio/Dockerfile), port 8080.
-    image: ${LIVENTO_STUDIO_IMAGE:-ghcr.io/yahsaveme/livento-web/studio}:${LIVENTO_STUDIO_TAG:?LIVENTO_STUDIO_TAG is required}
+    image: ${LIVENTO_STUDIO_IMAGE:-livento/studio}:${LIVENTO_TAG:-local}
     build:
-      context: ${LIVENTO_WEB_CONTEXT:-../../../Livento-Web}
+      context: ${WEB_REPO_DIR:-../../../Livento-Web}
       dockerfile: deployments/studio/Dockerfile
     restart: unless-stopped
     read_only: true
@@ -614,9 +614,9 @@ services:
   site:
     # Next.js standalone (Livento-Web deployments/site/Dockerfile), port 4180.
     # LIVENTO_API_ORIGIN / NEXT_PUBLIC_LIVENTO_VITE_ORIGIN are BUILD args (baked in).
-    image: ${LIVENTO_SITE_IMAGE:-ghcr.io/yahsaveme/livento-web/site}:${LIVENTO_SITE_TAG:?LIVENTO_SITE_TAG is required}
+    image: ${LIVENTO_SITE_IMAGE:-livento/site}:${LIVENTO_TAG:-local}
     build:
-      context: ${LIVENTO_WEB_CONTEXT:-../../../Livento-Web}
+      context: ${WEB_REPO_DIR:-../../../Livento-Web}
       dockerfile: deployments/site/Dockerfile
       args:
         LIVENTO_API_ORIGIN: https://${API_DOMAIN}

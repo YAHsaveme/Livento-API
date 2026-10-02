@@ -104,7 +104,34 @@ if [ "$(flag_state FACEBOOK_COMMENT_COLLECTOR_ENABLED)" = ON ] && [ "$(get FACEB
   bad "development_test comment collector needs a non-empty FACEBOOK_COMMENT_DEVELOPMENT_TEST_ALLOWLIST (inert entry is fine at first)"
 fi
 if [ "$(flag_state P0_MEDIA_JOIN_ENABLED)" = ON ]; then
-  note "P0_MEDIA_JOIN_ENABLED is on: requires API PR #22 in LIVENTO_IMAGE_TAG, migration 000046, PostgreSQL 16 (README, section P0 flags)"
+  note "P0_MEDIA_JOIN_ENABLED is on: requires API PR #22 (API main a0f0580+) in the checked-out LIVENTO_API_REF, migration 000046, PostgreSQL 16 (README, section P0 flags)"
+fi
+
+# --- 5b. pinned release refs (printed; compared with the local checkouts when git is available) ---
+api_ref="$(get LIVENTO_API_REF)"; web_ref="$(get LIVENTO_WEB_REF)"
+for pair in "LIVENTO_API_REF:${api_ref}:${dir}/../.." "LIVENTO_WEB_REF:${web_ref}:$(get WEB_REPO_DIR)"; do
+  name="${pair%%:*}"; rest="${pair#*:}"; ref="${rest%%:*}"; repo="${rest#*:}"
+  if is_placeholder "${ref}"; then bad "${name} not set (record the git tag/SHA being deployed)"; continue; fi
+  case "${repo}" in /*|[A-Za-z]:*) ;; *) repo="${dir}/${repo}" ;; esac
+  if head="$(git -C "${repo}" rev-parse HEAD 2>/dev/null)" && want="$(git -C "${repo}" rev-parse "${ref}^{commit}" 2>/dev/null)"; then
+    if [ "${head}" = "${want}" ]; then ok "${name}=${ref} (${head:0:12}) matches checkout"
+    else bad "${name}=${ref} but checkout is at ${head:0:12}; checkout the pinned ref, then rebuild"; fi
+  else
+    note "${name}=${ref}: cannot compare with checkout at ${repo}"
+  fi
+done
+
+# --- 5c. APP_ENV must equal the allowlist "environment" (inert placeholder entries ignored) ---
+for k in FACEBOOK_COMMENT_DEVELOPMENT_TEST_ALLOWLIST FACEBOOK_LIVE_DEVELOPMENT_TEST_ALLOWLIST; do
+  while IFS= read -r e; do
+    [ "${e}" = inert ] && continue
+    [ "${e}" = "${app_env}" ] || note "${k} environment differs from APP_ENV; change both together (README, first-run)"
+  done < <(printf '%s' "$(get "${k}")" | grep -oE '"environment" *: *"[^"]*"' | sed -E 's/.*: *"([^"]*)"/\1/')
+done
+
+# --- 5d. DB CA ---
+if [ -s "${dir}/secrets/db-ca.pem" ] && [ -z "$(get DATABASE_TLS_CA_PEM)" ]; then
+  note "secrets/db-ca.pem exists but DATABASE_TLS_CA_PEM is empty; run scripts/render-db-ca-env.sh"
 fi
 
 # --- 6. migrate job secret files (only needed when running the migrate profile) ---

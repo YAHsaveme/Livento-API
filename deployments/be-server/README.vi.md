@@ -26,8 +26,8 @@ nano .env
 Điền lần lượt các nhóm trong file (mỗi nhóm có chú thích):
 
 1. Mục 1: 3 tên miền + email (`ACME_EMAIL`).
-2. Mục 2: `LIVENTO_IMAGE_TAG`, `LIVENTO_STUDIO_TAG`, `LIVENTO_SITE_TAG` (mã phiên bản do team báo, không dùng `latest`).
-3. Mục 4: `DATABASE_URL` (tài khoản `livento_app`, `sslmode=verify-full`).
+2. Mục 2: không dùng registry, image build tại máy. Ghi `LIVENTO_API_REF` và `LIVENTO_WEB_REF` (tag/SHA git đã checkout của Livento-API và Livento-Web), đặt `LIVENTO_TAG` (ví dụ SHA ngắn). `WEB_REPO_DIR` là đường dẫn thư mục Livento-Web.
+3. Mục 4: `DATABASE_URL` (tài khoản `livento_app`, `sslmode=verify-full`; TLS bắt buộc). Nếu máy DB dùng CA riêng: lưu CA vào `secrets/db-ca.pem` rồi chạy `scripts/render-db-ca-env.sh` (tự ghi `DATABASE_TLS_CA_PEM` vào `.env`, không in ra, chạy lại được).
 4. Mục 5 và 6: mọi dòng ghi `CHANGE_ME` là mã bí mật. Mỗi dòng một giá trị KHÁC NHAU, tạo bằng
    `openssl rand -hex 32`. Riêng `PLATFORM_TOKEN_ENCRYPTION_KEY`: cất bản sao trong trình quản lý mật khẩu;
    mất khóa này thì các Page đã kết nối phải kết nối lại.
@@ -50,7 +50,8 @@ chmod 644 secrets/*
 
 ```bash
 scripts/preflight.sh                                   # phải báo 0 failure; nó chỉ liệt kê TÊN biến còn thiếu, không in giá trị
-docker compose pull                                    # (hoặc docker compose build nếu build tại máy)
+# checkout đúng tag của Livento-API và Livento-Web (ghi vào LIVENTO_API_REF / LIVENTO_WEB_REF)
+docker compose build                                   # build tại máy (lâu); đổi tên miền thì phải build lại site
 docker compose --profile migrate run --rm migrate version
 docker compose --profile migrate run --rm migrate up   # SAU KHI đã sao lưu DB (pg_dump)
 docker compose up -d redis kafka                       # chờ vài chục giây cho healthy
@@ -88,8 +89,20 @@ docker compose down                       # dừng (KHÔNG xóa dữ liệu; đ�
 
 ## Cập nhật / quay lại bản cũ
 
-Đổi các `*_TAG` trong `.env` sang bản mới, sao lưu DB, chạy `migrate up`, rồi `docker compose pull && docker compose up -d`.
-Quay lại: đặt lại tag cũ rồi `docker compose up -d`. Chi tiết và rủi ro migration xem `README.md`.
+Checkout tag mới của hai repo, ghi `LIVENTO_*_REF` và `LIVENTO_TAG` mới vào `.env`, sao lưu DB, `migrate up`, `scripts/preflight.sh`, rồi `docker compose build && docker compose up -d`.
+Quay lại: checkout tag cũ của hai repo, khôi phục giá trị cũ trong `.env`, `docker compose build && docker compose up -d`. Chi tiết và rủi ro migration xem `README.md`.
+
+## Checklist chế độ demo (để dùng sau; CHƯA kiểm chứng trên dịch vụ thật)
+
+API PR #22 đã merge (API main `a0f0580`, có `P0_MEDIA_JOIN_*` và migration 000046); Runtime main `4d0f4d3` có `cloud_lemonslice`.
+Điều kiện: checkout API đã chứa `a0f0580`; DB là PostgreSQL 16; đã `migrate up` tới 000046 bằng tài khoản migrator (có CREATEROLE);
+`livento_app` đã được cấp quyền theo `docs/runbooks/p0-media-join-database-roles.md`; Runtime dùng cùng project LiveKit.
+Bật lần lượt, mỗi lần MỘT cờ, rồi `docker compose up -d` và thử một session ngắn:
+1. `AI_RUNTIME_CONFIGURED=true`.
+2. `LIVENTO_P0_RESCUE_COMMANDS=true` (cần `AI_RUNTIME_ADMIN_TOKEN`; Runtime bật cùng giá trị).
+3. `P0_MEDIA_JOIN_ENABLED=true` (`P0_MEDIA_AVATAR_IDENTITY=lemonslice-avatar-agent` phải khớp Runtime).
+4. `FACEBOOK_LIVE_RTMP_ENABLED=true` chỉ khi chủ Page đồng ý phát thật.
+Máy AI: firewall chỉ cho IP của máy này; không mở route admin của Runtime ra internet.
 
 ## Lưu ý
 

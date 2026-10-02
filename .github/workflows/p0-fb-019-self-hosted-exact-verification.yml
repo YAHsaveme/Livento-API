@@ -463,7 +463,7 @@ jobs:
             if [ "$attempt" -eq 30 ]; then docker logs "$container" >&2 || true; exit 1; fi
             sleep 1
           done
-          for db in livento_find1_test livento_p0_fb_012_test livento_ai_request_test; do
+          for db in livento_016_test livento_find1_test livento_p0_fb_012_test livento_ai_request_test; do
             docker exec -e PGPASSWORD="$password" "$container" createdb -U postgres "$db"
           done
           ownerpw="$(openssl rand -hex 24)"
@@ -477,6 +477,7 @@ jobs:
             printf 'P0_FB_019_POSTGRES_CONTAINER=%s\n' "$container"
             printf 'P0_FB_019_BASE_URL=%s\n' "$base"
             printf 'LIVENTO_019_TEST_DATABASE_URL=%s/livento_019_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_016_TEST_DATABASE_URL=%s/livento_016_test?sslmode=disable\n' "$base"
             printf 'LIVENTO_019_TEST_OWNER_DATABASE_URL=postgres://l019_owner:%s@127.0.0.1:%s/livento_019_test?sslmode=disable\n' "$ownerpw" "$port"
             printf 'LIVENTO_019_TEST_APP_DATABASE_URL=postgres://l019_app:%s@127.0.0.1:%s/livento_019_test?sslmode=disable\n' "$apppw" "$port"
             printf 'P0_FB_019_OWNER_PW=%s\n' "$ownerpw"
@@ -503,6 +504,7 @@ jobs:
             test "$(ver "$url")" = "47"
           }
           # 000046 is not on main yet: the chain jumps 45 -> 47 and down 1 returns to 45.
+          check "${P0_FB_019_BASE_URL}/livento_016_test?sslmode=disable"
           check "${P0_FB_019_BASE_URL}/livento_find1_test?sslmode=disable"
           check "${P0_FB_019_BASE_URL}/livento_p0_fb_012_test?sslmode=disable"
           # The 019 database is migrated by the non-superuser owner, then the runbook grants are applied.

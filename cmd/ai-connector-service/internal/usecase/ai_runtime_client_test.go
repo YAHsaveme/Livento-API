@@ -72,6 +72,12 @@ func TestHTTPAIRuntimeClientSubmitLiveInput(t *testing.T) {
 	if len(gotReq.Events) != 1 || gotReq.Events[0].Payload.Text != "Hello" || gotReq.Events[0].Type != "viewer.comment" {
 		t.Fatalf("request = %#v", gotReq)
 	}
+	// P0-FB-013 F1: the per-event delivery outcomes only exist upstream when the
+	// caller opts in. Without this the deployed API can never observe not_ready,
+	// routed, consumed or queue_full, and the handler above would silently miss it.
+	if !gotReq.DeliveryOutcomesV1 {
+		t.Fatal("live-chat request did not carry delivery_outcomes_v1=true")
+	}
 	got := gotReq.Events[0]
 	if got.ContractVersion != "p0.v1" || got.TenantID != "tenant-1" || got.BusinessSessionID != "stream-1" || got.ConnectedAccountID != "page-1" || got.ExternalSessionID != "live-1" || got.SourceMessageID != "message-1" || got.ModerationRef != "queue-1" || got.Viewer.ViewerID != "viewer-1" || got.OccurredAt != float64(time.Date(2026, 9, 24, 2, 0, 0, 0, time.UTC).Unix()) {
 		t.Fatalf("serialized P0 event provenance = %#v", got)
@@ -292,5 +298,26 @@ func TestHTTPAIRuntimeClientUsesOperationalHealthRoutesWithoutAuth(t *testing.T)
 		if requests[index] != want[index] {
 			t.Fatalf("request %d = %#v, want %#v", index, requests[index], want[index])
 		}
+	}
+}
+
+// Codex r3 F2: internal lifecycle Stop carries the admin token in the internal
+// cleanup header (viewer auth stays the bearer), so a marked P0 session's
+// Runtime /stop accepts it while viewer-only callers cannot.
+func TestHTTPAIRuntimeClientStopSendsInternalCleanupHeader(t *testing.T) {
+	var auth, cleanup string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth, cleanup = r.Header.Get("Authorization"), r.Header.Get(RuntimeInternalCleanupHeader)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{
+		BaseURL: server.URL + "/api/v1/", ViewerKey: "viewer-secret", AdminKey: "admin-secret", Timeout: time.Second,
+	})
+	if err := client.Stop(context.Background(), "runtime-1"); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer viewer-secret" || cleanup != "admin-secret" {
+		t.Fatalf("auth=%q cleanup=%q", auth, cleanup)
 	}
 }

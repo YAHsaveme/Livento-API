@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"fmt"
+	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"strings"
 	"time"
@@ -211,6 +212,17 @@ func (u *streamUsecase) validateSession(session *domain.StreamSession, now time.
 	if !domain.IsValidPlatform(session.Platform) {
 		return fmt.Errorf("%w: unsupported platform %q", domain.ErrValidation, session.Platform)
 	}
+	if session.Platform == domain.PlatformFacebook {
+		if strings.TrimSpace(session.PlatformConnectionID) == "" {
+			return fmt.Errorf("%w: platform_connection_id is required for Facebook", domain.ErrValidation)
+		}
+		if _, err := uuid.Parse(session.PlatformConnectionID); err != nil {
+			return fmt.Errorf("%w: platform_connection_id must be a UUID", domain.ErrValidation)
+		}
+		if session.AutoStart {
+			return fmt.Errorf("%w: Facebook sessions cannot auto-start during provisioning", domain.ErrValidation)
+		}
+	}
 	if !session.Status.Valid() {
 		return fmt.Errorf("%w: %s", domain.ErrInvalidStatus, session.Status)
 	}
@@ -244,10 +256,13 @@ func (u *streamUsecase) validateRunnable(session *domain.StreamSession) error {
 	if session.AIHostID == "" || session.AIHostConfigID == "" {
 		return fmt.Errorf("%w: ai host and config must be pinned before start", domain.ErrValidation)
 	}
-	if session.Platform != domain.PlatformTikTok {
+	if session.Platform != domain.PlatformTikTok && session.Platform != domain.PlatformFacebook {
 		return fmt.Errorf("%w: unsupported platform %q", domain.ErrValidation, session.Platform)
 	}
-	if session.PlatformAccountID == "" {
+	if session.Platform == domain.PlatformFacebook && session.PlatformConnectionID == "" {
+		return domain.ErrPlatformBindingDenied
+	}
+	if session.PlatformAccountID == "" || session.PlatformAccountID == "pending-connection" {
 		return fmt.Errorf("%w: platform_account_id is required before start", domain.ErrValidation)
 	}
 	return nil
@@ -259,14 +274,15 @@ func (u *streamUsecase) publish(ctx context.Context, eventType string, session *
 		castSize = 1
 	}
 	payload := map[string]any{
-		"status":              session.Status,
-		"ai_host_id":          session.AIHostID,
-		"ai_host_config_id":   session.AIHostConfigID,
-		"platform":            session.Platform,
-		"platform_account_id": session.PlatformAccountID,
-		"scheduled_start_at":  session.ScheduledStartAt,
-		"auto_start":          session.AutoStart,
-		"cast_size":           castSize,
+		"status":                 session.Status,
+		"ai_host_id":             session.AIHostID,
+		"ai_host_config_id":      session.AIHostConfigID,
+		"platform":               session.Platform,
+		"platform_account_id":    session.PlatformAccountID,
+		"platform_connection_id": session.PlatformConnectionID,
+		"scheduled_start_at":     session.ScheduledStartAt,
+		"auto_start":             session.AutoStart,
+		"cast_size":              castSize,
 	}
 	if session.ScheduledEndAt != nil {
 		payload["scheduled_end_at"] = session.ScheduledEndAt

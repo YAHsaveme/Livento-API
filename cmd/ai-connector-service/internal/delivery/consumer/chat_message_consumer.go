@@ -62,6 +62,20 @@ func (c *ChatMessageConsumer) Handle(ctx context.Context, event eventbus.Event) 
 		return nil
 	}
 
+	if domain.IsLiveChatStatusRetryable(result.Status) {
+		c.logger.Warn("live chat delivery outcome is unresolved; not acknowledging as delivered",
+			"event_id", result.EventID,
+			"tenant_id", result.TenantID,
+			"session_id", result.SessionID,
+			"ai_session_id", result.AISessionID,
+			"idempotency_key", result.IdempotencyKey,
+			"status", result.Status,
+			"reason", result.Reason,
+			"attempts", result.Attempts,
+		)
+		return &domain.LiveChatRetryableError{Status: result.Status, Reason: result.Reason}
+	}
+
 	c.logger.Info("chat event sent to AI runtime",
 		"event_id", result.EventID,
 		"tenant_id", result.TenantID,

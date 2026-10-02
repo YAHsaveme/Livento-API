@@ -38,20 +38,27 @@ func (r *fakeLiveInputRuntime) SubmitLiveInput(ctx context.Context, aiSessionID 
 }
 
 type fakeAIRequestStore struct {
-	claim           *domain.AIRequestClaim
-	claimErr        error
-	completeErr     error
-	failErr         error
-	claimedRecord   *domain.AIRequestRecord
-	lockUntil       time.Time
-	completeCalls   int
-	completedTenant string
-	completedKey    string
-	completedPatch  domain.AIRequestCompletion
-	failCalls       int
-	failedTenant    string
-	failedKey       string
-	failedPatch     domain.AIRequestFailure
+	claim            *domain.AIRequestClaim
+	claimErr         error
+	completeErr      error
+	failErr          error
+	claimedRecord    *domain.AIRequestRecord
+	lockUntil        time.Time
+	completeCalls    int
+	completedTenant  string
+	completedKey     string
+	completedAttempt int
+	completedPatch   domain.AIRequestCompletion
+	failCalls        int
+	failedTenant     string
+	failedKey        string
+	failedAttempt    int
+	failedPatch      domain.AIRequestFailure
+	releaseCalls     int
+	releaseErr       error
+	releasedTenant   string
+	releasedKey      string
+	releasedAttempt  int
 }
 
 type fakeLiveChatContextBuilder struct {
@@ -90,10 +97,11 @@ func (s *fakeAIRequestStore) ClaimAIRequest(_ context.Context, record *domain.AI
 	return &domain.AIRequestClaim{Record: record, Acquired: true}, nil
 }
 
-func (s *fakeAIRequestStore) CompleteAIRequest(_ context.Context, tenantID, idempotencyKey string, patch domain.AIRequestCompletion) (*domain.AIRequestRecord, error) {
+func (s *fakeAIRequestStore) CompleteAIRequest(_ context.Context, tenantID, idempotencyKey string, attemptCount int, patch domain.AIRequestCompletion) (*domain.AIRequestRecord, error) {
 	s.completeCalls++
 	s.completedTenant = tenantID
 	s.completedKey = idempotencyKey
+	s.completedAttempt = attemptCount
 	s.completedPatch = patch
 	if s.completeErr != nil {
 		return nil, s.completeErr
@@ -108,19 +116,39 @@ func (s *fakeAIRequestStore) CompleteAIRequest(_ context.Context, tenantID, idem
 	}, nil
 }
 
-func (s *fakeAIRequestStore) FailAIRequest(_ context.Context, tenantID, idempotencyKey string, patch domain.AIRequestFailure) (*domain.AIRequestRecord, error) {
+func (s *fakeAIRequestStore) FailAIRequest(_ context.Context, tenantID, idempotencyKey string, attemptCount int, patch domain.AIRequestFailure) (*domain.AIRequestRecord, error) {
 	s.failCalls++
 	s.failedTenant = tenantID
 	s.failedKey = idempotencyKey
+	s.failedAttempt = attemptCount
 	s.failedPatch = patch
 	if s.failErr != nil {
 		return nil, s.failErr
 	}
+	status := patch.Status
+	if status == "" {
+		status = domain.AIRequestStatusFailed
+	}
 	return &domain.AIRequestRecord{
 		TenantID:       tenantID,
 		IdempotencyKey: idempotencyKey,
-		Status:         domain.AIRequestStatusFailed,
+		Status:         status,
 		ErrorMessage:   patch.ErrorMessage,
+	}, nil
+}
+
+func (s *fakeAIRequestStore) ReleaseAIRequestClaim(_ context.Context, tenantID, idempotencyKey string, attemptCount int, releasedAt time.Time) (*domain.AIRequestRecord, error) {
+	s.releaseCalls++
+	s.releasedTenant = tenantID
+	s.releasedKey = idempotencyKey
+	s.releasedAttempt = attemptCount
+	if s.releaseErr != nil {
+		return nil, s.releaseErr
+	}
+	return &domain.AIRequestRecord{
+		TenantID:       tenantID,
+		IdempotencyKey: idempotencyKey,
+		Status:         domain.AIRequestStatusProcessing,
 	}, nil
 }
 
@@ -206,6 +234,48 @@ func TestLiveChatInputUsecaseHandleChatEventCallsRuntime(t *testing.T) {
 	}
 	if store.completedPatch.AIJobID != "ai-job-1" {
 		t.Fatalf("completed ai job = %s, want ai-job-1", store.completedPatch.AIJobID)
+	}
+	if store.completedAttempt != 1 {
+		t.Fatalf("completed attempt = %d, want the granted claim attempt 1", store.completedAttempt)
+	}
+}
+
+// A reclaim grants a later attempt number than the record the worker offered.
+// The write must be fenced on what the store actually granted, otherwise the
+// fence would refuse the very write that legitimately owns the lease.
+func TestLiveChatInputUsecaseWritesWithTheGrantedClaimAttempt(t *testing.T) {
+	runtime := &fakeLiveInputRuntime{}
+	store := &fakeAIRequestStore{
+		claim: &domain.AIRequestClaim{
+			Record:    &domain.AIRequestRecord{TenantID: "tenant-1", IdempotencyKey: "idem-1", AttemptCount: 2},
+			Acquired:  true,
+			Duplicate: true,
+		},
+	}
+	uc := NewLiveChatInputUsecase(runtime, nil, LiveChatInputOptions{
+		IdempotencyStore: store,
+	})
+
+	if _, err := uc.HandleChatEvent(context.Background(), eventbus.Event{
+		EventID:   "evt-chat-1",
+		EventType: domain.TopicChatMessageApproved,
+		TenantID:  "tenant-1",
+		SessionID: "stream-1",
+		Payload: map[string]any{
+			"request_id":          "req-chat-1",
+			"idempotency_key":     "idem-1",
+			"tenant_id":           "tenant-1",
+			"session_id":          "stream-1",
+			"ai_session_id":       "ai-sess-1",
+			"platform":            "tiktok",
+			"platform_message_id": "msg-1",
+			"message":             "Hello",
+		},
+	}); err != nil {
+		t.Fatalf("HandleChatEvent() error = %v", err)
+	}
+	if store.completedAttempt != 2 {
+		t.Fatalf("completed attempt = %d, want the reclaimed claim attempt 2", store.completedAttempt)
 	}
 }
 

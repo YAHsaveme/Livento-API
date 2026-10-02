@@ -38,15 +38,25 @@ const (
 	schedulerMetadataTimeoutStatus = "timeout_status"
 )
 
+// DefaultExecutionProbeTimeout must exceed ai-connector AI_RUNTIME_PROBE_TIMEOUT
+// (8s) so the probe classification reaches stream-service.
+const DefaultExecutionProbeTimeout = 12 * time.Second
+
 type Clock interface {
 	Now() time.Time
 }
 
 type Options struct {
-	Clock                Clock
-	DefaultMaxDuration   time.Duration
-	StartGracePeriod     time.Duration
-	DefaultListPageLimit int
+	Clock              Clock
+	DefaultMaxDuration time.Duration
+	StartGracePeriod   time.Duration
+	// ExecutionUnreachableGrace bounds how long an unreachable Runtime keeps a
+	// marked live stream closed to the owner business routes (default 2m).
+	ExecutionUnreachableGrace time.Duration
+	// ExecutionProber answers the end-time probe; nil fails closed.
+	ExecutionProber       domain.ExecutionProber
+	ExecutionProbeTimeout time.Duration
+	DefaultListPageLimit  int
 }
 
 type realClock struct{}
@@ -79,6 +89,12 @@ func NewStreamUsecase(repo domain.StreamRepository, publisher domain.EventPublis
 	if opts.StartGracePeriod <= 0 {
 		opts.StartGracePeriod = defaultStartGracePeriod
 	}
+	if opts.ExecutionUnreachableGrace <= 0 {
+		opts.ExecutionUnreachableGrace = defaultExecutionUnreachableGrace
+	}
+	if opts.ExecutionProbeTimeout <= 0 {
+		opts.ExecutionProbeTimeout = DefaultExecutionProbeTimeout
+	}
 	if opts.DefaultListPageLimit <= 0 {
 		opts.DefaultListPageLimit = defaultListLimit
 	}
@@ -108,35 +124,47 @@ func (u *streamUsecase) CreateSession(ctx context.Context, tenantID, actorID str
 		return nil, fmt.Errorf("%w: create supports only draft or scheduled status", domain.ErrInvalidStatus)
 	}
 
-	autoStart := true
-	if req.AutoStart != nil {
-		autoStart = *req.AutoStart
-	}
-
 	platform := strings.TrimSpace(req.Platform)
 	if platform == "" {
 		platform = domain.PlatformTikTok
 	}
+	if platform != domain.PlatformFacebook && strings.TrimSpace(req.PlatformConnectionID) != "" {
+		return nil, fmt.Errorf("%w: platform_connection_id is supported only for Facebook sessions", domain.ErrValidation)
+	}
+
+	autoStart := true
+	if platform == domain.PlatformFacebook {
+		// Provisioning a Facebook session is intentionally not a readiness or
+		// launch action. Later Phase C work owns any supported start path.
+		autoStart = false
+	}
+	if req.AutoStart != nil {
+		autoStart = *req.AutoStart
+	}
+	if platform == domain.PlatformFacebook && autoStart {
+		return nil, fmt.Errorf("%w: Facebook sessions cannot auto-start during provisioning", domain.ErrValidation)
+	}
 
 	session := &domain.StreamSession{
-		ID:                uuid.New().String(),
-		TenantID:          strings.TrimSpace(tenantID),
-		AIHostID:          strings.TrimSpace(req.AIHostID),
-		AIHostConfigID:    strings.TrimSpace(req.AIHostConfigID),
-		Title:             strings.TrimSpace(req.Title),
-		Description:       strings.TrimSpace(req.Description),
-		Platform:          platform,
-		PlatformAccountID: strings.TrimSpace(req.PlatformAccountID),
-		Status:            status,
-		AutoStart:         autoStart,
-		Priority:          req.Priority,
-		ScheduledStartAt:  req.ScheduledStartAt.UTC(),
-		ScheduledEndAt:    normalizeTimePtr(req.ScheduledEndAt),
-		Metadata:          cloneMetadata(req.Metadata),
-		CreatedBy:         strings.TrimSpace(actorID),
-		UpdatedBy:         strings.TrimSpace(actorID),
-		CreatedAt:         now,
-		UpdatedAt:         now,
+		ID:                   uuid.New().String(),
+		TenantID:             strings.TrimSpace(tenantID),
+		AIHostID:             strings.TrimSpace(req.AIHostID),
+		AIHostConfigID:       strings.TrimSpace(req.AIHostConfigID),
+		Title:                strings.TrimSpace(req.Title),
+		Description:          strings.TrimSpace(req.Description),
+		Platform:             platform,
+		PlatformAccountID:    strings.TrimSpace(req.PlatformAccountID),
+		PlatformConnectionID: strings.TrimSpace(req.PlatformConnectionID),
+		Status:               status,
+		AutoStart:            autoStart,
+		Priority:             req.Priority,
+		ScheduledStartAt:     req.ScheduledStartAt.UTC(),
+		ScheduledEndAt:       normalizeTimePtr(req.ScheduledEndAt),
+		Metadata:             canonicalSessionMetadata(platform, req.Metadata, strings.TrimSpace(req.PlatformConnectionID), strings.TrimSpace(req.PlatformAccountID)),
+		CreatedBy:            strings.TrimSpace(actorID),
+		UpdatedBy:            strings.TrimSpace(actorID),
+		CreatedAt:            now,
+		UpdatedAt:            now,
 	}
 
 	castInput := req.Cast
@@ -183,6 +211,12 @@ func (u *streamUsecase) DuplicateSession(ctx context.Context, tenantID, sourceSe
 	source, err := u.repo.GetSession(ctx, strings.TrimSpace(tenantID), strings.TrimSpace(sourceSessionID))
 	if err != nil {
 		return nil, err
+	}
+	if source.Platform == domain.PlatformFacebook {
+		// A copied Facebook project would have no verified destination. Requiring
+		// the supported create path keeps the Page/connection relationship
+		// authoritative instead of producing an unbound placeholder session.
+		return nil, fmt.Errorf("%w: Facebook sessions must be provisioned with a verified connection and Page", domain.ErrValidation)
 	}
 	now := u.clock.Now()
 	title := strings.TrimSpace(req.Title)
@@ -288,33 +322,35 @@ func hashCreateSession(session *domain.StreamSession) (string, error) {
 		})
 	}
 	payload := struct {
-		AIHostID          string              `json:"ai_host_id"`
-		AIHostConfigID    string              `json:"ai_host_config_id"`
-		Title             string              `json:"title"`
-		Description       string              `json:"description"`
-		Platform          string              `json:"platform"`
-		PlatformAccountID string              `json:"platform_account_id"`
-		Status            domain.StreamStatus `json:"status"`
-		AutoStart         bool                `json:"auto_start"`
-		Priority          int                 `json:"priority"`
-		ScheduledStartAt  time.Time           `json:"scheduled_start_at"`
-		ScheduledEndAt    *time.Time          `json:"scheduled_end_at"`
-		Metadata          map[string]any      `json:"metadata"`
-		Cast              []hashCastMember    `json:"cast"`
+		AIHostID             string              `json:"ai_host_id"`
+		AIHostConfigID       string              `json:"ai_host_config_id"`
+		Title                string              `json:"title"`
+		Description          string              `json:"description"`
+		Platform             string              `json:"platform"`
+		PlatformAccountID    string              `json:"platform_account_id"`
+		PlatformConnectionID string              `json:"platform_connection_id"`
+		Status               domain.StreamStatus `json:"status"`
+		AutoStart            bool                `json:"auto_start"`
+		Priority             int                 `json:"priority"`
+		ScheduledStartAt     time.Time           `json:"scheduled_start_at"`
+		ScheduledEndAt       *time.Time          `json:"scheduled_end_at"`
+		Metadata             map[string]any      `json:"metadata"`
+		Cast                 []hashCastMember    `json:"cast"`
 	}{
-		AIHostID:          session.AIHostID,
-		AIHostConfigID:    session.AIHostConfigID,
-		Title:             session.Title,
-		Description:       session.Description,
-		Platform:          session.Platform,
-		PlatformAccountID: session.PlatformAccountID,
-		Status:            session.Status,
-		AutoStart:         session.AutoStart,
-		Priority:          session.Priority,
-		ScheduledStartAt:  session.ScheduledStartAt,
-		ScheduledEndAt:    session.ScheduledEndAt,
-		Metadata:          session.Metadata,
-		Cast:              cast,
+		AIHostID:             session.AIHostID,
+		AIHostConfigID:       session.AIHostConfigID,
+		Title:                session.Title,
+		Description:          session.Description,
+		Platform:             session.Platform,
+		PlatformAccountID:    session.PlatformAccountID,
+		PlatformConnectionID: session.PlatformConnectionID,
+		Status:               session.Status,
+		AutoStart:            session.AutoStart,
+		Priority:             session.Priority,
+		ScheduledStartAt:     session.ScheduledStartAt,
+		ScheduledEndAt:       session.ScheduledEndAt,
+		Metadata:             session.Metadata,
+		Cast:                 cast,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -322,4 +358,29 @@ func hashCreateSession(session *domain.StreamSession) (string, error) {
 	}
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func canonicalSessionMetadata(platform string, metadata map[string]any, connectionID, pageID string) map[string]any {
+	canonical := cloneMetadata(metadata)
+	if platform != domain.PlatformFacebook {
+		return canonical
+	}
+	if canonical == nil {
+		canonical = make(map[string]any)
+	}
+
+	// The request can select a connection, but cannot assert ownership or
+	// readiness through arbitrary metadata. Those values are server-owned and
+	// the connection/Page is checked again inside the persistence transaction.
+	for _, key := range []string{
+		"tenant_id", "platform_connection_id", "platform_account_id", "page_id",
+		"runtime_ready", "media_ready", "viewer_ready", "runnable",
+	} {
+		delete(canonical, key)
+	}
+	canonical["facebook_provisioning"] = map[string]any{
+		"connection_id": connectionID,
+		"page_id":       pageID,
+	}
+	return canonical
 }

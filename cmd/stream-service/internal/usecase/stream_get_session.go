@@ -48,6 +48,9 @@ func (u *streamUsecase) UpdateSession(ctx context.Context, tenantID, sessionID, 
 		session.Description = strings.TrimSpace(*req.Description)
 	}
 	if req.PlatformAccountID != nil {
+		if session.Platform == domain.PlatformFacebook && strings.TrimSpace(*req.PlatformAccountID) != session.PlatformAccountID {
+			return nil, fmt.Errorf("%w: Facebook Page is immutable after verified provisioning", domain.ErrPlatformBindingDenied)
+		}
 		session.PlatformAccountID = strings.TrimSpace(*req.PlatformAccountID)
 	}
 	if req.AutoStart != nil {
@@ -65,6 +68,10 @@ func (u *streamUsecase) UpdateSession(ctx context.Context, tenantID, sessionID, 
 	}
 	if req.Metadata != nil {
 		session.Metadata = cloneMetadata(req.Metadata)
+	}
+	if session.Platform == domain.PlatformFacebook {
+		// Binding and readiness metadata stay server-owned across every edit.
+		session.Metadata = canonicalSessionMetadata(session.Platform, session.Metadata, session.PlatformConnectionID, session.PlatformAccountID)
 	}
 
 	session.UpdatedBy = strings.TrimSpace(actorID)
@@ -125,6 +132,11 @@ func (u *streamUsecase) StartSession(ctx context.Context, tenantID, sessionID, a
 	if err := u.validateRunnable(session); err != nil {
 		return nil, err
 	}
+	if session.Platform == domain.PlatformFacebook {
+		return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusPreparing, actorID,
+			defaultReason(req.Reason, "start_requested"), domain.EventSessionPrepareRequested,
+			domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)}, facebookStartCheck)
+	}
 	return u.transition(ctx, tenantID, sessionID,
 		[]domain.StreamStatus{domain.StatusDraft, domain.StatusScheduled},
 		domain.StatusPreparing,
@@ -156,18 +168,19 @@ func (u *streamUsecase) GoLive(ctx context.Context, tenantID, sessionID, actorID
 			ActualStartAt:     &now,
 			Metadata:          cloneMetadata(req.Metadata),
 		},
-		goLiveCheck,
+		goLiveCheck(strings.TrimSpace(req.ExternalSessionID)),
 	)
 }
 
 func (u *streamUsecase) PauseSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusLive},
+	// P0-FB-016 / FLAG-016-1: P0 streams reject business pause; legacy unchanged.
+	return u.readinessTransition(ctx, tenantID, sessionID,
 		domain.StatusPaused,
 		actorID,
 		defaultReason(req.Reason, "paused_by_operator"),
 		domain.EventSessionPaused,
 		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
+		pauseCheck,
 	)
 }
 
@@ -183,26 +196,26 @@ func (u *streamUsecase) ResumeSession(ctx context.Context, tenantID, sessionID, 
 }
 
 func (u *streamUsecase) RequestStopSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused},
-		domain.StatusEnding,
-		actorID,
-		defaultReason(req.Reason, "stop_requested"),
-		domain.EventSessionStopRequested,
-		domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
-	)
+	reason := defaultReason(req.Reason, "stop_requested")
+	return u.probed(ctx, tenantID, sessionID, func(probe string) (*domain.StreamSession, error) {
+		return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnding, actorID, reason,
+			domain.EventSessionStopRequested,
+			domain.StatusPatch{Metadata: cloneMetadata(req.Metadata)},
+			u.businessEndCheck(probe, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused),
+		)
+	})
 }
 
 func (u *streamUsecase) CompleteSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
 	now := u.clock.Now()
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusEnding, domain.StatusLive, domain.StatusPaused},
-		domain.StatusEnded,
-		actorID,
-		defaultReason(req.Reason, "ended"),
-		domain.EventSessionEnded,
-		domain.StatusPatch{ActualEndAt: &now, Metadata: cloneMetadata(req.Metadata)},
-	)
+	reason := defaultReason(req.Reason, "ended")
+	return u.probed(ctx, tenantID, sessionID, func(probe string) (*domain.StreamSession, error) {
+		return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusEnded, actorID, reason,
+			domain.EventSessionEnded,
+			domain.StatusPatch{ActualEndAt: &now, Metadata: cloneMetadata(req.Metadata)},
+			u.businessEndCheck(probe, domain.StatusEnding, domain.StatusLive, domain.StatusPaused),
+		)
+	})
 }
 
 func (u *streamUsecase) CancelSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.TransitionRequest) (*domain.StreamSession, error) {
@@ -226,18 +239,17 @@ func (u *streamUsecase) FailSession(ctx context.Context, tenantID, sessionID, ac
 	}
 
 	now := u.clock.Now()
-	return u.transition(ctx, tenantID, sessionID,
-		[]domain.StreamStatus{domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding},
-		domain.StatusFailed,
-		actorID,
-		reason,
-		domain.EventSessionFailed,
-		domain.StatusPatch{
-			FailureReason: reason,
-			ActualEndAt:   &now,
-			Metadata:      cloneMetadata(req.Metadata),
-		},
-	)
+	return u.probed(ctx, tenantID, sessionID, func(probe string) (*domain.StreamSession, error) {
+		return u.readinessTransition(ctx, tenantID, sessionID, domain.StatusFailed, actorID, reason,
+			domain.EventSessionFailed,
+			domain.StatusPatch{
+				FailureReason: reason,
+				ActualEndAt:   &now,
+				Metadata:      cloneMetadata(req.Metadata),
+			},
+			u.businessEndCheck(probe, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding),
+		)
+	})
 }
 
 func (u *streamUsecase) EmergencyStop(ctx context.Context, tenantID, sessionID, actorID string, req domain.EmergencyStopSessionRequest) (*domain.StreamSession, error) {
@@ -267,6 +279,20 @@ func (u *streamUsecase) EmergencyStop(ctx context.Context, tenantID, sessionID, 
 
 	if session.Status.Terminal() && !(session.Status == domain.StatusFailed && session.FailureReason == reasonEmergencyStop) {
 		return nil, domain.ErrTerminalSession
+	}
+
+	// P0-FB-016: a P0 stream ends as ending(merchant_emergency_end), never
+	// failed; the lifecycle consumer tears the Runtime down on stop_requested.
+	p0, err := u.p0EmergencyStop(ctx, tenantID, sessionID, actorID, emergencyStopMetadata(req.Metadata, map[string]any{
+		"reason": reason, "severity": severity, "source": source, "actor_id": strings.TrimSpace(actorID),
+		"requested_at": now, "session_status_before": session.Status,
+		"correlation_id": strings.TrimSpace(req.CorrelationID), "idempotency_key": strings.TrimSpace(req.IdempotencyKey),
+	}))
+	if !errors.Is(err, errLegacyEmergencyStop) {
+		if err != nil && session.Status == domain.StatusEnding && errors.Is(err, domain.ErrInvalidStatusTransition) {
+			return session, nil // already ending: idempotent
+		}
+		return p0, err
 	}
 
 	runtimeResult := u.terminateRuntimeWithResult(ctx, tenantID, sessionID)

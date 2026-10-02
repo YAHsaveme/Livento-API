@@ -29,6 +29,11 @@ type StreamRuntimeNotifier interface {
 	MarkRuntimeFailed(ctx context.Context, req StreamRuntimeFailedNotification) error
 }
 
+// StreamRuntimeFailedNotifier is the failed half of StreamRuntimeNotifier.
+type StreamRuntimeFailedNotifier interface {
+	MarkRuntimeFailed(ctx context.Context, req StreamRuntimeFailedNotification) error
+}
+
 type StreamRuntimeReadyNotification struct {
 	TenantID        string `json:"tenant_id"`
 	StreamSessionID string `json:"stream_session_id"`
@@ -296,6 +301,45 @@ func (n *HTTPStreamRuntimeNotifier) MarkRuntimeFailed(ctx context.Context, req S
 	return n.post(ctx, "/internal/ai/runtime-failed", req)
 }
 
+// StreamExecutionEndingNotification reports Runtime ENDING after an applied
+// End or Emergency End for the named generation (C-RESCUE-CMD-001).
+type StreamExecutionEndingNotification struct {
+	TenantID        string `json:"tenant_id"`
+	StreamSessionID string `json:"stream_session_id"`
+	Generation      string `json:"generation"`
+	Reason          string `json:"reason"`
+}
+
+type StreamExecutionEndingNotifier interface {
+	MarkExecutionEnding(ctx context.Context, req StreamExecutionEndingNotification) error
+}
+
+func (n *HTTPStreamRuntimeNotifier) MarkExecutionEnding(ctx context.Context, req StreamExecutionEndingNotification) error {
+	var err error
+	for attempt := 0; attempt < executionEndingAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(executionEndingBackoff * time.Duration(attempt)):
+			}
+		}
+		if err = n.post(ctx, "/internal/ai/execution-ending", req); err == nil || !errors.Is(err, errRetryableCallback) {
+			return err
+		}
+	}
+	return err
+}
+
+// The execution-ending callback is sent once per applied End, so transport and
+// 5xx failures are retried a bounded number of times; 409 and other 4xx are terminal.
+const executionEndingAttempts = 4
+
+var (
+	executionEndingBackoff = 500 * time.Millisecond
+	errRetryableCallback   = errors.New("retryable stream callback failure")
+)
+
 func (n *HTTPStreamRuntimeNotifier) post(ctx context.Context, path string, payload any) error {
 	if n == nil || n.baseURL == "" {
 		return fmt.Errorf("stream service URL is not configured")
@@ -314,11 +358,14 @@ func (n *HTTPStreamRuntimeNotifier) post(ctx context.Context, path string, paylo
 	}
 	resp, err := n.httpClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("send stream runtime notification: %w", err)
+		return fmt.Errorf("send stream runtime notification: %w: %w", errRetryableCallback, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusConflict {
 		return fmt.Errorf("%w: HTTP 409", ErrStreamCallbackRejected)
+	}
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return fmt.Errorf("%w: stream service returned HTTP %d", errRetryableCallback, resp.StatusCode)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("stream service returned HTTP %d", resp.StatusCode)

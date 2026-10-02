@@ -17,6 +17,16 @@ func (r *memoryRepo) TransitionWithRuntimeReadiness(ctx context.Context, tenantI
 	return r.transitionWithReadiness(ctx, tenantID, sessionID, to, patch, check, domain.RuntimeReadiness{CatalogPreparationMode: "legacy"})
 }
 
+func (r *memoryRepo) GetSessionReadiness(ctx context.Context, tenantID, sessionID string) (*domain.StreamSession, domain.RuntimeReadiness, error) {
+	session, err := r.GetSession(ctx, tenantID, sessionID)
+	return session, domain.RuntimeReadiness{CatalogPreparationMode: "legacy"}, err
+}
+
+func (r *gatedRepo) GetSessionReadiness(ctx context.Context, tenantID, sessionID string) (*domain.StreamSession, domain.RuntimeReadiness, error) {
+	session, err := r.GetSession(ctx, tenantID, sessionID)
+	return session, r.readiness, err
+}
+
 func (r *memoryRepo) transitionWithReadiness(ctx context.Context, tenantID, sessionID string, to domain.StreamStatus, patch domain.StatusPatch, check domain.ReadinessCheck, readiness domain.RuntimeReadiness) (*domain.StreamSession, error) {
 	session, ok := r.sessions[sessionID]
 	if !ok || session.TenantID != tenantID {

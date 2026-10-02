@@ -12,7 +12,7 @@ import (
 
 type runtimeExecutionControl interface {
 	GetExecution(context.Context, string, string) (executioncontract.State, executioncontract.Capabilities, error)
-	RequestExecutionCommand(context.Context, string, string, string, string, executioncontract.Command, time.Time) (executioncontract.CommandOutcome, bool, error)
+	RequestExecutionCommand(context.Context, string, string, string, string, executioncontract.Command, time.Time, string) (executioncontract.CommandOutcome, bool, error)
 }
 
 func (h *AIRuntimeHandler) GetExecution(w http.ResponseWriter, r *http.Request) {
@@ -46,9 +46,10 @@ func (h *AIRuntimeHandler) RequestExecutionCommand(w http.ResponseWriter, r *htt
 	}
 	var input struct {
 		executioncontract.Identity
-		CommandID   string                    `json:"command_id"`
-		Command     executioncontract.Command `json:"command"`
-		RequestedAt time.Time                 `json:"requested_at"`
+		CommandID          string                    `json:"command_id"`
+		Command            executioncontract.Command `json:"command"`
+		RequestedAt        time.Time                 `json:"requested_at"`
+		ExpectedGeneration string                    `json:"expected_generation"`
 	}
 	if err := decodeRuntimeJSON(r, &input, true); err != nil {
 		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", err.Error())
@@ -79,7 +80,11 @@ func (h *AIRuntimeHandler) RequestExecutionCommand(w http.ResponseWriter, r *htt
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "requested_at is required")
 		return
 	}
-	outcome, replayed, err := control.RequestExecutionCommand(r.Context(), tenantID, sessionID, actorID, input.CommandID, input.Command, input.RequestedAt)
+	if strings.TrimSpace(input.ExpectedGeneration) == "" {
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "expected_generation is required")
+		return
+	}
+	outcome, replayed, err := control.RequestExecutionCommand(r.Context(), tenantID, sessionID, actorID, input.CommandID, input.Command, input.RequestedAt, input.ExpectedGeneration)
 	if err != nil {
 		h.writeError(w, r, err)
 		return

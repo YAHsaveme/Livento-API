@@ -47,6 +47,7 @@ func NewInternalAIRuntimeHandler(streams domain.StreamUsecase, secret string, lo
 func (h *InternalAIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/runtime-ready", h.MarkReady)
 	r.Post("/runtime-failed", h.MarkFailed)
+	r.Post("/execution-ending", h.MarkExecutionEnding)
 }
 
 func (h *InternalAIRuntimeHandler) MarkReady(w http.ResponseWriter, r *http.Request) {
@@ -109,8 +110,17 @@ func (h *InternalAIRuntimeHandler) MarkFailed(w http.ResponseWriter, r *http.Req
 	response.JSON(w, r, http.StatusOK, session)
 }
 
+// ai-connector treats 409 as a final rejection and retries anything else, so
+// a revoked binding is a conflict and a contended binding lock is a 503.
 func (h *InternalAIRuntimeHandler) writeReadinessError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
+	case errors.Is(err, domain.ErrPlatformBindingDenied):
+		response.Error(w, r, http.StatusConflict, "PLATFORM_BINDING_FORBIDDEN", "Facebook connection or Page is not authorized")
+	case errors.Is(err, domain.ErrFacebookLiveBindingRequired):
+		response.Error(w, r, http.StatusConflict, "FACEBOOK_LIVE_BINDING_REQUIRED", "a usable Facebook Live binding is required")
+	case errors.Is(err, domain.ErrFacebookLiveBindingBusy):
+		w.Header().Set("Retry-After", "1")
+		response.Error(w, r, http.StatusServiceUnavailable, "FACEBOOK_LIVE_BINDING_BUSY", "Facebook Live binding is being updated; retry")
 	case errors.Is(err, domain.ErrStaleRuntimeGeneration):
 		response.Error(w, r, http.StatusConflict, "STALE_GENERATION", "runtime generation does not match current execution")
 	case errors.Is(err, domain.ErrReadinessEvidenceRequired):
@@ -142,4 +152,39 @@ func (h *InternalAIRuntimeHandler) writeTransitionError(w http.ResponseWriter, r
 		h.logger.Error("AI runtime stream transition failed", "error", err)
 		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "AI runtime stream transition failed")
 	}
+}
+
+// MarkExecutionEnding: ai-connector observed Runtime ENDING after an applied
+// End/Emergency End (C-RESCUE-CMD-001). Idempotent for an already-ending stream.
+func (h *InternalAIRuntimeHandler) MarkExecutionEnding(w http.ResponseWriter, r *http.Request) {
+	if !h.authorized(w, r) {
+		return
+	}
+	var req runtimeFailedRequest
+	if err := decodeJSON(r, &req); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid execution-ending payload")
+		return
+	}
+	if strings.TrimSpace(req.TenantID) == "" || strings.TrimSpace(req.StreamSessionID) == "" || strings.TrimSpace(req.Generation) == "" {
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id, stream_session_id and generation are required")
+		return
+	}
+	session, err := h.streams.EndFromExecution(r.Context(), req.TenantID, req.StreamSessionID, domain.RuntimeCallback{
+		Generation: req.Generation, Reason: req.Reason,
+	})
+	if err != nil {
+		if h.writeReadinessError(w, r, err) {
+			return
+		}
+		if errors.Is(err, domain.ErrInvalidStatusTransition) {
+			existing, getErr := h.streams.GetSession(r.Context(), req.TenantID, req.StreamSessionID)
+			if getErr == nil && existing.Status == domain.StatusEnding {
+				response.JSON(w, r, http.StatusOK, existing)
+				return
+			}
+		}
+		h.writeTransitionError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, session)
 }

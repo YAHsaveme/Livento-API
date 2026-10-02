@@ -211,11 +211,12 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
       responses:
         "202": { description: Preparation requested }
-        "409": { description: Invalid lifecycle transition }
+        "403": { description: PLATFORM_BINDING_FORBIDDEN - connection revoked, expired, or mismatched }
+        "409": { description: "Invalid transition, FACEBOOK_LIVE_BINDING_REQUIRED, or retryable FACEBOOK_LIVE_BINDING_BUSY" }
   /api/v1/workspaces/{tenantID}/streams/{sessionID}/ready:
     post:
       tags: [Stream Sessions]
-      summary: Mark provider, cast, media and destinations ready
+      summary: Confirm dependency readiness from current server-owned merchant and platform bindings
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/TenantID"
@@ -223,7 +224,7 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
       responses:
         "200": { description: Session ready }
-        "409": { description: Invalid lifecycle transition }
+        "409": { description: "Invalid transition, READINESS_EVIDENCE_REQUIRED, or FACEBOOK_LIVE_BINDING_REQUIRED" }
   /api/v1/workspaces/{tenantID}/streams/{sessionID}/go-live:
     post:
       tags: [Stream Sessions]
@@ -235,7 +236,28 @@ paths:
       requestBody: { $ref: "#/components/requestBodies/StreamTransition" }
       responses:
         "200": { description: Session live }
-        "409": { description: Invalid lifecycle transition }
+        "403": { description: PLATFORM_BINDING_FORBIDDEN - Facebook never accepts a client external_session_id }
+        "409": { description: "MEDIA_CAPABILITY_REQUIRED for Facebook until P0-FB-010; otherwise invalid transition or READINESS_EVIDENCE_REQUIRED" }
+  /api/v1/workspaces/{tenantID}/streams/{sessionID}/readiness:
+    get:
+      tags: [Stream Sessions]
+      summary: Read current server-verified dependency readiness without claiming media or viewer readiness
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: A read-only snapshot; media_ready and viewer_ready remain false pending P0-FB-010
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/StreamReadiness" }
+        "404": { description: Session not found in this workspace }
   /api/v1/workspaces/{tenantID}/streams/{sessionID}/stop:
     post:
       tags: [Stream Sessions]
@@ -3498,10 +3520,11 @@ components:
         ai_host_config_id: { type: string, format: uuid }
         title: { type: string, minLength: 1, maxLength: 255 }
         description: { type: string }
-        platform: { type: string, enum: [tiktok], default: tiktok }
+        platform: { type: string, enum: [tiktok, facebook], default: tiktok }
         platform_account_id: { type: string }
+        platform_connection_id: { type: string, format: uuid, description: Required for Facebook; must identify an active workspace connection for the selected Page. Forbidden for TikTok. }
         status: { type: string, enum: [draft, scheduled], default: scheduled }
-        auto_start: { type: boolean, default: true }
+        auto_start: { type: boolean, description: Defaults to true for TikTok. Facebook defaults to false and rejects true. }
         priority: { type: integer }
         scheduled_start_at: { type: string, format: date-time }
         scheduled_end_at: { type: string, format: date-time }
@@ -3535,8 +3558,9 @@ components:
         ai_host_config_id: { type: string, format: uuid }
         title: { type: string }
         description: { type: string }
-        platform: { type: string, enum: [tiktok] }
+        platform: { type: string, enum: [tiktok, facebook] }
         platform_account_id: { type: string }
+        platform_connection_id: { type: string, format: uuid }
         external_session_id: { type: string }
         status: { $ref: "#/components/schemas/StreamStatus" }
         auto_start: { type: boolean }
@@ -3557,6 +3581,33 @@ components:
         updated_by: { type: string }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    StreamReadiness:
+      type: object
+      required: [session_id, status, preparation_mode, dependency_ready, runtime, platform, media_ready, viewer_ready, blockers, evidence_source]
+      properties:
+        session_id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/StreamStatus" }
+        preparation_mode: { type: string }
+        dependency_ready: { type: boolean }
+        runtime:
+          type: object
+          required: [status, merchant_binding_verified]
+          properties:
+            status: { type: string }
+            merchant_binding_verified: { type: boolean }
+        platform:
+          type: object
+          required: [platform, live_bound]
+          properties:
+            platform: { type: string }
+            live_binding_state: { type: string }
+            live_bound: { type: boolean }
+        media_ready: { type: boolean, enum: [false] }
+        viewer_ready: { type: boolean, enum: [false] }
+        blockers:
+          type: array
+          items: { type: string, enum: [runtime_not_active, merchant_binding_required, facebook_live_binding_required, platform_binding_forbidden, session_not_ready, media_capability_unavailable] }
+        evidence_source: { type: string, enum: [server_verified] }
     PlatformCapabilities:
       type: object
       required: [oauth, create_live, rtmp_publish, live_chat_read, live_chat_write, webhooks, viewer_metrics, commerce, content_publishing]

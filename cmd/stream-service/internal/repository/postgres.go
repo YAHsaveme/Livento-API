@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"strings"
@@ -19,6 +20,7 @@ const sessionColumns = `
 	description,
 	platform,
 	platform_account_id,
+	platform_connection_id,
 	external_session_id,
 	status,
 	auto_start,
@@ -112,20 +114,23 @@ func (r *postgresStreamRepo) CreateSession(ctx context.Context, session *domain.
 			return err
 		}
 	}
+	if err := validateFacebookSessionBinding(ctx, tx, session); err != nil {
+		return err
+	}
 
 	query := `
 		INSERT INTO stream_sessions (
 			id, tenant_id, ai_host_id, ai_host_config_id, title, description,
-			platform, platform_account_id, status, auto_start, priority,
+			platform, platform_account_id, platform_connection_id, status, auto_start, priority,
 			scheduled_start_at, scheduled_end_at, metadata, created_by,
 			updated_by, created_at, updated_at, create_idempotency_key,
 			create_request_hash
 		)
 		VALUES (
 			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11,
-			$12, $13, $14, $15,
-			$16, $17, $18, $19, $20
+			$7, $8, $9, $10, $11, $12,
+			$13, $14, $15, $16,
+			$17, $18, $19, $20, $21
 		)`
 
 	_, err = tx.Exec(ctx, query,
@@ -137,6 +142,7 @@ func (r *postgresStreamRepo) CreateSession(ctx context.Context, session *domain.
 		session.Description,
 		session.Platform,
 		session.PlatformAccountID,
+		nullableString(session.PlatformConnectionID),
 		session.Status,
 		session.AutoStart,
 		session.Priority,
@@ -151,9 +157,12 @@ func (r *postgresStreamRepo) CreateSession(ctx context.Context, session *domain.
 		nullableString(session.CreateRequestHash),
 	)
 	if err != nil {
-		return err
+		return facebookBindingViolation(err)
 	}
 	if err := insertSessionCast(ctx, tx, session.Cast); err != nil {
+		return err
+	}
+	if err := insertFacebookProvisioningAudit(ctx, tx, session); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -211,19 +220,19 @@ func (r *postgresStreamRepo) DuplicateSession(ctx context.Context, sourceSession
 	_, err = tx.Exec(ctx, `
 		INSERT INTO stream_sessions (
 			id, tenant_id, ai_host_id, ai_host_config_id, title, description,
-			platform, platform_account_id, status, auto_start, priority,
+			platform, platform_account_id, platform_connection_id, status, auto_start, priority,
 			scheduled_start_at, scheduled_end_at, metadata, created_by,
 			updated_by, created_at, updated_at, create_idempotency_key,
 			create_request_hash
 		)
 		VALUES (
 			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11,
-			$12, $13, $14, $15,
-			$16, $17, $18, $19, $20
+			$7, $8, $9, $10, $11, $12,
+			$13, $14, $15, $16,
+			$17, $18, $19, $20, $21
 		)`,
 		session.ID, session.TenantID, session.AIHostID, session.AIHostConfigID,
-		session.Title, session.Description, session.Platform, session.PlatformAccountID,
+		session.Title, session.Description, session.Platform, session.PlatformAccountID, nullableString(session.PlatformConnectionID),
 		session.Status, session.AutoStart, session.Priority, session.ScheduledStartAt,
 		nullableTime(session.ScheduledEndAt), metadataJSON, nullableString(session.CreatedBy),
 		nullableString(session.UpdatedBy), session.CreatedAt, session.UpdatedAt,
@@ -249,6 +258,72 @@ func (r *postgresStreamRepo) DuplicateSession(ctx context.Context, sourceSession
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func validateFacebookSessionBinding(ctx context.Context, tx pgx.Tx, session *domain.StreamSession) error {
+	if session.Platform != domain.PlatformFacebook {
+		return nil
+	}
+	var pageID string
+	err := tx.QueryRow(ctx, `
+		SELECT external_account_id
+		FROM platform_connections
+		WHERE tenant_id = $1
+			AND id = $2
+			AND platform = $3
+			AND status = 'active'
+			AND (token_expires_at IS NULL OR token_expires_at > CURRENT_TIMESTAMP)
+		FOR UPDATE`,
+		session.TenantID, session.PlatformConnectionID, domain.PlatformFacebook,
+	).Scan(&pageID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrPlatformBindingDenied
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(pageID) != session.PlatformAccountID {
+		return domain.ErrPlatformBindingDenied
+	}
+	return nil
+}
+
+// facebookBindingViolation turns a database binding fence rejection into the
+// same intentional client error the transaction-level check returns.
+func facebookBindingViolation(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.ConstraintName == "stream_sessions_facebook_connection_required" ||
+		pgErr.ConstraintName == "stream_sessions_platform_connection_tenant_fk") {
+		return fmt.Errorf("%w: %s", domain.ErrPlatformBindingDenied, pgErr.ConstraintName)
+	}
+	return err
+}
+
+func insertFacebookProvisioningAudit(ctx context.Context, tx pgx.Tx, session *domain.StreamSession) error {
+	if session.Platform != domain.PlatformFacebook {
+		return nil
+	}
+	metadataJSON, err := marshalMetadata(map[string]any{
+		"platform":               domain.PlatformFacebook,
+		"platform_connection_id": session.PlatformConnectionID,
+		"page_id":                session.PlatformAccountID,
+		"runtime_ready":          false,
+		"media_ready":            false,
+		"viewer_ready":           false,
+		"runnable":               false,
+	})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO stream_session_status_events (
+			session_id, tenant_id, from_status, to_status, reason, actor_id, metadata, occurred_at
+		)
+		VALUES ($1, $2, NULL, $3, $4, $5, $6, $7)`,
+		session.ID, session.TenantID, session.Status, "facebook_session_provisioned",
+		nullableString(session.CreatedBy), metadataJSON, session.CreatedAt,
+	)
+	return err
 }
 
 func (r *postgresStreamRepo) GetSession(ctx context.Context, tenantID, sessionID string) (*domain.StreamSession, error) {

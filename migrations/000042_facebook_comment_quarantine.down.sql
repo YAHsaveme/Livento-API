@@ -1,0 +1,2 @@
+DROP POLICY IF EXISTS facebook_comment_quarantine_tenant_isolation ON facebook_comment_quarantine;
+DROP TABLE IF EXISTS facebook_comment_quarantine;

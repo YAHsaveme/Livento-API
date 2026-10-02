@@ -5,6 +5,31 @@ Gói này chạy toàn bộ backend Livento, hai web (Studio, Site) và Caddy tr
 (máy AI riêng), LiveKit (dùng LiveKit Cloud), Meta/LemonSlice/LLM (dịch vụ ngoài).
 Chỉ mở cổng 80 và 443 ra internet. Chưa có gì được triển khai; mọi bước dưới đây Anh tự làm.
 
+## Sơ đồ 4 máy chủ (CHƯA kiểm chứng, chưa thử)
+
+```
+ Internet --80/443--> S1 (máy này: BE+FE, 8c/10G/60G) --HTTPS+secret--> S2 (AI Runtime) --> máy GPU (TTS VieNeu, >=12GB VRAM)
+                         |  5432 (TLS)                                    | 5432 (TLS), chỉ khi Runtime dùng DB
+                         +-----------------> S3 (PostgreSQL 16 + TLS + backup, 6c/8G/50G) <---+
+ S4 (6c/8G/50G): GitHub Actions runner + giám sát; KHÔNG giữ bí mật production; KHÔNG nhận kết nối từ Internet.
+ Dịch vụ ngoài (chỉ S1/S2 gọi ra): LiveKit Cloud, Meta, LLM, LemonSlice.
+```
+
+Tường lửa (mặc định chặn hết chiều vào): Internet->S1: 80, 443. S1->S3: 5432 (TLS). S1->S2: 443 (địa chỉ Runtime, kèm secret chung).
+S2->S1: 443 (callback). S2->S3: 5432 nếu Runtime dùng DB. S2->máy GPU: cổng TTS. S4->S1/S2/S3: 9100 (node_exporter).
+SSH (22) chỉ từ IP admin. Docker bỏ qua ufw nên phải đặt luật ở firewall của nhà cung cấp.
+
+Hai kiểu mạng: (a) Mạng riêng/VPC của nhà cung cấp (ưu tiên): dùng IP riêng trong `DATABASE_URL` và `AI_RUNTIME_BASE_URL`,
+cho PostgreSQL và Runtime chỉ lắng nghe trên giao diện riêng. (b) Qua Internet công cộng: bắt buộc TLS + danh sách IP cho phép
+ở firewall (S3 chỉ cho IP S1/S2, S2 chỉ cho S1, máy GPU chỉ cho S2) và `pg_hba.conf` dạng `hostssl` theo từng IP.
+
+S3 (gợi ý): `shared_buffers` 1-2 GB; `max_connections` khoảng 150 (9 dịch vụ x 6 + dự phòng); `pg_hba` chỉ cho IP riêng của S1/S2;
+`pg_dump` mỗi đêm, sao chép về S4 hoặc object storage, thử khôi phục mỗi tháng.
+
+S4 (gợi ý): runner chạy bằng user riêng không phải root, ưu tiên Docker rootless, nhãn `livento-ci`, dọn workspace/image sau mỗi job,
+giới hạn RAM/CPU, tuyệt đối không để `.env` hay mật khẩu production trên máy này. Giám sát: node_exporter trên S1/S2/S3 + Prometheus/Grafana
+hoặc Uptime-Kuma trên S4; cảnh báo khi Redis > 70% bộ nhớ, đĩa > 80%, Kafka lag, kết nối Postgres > 80%. Chi tiết: `README.md`.
+
 ## Cần chuẩn bị trước (lấy từ người/máy khác)
 
 1. 3 tên miền trỏ về IP máy này: Studio (ví dụ `studio.tenmien.com`), Site (`www.tenmien.com`), API (`api.tenmien.com`).

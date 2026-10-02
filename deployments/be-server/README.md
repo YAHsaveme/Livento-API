@@ -42,6 +42,95 @@ Kafka stays: `stream-service` event publishing, `realtime-gateway`, `usage-servi
 and the `ai-connector` Runtime bridge/lifecycle/chat consumers all use it.
 Redis stays: auth refresh tokens, comment-relay grants, comment de-dup, rate limiting.
 
+## Server layout (four servers from one provider) - UNVERIFIED, nothing tested
+
+```
+ Internet --80/443--> [S1 BE+FE: this bundle]
+                         |        |
+        HTTPS + secret   |        | 5432/TLS
+                         v        v
+                  [S2 AI Runtime] --5432/TLS (if used)--> [S3 PostgreSQL 16 + backups]
+                         |                                        |
+                         | TTS                                    | nightly pg_dump (S4 pulls)
+                         v                                        v
+                  [GPU box: VieNeu TTS]                    [S4 CI runner + monitoring]
+                                                            scrapes :9100 on S1/S2/S3
+ S4: no production secrets, no inbound from the Internet.
+ S1/S2 outbound only: LiveKit Cloud, Meta Graph API, LLM, LemonSlice.
+```
+
+| Server | Role | Notes |
+|---|---|---|
+| S1 (8c/10G/60G) | This bundle: Caddy, Studio, Site, gateway, Go services, Redis, Kafka | the only host reachable from the Internet |
+| S2 (8c/10G/60G) | AI Runtime | exposes only the Runtime base URL to S1; admin routes never public |
+| GPU box | TTS (VieNeu, >= 12 GB VRAM) | next to S2, reachable from S2 only |
+| S3 (6c/8G/50G) | PostgreSQL 16, TLS required, backups | reachable from S1 (and S2 if needed) only |
+| S4 (6c/8G/50G) | self-hosted GitHub Actions runner + monitoring (later staging) | holds no production secrets |
+
+### Firewall rules (default deny inbound everywhere; stateful, so replies are allowed)
+
+| From | To | Port | Purpose |
+|---|---|---|---|
+| Internet | S1 | 80/tcp, 443/tcp+udp | Caddy (HTTP->HTTPS, HTTPS/HTTP3) |
+| admin IPs / S4 | S1, S2, S3 | 22/tcp | SSH, key-only, admin IP list only |
+| S1 | S3 | 5432/tcp (TLS, `hostssl`) | services + migrate job |
+| S1 | S2 | 443/tcp (Runtime base URL) | HTTPS + shared bearer/internal secrets |
+| S2 | S1 | 443/tcp | Runtime callbacks to `https://API_DOMAIN/webhooks/ai/events/` |
+| S2 | S3 | 5432/tcp (TLS) | only if the Runtime uses the DB |
+| S2 | GPU box | TTS service port | synthesis |
+| S1, S2, S3 | S4 | none inbound on S4 | S4 pulls |
+| S4 | S1, S2, S3 | 9100/tcp | node_exporter scrape (and 8080/9187 if exporters are added) |
+| S4 | S3 | 22/tcp | fetch nightly dumps (pull, so S3 holds no S4 credentials) |
+| S1, S2 | Internet | 443/tcp out | LiveKit Cloud, Meta, LLM, LemonSlice |
+| S4 | Internet | 443/tcp out | GitHub (runner long-poll), package mirrors |
+
+Nothing on S1 other than Caddy listens publicly: Redis, Kafka and every Go service stay on Docker networks.
+Docker publishes ports by editing iptables and bypasses `ufw`; enforce S1 rules in the provider firewall/security group
+as well as on the host.
+
+### Network variants
+
+- **(a) Provider private network / VPC (preferred).** Put S1-S4 and the GPU box in one private network. Use private IPs in
+  `DATABASE_URL` and `AI_RUNTIME_BASE_URL` (the Runtime may then be plain HTTPS on a private name or an internal CA).
+  Bind PostgreSQL (`listen_addresses`) and the Runtime to the private interface only, never `0.0.0.0` on the public NIC.
+  Public Internet exposure is then just S1 80/443. Certificates must still match the hostname used (`verify-full`).
+- **(b) Public Internet.** Every inter-server hop uses TLS plus provider-firewall IP allow-lists: S3:5432 allows only S1/S2
+  public IPs, S2:443 allows only S1 (and the callback path S2->S1), the GPU box allows only S2. Keep `sslmode=verify-full`,
+  strong shared secrets and `pg_hba.conf` `hostssl` rules per source IP. Higher risk and exposure; move to (a) when possible.
+
+### S3 (PostgreSQL) sizing hints
+
+- `shared_buffers` about 1-2 GB (8 GB host), `effective_cache_size` about 5 GB, `work_mem` modest (8-16 MB).
+- `max_connections` >= sum of service pools: 9 services x `DB_MAX_OPEN_CONNS` (6) = 54, + up to 16 dedicated advisory-lock
+  connections per stream-service replica after API PR #22, + migrations/admin; 150 is a reasonable starting value.
+- `pg_hba.conf`: `hostssl livento livento_app <S1-ip>/32 scram-sha-256` (and S2 if needed), `livento_migrator` from S1 only;
+  no `host` (non-TLS) lines; `ssl = on`, TLS 1.2+.
+- Backups: nightly `pg_dump -Fc` (keep 7 daily + 4 weekly), copied by S4 (pull) or to object storage; a restore test monthly
+  into a scratch database. Take a manual dump before every `migrate up`.
+
+### S4 (CI runner + monitoring) - UNVERIFIED suggestions
+
+Safe self-hosted GitHub Actions runner:
+1. Dedicated non-root user (`ghrunner`), no sudo, not in the `docker` group if avoidable. Preferred: **rootless Docker**
+   for that user. Alternative: a dedicated `docker` group; this is root-equivalent on the host, so only trusted
+   repositories/branches may use the runner (never run fork pull requests on it) and the box must hold nothing valuable.
+2. Register at repository/organisation level with labels such as `self-hosted,linux,livento-ci`; restrict the runner group to
+   the Livento repositories; target it in workflows with `runs-on: [self-hosted, livento-ci]`.
+3. Ephemeral where possible (`--ephemeral`, one job per runner process, re-registered by a supervisor) or clean the workspace
+   after each job; schedule `docker system prune -af --volumes` (rootless daemon) and delete `_work` nightly.
+4. **No production credentials on S4**: no `.env` of S1, no DB owner DSN, no LiveKit/Meta/Runtime secrets. CI uses
+   throwaway test databases and test tokens only. Deployment to S1 stays a manual `git checkout` + `docker compose build` + `up`
+   on S1 unless a deploy mechanism with a narrowly scoped key is agreed separately.
+5. Resource cap: run the runner service under systemd with `MemoryMax=5G`, `CPUQuota=400%`, `TasksMax`, so monitoring keeps
+   its share; no inbound ports; outbound 443 only.
+
+Monitoring suggestion (small): `node_exporter` on S1/S2/S3 (9100, reachable from S4 only); on S4 either Prometheus + Grafana
+(+ Alertmanager) or a lighter Uptime-Kuma for HTTP checks. Alerts: Redis `used_memory` > 70% of 320 MB (redis_exporter or a
+cron `redis-cli info memory`), any disk > 80%, Kafka consumer-group lag (`kafka-consumer-groups.sh --describe` or kafka_exporter),
+Postgres connections > 80% of `max_connections` (postgres_exporter), container restarts, and HTTPS probes of
+`https://API_DOMAIN/healthz`, `https://STUDIO_DOMAIN/healthz`, certificate expiry < 14 days. Exporters add a little memory
+to S1; none are in this compose file.
+
 ## Resource budget (limits are hard caps; `docker compose config` verified)
 
 | Service | mem_limit | cpus | Go runtime / heap cap |

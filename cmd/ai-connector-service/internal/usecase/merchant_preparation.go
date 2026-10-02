@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 // MerchantScriptAuthoringClient is deliberately narrow: it is the only
@@ -45,6 +47,8 @@ type MerchantPreparationOptions struct {
 	ClaimsPerProduct   int
 	VariantsPerProduct int
 	Clock              func() time.Time
+	// Readiness triggers stream-service READY verification after a bind.
+	Readiness StreamRuntimeNotifier
 }
 
 type merchantPreparationManager struct {
@@ -236,9 +240,91 @@ func (m *merchantPreparationManager) Bind(ctx context.Context, tenantID, session
 	if err != nil {
 		return nil, err
 	}
-	return m.control.BindScriptSet(ctx, tenantID, sessionID, domain.AIRuntimeScriptSetBindingRequest{
+	result, err := m.control.BindScriptSet(ctx, tenantID, sessionID, domain.AIRuntimeScriptSetBindingRequest{
 		ScriptSetID: fmt.Sprint(set["id"]), TenantID: tenantID, BusinessSessionID: sessionID,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if err := m.recordApprovedBinding(ctx, tenantID, sessionID, set, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// recordApprovedBinding stores server-side evidence that the current P0
+// execution generation carries this approved binding (C-SESSION-PREP-001),
+// then triggers stream-service's own READY verification. Legacy runtimes have
+// no execution generation and record nothing.
+func (m *merchantPreparationManager) recordApprovedBinding(ctx context.Context, tenantID, sessionID string, set, receipt map[string]any) error {
+	if m.sessions == nil {
+		return fmt.Errorf("%w: runtime session metadata unavailable", domain.ErrAIRuntimeUnavailable)
+	}
+	session, err := m.sessions.GetRuntimeSession(ctx, tenantID, sessionID)
+	if err != nil {
+		return err
+	}
+	identity, err := executionIdentity(session)
+	if err != nil {
+		return nil
+	}
+	// Runtime must still hold exactly this generation; GetExecution rejects a
+	// stale or replaced one before any evidence is written for it.
+	execution, ok := m.control.(interface {
+		GetExecution(context.Context, string, string) (executioncontract.State, executioncontract.Capabilities, error)
+	})
+	if !ok {
+		return fmt.Errorf("%w: execution state unavailable", domain.ErrAIRuntimeUnavailable)
+	}
+	if _, _, err := execution.GetExecution(ctx, tenantID, sessionID); err != nil {
+		return err
+	}
+	versions, err := approvedBindingVersions(set, receipt)
+	if err != nil {
+		return err
+	}
+	recorded, err := m.sessions.MergeRuntimeSessionMetadata(ctx, tenantID, sessionID, map[string]any{
+		executioncontract.MerchantBindingKey: map[string]any{
+			"generation":         identity.Generation,
+			"runtime_session_id": identity.RuntimeSessionID,
+			"script_set_id":      fmt.Sprint(set["id"]),
+			"approved_versions":  versions,
+			"bound_at":           m.opts.Clock().UTC().Format(time.RFC3339Nano),
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("persist approved merchant binding: %w", err)
+	}
+	// The binding is durable. A failed trigger is not retried automatically;
+	// a re-bind, a redelivered prepare event or Owner/Admin READY re-runs the
+	// same server-side verification.
+	if err := confirmMerchantReadiness(ctx, m.opts.Readiness, recorded); err != nil {
+		slog.Default().WarnContext(ctx, "merchant readiness trigger failed; binding recorded",
+			"stream_session_id", sessionID, "generation", identity.Generation, "error", sanitizeRuntimeError(err))
+	}
+	return nil
+}
+
+// approvedBindingVersions accepts only a receipt in which every bound product
+// belongs to this preparation and carries its Runtime-approved version.
+func approvedBindingVersions(set, receipt map[string]any) (map[string]string, error) {
+	binding, _ := receipt["binding"].(map[string]any)
+	products, _ := binding["products"].([]any)
+	allowed := scriptSetProducts(set)
+	versions := make(map[string]string, len(products))
+	for _, raw := range products {
+		product, _ := raw.(map[string]any)
+		productID, _ := product["product_id"].(string)
+		version, _ := product["approved_version_id"].(string)
+		if _, ok := allowed[productID]; !ok || strings.TrimSpace(version) == "" {
+			return nil, fmt.Errorf("%w: binding receipt contains an unapproved or foreign product", domain.ErrValidation)
+		}
+		versions[productID] = version
+	}
+	if len(versions) == 0 {
+		return nil, fmt.Errorf("%w: binding receipt contains no approved product", domain.ErrValidation)
+	}
+	return versions, nil
 }
 
 func (m *merchantPreparationManager) ready() error {

@@ -352,6 +352,9 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	})
 	if err != nil {
 		u.compensateRuntimeMembers(startedMembers, streamSessionID)
+		// Without this the row stays "starting" forever and every later start
+		// or stop for the stream reports a pending operation.
+		u.markStartFailed(ctx, tenantID, streamSessionID, err)
 		u.releaseRuntimeBudget(context.Background(), tenantID, budgetRequestID, "ai_runtime_mapping_failed")
 		return nil, err
 	}

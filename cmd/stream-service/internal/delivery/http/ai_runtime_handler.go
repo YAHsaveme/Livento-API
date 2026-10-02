@@ -33,17 +33,6 @@ type runtimeFailedRequest struct {
 	Generation      string `json:"generation,omitempty"`
 }
 
-// A P0 stream must have a backend-recorded generation before any runtime
-// callback can advance its business lifecycle. Legacy sessions keep their
-// existing callback behavior until they are explicitly migrated.
-func validRuntimeGeneration(metadata map[string]any, generation string) bool {
-	if metadata["p0_execution_contract"] != "p0.execution.v1" {
-		return true
-	}
-	current, _ := metadata["execution_generation"].(string)
-	return current != "" && current == strings.TrimSpace(generation)
-}
-
 func NewInternalAIRuntimeHandler(streams domain.StreamUsecase, secret string, logger *slog.Logger) *InternalAIRuntimeHandler {
 	if logger == nil {
 		logger = slog.Default()
@@ -73,23 +62,15 @@ func (h *InternalAIRuntimeHandler) MarkReady(w http.ResponseWriter, r *http.Requ
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id, stream_session_id and ai_session_id are required")
 		return
 	}
-	current, err := h.streams.GetSession(r.Context(), req.TenantID, req.StreamSessionID)
-	if err != nil {
-		h.writeTransitionError(w, r, err)
-		return
-	}
-	if !validRuntimeGeneration(current.Metadata, req.Generation) {
-		response.Error(w, r, http.StatusConflict, "STALE_GENERATION", "runtime generation does not match current execution")
-		return
-	}
-	session, err := h.streams.MarkReady(r.Context(), req.TenantID, req.StreamSessionID, "ai-connector-service", domain.TransitionRequest{
-		Reason: "ai_runtime_ready",
-		Metadata: map[string]any{
-			"ai_runtime_session_id":  req.AISessionID,
-			"ai_runtime_livekit_url": req.LiveKitURL,
-		},
+	// The callback only triggers verification: READY is decided from
+	// server-owned readiness evidence for the named generation.
+	session, err := h.streams.ConfirmRuntimeReady(r.Context(), req.TenantID, req.StreamSessionID, domain.RuntimeCallback{
+		Generation: req.Generation, AISessionID: req.AISessionID, LiveKitURL: req.LiveKitURL,
 	})
 	if err != nil {
+		if h.writeReadinessError(w, r, err) {
+			return
+		}
 		if errors.Is(err, domain.ErrInvalidStatusTransition) {
 			existing, getErr := h.streams.GetSession(r.Context(), req.TenantID, req.StreamSessionID)
 			if getErr == nil && (existing.Status == domain.StatusReady || existing.Status == domain.StatusLive || existing.Status == domain.StatusPaused) {
@@ -116,26 +97,28 @@ func (h *InternalAIRuntimeHandler) MarkFailed(w http.ResponseWriter, r *http.Req
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id and stream_session_id are required")
 		return
 	}
-	current, err := h.streams.GetSession(r.Context(), req.TenantID, req.StreamSessionID)
-	if err != nil {
-		h.writeTransitionError(w, r, err)
-		return
-	}
-	if !validRuntimeGeneration(current.Metadata, req.Generation) {
-		response.Error(w, r, http.StatusConflict, "STALE_GENERATION", "runtime generation does not match current execution")
-		return
-	}
-	session, err := h.streams.FailSession(r.Context(), req.TenantID, req.StreamSessionID, "ai-connector-service", domain.FailSessionRequest{
-		Reason: firstNonEmptyRuntime(req.Reason, "ai_runtime_start_failed"),
-		Metadata: map[string]any{
-			"source": "ai-runtime",
-		},
+	session, err := h.streams.FailFromRuntime(r.Context(), req.TenantID, req.StreamSessionID, domain.RuntimeCallback{
+		Generation: req.Generation, Reason: req.Reason,
 	})
 	if err != nil {
-		h.writeTransitionError(w, r, err)
+		if !h.writeReadinessError(w, r, err) {
+			h.writeTransitionError(w, r, err)
+		}
 		return
 	}
 	response.JSON(w, r, http.StatusOK, session)
+}
+
+func (h *InternalAIRuntimeHandler) writeReadinessError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case errors.Is(err, domain.ErrStaleRuntimeGeneration):
+		response.Error(w, r, http.StatusConflict, "STALE_GENERATION", "runtime generation does not match current execution")
+	case errors.Is(err, domain.ErrReadinessEvidenceRequired):
+		response.Error(w, r, http.StatusConflict, "READINESS_EVIDENCE_REQUIRED", "approved merchant preparation is not recorded for the current runtime generation")
+	default:
+		return false
+	}
+	return true
 }
 
 func (h *InternalAIRuntimeHandler) authorized(w http.ResponseWriter, r *http.Request) bool {
@@ -159,13 +142,4 @@ func (h *InternalAIRuntimeHandler) writeTransitionError(w http.ResponseWriter, r
 		h.logger.Error("AI runtime stream transition failed", "error", err)
 		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "AI runtime stream transition failed")
 	}
-}
-
-func firstNonEmptyRuntime(values ...string) string {
-	for _, value := range values {
-		if value = strings.TrimSpace(value); value != "" {
-			return value
-		}
-	}
-	return ""
 }

@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 86907f286b7fd6c56e9c13bbecb7715a6422225e
+  CANDIDATE_SHA: b98cbcb58f5616e83aadbaa3c66fe902c4246779
 
 jobs:
 
@@ -414,7 +414,7 @@ jobs:
           docker exec -i -e PGPASSWORD="$P0_FB_018_OWNER_PW" "$P0_FB_018_POSTGRES_CONTAINER" \
             psql -v ON_ERROR_STOP=1 -U l018_owner -d livento_018_test <<'SQL'
           GRANT USAGE ON SCHEMA public TO l018_app;
-          GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries TO l018_app;
+          GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries, live_credit_health_observations TO l018_app;
           GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO l018_app;
           GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO l018_app;
           GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO l018_app;
@@ -425,7 +425,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd cmd/usage-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/usage.log")
-          if grep -E -- '--- SKIP: (TestIntake|TestSettlement|TestLease|TestGrant|TestConcurrent|TestSummaryAndTenantIsolation|TestLedgerShape|TestVendorLedger|TestPostgresMediaEvidence|TestLiveCreditRoutesEndToEnd)' "$RUNNER_TEMP/usage.log"; then
+          if grep -E -- '--- SKIP: (TestIntake|TestSettlement|TestLease|TestGrant|TestConcurrent|TestObservation|TestMeterStays|TestLateEvidence|TestStandalone|TestSummaryAndTenantIsolation|TestLedgerShape|TestVendorLedger|TestPostgresMediaEvidence|TestLiveCreditRoutesEndToEnd)' "$RUNNER_TEMP/usage.log"; then
             echo "A Live Credit Postgres-backed test was skipped" >&2
             exit 1
           fi
@@ -433,7 +433,7 @@ jobs:
             echo "The Live Credit suite was skipped for a missing database URL" >&2
             exit 1
           fi
-          for t in TestIntakeReadsSignedRowsInAnyStatusAndNothingElse TestSettlementFullLifecycleChargesOnceAndStopsAtEnding TestConcurrentSessionsOfOneTenantCannotOverspend TestSettlementUnknownHealthTimeAndLateObservation TestPostgresMediaEvidenceSourceReadsTheProjection TestLiveCreditRoutesEndToEnd; do
+          for t in TestIntakeReadsSignedRowsInAnyStatusAndNothingElse TestSettlementFullLifecycleChargesOnceAndStopsAtEnding TestConcurrentSessionsOfOneTenantCannotOverspend TestObservationHistoryLeavesTheGapUnknown TestMeterStaysOpenUntilCorroborationOrTheDeadline TestLateEvidenceReopensAFinalizedMeterAndSurvivesACrash TestLeaseIsDeniedOnceTheEndingIsEvidencedEvenWhileUnfinalized TestStandaloneSettlementWaitsForTheTenantLock TestLeaseRacingASettlementNeverOverspends TestPostgresMediaEvidenceSourceReadsTheProjection TestLiveCreditRoutesEndToEnd; do
             grep -E -- "--- PASS: ${t} " "$RUNNER_TEMP/usage.log" >/dev/null || { echo "Expected test did not pass: $t" >&2; exit 1; }
           done
           printf 'usage-service PASS lines: %s\n' "$(grep -c -- '--- PASS' "$RUNNER_TEMP/usage.log")"

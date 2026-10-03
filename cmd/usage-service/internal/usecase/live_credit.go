@@ -41,6 +41,10 @@ type LiveCreditConfig struct {
 	// SupervisorEnabled (LIVENTO_FAILURE_SUPERVISOR_ENABLED, P0-FB-020) makes settlement and lease
 	// issuance honor the API supervisor's terminal records. Off, no terminal table is read at all.
 	SupervisorEnabled bool
+	// LivenessTrustWindow: how close to the supervisor's detection time the last liveness write must
+	// be for the lost-Runtime cap to apply (default 5 min; DR-CONFIG-001). Wider than the supervisor's
+	// grace plus several liveness intervals, narrower than any real liveness outage.
+	LivenessTrustWindow time.Duration
 }
 
 func (c LiveCreditConfig) policy() domain.LiveCreditPolicy {
@@ -59,6 +63,9 @@ func (c LiveCreditConfig) withDefaults() LiveCreditConfig {
 	}
 	if c.IntakeBatch <= 0 {
 		c.IntakeBatch = 100
+	}
+	if c.LivenessTrustWindow <= 0 {
+		c.LivenessTrustWindow = 5 * time.Minute
 	}
 	c.GraceCapMS = 0
 	return c
@@ -182,8 +189,23 @@ type LiveCreditTx interface {
 // failure class); LostAt is set only for runtime_lost / control_lost: the end of the last liveness,
 // the zero time when none was ever evidenced.
 type SupervisorTerminalState struct {
-	Present bool
-	LostAt  *time.Time
+	Present      bool
+	Lost         bool       // class runtime_lost or control_lost
+	LastLiveness *time.Time // the meter's last_liveness_at, nil when never written
+	TerminalAt   time.Time  // the supervisor's detection time
+}
+
+// LostAtWithin is the end bound for a lost Runtime, applied ONLY when the liveness evidence is
+// trustworthy: the last liveness write must be within `window` of the supervisor's detection time
+// (liveness was written continuously until the fault). Otherwise (liveness writes failed, or were never
+// made) nil: billing falls back to the lease limit. Evidence that is missing is never proof that the
+// Runtime stopped, so a stale cap would refund valid usage.
+func (s SupervisorTerminalState) LostAtWithin(window time.Duration) *time.Time {
+	if !s.Lost || s.LastLiveness == nil || s.TerminalAt.Sub(*s.LastLiveness) > window {
+		return nil
+	}
+	at := s.LastLiveness.UTC()
+	return &at
 }
 
 // ErrSupervisorTerminalUnreadable: supervisor awareness is on but the service role cannot SELECT the

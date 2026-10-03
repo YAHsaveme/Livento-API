@@ -36,6 +36,7 @@ type supSessions struct {
 	sessions map[string]*domain.AIRuntimeSession // by stream session id
 	binding  map[string]string                   // stream session id -> business status
 	lost     []string
+	merges   int
 	mergeErr error
 }
 
@@ -92,12 +93,23 @@ func (f *supSessions) MergeRuntimeSessionMetadata(_ context.Context, tenantID, s
 	if f.mergeErr != nil {
 		return nil, f.mergeErr
 	}
+	f.merges++
 	s, ok := f.sessions[streamSessionID]
 	if !ok || s.TenantID != tenantID {
 		return nil, domain.ErrAIRuntimeSessionNotFound
 	}
 	for k, v := range deepMeta(patch) {
 		s.Metadata[k] = v
+	}
+	return f.copyOf(s), nil
+}
+
+func (f *supSessions) GetRuntimeSession(_ context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.sessions[streamSessionID]
+	if !ok || s.TenantID != tenantID {
+		return nil, domain.ErrAIRuntimeSessionNotFound
 	}
 	return f.copyOf(s), nil
 }

@@ -271,9 +271,11 @@ func (r *PostgresP0MediaRepository) RecordMediaEvidence(ctx context.Context, id 
 func (r *PostgresP0MediaRepository) OpenMediaInterval(ctx context.Context, id domain.MediaIdentity, source, reason string, at time.Time) error {
 	return r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `
-			INSERT INTO p0_media_health_intervals (tenant_id, stream_session_id, generation, source, reason, started_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT DO NOTHING`, id.TenantID, id.StreamSessionID, id.Generation, source, reason, at)
+			INSERT INTO p0_media_health_intervals (tenant_id, stream_session_id, generation, source, reason, started_at, last_observed_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $6)
+			ON CONFLICT (tenant_id, stream_session_id, generation, source) WHERE ended_at IS NULL DO UPDATE
+			   SET last_observed_at = GREATEST(COALESCE(p0_media_health_intervals.last_observed_at, EXCLUDED.last_observed_at), EXCLUDED.last_observed_at)
+			 WHERE p0_media_health_intervals.reason = EXCLUDED.reason`, id.TenantID, id.StreamSessionID, id.Generation, source, reason, at)
 		return err
 	})
 }
@@ -309,7 +311,7 @@ func (r *PostgresP0MediaRepository) ListMediaIntervals(ctx context.Context, id d
 	var out []domain.MediaInterval
 	err := r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT source, reason, started_at, ended_at FROM p0_media_health_intervals
+			SELECT source, reason, started_at, ended_at, last_observed_at FROM p0_media_health_intervals
 			WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3 ORDER BY started_at, source`,
 			id.TenantID, id.StreamSessionID, id.Generation)
 		if err != nil {
@@ -318,7 +320,7 @@ func (r *PostgresP0MediaRepository) ListMediaIntervals(ctx context.Context, id d
 		defer rows.Close()
 		for rows.Next() {
 			var interval domain.MediaInterval
-			if err := rows.Scan(&interval.Source, &interval.Reason, &interval.StartedAt, &interval.EndedAt); err != nil {
+			if err := rows.Scan(&interval.Source, &interval.Reason, &interval.StartedAt, &interval.EndedAt, &interval.LastObservedAt); err != nil {
 				return err
 			}
 			out = append(out, interval)

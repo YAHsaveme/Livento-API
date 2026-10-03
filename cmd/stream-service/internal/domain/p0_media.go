@@ -109,6 +109,9 @@ type MediaInterval struct {
 	Reason    string     `json:"reason"`
 	StartedAt time.Time  `json:"started_at"`
 	EndedAt   *time.Time `json:"ended_at"`
+	// LastObservedAt is the time of the latest DEFINITIVE provider observation of this open interval
+	// (P0-FB-020): freshness comes from it, never from when somebody read the row.
+	LastObservedAt *time.Time `json:"last_observed_at"`
 }
 
 // MediaEvidence is the read-only D3 port for usage/billing (018).

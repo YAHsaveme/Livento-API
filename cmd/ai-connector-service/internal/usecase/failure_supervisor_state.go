@@ -47,6 +47,11 @@ type faultObs struct {
 	N     int       `json:"n"`
 }
 
+type orphanStop struct {
+	Attempts int       `json:"attempts"`
+	NextAt   time.Time `json:"next_at"`
+}
+
 type supervisorState struct {
 	Generation string `json:"generation"`
 	// Faults maps a detector to its conclusive observations (generation scoped).
@@ -59,6 +64,10 @@ type supervisorState struct {
 	OrphanSince    *time.Time          `json:"orphan_since,omitempty"`
 	LastLiveness   *time.Time          `json:"last_liveness,omitempty"`
 	Decision       *supervisorDecision `json:"decision,omitempty"`
+	// Orphan bounds the stop of an orphan runtime exactly like a decided session's fence.
+	Orphan *orphanStop `json:"orphan,omitempty"`
+	// SoftAt is when the soft fields (last ok, last sequence) were last written: they are throttled.
+	SoftAt *time.Time `json:"soft_at,omitempty"`
 
 	// per-scan, never persisted: the configuration and which detectors were concluded this scan
 	cfg   FailureSupervisorConfig

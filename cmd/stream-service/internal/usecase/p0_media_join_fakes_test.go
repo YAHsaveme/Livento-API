@@ -164,10 +164,15 @@ func (r *memMediaRepo) OpenMediaInterval(_ context.Context, id domain.MediaIdent
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := rowKey(id) + "/" + source
-	if _, isOpen := r.open[key]; isOpen {
+	if index, isOpen := r.open[key]; isOpen {
+		if r.intervals[index].Reason == reason && (r.intervals[index].LastObservedAt == nil || at.After(*r.intervals[index].LastObservedAt)) {
+			seen := at
+			r.intervals[index].LastObservedAt = &seen
+		}
 		return nil
 	}
-	r.intervals = append(r.intervals, domain.MediaInterval{Source: source, Reason: reason, StartedAt: at})
+	seen := at
+	r.intervals = append(r.intervals, domain.MediaInterval{Source: source, Reason: reason, StartedAt: at, LastObservedAt: &seen})
 	r.open[key] = len(r.intervals) - 1
 	return nil
 }

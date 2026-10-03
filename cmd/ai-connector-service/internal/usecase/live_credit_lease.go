@@ -219,6 +219,7 @@ type LiveCreditLeaseLoop struct {
 	mu        sync.Mutex
 	commander SystemEndCommander
 	runs      map[string]*leaseRun // by business (stream) session id
+	supAware  bool                 // LIVENTO_FAILURE_SUPERVISOR_ENABLED: recovery honors supervisor decisions
 	startMu   map[string]*sync.Mutex
 	wg        sync.WaitGroup
 }
@@ -247,6 +248,14 @@ func NewLiveCreditLeaseLoop(ctx context.Context, usage LiveCreditLeaseClient, ru
 func (l *LiveCreditLeaseLoop) SetCommander(c SystemEndCommander) {
 	l.mu.Lock()
 	l.commander = c
+	l.mu.Unlock()
+}
+
+// SetSupervisorAware makes the recovery scan skip executions with a supervisor decision or terminal
+// evidence. Off (the default) the recovery behaves exactly as before P0-FB-020.
+func (l *LiveCreditLeaseLoop) SetSupervisorAware(on bool) {
+	l.mu.Lock()
+	l.supAware = on
 	l.mu.Unlock()
 }
 
@@ -299,7 +308,7 @@ func (l *LiveCreditLeaseLoop) Recover(ctx context.Context, pager ActiveSessionPa
 			if err != nil {
 				continue
 			}
-			if supervisorTerminalEvidence(session.Metadata, identity.Generation) {
+			if l.isSupervisorAware() && supervisorTerminalEvidence(session.Metadata, identity.Generation) {
 				continue // a decided or terminal execution is never re-armed (P0-FB-020)
 			}
 			state, _, err := l.runtime.GetExecution(ctx, identity.RuntimeSessionID)
@@ -730,6 +739,12 @@ func (m MultiObserver) Stop(id string) {
 	for _, o := range m {
 		o.Stop(id)
 	}
+}
+
+func (l *LiveCreditLeaseLoop) isSupervisorAware() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.supAware
 }
 
 // LeaseExpiry reports when the lease this loop holds for the identity ends (P0-FB-020 F4). It

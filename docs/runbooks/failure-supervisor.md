@@ -31,3 +31,12 @@ means the Runtime could not be reached to be stopped and its row was marked fail
 
 A stale platform observation is only a gauge (`platform_unknown`), never a failure. Cleanup results of the media join are not yet mirrored into the terminal record's `cleanup`; the Runtime-side bounded
 tick errors and classified provider faults (R1) and the merchant display (021) are separate tasks.
+
+## Billing bound for a lost Runtime
+
+The cap at the last liveness applies only when that liveness is trustworthy: the last write must be within
+`LivenessTrustWindow` (5 min, DR-CONFIG-001) of the supervisor's detection time. If liveness writes failed (or never
+happened) the cap is NOT applied and billing stays bounded by the lease limit: missing evidence never refunds valid usage.
+Only the supervisor's own in-process writer may create `api_supervisor` terminal records; the Runtime-facing terminal route
+answers 403 for that source. Migration 000050 also adds `p0_media_health_intervals.last_observed_at`: media fault freshness is
+measured on the provider observation time, never on when the row was read.

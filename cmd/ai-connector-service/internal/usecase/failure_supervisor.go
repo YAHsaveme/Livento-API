@@ -47,12 +47,14 @@ type FailureSupervisorConfig struct {
 	StoppingStaleAfter   time.Duration // F10: a runtime row left stopping by a crash inside Stop
 	OrphanGrace          time.Duration // F9: an active runtime row for a terminal business session
 
-	LivenessWriteInterval time.Duration
-	FenceMaxAttempts      int
-	NotifyMaxAttempts     int
-	BackoffBase           time.Duration
-	BackoffCap            time.Duration
-	StuckLogInterval      time.Duration
+	LivenessWriteInterval  time.Duration
+	FenceMaxAttempts       int
+	NotifyMaxAttempts      int
+	BackoffBase            time.Duration
+	BackoffCap             time.Duration
+	StuckLogInterval       time.Duration
+	SoftWriteInterval      time.Duration // soft state (last ok, last sequence) is persisted at most this often
+	MediaObservationMaxAge time.Duration // a provider observation older than this is unknown
 }
 
 func (c FailureSupervisorConfig) withDefaults() FailureSupervisorConfig {
@@ -87,6 +89,8 @@ func (c FailureSupervisorConfig) withDefaults() FailureSupervisorConfig {
 	def(&c.BackoffBase, 5*time.Second)
 	def(&c.BackoffCap, 5*time.Minute)
 	def(&c.StuckLogInterval, 5*time.Minute)
+	def(&c.SoftWriteInterval, 5*time.Minute)
+	def(&c.MediaObservationMaxAge, time.Minute)
 	return c
 }
 
@@ -95,6 +99,7 @@ type SupervisorSessions interface {
 	ListActiveRuntimeSessionsAfter(ctx context.Context, afterID string, limit int) ([]*domain.AIRuntimeSession, error)
 	MergeRuntimeSessionMetadata(ctx context.Context, tenantID, streamSessionID string, patch map[string]any) (*domain.AIRuntimeSession, error)
 	GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeStreamBinding, error)
+	GetRuntimeSession(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error)
 	MarkRuntimeSessionStatus(ctx context.Context, tenantID, streamSessionID, status, lastError string, occurredAt time.Time) (*domain.AIRuntimeSession, error)
 	domain.RuntimeSessionSupervision
 }
@@ -153,6 +158,9 @@ type FailureSupervisor struct {
 	stuckMu    sync.Mutex
 	stuckLast  map[string]time.Time // session id -> last ERROR line
 	stuckNow   map[string]bool      // this scan
+	cacheMu    sync.Mutex
+	liveAt     map[string]time.Time // last successful liveness write per session (in memory: not persisted)
+	obsCache   map[string]obsSnapshot
 	startMu    sync.Mutex
 	startRetry map[string]*startRetryState // stale starting rows whose callback is still failing
 	faultsNow  map[string]int64            // this scan
@@ -173,7 +181,8 @@ func NewFailureSupervisor(cfg FailureSupervisorConfig, deps FailureSupervisorDep
 		deps.Observer = NoopRuntimeSessionObserver{}
 	}
 	return &FailureSupervisor{cfg: cfg.withDefaults(), deps: deps, counters: newSupervisorCounters(), clock: deps.Clock,
-		logger: deps.Logger, stuckLast: map[string]time.Time{}, startRetry: map[string]*startRetryState{}}, nil
+		logger: deps.Logger, stuckLast: map[string]time.Time{}, startRetry: map[string]*startRetryState{},
+		liveAt: map[string]time.Time{}, obsCache: map[string]obsSnapshot{}}, nil
 }
 
 // Health returns the counter snapshot.
@@ -307,6 +316,19 @@ func (s *FailureSupervisor) countFault(key string) {
 func (s *FailureSupervisor) persist(ctx context.Context, session *domain.AIRuntimeSession, before, after supervisorState, extra map[string]any) error {
 	if extra == nil && before.equal(after) {
 		return nil
+	}
+	if extra == nil {
+		// A healthy session's soft fields (last ok, last sequence) change every scan: write them at most
+		// every SoftWriteInterval, and only together with a real change otherwise.
+		soft := after
+		soft.LastOKAt, soft.LastSequence, soft.SoftAt = before.LastOKAt, before.LastSequence, before.SoftAt
+		if before.equal(soft) {
+			now := s.clock()
+			if before.SoftAt != nil && now.Sub(*before.SoftAt) < s.cfg.SoftWriteInterval {
+				return nil
+			}
+			after.SoftAt = &now
+		}
 	}
 	patch := after.patch()
 	for k, v := range extra {
@@ -442,6 +464,12 @@ func (s *FailureSupervisor) checkSession(ctx context.Context, session *domain.AI
 		class, ok = executioncontract.FailureRuntimeError, true
 	}
 	if ok {
+		s.cacheMu.Lock()
+		if c, ok := s.obsCache[session.StreamSessionID]; ok { // the soft fields are persisted lazily: use the newest read
+			seq := c.seq
+			st.LastPhase, st.LastSequence, st.FirstBroadcast, st.FirstPlayable = c.phase, &seq, c.first, c.playable
+		}
+		s.cacheMu.Unlock()
 		st.Decision = &supervisorDecision{Class: string(class), DecidedAt: now}
 		s.counters.decided(string(class))
 		s.logger.Warn("failure supervisor decided", "audit", "failure_supervisor", "outcome", "decided",
@@ -469,6 +497,9 @@ func (s *FailureSupervisor) observeAnswer(ctx context.Context, session *domain.A
 		id := state.FirstPlayableEvidenceID
 		st.FirstPlayable = &id
 	}
+	s.cacheMu.Lock()
+	s.obsCache[session.StreamSessionID] = obsSnapshot{phase: st.LastPhase, seq: seq, first: st.FirstBroadcast, playable: st.FirstPlayable}
+	s.cacheMu.Unlock()
 	healthy := state.Healthy == nil || *state.Healthy
 	switch state.Phase {
 	case executioncontract.Failed:
@@ -508,7 +539,10 @@ func (s *FailureSupervisor) writeLiveness(ctx context.Context, identity executio
 	if s.deps.Liveness == nil {
 		return
 	}
-	if st.LastLiveness != nil && now.Sub(*st.LastLiveness) < s.cfg.LivenessWriteInterval {
+	s.cacheMu.Lock()
+	last, seen := s.liveAt[identity.BusinessSessionID]
+	s.cacheMu.Unlock()
+	if seen && now.Sub(last) < s.cfg.LivenessWriteInterval {
 		return
 	}
 	if err := s.deps.Liveness.RecordLiveness(ctx, identity, now); err != nil {
@@ -517,8 +551,9 @@ func (s *FailureSupervisor) writeLiveness(ctx context.Context, identity executio
 		return
 	}
 	s.counters.livenessWrites.Add(1)
-	t := now
-	st.LastLiveness = &t
+	s.cacheMu.Lock()
+	s.liveAt[identity.BusinessSessionID] = now
+	s.cacheMu.Unlock()
 }
 
 // isTerminalStreamStatus reports a business status with a recorded outcome.
@@ -568,15 +603,40 @@ func (s *FailureSupervisor) checkOrphan(ctx context.Context, session *domain.AIR
 	if s.deps.Observer != nil {
 		s.deps.Observer.Stop(session.StreamSessionID)
 	}
-	_, err = s.deps.Fence.Stop(ctx, session.TenantID, session.StreamSessionID)
+	// The same bounded attempts, backoff, stuck ERROR and mark-lost as a decided session's stop. The
+	// attempt is persisted BEFORE the stop so a crash inside it still advances the bound.
+	if st.Orphan == nil {
+		st.Orphan = &orphanStop{}
+	}
+	if now.Before(st.Orphan.NextAt) {
+		return true, false
+	}
+	prev := st.clone()
+	st.Orphan.Attempts++
+	if err := s.persist(ctx, session, prev, *st, nil); err != nil {
+		return true, false
+	}
+	done, wait, stopErr := s.stopRuntime(ctx, identity)
 	switch {
-	case err == nil:
+	case done:
 		s.counters.orphansStopped.Add(1)
+		st.Orphan = nil
 		s.logger.Warn("failure supervisor stopped an orphan runtime", "audit", "failure_supervisor", "outcome", "orphan_stopped", "stream_session_id", session.StreamSessionID)
-	case errors.Is(err, domain.ErrAIRuntimeInvalidTransition), errors.Is(err, domain.ErrAIRuntimeSessionNotFound):
-		// already retired elsewhere
+	case wait:
+		st.Orphan.NextAt = now.Add(s.backoff(st.Orphan.Attempts))
 	default:
-		s.logger.Warn("failure supervisor could not stop an orphan runtime", "stream_session_id", session.StreamSessionID, "error_class", supervisorErrClass(err))
+		st.Orphan.NextAt = now.Add(s.backoff(st.Orphan.Attempts))
+		s.logger.Warn("failure supervisor could not stop an orphan runtime", "stream_session_id", session.StreamSessionID,
+			"attempts", st.Orphan.Attempts, "error_class", supervisorErrClass(stopErr))
+		if st.Orphan.Attempts >= s.cfg.FenceMaxAttempts {
+			s.markStuck(session, "orphan_stop", st.Orphan.Attempts)
+			changed, lerr := s.deps.Sessions.MarkRuntimeSessionLost(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation, "orphan_runtime", now)
+			if lerr == nil {
+				s.counters.fenceAbandoned.Add(1)
+				s.logger.Error("failure supervisor abandoned an orphan runtime", "audit", "failure_supervisor", "outcome", "fence_abandoned",
+					"stream_session_id", session.StreamSessionID, "row_marked_lost", changed, "error_class", supervisorErrClass(stopErr))
+			}
+		}
 	}
 	return true, false
 }
@@ -715,11 +775,19 @@ func (s *FailureSupervisor) complete(ctx context.Context, session *domain.AIRunt
 			d.Finished, d.Note = true, "adopted_non_failed"
 		case errors.Is(err, errStale):
 			d.Finished, d.Note = true, "stale"
+		case errors.Is(err, errStepWait):
+			// another replica is mid-stop: not done, not a failure; look again after a backoff
+			if d.NextAt == nil {
+				d.Attempts, d.NextAt = map[string]int{}, map[string]time.Time{}
+			}
+			d.NextAt[step] = now.Add(s.backoff(max(d.Attempts[step], 1)))
 		default:
 			if d.Attempts == nil {
 				d.Attempts, d.NextAt = map[string]int{}, map[string]time.Time{}
 			}
-			d.Attempts[step]++
+			if step != stepFence { // the fence counts its attempt BEFORE it acts (see fence)
+				d.Attempts[step]++
+			}
 			d.NextAt[step] = now.Add(s.backoff(d.Attempts[step]))
 			s.logger.Warn("failure supervisor step failed", "audit", "failure_supervisor", "outcome", "step_failed",
 				"stream_session_id", identity.BusinessSessionID, "step", step, "attempts", d.Attempts[step], "error_class", supervisorErrClass(err))
@@ -744,7 +812,7 @@ func (s *FailureSupervisor) complete(ctx context.Context, session *domain.AIRunt
 		}
 		loaded = st.clone()
 		if err != nil && !errors.Is(err, errAdoptedNonFailed) && !errors.Is(err, errStale) {
-			return // a failed step is retried on a later scan, never skipped
+			return // a failed step (or a wait) is retried on a later scan, never skipped
 		}
 		if d.Finished {
 			return
@@ -759,6 +827,41 @@ func (s *FailureSupervisor) complete(ctx context.Context, session *domain.AIRunt
 }
 
 var errStale = errors.New("the execution mapping moved on")
+var errStepWait = errors.New("another replica is mid-stop")
+
+type obsSnapshot struct {
+	phase    string
+	seq      uint64
+	first    bool
+	playable *string
+}
+
+// stopRuntime makes ONE stop attempt. done only when the row is confirmed gone from active
+// (our Stop succeeded, or the row is stopped/failed/missing). InvalidTransition on a `stopping`
+// row means someone else is mid-stop: wait, never done.
+func (s *FailureSupervisor) stopRuntime(ctx context.Context, identity executioncontract.Identity) (done, wait bool, err error) {
+	_, err = s.deps.Fence.Stop(ctx, identity.TenantID, identity.BusinessSessionID)
+	switch {
+	case err == nil, errors.Is(err, domain.ErrAIRuntimeSessionNotFound):
+		return true, false, nil
+	case errors.Is(err, domain.ErrAIRuntimeInvalidTransition):
+		row, gerr := s.deps.Sessions.GetRuntimeSession(ctx, identity.TenantID, identity.BusinessSessionID)
+		switch {
+		case errors.Is(gerr, domain.ErrAIRuntimeSessionNotFound):
+			return true, false, nil
+		case gerr != nil:
+			return false, false, gerr
+		}
+		switch row.Status {
+		case domain.AIRuntimeSessionStatusStopped, domain.AIRuntimeSessionStatusFailed:
+			return true, false, nil
+		case domain.AIRuntimeSessionStatusStopping:
+			return false, true, nil
+		}
+		return false, false, err // still active/starting: a lost race, retry
+	}
+	return false, false, err
+}
 
 func (s *FailureSupervisor) runStep(ctx context.Context, session *domain.AIRuntimeSession, identity executioncontract.Identity, st *supervisorState, class executioncontract.FailureClass, step string, now time.Time) error {
 	d := st.Decision
@@ -820,6 +923,15 @@ func (s *FailureSupervisor) runStep(ctx context.Context, session *domain.AIRunti
 // reached is retried with backoff and, after FenceMaxAttempts, marked lost (never silently).
 func (s *FailureSupervisor) fence(ctx context.Context, session *domain.AIRuntimeSession, identity executioncontract.Identity, st *supervisorState, class executioncontract.FailureClass, now time.Time) error {
 	d := st.Decision
+	// Count the attempt and persist it BEFORE acting: a crash inside the stop still advances the bound.
+	prev := st.clone()
+	if d.Attempts == nil {
+		d.Attempts, d.NextAt = map[string]int{}, map[string]time.Time{}
+	}
+	d.Attempts[stepFence]++
+	if err := s.persist(ctx, session, prev, *st, nil); err != nil {
+		return err
+	}
 	answering := class != executioncontract.FailureRuntimeLost
 	if answering && liveExecutionPhase(executioncontract.Phase(st.LastPhase)) {
 		_, _, err := s.deps.Fence.RequestSupervisorEnd(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation)
@@ -831,16 +943,18 @@ func (s *FailureSupervisor) fence(ctx context.Context, session *domain.AIRuntime
 			return s.fenceFailure(ctx, session, identity, d, err, now)
 		}
 	}
-	_, err := s.deps.Fence.Stop(ctx, identity.TenantID, identity.BusinessSessionID)
+	done, wait, err := s.stopRuntime(ctx, identity)
 	switch {
-	case err == nil, errors.Is(err, domain.ErrAIRuntimeInvalidTransition), errors.Is(err, domain.ErrAIRuntimeSessionNotFound):
-		return nil // stopped, or the row already left active (another path retired it)
+	case done:
+		return nil
+	case wait:
+		return errStepWait
 	}
 	return s.fenceFailure(ctx, session, identity, d, err, now)
 }
 
 func (s *FailureSupervisor) fenceFailure(ctx context.Context, session *domain.AIRuntimeSession, identity executioncontract.Identity, d *supervisorDecision, cause error, now time.Time) error {
-	if d.Attempts[stepFence]+1 < s.cfg.FenceMaxAttempts {
+	if d.Attempts[stepFence] < s.cfg.FenceMaxAttempts {
 		return cause
 	}
 	// The Runtime cannot be reached to be stopped. Retire the row so the scan stops revisiting a

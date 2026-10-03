@@ -29,6 +29,10 @@ type MediaUnusable struct {
 	Source string
 	Reason string
 	Since  time.Time
+	// ObservedAt is the provider observation time of the latest DEFINITIVE reading of this open
+	// interval, carried by stream-service. Freshness and the grace/recheck spans are measured on it,
+	// never on the time this service read the row: re-reading one cached answer is not a new reading.
+	ObservedAt time.Time
 }
 
 // SupervisorMedia reads the media health of an execution. An error is unknown, never proof.
@@ -53,23 +57,61 @@ func (s *FailureSupervisor) observeMedia(ctx context.Context, identity execution
 	if err != nil {
 		return
 	}
-	var media, platform, gone bool
+	// per category: the newest provider observation among its open intervals; zero = none open
+	var media, platform, gone time.Time
+	var mediaOpen, platformOpen, goneOpen bool
+	newest := func(cur time.Time, t time.Time) time.Time {
+		if t.After(cur) {
+			return t
+		}
+		return cur
+	}
 	for _, u := range health.Unusable {
 		switch {
 		case u.Source == "media":
-			media = true
+			mediaOpen, media = true, newest(media, u.ObservedAt)
 		case u.Source == "platform" && u.Reason == mediaReasonLiveEndedExternally:
-			gone = true
+			goneOpen, gone = true, newest(gone, u.ObservedAt)
 		case u.Source == "platform":
-			platform = true
+			platformOpen, platform = true, newest(platform, u.ObservedAt)
 		}
 	}
 	if health.PlatformUnknownSince != nil {
 		s.countFault("platform_unknown")
 	}
-	st.observe(detMedia, media, now)
-	st.observe(detPlatform, platform, now)
-	st.observe(detLiveGone, gone, now)
+	st.observeProvider(detMedia, mediaOpen, media, now, s.cfg.MediaObservationMaxAge)
+	st.observeProvider(detPlatform, platformOpen, platform, now, s.cfg.MediaObservationMaxAge)
+	st.observeProvider(detLiveGone, goneOpen, gone, now, s.cfg.MediaObservationMaxAge)
+}
+
+// observeProvider records a media/platform fault by the PROVIDER observation time. No open interval is
+// a conclusive "healthy" and clears the detector. An open interval whose latest observation is older
+// than maxAge (or has none) is unknown: it changes nothing. A reading already counted (same
+// observation time) is not a new observation and cannot confirm.
+func (st *supervisorState) observeProvider(d detector, open bool, observedAt, now time.Time, maxAge time.Duration) {
+	if !open {
+		delete(st.Faults, d.key)
+		return
+	}
+	if observedAt.IsZero() || now.Sub(observedAt) > maxAge {
+		return
+	}
+	observedAt = observedAt.UTC().Truncate(time.Microsecond)
+	f, ok := st.Faults[d.key]
+	switch {
+	case !ok || observedAt.Sub(f.Last) > 2*d.span(st.cfg):
+		f = faultObs{First: observedAt, Last: observedAt, N: 1}
+	case !observedAt.After(f.Last):
+		return // the same provider reading again
+	default:
+		f.Last = observedAt
+		f.N++
+	}
+	st.Faults[d.key] = f
+	if st.fresh == nil {
+		st.fresh = map[string]bool{}
+	}
+	st.fresh[d.key] = true
 }
 
 // HTTPStreamMediaHealthClient reads stream-service GET /internal/ai/sessions/{tenant}/{session}/media-health
@@ -115,9 +157,10 @@ func (c *HTTPStreamMediaHealthClient) MediaHealth(ctx context.Context, id execut
 	var envelope struct {
 		Data struct {
 			Unusable []struct {
-				Source    string    `json:"source"`
-				Reason    string    `json:"reason"`
-				StartedAt time.Time `json:"started_at"`
+				Source         string     `json:"source"`
+				Reason         string     `json:"reason"`
+				StartedAt      time.Time  `json:"started_at"`
+				LastObservedAt *time.Time `json:"last_observed_at"`
 			} `json:"unusable"`
 			PlatformUnknownSince *time.Time `json:"platform_unknown_since"`
 		} `json:"data"`
@@ -127,7 +170,11 @@ func (c *HTTPStreamMediaHealthClient) MediaHealth(ctx context.Context, id execut
 	}
 	out := MediaHealth{PlatformUnknownSince: envelope.Data.PlatformUnknownSince}
 	for _, u := range envelope.Data.Unusable {
-		out.Unusable = append(out.Unusable, MediaUnusable{Source: u.Source, Reason: u.Reason, Since: u.StartedAt})
+		observed := time.Time{}
+		if u.LastObservedAt != nil {
+			observed = *u.LastObservedAt
+		}
+		out.Unusable = append(out.Unusable, MediaUnusable{Source: u.Source, Reason: u.Reason, Since: u.StartedAt, ObservedAt: observed})
 	}
 	return out, nil
 }

@@ -211,6 +211,7 @@ func TestLiveGoneNeedsTwoDefinitiveReadingsSeparatedByTheRecheckGap(t *testing.T
 	gone := MediaHealth{Unusable: []MediaUnusable{{Source: "platform", Reason: mediaReasonLiveEndedExternally, Since: time.Now()}}}
 	m := &supMedia{h: gone}
 	r := newSupRig(t)
+	m.clock = r.clock
 	r.cfg.LiveGoneGrace, r.cfg.LiveGoneRecheckGap = 5*time.Second, 20*time.Second
 	r.deps.Media = m
 	r.build()
@@ -293,6 +294,7 @@ func TestLeaseRecoverySkipsEverySupervisorDecidedExecution(t *testing.T) {
 		}
 	}
 	loop := quietLoop(t, rt, newFakeUsage(&fakeClock{t: time.Now()}, 1<<40), LiveCreditLeaseConfig{})
+	loop.SetSupervisorAware(true)
 	if err := loop.Recover(context.Background(), pager); err != nil {
 		t.Fatal(err)
 	}
@@ -316,5 +318,22 @@ func TestConfirmationRequiresACurrentConclusiveObservation(t *testing.T) {
 	st.fresh[detUnhealthy.key] = true
 	if class, ok := r.sup.confirmed(st, now); !ok || class != executioncontract.FailureRuntimeError {
 		t.Fatalf("a current conclusive observation confirms: %v %v", class, ok)
+	}
+}
+
+// Strict inertness: without the supervisor flag the recovery arms exactly as before.
+func TestLeaseRecoveryIgnoresSupervisorEvidenceWhenTheFlagIsOff(t *testing.T) {
+	rt, pager := fleet(2, executioncontract.Selling, true)
+	gen := pager.list[0].Metadata["execution_generation"].(string)
+	pager.list[0].Metadata[executioncontract.MetaTerminalPhase] = "failed"
+	pager.list[0].Metadata[executioncontract.MetaTerminalGeneration] = gen
+	loop := quietLoop(t, rt, newFakeUsage(&fakeClock{t: time.Now()}, 1<<40), LiveCreditLeaseConfig{})
+	if err := loop.Recover(context.Background(), pager); err != nil {
+		t.Fatal(err)
+	}
+	loop.mu.Lock()
+	defer loop.mu.Unlock()
+	if len(loop.runs) != 2 {
+		t.Fatalf("flag off: nothing may be skipped, got %d armed", len(loop.runs))
 	}
 }

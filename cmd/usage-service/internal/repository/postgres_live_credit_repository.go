@@ -452,26 +452,24 @@ func (t *liveCreditTx) SupervisorTerminal(ctx context.Context, id domain.LiveCre
 	}
 	var lastLiveness *time.Time
 	var lostClass bool
+	var terminalAt time.Time
 	err := t.tx.QueryRow(ctx, `
-SELECT m.last_liveness_at, t.failure_class IN ('runtime_lost', 'control_lost')
+SELECT m.last_liveness_at, t.failure_class IN ('runtime_lost', 'control_lost'), t.terminal_at
   FROM ai_runtime_terminal_outcomes t
   LEFT JOIN live_credit_session_meters m
     ON m.tenant_id = t.tenant_id AND m.business_session_id = $2 AND m.runtime_session_id = $3 AND m.generation = $4
  WHERE t.tenant_id = $1 AND t.stream_session_id::text = $2 AND t.runtime_session_id = $3 AND t.generation = $4
-   AND t.source = 'api_supervisor'`, identityArgs(id)...).Scan(&lastLiveness, &lostClass)
+   AND t.source = 'api_supervisor'`, identityArgs(id)...).Scan(&lastLiveness, &lostClass, &terminalAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return usecase.SupervisorTerminalState{}, nil
 	}
 	if err != nil {
 		return usecase.SupervisorTerminalState{}, err
 	}
-	out := usecase.SupervisorTerminalState{Present: true}
-	if lostClass {
-		at := time.Time{}
-		if lastLiveness != nil {
-			at = lastLiveness.UTC()
-		}
-		out.LostAt = &at
+	out := usecase.SupervisorTerminalState{Present: true, Lost: lostClass, TerminalAt: terminalAt.UTC()}
+	if lastLiveness != nil {
+		at := lastLiveness.UTC()
+		out.LastLiveness = &at
 	}
 	return out, nil
 }

@@ -132,6 +132,7 @@ func main() {
 	// nothing is built and no network call is made.
 	leaseLoop := buildLiveCreditLeaseLoop(ctx, aiRuntime, logger)
 	if leaseLoop != nil {
+		leaseLoop.SetSupervisorAware(getEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false))
 		defer leaseLoop.Close()
 		runtimeObserver = usecase.MultiObserver{runtimeObserver, leaseLoop}
 	}

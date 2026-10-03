@@ -71,6 +71,13 @@ func (h *AIRuntimeTerminalHandler) Record(w http.ResponseWriter, r *http.Request
 		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "unexpected data after the terminal record")
 		return
 	}
+	// api_supervisor records carry lease-closing authority downstream (usage-service denies leases and
+	// bounds billing on them): only the supervisor's own writer (the repository, in process) may create
+	// one. This Runtime-facing route, reachable with the callback secret, must never accept the source.
+	if record.Source == executioncontract.SourceAPISupervisor {
+		response.Error(w, r, http.StatusForbidden, "SOURCE_NOT_ALLOWED", "this route does not accept supervisor records")
+		return
+	}
 	result, err := h.repo.RecordTerminal(r.Context(), record)
 	var rejection *domain.TerminalRejection
 	switch {

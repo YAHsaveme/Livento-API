@@ -143,6 +143,9 @@ func TestMediaHealthReportsOpenIntervalsStalePlatformAndCleanupReadOnly(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(view.Unusable) == 1 && (view.Unusable[0].LastObservedAt == nil || h.clock.Now().Sub(*view.Unusable[0].LastObservedAt) > time.Minute) {
+		t.Fatalf("the provider observation time must be carried: %+v", view.Unusable[0])
+	}
 	if len(view.Unusable) != 1 || view.Unusable[0].Source != domain.MediaSourceMedia || view.Unusable[0].Reason != domain.MediaReasonEgressNotActive || view.Unusable[0].EndedAt != nil {
 		t.Fatalf("the open media interval must be reported: %+v", view.Unusable)
 	}

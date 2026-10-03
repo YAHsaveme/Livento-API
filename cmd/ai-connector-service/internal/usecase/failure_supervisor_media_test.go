@@ -12,16 +12,29 @@ import (
 )
 
 type supMedia struct {
-	h   MediaHealth
-	err error
+	h      MediaHealth
+	err    error
+	clock  *supClock
+	cached bool // a cached provider answer: ObservedAt stays what it was
+	stamp  time.Time
 }
 
+// MediaHealth stamps every open interval with the current provider observation time, like the media
+// monitor does on each definitive reading (unless the answer is pinned/cached).
 func (m *supMedia) MediaHealth(context.Context, executioncontract.Identity) (MediaHealth, error) {
-	return m.h, m.err
+	out := MediaHealth{PlatformUnknownSince: m.h.PlatformUnknownSince, Unusable: append([]MediaUnusable(nil), m.h.Unusable...)}
+	for i := range out.Unusable {
+		if m.clock != nil && !m.cached {
+			m.stamp = m.clock.now()
+		}
+		out.Unusable[i].ObservedAt = m.stamp
+	}
+	return out, m.err
 }
 
 func mediaRig(t *testing.T, m *supMedia) *supRig {
 	r := newSupRig(t)
+	m.clock = r.clock
 	r.deps.Media = m
 	r.build()
 	return r

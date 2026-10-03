@@ -56,6 +56,27 @@ func TestAnySupervisorTerminalDeniesLeaseRenewal(t *testing.T) {
 	}
 }
 
+// Replaying an earlier lease request key after a supervisor decision returns the SAME lease: it can never extend.
+func TestReplayOfAnEarlierLeaseKeyAfterADecisionCannotExtendTheLease(t *testing.T) {
+	e := supEnv(t)
+	s := e.seedSession()
+	e.grant(s.TenantID, 1_000_000, "g")
+	first := chainLease(t, e, s, "a")
+	if !first.Granted {
+		t.Fatalf("first: %+v", first)
+	}
+	goLive(e, s)
+	e.terminalRow(s, executioncontract.SourceAPISupervisor, executioncontract.FailureRuntimeError, s.Generation)
+	e.setNow(30)
+	again := chainLease(t, e, s, "a")
+	if !again.Granted || !again.Replayed || again.Lease.LeaseID != first.Lease.LeaseID || !again.Lease.GrantedUntil.Equal(first.Lease.GrantedUntil) {
+		t.Fatalf("a replay must return the identical lease, never a longer one: %+v vs %+v", again, first)
+	}
+	if renew := chainLease(t, e, s, "b"); renew.Granted {
+		t.Fatalf("a new key is denied: %+v", renew)
+	}
+}
+
 // P1-2: the meter finalized at lease expiry before the supervisor decided; the late decision must
 // reopen it and an append-only adjustment credit must give back the over-charged tail.
 func TestLateSupervisorDecisionReopensAFinalizedMeterAndCreditsTheTail(t *testing.T) {

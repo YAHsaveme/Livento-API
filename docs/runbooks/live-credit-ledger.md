@@ -80,28 +80,51 @@ Runtime `first_ai_broadcast` row with the same `media_evidence_id`; the start in
 `first_broadcast_at`. Test double: `fakeMedia` in the usecase tests.
 
 UNKNOWN health time (Main Management decision): missing health evidence is never proof of billable health.
-The **charge** (lower bound) subtracts recorded unusable intervals **and** UNKNOWN windows, where UNKNOWN is media
-or platform time not covered by an ok observation within `LIVE_CREDIT_HEALTH_STALENESS_MS`
-(`media_last_ok_at` / `platform_last_ok_at` from 010). A source never observed is unknown throughout; the staler of
-the two sources decides; `0` disables the subtraction. The **enforcement upper bound never subtracts UNKNOWN time**
-(no free continuation). It is computed in the pure `Billable` function on the injected clock.
+The **charge** (lower bound) subtracts recorded unusable intervals **and** UNKNOWN windows. 010 keeps only the
+**latest** `media_last_ok_at` / `platform_last_ok_at`, so 018 keeps the history itself: every settlement samples the
+current values and appends each distinct one to `live_credit_health_observations` (append-only, deduplicated on
+value). **Coverage per source is the union of `[ok_i, ok_i + LIVE_CREDIT_HEALTH_STALENESS_MS]` over every recorded
+observation; live time outside the union is UNKNOWN and is not charged**, including the head before the first
+observation. A source never observed is unknown throughout; the staler of the two sources decides; `0` disables
+the subtraction. A fresh observation therefore never makes the gap behind it chargeable (observations at 0 and
+300 s with a 60 s horizon leave 60-300 s unknown). The **enforcement upper bound never subtracts UNKNOWN time**
+(no free continuation). All of it is in the pure `Billable` function on the injected clock.
 
-* Direction of corrections: a late observation that proves subtracted time healthy makes the charge grow, which the
-  cumulative settlement appends as a new `usage` debit (history untouched). A newly recorded unusable interval
-  makes it shrink, appended as a `late_evidence_correction` credit. The safe-for-merchant rule is that time is
-  charged only once health is evidenced; both directions are append-only. A meter whose charge was reduced by
-  UNKNOWN time stays open for the reconciliation wait after the session end so a late observation can still settle.
-* Limits: 010 keeps only the latest observation, so a gap between two observations that is later followed by a
-  fresh one cannot be seen and counts as covered; only the tail after `last_ok + horizon` is unknown. The Runtime
-  evidence of C-USAGE-EVIDENCE-001 v1 has no periodic ok observation (only `unusable_ended`), so Runtime-side
-  UNKNOWN time cannot be derived: it needs a Runtime heartbeat kind (a 017 amendment). Until then the Runtime side
-  subtracts recorded `unusable` intervals only.
+* **Sampling dependency:** the history is only as dense as the settlement sweeps. The worker runs every
+  `LIVE_CREDIT_POLL_INTERVAL` (default 10 s) and settles every open meter each pass; the poll interval must stay well
+  below the staleness horizon. A missed intermediate observation can only make the charge lower (safe). A sweep that
+  is down for longer than the horizon leaves that time unknown, which is the safe direction.
+* Direction of corrections: a later sample covers only its own `[ok, ok + horizon]` window and appends a new `usage`
+  debit for it (history untouched). A newly recorded unusable interval makes the charge shrink, appended as a
+  `late_evidence_correction` credit. Both directions are append-only.
+* A meter whose charge was reduced by UNKNOWN time stays open for the reconciliation wait after the session end so a
+  late sample can still settle.
+* Limits: the Runtime evidence of C-USAGE-EVIDENCE-001 v1 has no periodic ok observation (only `unusable_ended`),
+  so Runtime-side UNKNOWN time cannot be derived: it needs a Runtime heartbeat kind (a 017 amendment). Until then
+  the Runtime side subtracts recorded `unusable` intervals only.
 * `LIVE_CREDIT_HEALTH_STALENESS_MS` default 60000 is **DR-CONFIG-001 TEMPORARY and needs Anh's confirmation**.
   Billing start stays gated off by default.
 
+## Consistency rules (review fixes)
+
+* **Per-tenant serialization.** Lease issuance and every standalone settlement take the same per-tenant advisory
+  lock (`pg_advisory_xact_lock(hashtextextended(tenant, 19))`) before reading any balance, accrual or lease, under
+  READ COMMITTED. Lock order is always tenant lock first, then the meter row (`FOR UPDATE`, one identity per
+  transaction, so no ordering among meters is needed). Intake takes only a per-identity advisory lock and then the
+  meter row; it never waits for the tenant lock, so no cycle exists. Grants take no lock (they only raise the
+  balance). A lease can therefore never read a balance that excludes a settlement that finalized between its reads.
+* **Finalization.** A meter finalizes only when the evidence ended the session, no sequence gap is open, the start is
+  decided (corroborated, mismatched, or the reconciliation wait elapsed, at which point the H5 audit is written), and
+  no UNKNOWN-time reconciliation is pending. Corroboration arriving before the deadline is processed.
+* **Dirty meters.** An accepted intake row sets `needs_settle` on its meter in the same transaction (reopening a
+  finalized meter); the settlement that reads it clears it. The open-meter sweep selects unfinalized or dirty meters,
+  so a crash between intake and settlement never loses late evidence.
+* **Closure.** Lease issue/renew is denied (`session_closed`) as soon as the evidence shows `phase:ending` or a
+  terminal at or before now, independent of accounting finalization.
+
 ## Database
 
-* Tables: `live_credit_evidence_intake`, `live_credit_ledger_entries` (append-only trigger,
+* Tables: `live_credit_evidence_intake`, `live_credit_health_observations` (append-only), `live_credit_ledger_entries` (append-only trigger,
   `prevent_billing_usage_mutation()`), `live_credit_session_meters`, `live_credit_leases`.
   Functions: `live_credit_pending_evidence_v1`, `live_credit_bind_v1`, `live_credit_open_meters_v1`
   (`SECURITY DEFINER`, pinned `search_path`, `EXECUTE` revoked from `PUBLIC`).
@@ -114,7 +137,8 @@ the two sources decides; `0` disables the subtraction. The **enforcement upper b
   service role is not the migration role, grant exactly:
 
 ```sql
-GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries TO <usage_role>;
+GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries,
+      live_credit_health_observations TO <usage_role>;
 GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO <usage_role>;
 GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text),
       live_credit_open_meters_v1(integer) TO <usage_role>;
@@ -124,7 +148,7 @@ GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_interva
   The Postgres test suite applies precisely this set to its non-superuser role, so a passing run shows it suffices.
 * History is durable: no table cascades from `tenants`; deleting a tenant that has Live Credit history fails until
   the history is archived.
-* Rollback: `000049_live_credit_ledger.down.sql` drops the four tables and three functions. Disabled, nothing
+* Rollback: `000049_live_credit_ledger.down.sql` drops the five tables and three functions. Disabled, nothing
   depends on them. With data present, archive first.
 
 ## Running the Postgres suite

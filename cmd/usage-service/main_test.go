@@ -74,7 +74,7 @@ func TestLiveCreditRoutesEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tenant, owner, host, config, stream, gen :=uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "g-http"
+	tenant, owner, host, config, stream, gen := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "g-http"
 	for _, q := range [][]any{
 		{`INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')`, owner, owner + "@018.test"},
 		{`INSERT INTO tenants (id, name, slug, created_by) VALUES ($1, 'T', $2, $3)`, tenant, "t-" + tenant, owner},

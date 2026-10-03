@@ -88,7 +88,8 @@ type LiveCreditPolicy struct {
 type BillableInput struct {
 	Evidence []LiveCreditEvidence
 	Media    *LiveCreditMedia
-	// LeaseLimit is the latest granted_until of the identity's leases, nil when none was issued.
+	// LeaseLimit is the end of the identity's contiguous lease chain (the first lapsed gap ends it),
+	// nil when none was issued.
 	// Nothing is billed or accrued after it: the Runtime stops at lease expiry.
 	LeaseLimit *time.Time
 	Now        time.Time

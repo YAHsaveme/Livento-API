@@ -26,7 +26,7 @@ func TestLiveCreditIsDisabledByDefault(t *testing.T) {
 		t.Fatalf("Live Credit must default off: %+v", cfg)
 	}
 	if cfg.LiveCreditClosingReserveMS != 120000 {
-		t.Fatalf("closing reserve default (DR-CONFIG-001 temporary): %d", cfg.LiveCreditClosingReserveMS)
+		t.Fatalf("closing reserve default (confirmed by Anh 2026-10-03): %d", cfg.LiveCreditClosingReserveMS)
 	}
 	router := buildRouter(cfg, nil, nil, nil)
 	for _, route := range []struct{ method, path string }{

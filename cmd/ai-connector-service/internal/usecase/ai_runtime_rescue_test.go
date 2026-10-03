@@ -81,8 +81,10 @@ type rescueRuntime struct {
 	// rejectEndBeforeLive: end/emergency_end before the session is live is rejected durably, as
 	// the Runtime does (invalid_lifecycle_state).
 	rejectEndBeforeLive bool
-	interrupts          int
-	getErr              error
+	// rejectEndAlways: every end/emergency_end is a durable invalid_lifecycle_state rejection.
+	rejectEndAlways bool
+	interrupts      int
+	getErr          error
 }
 
 func (p *rescueRuntime) GetExecution(context.Context, string) (executioncontract.State, executioncontract.Capabilities, error) {
@@ -114,8 +116,8 @@ func (p *rescueRuntime) RequestExecutionCommand(_ context.Context, _ string, req
 	outcome := executioncontract.CommandOutcome{CommandRequest: req, ResultAt: time.Now().UTC(), AppliedEndReason: req.EndReason}
 	if reason := executioncontract.ValidateCommand(p.state, req, p.caps); reason != "" {
 		outcome.Status, outcome.ReasonCode = "rejected", reason
-	} else if (req.Command == executioncontract.End || req.Command == executioncontract.EmergencyEnd) && p.rejectEndBeforeLive &&
-		(p.state.Phase == executioncontract.Ready || p.state.Phase == executioncontract.Preparing) {
+	} else if (req.Command == executioncontract.End || req.Command == executioncontract.EmergencyEnd) &&
+		(p.rejectEndAlways || (p.rejectEndBeforeLive && (p.state.Phase == executioncontract.Ready || p.state.Phase == executioncontract.Preparing))) {
 		outcome.Status, outcome.ReasonCode = "rejected", executioncontract.ReasonInvalidLifecycleState
 	} else {
 		held := false

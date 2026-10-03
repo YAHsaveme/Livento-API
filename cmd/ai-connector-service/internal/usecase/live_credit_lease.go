@@ -39,7 +39,8 @@ const (
 	leaseDeniedGap       = "evidence_gap_unresolved"
 )
 
-// LiveCreditLeaseConfig holds DR-CONFIG-001 TEMPORARY defaults (Anh to confirm).
+// LiveCreditLeaseConfig holds the lease loop numbers. ClosingReserveMS 120000 is confirmed by Anh
+// (2026-10-03); the others are DR-CONFIG-001 implementation defaults.
 type LiveCreditLeaseConfig struct {
 	// ClosingReserveMS must equal usage-service LIVE_CREDIT_CLOSING_RESERVE_MS (default 120000).
 	// A lease that leaves only the reserve above it is the last one: closing starts when it ends.
@@ -55,6 +56,11 @@ type LiveCreditLeaseConfig struct {
 	RecoverInterval time.Duration
 	// RecoverPageSize: sessions per page of the recovery scan.
 	RecoverPageSize int
+	// PreLiveGrace: a session that has not claimed a start this long after the loop was armed
+	// releases it (a READY session that never starts must not keep reserving tenant entitlement).
+	PreLiveGrace time.Duration
+	// PreLiveMax: bound on how long a claimed start may stay not-live before the loop is released.
+	PreLiveMax time.Duration
 }
 
 func (c LiveCreditLeaseConfig) withDefaults() LiveCreditLeaseConfig {
@@ -76,8 +82,17 @@ func (c LiveCreditLeaseConfig) withDefaults() LiveCreditLeaseConfig {
 	if c.RecoverPageSize <= 0 {
 		c.RecoverPageSize = 200
 	}
+	if c.PreLiveGrace <= 0 {
+		c.PreLiveGrace = 60 * time.Second
+	}
+	if c.PreLiveMax <= 0 {
+		c.PreLiveMax = 10 * time.Minute
+	}
 	return c
 }
+
+// maxSystemEndAttempts bounds the durable system end/emergency_end ids per identity and command.
+const maxSystemEndAttempts = 8
 
 // StartLeaseGate runs before autonomous start sends `start`.
 type StartLeaseGate interface {
@@ -204,6 +219,7 @@ type LiveCreditLeaseLoop struct {
 	mu        sync.Mutex
 	commander SystemEndCommander
 	runs      map[string]*leaseRun // by business (stream) session id
+	startMu   map[string]*sync.Mutex
 	wg        sync.WaitGroup
 }
 
@@ -224,7 +240,7 @@ func NewLiveCreditLeaseLoop(ctx context.Context, usage LiveCreditLeaseClient, ru
 				return true
 			}
 		},
-		runs: map[string]*leaseRun{}}
+		runs: map[string]*leaseRun{}, startMu: map[string]*sync.Mutex{}}
 }
 
 // SetCommander wires the control usecase (built after the observer).
@@ -335,6 +351,17 @@ func (l *LiveCreditLeaseLoop) BeforeStart(ctx context.Context, identity executio
 	if !caps.Supports(CapabilityBudgetLease) {
 		return fmt.Errorf("%w: runtime lacks %s", domain.ErrLiveCreditUnavailable, CapabilityBudgetLease)
 	}
+	// One BeforeStart per session at a time: concurrent callers must not each take a lease.
+	// ponytail: one small mutex per session id is kept for the process lifetime.
+	l.mu.Lock()
+	lock := l.startMu[identity.BusinessSessionID]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		l.startMu[identity.BusinessSessionID] = lock
+	}
+	l.mu.Unlock()
+	lock.Lock()
+	defer lock.Unlock()
 	l.mu.Lock()
 	existing := l.runs[identity.BusinessSessionID]
 	l.mu.Unlock()
@@ -391,6 +418,7 @@ type leaseRun struct {
 	finalUntil time.Time
 	emergency  bool
 	attempts   map[executioncontract.Command]int
+	armedAt    time.Time
 }
 
 func (r *leaseRun) holdsLiveLease(now time.Time) bool {
@@ -460,8 +488,14 @@ func (l *LiveCreditLeaseLoop) step(ctx context.Context, r *leaseRun) (time.Durat
 			}
 		}
 		if !r.closing {
+			if l.preLiveOver(ctx, r, now) {
+				return 0, true
+			}
 			return l.renew(ctx, r, now)
 		}
+	}
+	if r.armedAt.IsZero() {
+		r.armedAt = now
 	}
 	if !r.endDone {
 		// Never send the system end before the session is live: the Runtime would reject it
@@ -470,25 +504,59 @@ func (l *LiveCreditLeaseLoop) step(ctx context.Context, r *leaseRun) (time.Durat
 		case livenessOver:
 			return 0, true
 		case livenessWait:
+			// Not live: there is nothing to end. When the Runtime lease lapses (or the claimed
+			// start never goes live) release the loop instead of entering closing.
+			if (r.haveLease && !now.Before(r.lastUntil)) || now.Sub(r.armedAt) >= l.cfg.PreLiveMax {
+				return 0, true
+			}
+			return l.cfg.RetryInterval, false
+		case livenessUnknown:
 			return l.cfg.RetryInterval, false
 		}
 	}
 	return l.closeOut(ctx, r, now)
 }
 
+// preLiveOver decides, before a renewal, whether the loop should be released: the execution is
+// terminal or another generation, a start was never claimed within PreLiveGrace, or a claimed
+// start has not gone live within PreLiveMax. A Runtime read error never releases.
+func (l *LiveCreditLeaseLoop) preLiveOver(ctx context.Context, r *leaseRun, now time.Time) bool {
+	if r.armedAt.IsZero() {
+		r.armedAt = now
+	}
+	state, _, err := l.runtime.GetExecution(ctx, r.id.RuntimeSessionID)
+	if err != nil {
+		return false
+	}
+	if state.Identity != r.id {
+		return true
+	}
+	switch state.Phase {
+	case executioncontract.Warming, executioncontract.Selling, executioncontract.Closing:
+		return false
+	case executioncontract.Preparing, executioncontract.Ready:
+		if state.StartCommandID == "" {
+			return now.Sub(r.armedAt) >= l.cfg.PreLiveGrace
+		}
+		return now.Sub(r.armedAt) >= l.cfg.PreLiveMax
+	}
+	return true // ending, ended, failed
+}
+
 type liveness int
 
 const (
-	livenessLive liveness = iota
-	livenessWait          // start claimed, not live yet (or the Runtime is unreadable)
-	livenessOver          // never started, or already ending/terminal/another generation
+	livenessLive    liveness = iota
+	livenessWait             // start claimed, not live yet
+	livenessUnknown          // the Runtime could not be read
+	livenessOver             // never started, or already ending/terminal/another generation
 )
 
 func (l *LiveCreditLeaseLoop) liveness(ctx context.Context, r *leaseRun) liveness {
 	state, _, err := l.runtime.GetExecution(ctx, r.id.RuntimeSessionID)
 	switch {
 	case err != nil:
-		return livenessWait
+		return livenessUnknown
 	case state.Identity != r.id:
 		return livenessOver
 	}
@@ -570,7 +638,14 @@ func (l *LiveCreditLeaseLoop) closeOut(ctx context.Context, r *leaseRun, now tim
 		if r.attempts == nil {
 			r.attempts = map[executioncontract.Command]int{}
 		}
-		for range 8 {
+		for {
+			if r.attempts[command] >= maxSystemEndAttempts {
+				// A Runtime that keeps rejecting must not create unbounded durable rows (the counter is
+				// memory-only, but attempts 0..max-1 replay from storage, so the total stays bounded).
+				l.logger.Error("live credit system command gave up after repeated lifecycle rejections",
+					"stream_session_id", r.id.BusinessSessionID, "command", command, "attempts", r.attempts[command])
+				return true, false
+			}
 			outcome, _, err := commander.RequestSystemEnd(ctx, r.id.TenantID, r.id.BusinessSessionID,
 				executioncontract.LiveCreditCommandIDAttempt(r.id, command, r.attempts[command]), command, r.id.Generation)
 			switch {
@@ -591,7 +666,6 @@ func (l *LiveCreditLeaseLoop) closeOut(ctx context.Context, r *leaseRun, now tim
 			l.logger.Warn("live credit system command rejected", "stream_session_id", r.id.BusinessSessionID, "command", command, "reason", outcome.ReasonCode)
 			return false, false
 		}
-		return false, false
 	}
 	if !r.endDone {
 		sent, done := send(executioncontract.End)

@@ -52,6 +52,7 @@ type fakeUsage struct {
 	// started: the session has live evidence (usage-service Billable.Started); a lapsed lease of a
 	// started session is denied lease_expired, a never-started one is superseded.
 	started bool
+	delay   time.Duration // slows every call so concurrent callers overlap
 	until   map[string]time.Time
 }
 
@@ -60,6 +61,7 @@ func newFakeUsage(clock *fakeClock, balance int64) *fakeUsage {
 }
 
 func (u *fakeUsage) IssueLease(_ context.Context, req LiveCreditLeaseRequest) (LiveCreditLeaseDecision, error) {
+	time.Sleep(u.delay)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.calls = append(u.calls, req)
@@ -992,5 +994,118 @@ func TestLeaseARejectedStoredSystemEndDoesNotBlockALaterValidOne(t *testing.T) {
 	}
 	if executioncontract.LiveCreditCommandIDAttempt(rig.id, executioncontract.End, 1) == canonical {
 		t.Fatal("the attempt id must differ from the canonical id")
+	}
+}
+
+// --- review round 3 (LOW-1, LOW-3, LOW-4, LOW-5) -----------------------------------------------
+
+func TestLeaseClosingWaitReleasesTheLoopWhenTheLeaseLapsesBeforeLive(t *testing.T) {
+	rig := newLeaseRig(t, testReserve+20000)
+	rig.runtime.rejectEndBeforeLive = true
+	rig.runtime.state.Phase = executioncontract.Ready
+	rig.runtime.setStart("start-1") // claimed, slow to go live
+	run := rig.run(rig.id)
+	rig.drive(run) // first (and last) lease: 20 s
+	rig.clock.Add(10 * time.Second)
+	if delay, done := rig.loop.step(context.Background(), run); done || delay != rig.loop.cfg.RetryInterval {
+		t.Fatalf("closing waits while the lease still runs: %v %v", delay, done)
+	}
+	rig.clock.Add(15 * time.Second) // the Runtime lease lapsed, still not live
+	if _, done := rig.loop.step(context.Background(), run); !done {
+		t.Fatal("a lapsed lease before live must release the loop, not enter closing")
+	}
+	if n := len(rig.endCalls(executioncontract.End)) + len(rig.endCalls(executioncontract.EmergencyEnd)); n != 0 {
+		t.Fatalf("nothing to end before live: %d", n)
+	}
+}
+
+func TestLeaseNeverStartedReadySessionStopsRenewingAfterTheGrace(t *testing.T) {
+	rig := newLeaseRig(t, 100*testReserve)
+	rig.runtime.state.Phase = executioncontract.Ready // no start is ever claimed
+	run := rig.run(rig.id)
+	done := false
+	for i := 0; i < 100 && !done; i++ { // 1000 s of clock in 10 s ticks
+		_, done = rig.loop.step(context.Background(), run)
+		rig.clock.Add(10 * time.Second)
+	}
+	if !done {
+		t.Fatal("the loop must release a session that never starts")
+	}
+	if calls := rig.usage.callCount(); calls > 3 || rig.runtime.pushCount() > 3 {
+		t.Fatalf("renewals must stop after the grace: usage=%d push=%d", calls, rig.runtime.pushCount())
+	}
+}
+
+func TestLeaseClaimedStartThatNeverGoesLiveIsBoundedByPreLiveMax(t *testing.T) {
+	rig := newLeaseRig(t, 100*testReserve)
+	rig.runtime.state.Phase = executioncontract.Ready
+	rig.runtime.setStart("start-1")
+	run := rig.run(rig.id)
+	done := false
+	for i := 0; i < 200 && !done; i++ { // 2000 s
+		_, done = rig.loop.step(context.Background(), run)
+		rig.clock.Add(10 * time.Second)
+	}
+	if !done || rig.usage.callCount() > 16 {
+		t.Fatalf("a claimed start is released after PreLiveMax (10 min): done=%v usage=%d", done, rig.usage.callCount())
+	}
+}
+
+func TestLeaseConcurrentBeforeStartTakesExactlyOneLease(t *testing.T) {
+	rig := newLeaseRig(t, 10*testReserve)
+	rig.usage.delay = 30 * time.Millisecond
+	caps := executioncontract.Capabilities{Version: executioncontract.Version, Available: []string{CapabilityBudgetLease}}
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- rig.loop.BeforeStart(context.Background(), rig.id, caps)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rig.usage.callCount() != 1 || rig.runtime.pushCount() != 1 {
+		t.Fatalf("one lease for one identity: usage=%d push=%d", rig.usage.callCount(), rig.runtime.pushCount())
+	}
+}
+
+func TestLeaseSystemEndAttemptsAreCappedAcrossRestarts(t *testing.T) {
+	rig := newLeaseRig(t, testReserve+20000)
+	rig.runtime.rejectEndAlways = true
+	run := rig.run(rig.id)
+	rig.drive(run)
+	rig.clock.Add(10 * time.Second)
+	for range 5 {
+		rig.loop.step(context.Background(), run)
+	}
+	distinct := func() int {
+		rig.repo.mu.Lock()
+		defer rig.repo.mu.Unlock()
+		n := 0
+		for _, rec := range rig.repo.records {
+			if rec.Request.Command == executioncontract.End {
+				n++
+			}
+		}
+		return n
+	}
+	if n := distinct(); n != maxSystemEndAttempts {
+		t.Fatalf("durable end rows must stop at the cap: %d", n)
+	}
+	// "restart": a fresh run with no attempt memory replays the stored rows and creates no more
+	fresh := rig.run(rig.id)
+	fresh.haveLease, fresh.lastUntil, fresh.closing = true, rig.clock.Now().Add(time.Minute), true
+	for range 5 {
+		rig.loop.step(context.Background(), fresh)
+	}
+	if n := distinct(); n != maxSystemEndAttempts {
+		t.Fatalf("a restart must not create more rows: %d", n)
 	}
 }

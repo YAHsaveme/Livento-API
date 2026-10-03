@@ -170,7 +170,7 @@ func startLiveCredit(ctx context.Context, cfg usageconfig.Config, db *pgxpool.Po
 	logger.Info("live credit enabled",
 		"billing_start_enabled", cfg.LiveCreditBillingStartEnabled,
 		"closing_reserve_ms", cfg.LiveCreditClosingReserveMS,
-		"closing_reserve_note", "DR-CONFIG-001 temporary default, needs Anh confirmation",
+		"closing_reserve_note", "default confirmed by Anh 2026-10-03",
 	)
 	return usagehttp.NewLiveCreditHandler(leases, cfg.LiveCreditInternalSecret)
 }

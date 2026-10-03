@@ -27,10 +27,10 @@ type Config struct {
 	LiveCreditEnabled             bool
 	LiveCreditInternalSecret      string
 	LiveCreditBillingStartEnabled bool          // stays false until 010 media evidence is wired
-	LiveCreditClosingReserveMS    int           // DR-CONFIG-001 TEMPORARY, needs Anh's confirmation (H3)
+	LiveCreditClosingReserveMS    int           // confirmed by Anh 2026-10-03 (H3)
 	LiveCreditLeaseMS             int           // DR-CONFIG-001 default
 	LiveCreditReconciliationWait  time.Duration // H4/H5 bounded wait
-	LiveCreditHealthStalenessMS   int           // DR-CONFIG-001 TEMPORARY, needs Anh's confirmation; 0 disables UNKNOWN subtraction
+	LiveCreditHealthStalenessMS   int           // confirmed by Anh 2026-10-03; 0 disables UNKNOWN subtraction
 	LiveCreditPollInterval        time.Duration
 	LiveCreditIntakeBatch         int
 }

@@ -17,13 +17,13 @@ var (
 	ErrLiveCreditConflict = errors.New("live credit: idempotency key reused with different content")
 )
 
-// LiveCreditConfig holds the implementation defaults. The numeric values are DR-CONFIG-001
-// temporary defaults, not product decisions.
+// LiveCreditConfig holds the implementation defaults. The closing reserve (120000 ms) and the health
+// staleness (60 s) are confirmed by Anh (2026-10-03); the lease length is a DR-CONFIG-001 default.
 type LiveCreditConfig struct {
 	// BillingStartEnabled gates charging until 010 media evidence is wired (default false).
 	BillingStartEnabled bool
 	// ClosingReserveMS is kept back from every lease so closing can finish (H3).
-	// DR-CONFIG-001 TEMPORARY default 120000 ms; Anh must confirm: it moves the stop point.
+	// Default 120000 ms, confirmed by Anh 2026-10-03: it moves the stop point.
 	ClosingReserveMS int64
 	// GraceCapMS is the unbilled grace after zero entitlement. H3 sets it to 0 (disabled); this
 	// slice has no unbilled-grace accounting, so it is not configurable and stays 0.
@@ -34,7 +34,7 @@ type LiveCreditConfig struct {
 	// corroboration, may wait before it is audited as unbilled (H4, H5).
 	ReconciliationWait time.Duration
 	// HealthStaleness is the ok-observation horizon for UNKNOWN media/platform time (0 disables).
-	// DR-CONFIG-001 TEMPORARY default 60s (set by the env loader); needs Anh's confirmation.
+	// Default 60s (set by the env loader), confirmed by Anh 2026-10-03.
 	HealthStaleness time.Duration
 	// IntakeBatch bounds the rows one worker pass reads.
 	IntakeBatch int

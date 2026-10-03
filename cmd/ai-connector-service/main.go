@@ -453,7 +453,8 @@ func buildLiveCreditLeaseLoop(ctx context.Context, aiRuntime any, logger *slog.L
 	client := usecase.NewHTTPLiveCreditClient(
 		config.GetEnv("USAGE_SERVICE_URL", "http://usage-service:8008"), secret,
 		config.GetEnvDuration("LIVE_CREDIT_SERVICE_TIMEOUT", 3*time.Second))
-	// DR-CONFIG-001 TEMPORARY defaults. LIVE_CREDIT_CLOSING_RESERVE_MS must equal usage-service's.
+	// Closing reserve 120000 ms confirmed by Anh 2026-10-03; it must equal usage-service's. The rest are
+	// DR-CONFIG-001 implementation defaults.
 	loop := usecase.NewLiveCreditLeaseLoop(ctx, client, runtime, usecase.LiveCreditLeaseConfig{
 		ClosingReserveMS: int64(config.GetEnvInt("LIVE_CREDIT_CLOSING_RESERVE_MS", 120000)),
 		RenewMargin:      config.GetEnvDuration("LIVE_CREDIT_RENEW_MARGIN", 15*time.Second),
@@ -461,6 +462,8 @@ func buildLiveCreditLeaseLoop(ctx context.Context, aiRuntime any, logger *slog.L
 		PollInterval:     config.GetEnvDuration("LIVE_CREDIT_CLOSING_POLL_INTERVAL", 2*time.Second),
 		RecoverInterval:  config.GetEnvDuration("LIVE_CREDIT_RECOVER_INTERVAL", 30*time.Second),
 		RecoverPageSize:  config.GetEnvInt("LIVE_CREDIT_RECOVER_PAGE_SIZE", 200),
+		PreLiveGrace:     config.GetEnvDuration("LIVE_CREDIT_PRELIVE_GRACE", 60*time.Second),
+		PreLiveMax:       config.GetEnvDuration("LIVE_CREDIT_PRELIVE_MAX", 10*time.Minute),
 	}, logger)
 	logger.Info("Live Credit enforcement enabled (start fails closed if usage-service is unreachable)")
 	return loop

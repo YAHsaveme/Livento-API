@@ -88,7 +88,8 @@ type LiveCreditPolicy struct {
 type BillableInput struct {
 	Evidence []LiveCreditEvidence
 	Media    *LiveCreditMedia
-	// LeaseLimit is the latest granted_until of the identity's leases, nil when none was issued.
+	// LeaseLimit is the end of the identity's contiguous lease chain (the first lapsed gap ends it),
+	// nil when none was issued.
 	// Nothing is billed or accrued after it: the Runtime stops at lease expiry.
 	LeaseLimit *time.Time
 	Now        time.Time
@@ -113,6 +114,9 @@ type BillableResult struct {
 	// GapDecided is true when a sequence gap stayed unresolved past the reconciliation wait (H4):
 	// the unbilled_missing_evidence audit is due and the meter is decided, not open forever.
 	GapDecided bool
+	// Started is true when the evidence names a start (API media evidence or a Runtime
+	// first_ai_broadcast): live time may have passed. False means the session never went live.
+	Started bool
 }
 
 type liveCreditView struct {
@@ -143,6 +147,7 @@ func Billable(in BillableInput) BillableResult {
 	case all.fb != nil:
 		upperStart = all.fb.OccurredAt
 	}
+	res.Started = !upperStart.IsZero()
 	if !upperStart.IsZero() {
 		end, _ := boundedEnd(all, in.LeaseLimit, in.Now)
 		res.UpperMS = accrued(upperStart, end, closedOnly(all.unusable, in.Media, true))

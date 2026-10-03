@@ -141,3 +141,43 @@ func TestExecutionCommandRecordIsTenantScopedAndConstrained(t *testing.T) {
 		t.Fatalf("row level security: %v %v", rls, err)
 	}
 }
+
+func TestListActiveRuntimeSessionsAfterPagesEveryActiveSession(t *testing.T) {
+	db, exec := commandTestDB(t)
+	repo := NewPostgresAIRuntimeControlRepository(db)
+	ctx := context.Background()
+	want := map[string]bool{}
+	for range 5 {
+		id := seedCommandSession(t, exec)
+		var host, config string
+		if err := db.QueryRow(ctx, `SELECT ai_host_id::text, ai_host_config_id::text FROM stream_sessions WHERE id = $1`, id.BusinessSessionID).Scan(&host, &config); err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO ai_runtime_sessions (tenant_id, stream_session_id, ai_host_id, ai_host_config_id, runtime_session_id, idempotency_key, request_hash, status, metadata)
+			VALUES ($1, $2, $3, $4, $5, $6, repeat('a', 64), 'active', '{}'::jsonb)`, id.TenantID, id.BusinessSessionID, host, config, id.RuntimeSessionID, "k-"+id.BusinessSessionID)
+		want[id.RuntimeSessionID] = true
+	}
+	seen, after := map[string]bool{}, ""
+	for {
+		page, err := repo.ListActiveRuntimeSessionsAfter(ctx, after, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, s := range page {
+			if seen[s.ID] {
+				t.Fatalf("session %s listed twice", s.ID)
+			}
+			seen[s.ID] = true
+			if want[s.RuntimeSessionID] {
+				delete(want, s.RuntimeSessionID)
+			}
+			after = s.ID
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("pages missed sessions: %v", want)
+	}
+}

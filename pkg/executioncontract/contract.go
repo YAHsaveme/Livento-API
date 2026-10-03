@@ -232,7 +232,8 @@ func Apply(current State, event Evidence) (State, error) {
 	if event.Phase == Failed && event.ReasonCode != ReasonExecutionFailed {
 		return current, fmt.Errorf("%s: failure reason required", ReasonInvalidLifecycleState)
 	}
-	if event.Phase == Ended && event.ReasonCode != ReasonNormalEnd && event.ReasonCode != ReasonMerchantEmergencyEnd {
+	if event.Phase == Ended && event.ReasonCode != ReasonNormalEnd && event.ReasonCode != ReasonMerchantEmergencyEnd &&
+		event.ReasonCode != ReasonEntitlementExhausted {
 		return current, fmt.Errorf("%s: end reason required", ReasonInvalidLifecycleState)
 	}
 	if event.Phase == Ended || event.Phase == Failed {
@@ -259,6 +260,11 @@ type CommandRequest struct {
 	Command     Command   `json:"command"`
 	ActorID     string    `json:"actor_id"`
 	RequestedAt time.Time `json:"requested_at"`
+	// EndReason is the optional FLAG-018-1 reason_code, valid only on End or
+	// EmergencyEnd from SystemLiveCreditsActor over the admin plane. Absent means
+	// today's behavior. It is not persisted with the request row (the command_id
+	// is derived from it), only echoed in the outcome's AppliedEndReason.
+	EndReason ReasonCode `json:"reason_code,omitempty"`
 }
 
 type CommandOutcome struct {
@@ -272,6 +278,8 @@ type CommandOutcome struct {
 	Effect string `json:"effect,omitempty"`
 	// Held reports the post-command Hold flag.
 	Held *bool `json:"held,omitempty"`
+	// AppliedEndReason is the accepted FLAG-018-1 reason bound to this command_id.
+	AppliedEndReason ReasonCode `json:"end_reason,omitempty"`
 }
 
 // RescueEffects is the applied effect of each rescue command
@@ -290,6 +298,44 @@ var RescueEffects = map[Command]string{
 var ExecutionEndingReasons = map[ReasonCode]bool{
 	ReasonNormalEnd:            true,
 	ReasonMerchantEmergencyEnd: true,
+	ReasonEntitlementExhausted: true,
+}
+
+// SystemLiveCreditsActor is the only principal allowed to attach EndReason.
+const SystemLiveCreditsActor = "system:live-credits"
+
+// LiveCreditCommandID is the deterministic id of the system end for one
+// execution: "lce:" + hex(SHA-256(L(identity...) L(reason))). EmergencyEnd needs
+// its own id because a command_id binds one command; it appends L("emergency_end").
+func LiveCreditCommandID(i Identity, command Command) string {
+	return LiveCreditCommandIDAttempt(i, command, 0)
+}
+
+// LiveCreditCommandIDAttempt: attempt 0 is the canonical id. A later attempt appends
+// L("attempt") L(n) and exists only so a durably REJECTED system command (e.g. sent before the
+// session was live) cannot block a later valid one; true retries reuse the same attempt.
+func LiveCreditCommandIDAttempt(i Identity, command Command, attempt int) string {
+	var input strings.Builder
+	parts := []string{i.TenantID, i.BusinessSessionID, i.RuntimeSessionID, i.Generation, string(ReasonEntitlementExhausted)}
+	if command == EmergencyEnd {
+		parts = append(parts, string(EmergencyEnd))
+	}
+	if attempt > 0 {
+		parts = append(parts, "attempt", fmt.Sprint(attempt))
+	}
+	for _, value := range parts {
+		fmt.Fprintf(&input, "%d:%s", len(value), value)
+	}
+	return fmt.Sprintf("lce:%x", sha256.Sum256([]byte(input.String())))
+}
+
+// ValidEndReason reports whether a request may carry EndReason.
+func (r CommandRequest) ValidEndReason() bool {
+	if r.EndReason == "" {
+		return true
+	}
+	return (r.Command == End || r.Command == EmergencyEnd) && r.ActorID == SystemLiveCreditsActor &&
+		r.EndReason == ReasonEntitlementExhausted
 }
 
 // RescueCommand reports a command whose outcome is applied or rejected

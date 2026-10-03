@@ -36,6 +36,12 @@ var (
 	ErrAIRuntimeOperationPending  = errors.New("AI runtime operation is already in progress")
 	ErrAIRuntimeUnavailable       = errors.New("AI runtime is unavailable")
 	ErrAIRuntimeInvalidTransition = errors.New("invalid AI runtime session transition")
+	// ErrEntitlementExhausted: autonomous start refused, no Live Credit entitlement
+	// (P0-FB-018). The session stays READY and nothing is charged.
+	ErrEntitlementExhausted = errors.New("entitlement_exhausted: no Live Credit entitlement to start")
+	// ErrLiveCreditUnavailable: enforcement is on and the lease could not be obtained
+	// (usage-service down, capability missing): start fails closed.
+	ErrLiveCreditUnavailable = errors.New("live credit lease unavailable")
 	// ErrMerchantPreparationRequired marks a server-classified P0 session:
 	// raw catalog preparation is refused and readiness waits for an approved
 	// merchant binding of the current execution generation.
@@ -129,6 +135,9 @@ type AIRuntimeSessionRepository interface {
 	MergeRuntimeSessionMetadata(ctx context.Context, tenantID, streamSessionID string, patch map[string]any) (*AIRuntimeSession, error)
 	GetRuntimeSession(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeSession, error)
 	ListActiveRuntimeSessions(ctx context.Context, limit int) ([]*AIRuntimeSession, error)
+	// ListActiveRuntimeSessionsAfter pages every active session by id (keyset, stable under
+	// concurrent updates). afterID is "" for the first page.
+	ListActiveRuntimeSessionsAfter(ctx context.Context, afterID string, limit int) ([]*AIRuntimeSession, error)
 	ResolveAISessionID(ctx context.Context, tenantID, streamSessionID string) (string, error)
 }
 

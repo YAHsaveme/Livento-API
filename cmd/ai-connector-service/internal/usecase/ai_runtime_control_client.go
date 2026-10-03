@@ -221,8 +221,39 @@ func (c *HTTPAIRuntimeClient) RequestExecutionCommand(ctx context.Context, runti
 		Outcome  executioncontract.CommandOutcome `json:"outcome"`
 		Replayed bool                             `json:"replayed"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/execution/commands", req, &response, runtimeAuthViewer, "", "")
+	// A system reason_code (FLAG-018-1) is accepted only over the admin plane.
+	plane := runtimeAuthViewer
+	if req.EndReason != "" {
+		plane = runtimeAuthAdmin
+	}
+	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/execution/commands", req, &response, plane, "", "")
 	return response.Outcome, response.Replayed, err
+}
+
+// BudgetLeasePush is the Runtime budget-lease wire (P0-FB-018 S6).
+type BudgetLeasePush struct {
+	Identity  executioncontract.Identity `json:"identity"`
+	LeaseID   string                     `json:"lease_id"`
+	Sequence  int64                      `json:"sequence"`
+	ExpiresAt string                     `json:"expires_at"`
+}
+
+type BudgetLeaseAck struct {
+	Lease struct {
+		LeaseID    string `json:"lease_id"`
+		Sequence   int64  `json:"sequence"`
+		ExpiresAt  string `json:"expires_at"`
+		ReceivedAt string `json:"received_at"`
+	} `json:"lease"`
+	Applied bool `json:"applied"`
+}
+
+// PushBudgetLease hands the backend-issued lease to the Runtime (admin plane).
+// applied=false is a lower or equal sequence: the stored lease is returned.
+func (c *HTTPAIRuntimeClient) PushBudgetLease(ctx context.Context, runtimeSessionID string, req BudgetLeasePush) (BudgetLeaseAck, error) {
+	var ack BudgetLeaseAck
+	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/execution/budget-lease", req, &ack, runtimeAuthAdmin, "", "")
+	return ack, err
 }
 
 func (c *HTTPAIRuntimeClient) Say(ctx context.Context, runtimeSessionID string, req domain.AIRuntimeSayRequest) (domain.AIRuntimeSayResponse, error) {

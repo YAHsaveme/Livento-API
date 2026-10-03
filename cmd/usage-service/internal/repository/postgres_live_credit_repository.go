@@ -153,7 +153,11 @@ ON CONFLICT (webhook_event_id) DO NOTHING`,
 			return nil
 		}
 		if status == usecase.IntakeAccepted {
-			_, err = (&liveCreditTx{tx: tx, tenantID: rec.TenantID}).EnsureMeter(ctx, id)
+			// Same transaction as the accept: the meter is dirty until a settlement reads this row, so
+			// a crash before settlement cannot lose late evidence for an already finalized meter.
+			if _, err = (&liveCreditTx{tx: tx, tenantID: rec.TenantID}).EnsureMeter(ctx, id); err == nil {
+				_, err = tx.Exec(ctx, `UPDATE live_credit_session_meters SET needs_settle = true WHERE `+identityWhere, identityArgs(id)...)
+			}
 		}
 		return err
 	})
@@ -215,15 +219,22 @@ func (r *PostgresLiveCreditRepository) MediaEvidence(ctx context.Context, id dom
 	var out *domain.LiveCreditMedia
 	err = r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
 		var m domain.LiveCreditMedia
+		var mediaOK, platformOK *time.Time
 		err := tx.QueryRow(ctx, `
 SELECT media_evidence_id, first_broadcast_at, media_last_ok_at, platform_last_ok_at FROM p0_media_evidence_v1
  WHERE tenant_id = $1 AND business_session_id = $2 AND runtime_session_id = $3 AND generation = $4`,
-			id.TenantID, session, id.RuntimeSessionID, id.Generation).Scan(&m.MediaEvidenceID, &m.FirstBroadcastAt, &m.MediaLastOKAt, &m.PlatformLastOKAt)
+			id.TenantID, session, id.RuntimeSessionID, id.Generation).Scan(&m.MediaEvidenceID, &m.FirstBroadcastAt, &mediaOK, &platformOK)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if mediaOK != nil {
+			m.MediaOKAt = []time.Time{*mediaOK} // the latest only; settlement keeps the history
+		}
+		if platformOK != nil {
+			m.PlatformOKAt = []time.Time{*platformOK}
 		}
 		rows, err := tx.Query(ctx, `
 SELECT started_at, ended_at FROM p0_media_health_intervals
@@ -278,7 +289,7 @@ SELECT billed_ms_total, settled_through, stop_state, finalized_at FROM live_cred
 func (t *liveCreditTx) SaveMeter(ctx context.Context, id domain.LiveCreditIdentity, billedMS int64, settledThrough *time.Time, finalized bool, now time.Time) error {
 	_, err := t.tx.Exec(ctx, `
 UPDATE live_credit_session_meters
-   SET billed_ms_total = $5, settled_through = $6,
+   SET billed_ms_total = $5, settled_through = $6, needs_settle = false,
        finalized_at = CASE WHEN $7::boolean THEN COALESCE(finalized_at, $8::timestamptz) ELSE NULL END
  WHERE `+identityWhere, append(identityArgs(id), billedMS, settledThrough, finalized, now)...)
 	return err
@@ -292,7 +303,7 @@ func (t *liveCreditTx) SetStopState(ctx context.Context, id domain.LiveCreditIde
 func (t *liveCreditTx) OpenTenantMeters(ctx context.Context) ([]usecase.LiveCreditMeter, error) {
 	rows, err := t.tx.Query(ctx, `
 SELECT tenant_id::text, business_session_id, runtime_session_id, generation, billed_ms_total, settled_through, stop_state, finalized_at
-  FROM live_credit_session_meters WHERE tenant_id = $1 AND finalized_at IS NULL ORDER BY business_session_id, generation`, t.tenantID)
+  FROM live_credit_session_meters WHERE tenant_id = $1 AND (finalized_at IS NULL OR needs_settle) ORDER BY business_session_id, generation`, t.tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -327,6 +338,35 @@ SELECT kind, interval_kind, interval_id, boundary, usage_sequence, occurred_at,
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func (t *liveCreditTx) RecordObservation(ctx context.Context, id domain.LiveCreditIdentity, source string, at time.Time) error {
+	_, err := t.tx.Exec(ctx, `
+INSERT INTO live_credit_health_observations (tenant_id, business_session_id, runtime_session_id, generation, source, ok_at)
+VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING`, append(identityArgs(id), source, at)...)
+	return err
+}
+
+func (t *liveCreditTx) Observations(ctx context.Context, id domain.LiveCreditIdentity) ([]time.Time, []time.Time, error) {
+	rows, err := t.tx.Query(ctx, `SELECT source, ok_at FROM live_credit_health_observations WHERE `+identityWhere+` ORDER BY ok_at`, identityArgs(id)...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var media, platform []time.Time
+	for rows.Next() {
+		var source string
+		var at time.Time
+		if err := rows.Scan(&source, &at); err != nil {
+			return nil, nil, err
+		}
+		if source == "media" {
+			media = append(media, at)
+		} else {
+			platform = append(platform, at)
+		}
+	}
+	return media, platform, rows.Err()
 }
 
 func (t *liveCreditTx) LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error) {

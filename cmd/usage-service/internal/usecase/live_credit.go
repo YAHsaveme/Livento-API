@@ -148,6 +148,10 @@ type LiveCreditTx interface {
 	SetStopState(ctx context.Context, id domain.LiveCreditIdentity, state string) error
 	OpenTenantMeters(ctx context.Context) ([]LiveCreditMeter, error)
 	AcceptedEvidence(ctx context.Context, id domain.LiveCreditIdentity) ([]domain.LiveCreditEvidence, error)
+	// RecordObservation appends an ok observation timestamp (deduped on value); Observations returns
+	// every recorded one per source.
+	RecordObservation(ctx context.Context, id domain.LiveCreditIdentity, source string, at time.Time) error
+	Observations(ctx context.Context, id domain.LiveCreditIdentity) (media, platform []time.Time, err error)
 	LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error)
 	InsertEntry(ctx context.Context, tenantID string, e LiveCreditEntry) (bool, error)
 	EntryByKey(ctx context.Context, tenantID, key string) (*LiveCreditEntry, error)

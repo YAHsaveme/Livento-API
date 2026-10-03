@@ -65,10 +65,12 @@ type LiveCreditMedia struct {
 	MediaEvidenceID  string
 	FirstBroadcastAt time.Time
 	Unusable         []LiveCreditInterval // media/platform unusable intervals
-	// Last positive observation per source (010 media_last_ok_at / platform_last_ok_at). Nil means
-	// never observed. Used only for the UNKNOWN-time subtraction of the charge.
-	MediaLastOKAt    *time.Time
-	PlatformLastOKAt *time.Time
+	// Every distinct ok observation 018 has sampled per source (010 keeps only the latest
+	// media_last_ok_at / platform_last_ok_at, so settlement records each value it sees). Coverage
+	// is the union of [ok, ok+HealthStaleness]; empty means never observed. Used only for the
+	// UNKNOWN-time subtraction of the charge.
+	MediaOKAt    []time.Time
+	PlatformOKAt []time.Time
 }
 
 type LiveCreditPolicy struct {
@@ -105,6 +107,9 @@ type BillableResult struct {
 	Audits []string
 	// Finalized is true when more time cannot accrue without new evidence.
 	Finalized bool
+	// Closed is true when the evidence shows the session reached phase:ending or a terminal
+	// (at or before now), whatever the accounting state: no lease may be issued after it.
+	Closed bool
 }
 
 type liveCreditView struct {
@@ -144,7 +149,7 @@ func Billable(in BillableInput) BillableResult {
 	end, reason := boundedEnd(pre, in.LeaseLimit, in.Now)
 	res.EndReason = reason
 	unknownPending := false
-	start, startOK, audits := chargeStart(pre, in.Media, in.Policy, in.Now)
+	start, startOK, audits, corroborationPending := chargeStart(pre, in.Media, in.Policy, in.Now)
 	res.Audits = audits
 	if startOK {
 		capped := gapOpen && gapPoint.Before(end)
@@ -158,7 +163,7 @@ func Billable(in BillableInput) BillableResult {
 			}
 		default:
 			ivs := openClosedAt(pre.unusable, in.Media, true, end)
-			unknown := unknownWindows(in.Media, end, in.Policy.HealthStaleness)
+			unknown := unknownWindows(in.Media, start, end, in.Policy.HealthStaleness)
 			res.LowerMS = accrued(start, end, append(ivs, unknown...))
 			res.SettledThrough = end
 			// A late observation can still prove subtracted UNKNOWN time healthy: stay open for the
@@ -175,22 +180,23 @@ func Billable(in BillableInput) BillableResult {
 	if res.UpperMS < res.LowerMS {
 		res.UpperMS = res.LowerMS
 	}
-	res.Finalized = reason != LiveCreditEndOpen && !gapOpen && !unknownPending
+	res.Finalized = reason != LiveCreditEndOpen && !gapOpen && !unknownPending && !corroborationPending
+	res.Closed = all.end != nil && !all.end.After(in.Now)
 	return res
 }
 
 // chargeStart returns the corroborated billing start. A start needs the API media evidence AND a
 // Runtime first_ai_broadcast row with the same media_evidence_id (H5): either side alone, or two
 // different ids, charges nothing. Absence is audited only after the reconciliation wait.
-func chargeStart(v liveCreditView, media *LiveCreditMedia, p LiveCreditPolicy, now time.Time) (time.Time, bool, []string) {
+func chargeStart(v liveCreditView, media *LiveCreditMedia, p LiveCreditPolicy, now time.Time) (time.Time, bool, []string, bool) {
 	if !p.BillingStartEnabled {
-		return time.Time{}, false, nil
+		return time.Time{}, false, nil, false
 	}
 	switch {
 	case v.fb != nil && media != nil && v.fb.MediaEvidenceID == media.MediaEvidenceID:
-		return media.FirstBroadcastAt, true, nil
+		return media.FirstBroadcastAt, true, nil, false
 	case v.fb != nil && media != nil:
-		return time.Time{}, false, []string{LiveCreditAuditMismatch}
+		return time.Time{}, false, []string{LiveCreditAuditMismatch}, false
 	case v.fb != nil || media != nil:
 		var seen time.Time
 		if v.fb != nil {
@@ -198,11 +204,15 @@ func chargeStart(v liveCreditView, media *LiveCreditMedia, p LiveCreditPolicy, n
 		} else {
 			seen = media.FirstBroadcastAt
 		}
-		if !now.Before(seen.Add(p.ReconciliationWait)) {
-			return time.Time{}, false, []string{LiveCreditAuditUncorrobo}
+		// One side only: undecided until the reconciliation wait. The meter must not finalize
+		// before the deadline, so a late corroboration is still processed; at the deadline the
+		// audit is written (H5).
+		if now.Before(seen.Add(p.ReconciliationWait)) {
+			return time.Time{}, false, nil, true
 		}
+		return time.Time{}, false, []string{LiveCreditAuditUncorrobo}, false
 	}
-	return time.Time{}, false, nil
+	return time.Time{}, false, nil, false
 }
 
 // boundedEnd is the earliest of the evidenced end (phase:ending start or terminal), the lease
@@ -371,24 +381,39 @@ func accrued(start, end time.Time, ivs []LiveCreditInterval) int64 {
 	return total
 }
 
-// unknownWindows returns the time that no ok observation covers within the staleness horizon, per
-// source (media and platform), as closed intervals ending at `end`. A source never observed is
-// unknown throughout. Observations only move forward (010 keeps the latest), so an observation
-// older than the horizon leaves the tail after last_ok+horizon unknown. Earlier gaps between
-// observations cannot be seen from a single latest timestamp and are treated as covered.
-func unknownWindows(m *LiveCreditMedia, end time.Time, horizon time.Duration) []LiveCreditInterval {
+// unknownWindows returns, per source (media and platform), the part of [start,end) that no ok
+// observation covers within the staleness horizon, as closed intervals. Coverage is the union of
+// [ok, ok+horizon] over every observation sampled so far; a source never observed is unknown
+// throughout. A fresh observation therefore never makes earlier uncovered time chargeable, and a
+// missed intermediate observation can only lower the charge.
+func unknownWindows(m *LiveCreditMedia, start, end time.Time, horizon time.Duration) []LiveCreditInterval {
 	if m == nil || horizon <= 0 {
 		return nil
 	}
 	var out []LiveCreditInterval
-	for _, last := range []*time.Time{m.MediaLastOKAt, m.PlatformLastOKAt} {
-		from := time.Time{} // never observed: unknown from the beginning (clipped to the start)
-		if last != nil {
-			from = last.Add(horizon)
+	for _, obs := range [][]time.Time{m.MediaOKAt, m.PlatformOKAt} {
+		sorted := append([]time.Time(nil), obs...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].Before(sorted[j]) })
+		cursor := start
+		for _, ok := range sorted {
+			if !cursor.Before(end) {
+				break
+			}
+			if ok.After(cursor) {
+				to := ok
+				if to.After(end) {
+					to = end
+				}
+				gapEnd := to
+				out = append(out, LiveCreditInterval{Start: cursor, End: &gapEnd})
+			}
+			if c := ok.Add(horizon); c.After(cursor) {
+				cursor = c
+			}
 		}
-		if from.Before(end) {
+		if cursor.Before(end) {
 			e := end
-			out = append(out, LiveCreditInterval{Start: from, End: &e})
+			out = append(out, LiveCreditInterval{Start: cursor, End: &e})
 		}
 	}
 	return out

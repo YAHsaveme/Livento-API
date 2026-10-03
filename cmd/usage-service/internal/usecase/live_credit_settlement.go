@@ -42,6 +42,11 @@ func (s *LiveCreditSettlement) Settle(ctx context.Context, id domain.LiveCreditI
 	var out LiveCreditSettleResult
 	now := s.clock()
 	err = s.store.InTenantTx(ctx, id.TenantID, func(tx LiveCreditTx) error {
+		// Same per-tenant lock as lease issuance, taken first (lock order: tenant lock, then the
+		// meter row): a lease's balance and accrual reads can never interleave with a settlement.
+		if err := tx.LockTenant(ctx); err != nil {
+			return err
+		}
 		var err error
 		out, err = s.settleInTx(ctx, tx, id, media, now)
 		return err
@@ -53,6 +58,24 @@ func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, 
 	meter, err := tx.EnsureMeter(ctx, id) // takes the row lock
 	if err != nil {
 		return LiveCreditSettleResult{}, err
+	}
+	if media != nil {
+		// Sample the current ok observations into the append-only history, then settle against the
+		// whole history (010 keeps only the latest value per source).
+		for source, obs := range map[string][]time.Time{"media": media.MediaOKAt, "platform": media.PlatformOKAt} {
+			for _, at := range obs {
+				if err := tx.RecordObservation(ctx, id, source, at); err != nil {
+					return LiveCreditSettleResult{}, err
+				}
+			}
+		}
+		history, platform, err := tx.Observations(ctx, id)
+		if err != nil {
+			return LiveCreditSettleResult{}, err
+		}
+		merged := *media
+		merged.MediaOKAt, merged.PlatformOKAt = history, platform
+		media = &merged
 	}
 	evidence, err := tx.AcceptedEvidence(ctx, id)
 	if err != nil {

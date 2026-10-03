@@ -99,6 +99,9 @@ CREATE TABLE live_credit_session_meters (
     last_liveness_at TIMESTAMP WITH TIME ZONE,
     stop_state VARCHAR(32) NOT NULL DEFAULT 'none',
     finalized_at TIMESTAMP WITH TIME ZONE,
+    -- Set by an accepted intake row in the SAME transaction, cleared by the settlement that reads it:
+    -- late evidence for a finalized meter is never lost to a crash between intake and settlement.
+    needs_settle BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (tenant_id, business_session_id, runtime_session_id, generation),
@@ -109,11 +112,27 @@ CREATE TABLE live_credit_session_meters (
 );
 
 CREATE INDEX idx_live_credit_meters_open
-    ON live_credit_session_meters (updated_at) WHERE finalized_at IS NULL;
+    ON live_credit_session_meters (updated_at) WHERE finalized_at IS NULL OR needs_settle;
 
 CREATE TRIGGER trg_live_credit_meters_updated_at
 BEFORE UPDATE ON live_credit_session_meters
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 010 keeps only the LATEST ok observation per source (media_last_ok_at / platform_last_ok_at).
+-- Settlement samples those values and keeps every distinct one here, so coverage of live time can be
+-- rebuilt as the union of [ok_at, ok_at + horizon]. A missed intermediate observation can only make
+-- the charge lower. Append-only.
+CREATE TABLE live_credit_health_observations (
+    tenant_id UUID NOT NULL REFERENCES tenants(id),
+    business_session_id VARCHAR(255) NOT NULL,
+    runtime_session_id VARCHAR(255) NOT NULL,
+    generation VARCHAR(255) NOT NULL,
+    source VARCHAR(16) NOT NULL,
+    ok_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    recorded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, business_session_id, runtime_session_id, generation, source, ok_at),
+    CONSTRAINT live_credit_health_source_check CHECK (source IN ('media', 'platform'))
+);
 
 CREATE TABLE live_credit_leases (
     lease_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -150,6 +169,12 @@ FOR EACH ROW EXECUTE FUNCTION prevent_billing_usage_mutation();
 CREATE TRIGGER trg_live_credit_intake_no_delete
 BEFORE DELETE ON live_credit_evidence_intake
 FOR EACH ROW EXECUTE FUNCTION prevent_billing_usage_mutation();
+CREATE TRIGGER trg_live_credit_health_no_update
+BEFORE UPDATE ON live_credit_health_observations
+FOR EACH ROW EXECUTE FUNCTION prevent_billing_usage_mutation();
+CREATE TRIGGER trg_live_credit_health_no_delete
+BEFORE DELETE ON live_credit_health_observations
+FOR EACH ROW EXECUTE FUNCTION prevent_billing_usage_mutation();
 CREATE TRIGGER trg_live_credit_ledger_no_update
 BEFORE UPDATE ON live_credit_ledger_entries
 FOR EACH ROW EXECUTE FUNCTION prevent_billing_usage_mutation();
@@ -161,6 +186,8 @@ ALTER TABLE live_credit_evidence_intake ENABLE ROW LEVEL SECURITY;
 ALTER TABLE live_credit_ledger_entries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE live_credit_ledger_entries FORCE ROW LEVEL SECURITY;
 ALTER TABLE live_credit_session_meters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_credit_health_observations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE live_credit_health_observations FORCE ROW LEVEL SECURITY;
 ALTER TABLE live_credit_leases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE live_credit_leases FORCE ROW LEVEL SECURITY;
 
@@ -171,6 +198,9 @@ CREATE POLICY live_credit_ledger_tenant_isolation ON live_credit_ledger_entries
     USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
 CREATE POLICY live_credit_meters_tenant_isolation ON live_credit_session_meters
+    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+CREATE POLICY live_credit_health_tenant_isolation ON live_credit_health_observations
     USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
 CREATE POLICY live_credit_leases_tenant_isolation ON live_credit_leases
@@ -210,7 +240,8 @@ AS $fn$
 $fn$;
 
 -- The settlement worker's cross-tenant read: identities whose meter is not finalized (time can
--- still pass: an open session, or a gap whose reconciliation wait has not run out). Least recently
+-- still pass: an open session, or a gap whose reconciliation wait has not run out) or is dirty
+-- (late evidence was accepted after the last settlement). Least recently
 -- settled first, so a batch smaller than the backlog cannot starve.
 CREATE FUNCTION live_credit_open_meters_v1(p_limit integer)
 RETURNS TABLE (tenant_id uuid, business_session_id text, runtime_session_id text, generation text)
@@ -219,7 +250,7 @@ SET search_path = pg_catalog, pg_temp
 AS $fn$
     SELECT m.tenant_id, m.business_session_id::text, m.runtime_session_id::text, m.generation::text
       FROM public.live_credit_session_meters m
-     WHERE m.finalized_at IS NULL
+     WHERE m.finalized_at IS NULL OR m.needs_settle
      ORDER BY m.updated_at, m.business_session_id
      LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500)
 $fn$;

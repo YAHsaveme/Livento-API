@@ -97,9 +97,9 @@ func (s *LiveCreditLeases) IssueLease(ctx context.Context, req LeaseRequest) (Le
 			return err
 		}
 		deny := func(reason string) error { decision = LeaseDecision{Reason: reason}; return nil }
-		// Evidence closed the session (ending, terminal): nothing more may be leased. A lapse of the
-		// lease itself is reported below as lease_expired.
-		if settled.Billable.Finalized && settled.Billable.EndReason != domain.LiveCreditEndLeaseExpired {
+		// Evidence closed the session (phase:ending or terminal): nothing more may be leased, whether
+		// or not accounting has finalized yet. A lapse of the lease itself is lease_expired below.
+		if settled.Billable.Closed {
 			return deny(LeaseDeniedClosed)
 		}
 		prev, err := tx.LatestLease(ctx, id)

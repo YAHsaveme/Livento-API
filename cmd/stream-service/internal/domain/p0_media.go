@@ -219,6 +219,8 @@ type P0MediaRepository interface {
 	MarkMediaObservedOK(ctx context.Context, id MediaIdentity, source string, at time.Time) error
 	ListMediaIntervals(ctx context.Context, id MediaIdentity) ([]MediaInterval, error)
 	GetMediaEvidence(ctx context.Context, tenantID, mediaEvidenceID string) (*MediaEvidence, error)
+	// MediaLastObserved returns the last positive observation time per source (P0-FB-020 read-only).
+	MediaLastObserved(ctx context.Context, id MediaIdentity) (media, platform *time.Time, err error)
 }
 
 // MediaGoLiveGate is the stream usecase's seam into the media join. It exists

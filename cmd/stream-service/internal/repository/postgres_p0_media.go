@@ -328,6 +328,20 @@ func (r *PostgresP0MediaRepository) ListMediaIntervals(ctx context.Context, id d
 	return out, err
 }
 
+// MediaLastObserved implements domain.P0MediaRepository (P0-FB-020): read-only.
+func (r *PostgresP0MediaRepository) MediaLastObserved(ctx context.Context, id domain.MediaIdentity) (media, platform *time.Time, err error) {
+	err = r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT media_last_ok_at, platform_last_ok_at FROM p0_media_sessions
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3`,
+			id.TenantID, id.StreamSessionID, id.Generation).Scan(&media, &platform)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, domain.ErrMediaSessionNotFound
+	}
+	return media, platform, err
+}
+
 func (r *PostgresP0MediaRepository) GetMediaEvidence(ctx context.Context, tenantID, mediaEvidenceID string) (*domain.MediaEvidence, error) {
 	var evidence domain.MediaEvidence
 	err := r.tenantTx(ctx, tenantID, func(tx pgx.Tx) error {

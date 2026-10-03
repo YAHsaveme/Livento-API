@@ -314,7 +314,7 @@ func runtimeFailedCheck(generation string, now time.Time, grace time.Duration) d
 		// server evidence is failed through this normal path.
 		if readiness.RescueP0() && generation != "" {
 			if dead, _ := readiness.ExecutionLiveness(now, grace, ""); dead {
-				return nil, requireFrom(from, domain.StatusPreparing, domain.StatusLive, domain.StatusPaused)
+				return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused)
 			}
 		}
 		return nil, requireFrom(from, domain.StatusPreparing)

@@ -196,6 +196,21 @@ func (r *memMediaRepo) MarkMediaObservedOK(_ context.Context, id domain.MediaIde
 	return nil
 }
 
+func (r *memMediaRepo) MediaLastObserved(_ context.Context, id domain.MediaIdentity) (media, platform *time.Time, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.rows[rowKey(id)]; !ok {
+		return nil, nil, domain.ErrMediaSessionNotFound
+	}
+	if at, ok := r.lastOK[rowKey(id)+"/"+domain.MediaSourceMedia]; ok {
+		media = &at
+	}
+	if at, ok := r.lastOK[rowKey(id)+"/"+domain.MediaSourcePlatform]; ok {
+		platform = &at
+	}
+	return media, platform, nil
+}
+
 func (r *memMediaRepo) ListMediaIntervals(context.Context, domain.MediaIdentity) ([]domain.MediaInterval, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

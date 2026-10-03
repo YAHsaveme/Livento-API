@@ -246,6 +246,12 @@ func (j *P0MediaJoin) observeMedia(ctx context.Context, row *domain.P0MediaSessi
 func (j *P0MediaJoin) observePlatform(ctx context.Context, row *domain.P0MediaSession, now time.Time) {
 	health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
 	if err != nil {
+		// A transient provider error stays unknown. Only a definitive answer (the binding is gone or
+		// the Live ended outside Livento) is recorded, so the API failure supervisor can fail the
+		// session (P0-FB-020 F7) without mistaking an outage for a deleted Live.
+		if j.liveGoneExternally(ctx, row, err) {
+			_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, domain.MediaReasonLiveEndedExternally, now)
+		}
 		return
 	}
 	if j.ingestAcceptable(health) {

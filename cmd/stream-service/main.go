@@ -208,6 +208,10 @@ func main() {
 		runtimeWebhookSecret = config.GetEnv("STREAM_AI_WEBHOOK_SECRET", "")
 	}
 	aiRuntimeHandler := httpdelivery.NewInternalAIRuntimeHandler(streamUsecase, runtimeWebhookSecret, logger)
+	if p0MediaJoin != nil {
+		// P0-FB-020: the failure supervisor reads media health here (read-only, same internal secret).
+		aiRuntimeHandler.SetMediaHealth(p0MediaJoin)
+	}
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)

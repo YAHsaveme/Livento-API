@@ -41,7 +41,7 @@ func (u *streamUsecase) FailFromRuntime(ctx context.Context, tenantID, sessionID
 		reason,
 		domain.EventSessionFailed,
 		domain.StatusPatch{FailureReason: reason, ActualEndAt: &now, Metadata: map[string]any{"source": "ai-runtime"}},
-		runtimeFailedCheck(strings.TrimSpace(callback.Generation), now, u.options.ExecutionUnreachableGrace),
+		runtimeFailedCheck(strings.TrimSpace(callback.Generation), now, u.options.ExecutionUnreachableGrace, u.options.SupervisorEnabled),
 	)
 }
 
@@ -299,7 +299,7 @@ func facebookStartCheck(from domain.StreamStatus, readiness domain.RuntimeReadin
 // Runtime failure reports come only from preparation, so for P0 they can fail
 // only a stream that is still preparing; a late or redelivered prepare event
 // cannot fail a READY, live or ending session.
-func runtimeFailedCheck(generation string, now time.Time, grace time.Duration) domain.ReadinessCheck {
+func runtimeFailedCheck(generation string, now time.Time, grace time.Duration, readyDeadFails bool) domain.ReadinessCheck {
 	return func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
 		if readiness.Legacy() {
 			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding)
@@ -314,7 +314,10 @@ func runtimeFailedCheck(generation string, now time.Time, grace time.Duration) d
 		// server evidence is failed through this normal path.
 		if readiness.RescueP0() && generation != "" {
 			if dead, _ := readiness.ExecutionLiveness(now, grace, ""); dead {
-				return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused)
+				if readyDeadFails {
+					return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused)
+				}
+				return nil, requireFrom(from, domain.StatusPreparing, domain.StatusLive, domain.StatusPaused)
 			}
 		}
 		return nil, requireFrom(from, domain.StatusPreparing)

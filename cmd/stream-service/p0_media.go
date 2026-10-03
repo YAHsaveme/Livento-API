@@ -34,6 +34,7 @@ func p0MediaJoinConfig(liveKitHost string) usecase.P0MediaJoinConfig {
 		EgressActiveBound:    config.GetEnvDuration("P0_MEDIA_EGRESS_ACTIVE_BOUND", 0),
 		OpeningPlaybackBound: config.GetEnvDuration("P0_MEDIA_OPENING_PLAYBACK_BOUND", 0),
 		Interval:             config.GetEnvDuration("P0_MEDIA_JOIN_INTERVAL", 0),
+		LiveGoneDetection:    config.GetEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false),
 	}
 }
 

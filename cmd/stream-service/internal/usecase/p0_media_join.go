@@ -43,6 +43,10 @@ type P0MediaJoinConfig struct {
 	UnpublishedRecheckGap    time.Duration
 	Interval                 time.Duration
 	BatchSize                int
+	// LiveGoneDetection (LIVENTO_FAILURE_SUPERVISOR_ENABLED, P0-FB-020) makes the monitor record a
+	// definitive "the Live ended outside Livento" answer as an open platform interval. Off, a platform
+	// read error is ignored exactly as before.
+	LiveGoneDetection bool
 }
 
 func (c P0MediaJoinConfig) withDefaults() P0MediaJoinConfig {

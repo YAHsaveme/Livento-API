@@ -249,7 +249,7 @@ func (j *P0MediaJoin) observePlatform(ctx context.Context, row *domain.P0MediaSe
 		// A transient provider error stays unknown. Only a definitive answer (the binding is gone or
 		// the Live ended outside Livento) is recorded, so the API failure supervisor can fail the
 		// session (P0-FB-020 F7) without mistaking an outage for a deleted Live.
-		if j.liveGoneExternally(ctx, row, err) {
+		if j.cfg.LiveGoneDetection && j.liveGoneExternally(ctx, row, err) {
 			_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, domain.MediaReasonLiveEndedExternally, now)
 		}
 		return

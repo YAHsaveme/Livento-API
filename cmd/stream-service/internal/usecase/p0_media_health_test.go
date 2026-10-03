@@ -14,6 +14,18 @@ import (
 // P0-FB-020: the definitive "the Live is gone" classification, and the read-only media health the
 // API failure supervisor consumes.
 
+// Supervisor flag off: a READY stream is never failed by the callback, even with dead evidence
+// (exactly the behavior before P0-FB-020).
+func TestFailFromRuntimeKeepsReadyUntouchedWhenTheSupervisorIsOff(t *testing.T) {
+	dead := rescueReadiness()
+	dead.RuntimeMetadata[executioncontract.MetaTerminalPhase] = "failed"
+	dead.RuntimeMetadata[executioncontract.MetaTerminalGeneration] = "gen-1"
+	_, _, _, uc, session := newRescueUsecase(t, dead, domain.StatusReady)
+	if _, err := uc.FailFromRuntime(context.Background(), session.TenantID, session.ID, domain.RuntimeCallback{Generation: "gen-1", Reason: "execution_failed"}); err == nil {
+		t.Fatal("with the flag off a READY stream must not be failed")
+	}
+}
+
 func platformIntervals(t *testing.T, h *joinHarness) []domain.MediaInterval {
 	t.Helper()
 	all, err := h.repo.ListMediaIntervals(context.Background(), domain.MediaIdentity{})
@@ -52,6 +64,8 @@ func TestLiveEndedExternallyIsRecordedOnlyForADefinitiveAnswer(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := liveHarness(t)
+			h.cfg.LiveGoneDetection = true
+			h.rebuild()
 			h.platform.mu.Lock()
 			h.platform.healthErr, h.platform.binding, h.platform.bindErr = tc.healthErr, tc.binding, tc.bindErr
 			h.platform.mu.Unlock()
@@ -68,8 +82,22 @@ func TestLiveEndedExternallyIsRecordedOnlyForADefinitiveAnswer(t *testing.T) {
 	}
 }
 
+// Flag off: a definitive answer is ignored exactly as before P0-FB-020.
+func TestLiveEndedExternallyIsNotRecordedWhenTheSupervisorIsOff(t *testing.T) {
+	h := liveHarness(t)
+	h.platform.mu.Lock()
+	h.platform.healthErr, h.platform.binding.State = &upstreamError{Status: 409}, "ended"
+	h.platform.mu.Unlock()
+	h.tick()
+	if intervals := platformIntervals(t, h); len(intervals) != 0 {
+		t.Fatalf("flag off must record nothing: %+v", intervals)
+	}
+}
+
 func TestLiveEndedExternallyClosesWhenTheLiveIsReadableAgain(t *testing.T) {
 	h := liveHarness(t)
+	h.cfg.LiveGoneDetection = true
+	h.rebuild()
 	h.platform.mu.Lock()
 	h.platform.healthErr, h.platform.binding.State = &upstreamError{Status: 409}, "ended"
 	h.platform.mu.Unlock()
@@ -173,6 +201,10 @@ func TestMediaHealthSanitizesIntervalReasons(t *testing.T) {
 // dead evidence for the current generation; an alive one is still refused.
 func TestFailFromRuntimeFailsAReadyP0StreamOnlyWhenExecutionDead(t *testing.T) {
 	cb := domain.RuntimeCallback{Generation: "gen-1", Reason: "execution_failed"}
+	on := Options{SupervisorEnabled: true}
+	newRescueUsecase := func(t *testing.T, r domain.RuntimeReadiness, s domain.StreamStatus) (*gatedRepo, *recordingPublisher, *recordingEngine, domain.StreamUsecase, *domain.StreamSession) {
+		return newRescueUsecaseOpts(t, r, s, on)
+	}
 	_, _, _, uc, session := newRescueUsecase(t, rescueReadiness(), domain.StatusReady)
 	if _, err := uc.FailFromRuntime(context.Background(), session.TenantID, session.ID, cb); err == nil {
 		t.Fatal("an alive READY stream must not be failed by the callback")

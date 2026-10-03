@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: ffb23f0a5609985e7faf9efd2d4e59df57dcfacd
+  CANDIDATE_SHA: 668ad3c10cc699cbbf7d30196ffa00b4263f87ee
 
 jobs:
 
@@ -606,3 +606,254 @@ jobs:
         shell: bash
         run: |
           docker rm --force "${P0_FB_019_POSTGRES_CONTAINER:-none}" >/dev/null 2>&1 || true
+
+  usage-service-test:
+    name: Test (usage-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact P0-FB-018 S5 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet usage-service
+        working-directory: cmd/usage-service
+        run: go vet ./...
+
+      - name: Scan reachable Go vulnerabilities
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.work
+          work-dir: cmd/usage-service
+          go-package: ./...
+
+      - name: Linux usage-service tests with race detector (Postgres tests run in the PostgreSQL job)
+        working-directory: cmd/usage-service
+        run: go test -race -count=1 -cover ./...
+
+  build-usage-service:
+    name: Build (usage-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: usage-service-test
+    steps:
+      - name: Checkout exact P0-FB-018 S5 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Build Linux usage-service binary
+        working-directory: cmd/usage-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../../build
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -trimpath \
+            -ldflags="-s -w -X main.version=${CANDIDATE_SHA}" \
+            -o ../../build/usage-service .
+          test -s ../../build/usage-service
+
+      - name: Upload service binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: usage-service-linux-amd64-${{ env.CANDIDATE_SHA }}
+          path: build/usage-service
+          if-no-files-found: error
+          retention-days: 7
+
+  docker-usage-service:
+    name: Docker Build (usage-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: usage-service-test
+    steps:
+      - name: Checkout exact P0-FB-018 S5 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Build Linux usage-service images
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            SERVICE_NAME=usage-service
+            VERSION=${{ env.CANDIDATE_SHA }}
+          push: false
+          load: false
+          platforms: linux/amd64,linux/arm64
+          tags: livento/usage-service:${{ env.CANDIDATE_SHA }}
+
+  postgres-usage-suite:
+    name: PostgreSQL Suite (usage-service Live Credit) with migration chain 49
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact P0-FB-018 S5 candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Provision isolated disposable PostgreSQL server with the 018 databases and roles
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="p0-fb-018s5-usage-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run --detach --rm \
+            --name "$container" \
+            --publish 127.0.0.1::5432 \
+            --env POSTGRES_DB=postgres \
+            --env POSTGRES_USER=postgres \
+            --env POSTGRES_PASSWORD="$password" \
+            postgres:16-alpine >/dev/null
+          port="$(docker port "$container" 5432/tcp | head -n1 | sed -E 's/.*:([0-9]+)$/\1/')"
+          test -n "$port"
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 30 ]; then docker logs "$container" >&2 || true; exit 1; fi
+            sleep 1
+          done
+          o18pw="$(openssl rand -hex 24)"
+          a18pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$o18pw"
+          echo "::add-mask::$a18pw"
+          # Superuser database used only to assert the chain; the suite database is migrated and owned by a
+          # non-superuser CREATEROLE owner (migration 000046 needs superuser or CREATEROLE), and the
+          # service role is a separate non-superuser NOBYPASSRLS role.
+          docker exec -e PGPASSWORD="$password" "$container" createdb -U postgres livento_018_chain
+          docker exec -e PGPASSWORD="$password" "$container" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE l018_owner LOGIN CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '$o18pw'" \
+            -c "CREATE ROLE l018_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$a18pw'" \
+            -c "CREATE DATABASE livento_018_test OWNER l018_owner" >/dev/null
+          base="postgres://postgres:${password}@127.0.0.1:${port}"
+          {
+            printf 'P0_FB_018_POSTGRES_CONTAINER=%s\n' "$container"
+            printf 'P0_FB_018_PG_PASSWORD=%s\n' "$password"
+            printf 'P0_FB_018_BASE_URL=%s\n' "$base"
+            printf 'P0_FB_018_PORT=%s\n' "$port"
+            printf 'P0_FB_018_OWNER_PW=%s\n' "$o18pw"
+            printf 'LIVENTO_018_TEST_DATABASE_URL=%s/livento_018_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_018_TEST_APP_DATABASE_URL=postgres://l018_app:%s@127.0.0.1:%s/livento_018_test?sslmode=disable\n' "$a18pw" "$port"
+          } >> "$GITHUB_ENV"
+
+      - name: Apply the full migration chain to version 49 (up, down 1 -> 48, up 1 -> 49) and the runbook grants
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOWORK=off GOBIN="$RUNNER_TEMP/bin" go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1
+          m="$RUNNER_TEMP/bin/migrate"
+          ver() { "$m" -path ./migrations -database "$1" version 2>&1 | tr -d '\r'; }
+          check() {
+            url="$1"
+            "$m" -path ./migrations -database "$url" up
+            test "$(ver "$url")" = "49"
+            "$m" -path ./migrations -database "$url" down 1
+            test "$(ver "$url")" = "48"
+            "$m" -path ./migrations -database "$url" up 1
+            test "$(ver "$url")" = "49"
+          }
+          check "${P0_FB_018_BASE_URL}/livento_018_chain?sslmode=disable"
+          check "postgres://l018_owner:${P0_FB_018_OWNER_PW}@127.0.0.1:${P0_FB_018_PORT}/livento_018_test?sslmode=disable"
+          # The runbook grant set (docs/runbooks/live-credit-ledger.md), issued by the owner to the service role.
+          docker exec -i -e PGPASSWORD="$P0_FB_018_OWNER_PW" "$P0_FB_018_POSTGRES_CONTAINER" \
+            psql -v ON_ERROR_STOP=1 -U l018_owner -d livento_018_test <<'SQL'
+          GRANT USAGE ON SCHEMA public TO l018_app;
+          GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries, live_credit_health_observations TO l018_app;
+          GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO l018_app;
+          GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO l018_app;
+          GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO l018_app;
+          SQL
+
+      - name: Run the usage-service suite with the race detector and fail on skipped Live Credit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd cmd/usage-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/usage.log")
+          if grep -E -- '--- SKIP: (TestIntake|TestSettlement|TestLease|TestGrant|TestConcurrent|TestObservation|TestMeterStays|TestLateEvidence|TestStandalone|TestPoison|TestOneRow|TestADelayed|TestUnresolved|TestAppendOnly|TestDatabaseRefused|TestSummaryAndTenantIsolation|TestLedgerShape|TestVendorLedger|TestPostgresMediaEvidence|TestLiveCreditRoutesEndToEnd)' "$RUNNER_TEMP/usage.log"; then
+            echo "A Live Credit Postgres-backed test was skipped" >&2
+            exit 1
+          fi
+          if grep -E -- 'set LIVENTO_018_TEST(_APP)?_DATABASE_URL' "$RUNNER_TEMP/usage.log"; then
+            echo "The Live Credit suite was skipped for a missing database URL" >&2
+            exit 1
+          fi
+          for t in TestIntakeReadsSignedRowsInAnyStatusAndNothingElse TestSettlementFullLifecycleChargesOnceAndStopsAtEnding TestConcurrentSessionsOfOneTenantCannotOverspend TestObservationHistoryLeavesTheGapUnknown TestMeterStaysOpenUntilCorroborationOrTheDeadline TestLateEvidenceReopensAFinalizedMeterAndSurvivesACrash TestLeaseIsDeniedOnceTheEndingIsEvidencedEvenWhileUnfinalized TestLeaseUnusedFirstLeaseDoesNotWedgeAReadySession TestLeaseRenewalIsRefusedAfterTheLeaseExpired TestStandaloneSettlementWaitsForTheTenantLock TestLeaseRacingASettlementNeverOverspends TestPostgresMediaEvidenceSourceReadsTheProjection TestLiveCreditRoutesEndToEnd TestPoisonRowsNeverBlockOtherTenantsIntake TestOneRowFailureDoesNotAbortTheBatch TestLeaseWorksOnAOneConnectionPoolWithTwoOpenSessions TestADelayedSettlerNeverSettlesThroughAnEarlierTime TestSettlementClockIsReadAfterTheTenantLock TestUnresolvedGapIsDecidedAndStopsHoldingEntitlement TestSettlementKeyDoesNotCollideAfterCorrectionCycles TestAppendOnlyTablesRejectTruncate TestDatabaseRefusedRowIsRecordedInvalidNotRetriedForever; do
+            grep -E -- "--- PASS: ${t} " "$RUNNER_TEMP/usage.log" >/dev/null || { echo "Expected test did not pass: $t" >&2; exit 1; }
+          done
+          printf 'usage-service PASS lines: %s\n' "$(grep -c -- '--- PASS' "$RUNNER_TEMP/usage.log")"
+
+      - name: Remove the disposable database server
+        if: always()
+        shell: bash
+        run: |
+          docker rm --force "${P0_FB_018_POSTGRES_CONTAINER:-none}" >/dev/null 2>&1 || true

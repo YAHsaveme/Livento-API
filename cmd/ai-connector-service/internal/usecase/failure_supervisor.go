@@ -44,6 +44,7 @@ type FailureSupervisorConfig struct {
 	LiveGoneGrace        time.Duration // F7: the Live was ended or deleted outside Livento
 	LiveGoneRecheckGap   time.Duration // F7: two definitive readings at least this far apart
 	StartingMax          time.Duration // F8: a runtime row still starting
+	StoppingStaleAfter   time.Duration // F10: a runtime row left stopping by a crash inside Stop
 	OrphanGrace          time.Duration // F9: an active runtime row for a terminal business session
 
 	LivenessWriteInterval time.Duration
@@ -78,6 +79,7 @@ func (c FailureSupervisorConfig) withDefaults() FailureSupervisorConfig {
 	def(&c.LiveGoneGrace, 30*time.Second)
 	def(&c.LiveGoneRecheckGap, 15*time.Second)
 	def(&c.StartingMax, 15*time.Minute)
+	def(&c.StoppingStaleAfter, 5*time.Minute)
 	def(&c.OrphanGrace, 120*time.Second)
 	def(&c.LivenessWriteInterval, 30*time.Second)
 	defInt(&c.FenceMaxAttempts, 12)
@@ -148,10 +150,12 @@ type FailureSupervisor struct {
 	clock    func() time.Time
 	logger   *slog.Logger
 
-	stuckMu   sync.Mutex
-	stuckLast map[string]time.Time // session id -> last ERROR line
-	stuckNow  map[string]bool      // this scan
-	faultsNow map[string]int64     // this scan
+	stuckMu    sync.Mutex
+	stuckLast  map[string]time.Time // session id -> last ERROR line
+	stuckNow   map[string]bool      // this scan
+	startMu    sync.Mutex
+	startRetry map[string]*startRetryState // stale starting rows whose callback is still failing
+	faultsNow  map[string]int64            // this scan
 }
 
 // NewFailureSupervisor validates the required ports. Missing ones fail closed at startup.
@@ -169,7 +173,7 @@ func NewFailureSupervisor(cfg FailureSupervisorConfig, deps FailureSupervisorDep
 		deps.Observer = NoopRuntimeSessionObserver{}
 	}
 	return &FailureSupervisor{cfg: cfg.withDefaults(), deps: deps, counters: newSupervisorCounters(), clock: deps.Clock,
-		logger: deps.Logger, stuckLast: map[string]time.Time{}}, nil
+		logger: deps.Logger, stuckLast: map[string]time.Time{}, startRetry: map[string]*startRetryState{}}, nil
 }
 
 // Health returns the counter snapshot.
@@ -217,6 +221,9 @@ func (s *FailureSupervisor) Scan(ctx context.Context) error {
 		}
 	}
 	if err := s.scanStarting(ctx); err != nil && firstErr == nil {
+		firstErr = err
+	}
+	if err := s.scanStopping(ctx); err != nil && firstErr == nil {
 		firstErr = err
 	}
 	s.stuckMu.Lock()
@@ -328,17 +335,36 @@ var (
 	allDetectors   = []detector{detRuntimeLost, detFailedPhase, detUnhealthy, detLease, detMedia, detPlatform, detLiveGone}
 )
 
-// observe sets or clears a detector's durable first-seen time and reports whether it is open.
-func (st *supervisorState) observe(d detector, active bool, now time.Time) (since time.Time, open bool) {
+// span is how far apart a detector's first and latest conclusive observation must be: its grace,
+// and for the Live-gone detector at least the recheck gap.
+func (d detector) span(c FailureSupervisorConfig) time.Duration {
+	if d.key == "live_gone" {
+		return max(d.grace(c), c.LiveGoneRecheckGap)
+	}
+	return d.grace(c)
+}
+
+// observe records a CONCLUSIVE observation of a detector in this scan: active=false clears it;
+// active=true records it. A fault whose previous conclusive observation is older than twice its
+// grace starts over (an unknown stretch must not make an old fault look older). Unknown
+// observations never call observe.
+func (st *supervisorState) observe(d detector, active bool, now time.Time) {
 	if !active {
 		delete(st.Faults, d.key)
-		return time.Time{}, false
+		return
 	}
-	if at, ok := st.Faults[d.key]; ok {
-		return at, true
+	now = now.UTC().Truncate(time.Microsecond)
+	f, ok := st.Faults[d.key]
+	if !ok || now.Sub(f.Last) > 2*d.span(st.cfg) {
+		f = faultObs{First: now}
 	}
-	st.Faults[d.key] = now.UTC().Truncate(time.Microsecond)
-	return st.Faults[d.key], true
+	f.Last = now
+	f.N++
+	st.Faults[d.key] = f
+	if st.fresh == nil {
+		st.fresh = map[string]bool{}
+	}
+	st.fresh[d.key] = true
 }
 
 // confirmed returns the class to decide, if any open detector's grace has elapsed.
@@ -346,12 +372,16 @@ func (s *FailureSupervisor) confirmed(st supervisorState, now time.Time) (execut
 	var best executioncontract.FailureClass
 	rank := len(supervisorClassOrder)
 	for _, d := range allDetectors {
-		since, ok := st.Faults[d.key]
+		f, ok := st.Faults[d.key]
 		if !ok {
 			continue
 		}
 		s.countFault(d.key)
-		if now.Sub(since) < d.grace(s.cfg) {
+		// Confirmation needs a CURRENT conclusive observation of this very detector and at least two
+		// conclusive observations spanning the grace window (for the Live-gone detector also the
+		// recheck gap): an error or a 503 keeps the detector pending but is never the evidence.
+		span := d.span(s.cfg)
+		if !st.fresh[d.key] || f.N < 2 || f.Last.Sub(f.First) < span {
 			continue
 		}
 		for i, c := range supervisorClassOrder {
@@ -375,12 +405,14 @@ func (s *FailureSupervisor) checkSession(ctx context.Context, session *domain.AI
 	}
 	before := loadSupervisorState(session.Metadata, identity.Generation)
 	st := before.clone()
+	st.cfg, st.fresh = s.cfg, map[string]bool{}
 	now := s.clock().UTC().Truncate(time.Microsecond)
 	if st.Decision != nil {
 		s.complete(ctx, session, identity, before, st, now)
 		return
 	}
-	if s.checkOrphan(ctx, session, &st, now) {
+	orphanHandled, orphanForce := s.checkOrphan(ctx, session, identity, &st, now)
+	if orphanHandled {
 		_ = s.persist(ctx, session, before, st, nil)
 		return
 	}
@@ -403,7 +435,13 @@ func (s *FailureSupervisor) checkSession(ctx context.Context, session *domain.AI
 		st.observe(detRuntimeLost, false, now)
 		s.observeAnswer(ctx, session, identity, &st, state, now)
 	}
-	if class, ok := s.confirmed(st, now); ok {
+	class, ok := s.confirmed(st, now)
+	if !ok && orphanForce {
+		// The business session already failed but the durable terminal record never arrived within
+		// the bounded wait: write the supervisor's own record before the Runtime is stopped.
+		class, ok = executioncontract.FailureRuntimeError, true
+	}
+	if ok {
 		st.Decision = &supervisorDecision{Class: string(class), DecidedAt: now}
 		s.counters.decided(string(class))
 		s.logger.Warn("failure supervisor decided", "audit", "failure_supervisor", "outcome", "decided",
@@ -495,19 +533,37 @@ func isTerminalStreamStatus(status string) bool {
 // checkOrphan (F9): an active runtime row for a terminal business session means a lifecycle
 // event was lost. After OrphanGrace the Runtime is stopped. No terminal record: the business
 // outcome already exists. It returns true when it handled the session this pass.
-func (s *FailureSupervisor) checkOrphan(ctx context.Context, session *domain.AIRuntimeSession, st *supervisorState, now time.Time) bool {
+func (s *FailureSupervisor) checkOrphan(ctx context.Context, session *domain.AIRuntimeSession, identity executioncontract.Identity, st *supervisorState, now time.Time) (handled, forceDecision bool) {
 	binding, err := s.deps.Sessions.GetStreamBinding(ctx, session.TenantID, session.StreamSessionID)
-	if err != nil || binding == nil || !isTerminalStreamStatus(strings.ToLower(strings.TrimSpace(binding.StreamStatus))) {
+	status := ""
+	if err == nil && binding != nil {
+		status = strings.ToLower(strings.TrimSpace(binding.StreamStatus))
+	}
+	if !isTerminalStreamStatus(status) {
 		st.OrphanSince = nil
-		return false
+		return false, false
 	}
 	if st.OrphanSince == nil {
 		t := now
 		st.OrphanSince = &t
-		return true
+		return true, false
+	}
+	if status == "failed" {
+		// A FAILED business session must have its durable terminal record before the Runtime is
+		// stopped (the real execution read already fails the stream the moment the Runtime reports
+		// failed, so F2's own wait would otherwise be bypassed forever). Until it exists, detection
+		// keeps running; after the bounded wait the supervisor writes its own record.
+		_, terr := s.deps.Terminals.GetTerminal(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation)
+		switch {
+		case terr == nil:
+		case errors.Is(terr, domain.ErrTerminalNotFound):
+			return false, now.Sub(*st.OrphanSince) >= s.cfg.OrphanGrace
+		default:
+			return true, false // unknown: wait
+		}
 	}
 	if now.Sub(*st.OrphanSince) < s.cfg.OrphanGrace {
-		return true
+		return true, false
 	}
 	if s.deps.Observer != nil {
 		s.deps.Observer.Stop(session.StreamSessionID)
@@ -522,13 +578,20 @@ func (s *FailureSupervisor) checkOrphan(ctx context.Context, session *domain.AIR
 	default:
 		s.logger.Warn("failure supervisor could not stop an orphan runtime", "stream_session_id", session.StreamSessionID, "error_class", supervisorErrClass(err))
 	}
-	return true
+	return true, false
 }
 
 // ---- stale starting rows (F8) ----
 
+type startRetryState struct {
+	attempts int
+	next     time.Time
+}
+
 // scanStarting fails a runtime row that never finished starting (a crash during start) and the
-// preparing stream behind it, through the existing runtime-failed callback.
+// preparing stream behind it. The stream-service callback comes FIRST: the row stays `starting`
+// (and is listed again) until the callback was accepted or finally rejected, so a crash or a
+// failing callback never strands the stream; retries back off and are loud when stuck.
 func (s *FailureSupervisor) scanStarting(ctx context.Context) error {
 	now := s.clock()
 	after := ""
@@ -545,25 +608,83 @@ func (s *FailureSupervisor) scanStarting(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			s.failStaleStarting(ctx, session, now)
+		}
+	}
+}
+
+func (s *FailureSupervisor) failStaleStarting(ctx context.Context, session *domain.AIRuntimeSession, now time.Time) {
+	s.startMu.Lock()
+	retry := s.startRetry[session.ID]
+	s.startMu.Unlock()
+	if retry != nil && now.Before(retry.next) {
+		return
+	}
+	if s.deps.Notifier != nil {
+		err := s.deps.Notifier.MarkRuntimeFailed(context.WithoutCancel(ctx), StreamRuntimeFailedNotification{
+			TenantID: session.TenantID, StreamSessionID: session.StreamSessionID,
+			Reason: "runtime_start_timeout", Generation: executionGeneration(session),
+		})
+		if err != nil && !errors.Is(err, ErrStreamCallbackRejected) {
+			s.counters.notifyFailed.Add(1)
+			s.startMu.Lock()
+			if retry == nil {
+				retry = &startRetryState{}
+				s.startRetry[session.ID] = retry
+			}
+			retry.attempts++
+			retry.next = now.Add(s.backoff(retry.attempts))
+			attempts := retry.attempts
+			s.startMu.Unlock()
+			if attempts >= s.cfg.NotifyMaxAttempts {
+				s.markStuck(session, "starting_notify", attempts)
+			} else {
+				s.logger.Warn("failure supervisor could not notify a failed start; the row stays starting", "audit", "failure_supervisor",
+					"outcome", "notify_failed", "stream_session_id", session.StreamSessionID, "attempts", attempts, "error_class", supervisorErrClass(err))
+			}
+			return
+		}
+	}
+	// the stream knows: now retire the row (a concurrent start completion or another replica may have won)
+	if _, err := s.deps.Sessions.MarkRuntimeSessionStatus(ctx, session.TenantID, session.StreamSessionID,
+		domain.AIRuntimeSessionStatusFailed, "runtime_start_timeout", now); err != nil {
+		return
+	}
+	s.startMu.Lock()
+	delete(s.startRetry, session.ID)
+	s.startMu.Unlock()
+	s.counters.startingFailed.Add(1)
+	s.logger.Warn("failure supervisor failed a stale starting runtime", "audit", "failure_supervisor", "outcome", "starting_failed",
+		"stream_session_id", session.StreamSessionID)
+}
+
+// scanStopping resumes a runtime row a crash left in `stopping` (Stop persists it before contacting
+// the Runtime, and neither the active nor the starting scan sees it). The compare-and-swap puts it
+// back to active, where the lifecycle consumer or this supervisor's decision steps stop it again
+// (bounded attempts, then marked lost with an ERROR).
+func (s *FailureSupervisor) scanStopping(ctx context.Context) error {
+	now := s.clock()
+	after := ""
+	for {
+		page, err := s.deps.Sessions.ListStaleStoppingRuntimeSessionsAfter(ctx, now.Add(-s.cfg.StoppingStaleAfter), after, s.cfg.PageSize)
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return nil
+		}
+		for _, session := range page {
+			after = session.ID
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if _, err := s.deps.Sessions.MarkRuntimeSessionStatus(ctx, session.TenantID, session.StreamSessionID,
-				domain.AIRuntimeSessionStatusFailed, "runtime_start_timeout", now); err != nil {
-				// A concurrent start completion or another replica won the compare-and-swap.
-				continue
+				domain.AIRuntimeSessionStatusActive, "stop_interrupted", now); err != nil {
+				continue // another replica or the stop itself finished
 			}
-			s.counters.startingFailed.Add(1)
-			s.logger.Warn("failure supervisor failed a stale starting runtime", "audit", "failure_supervisor", "outcome", "starting_failed",
+			s.counters.stoppingResumed.Add(1)
+			s.logger.Warn("failure supervisor resumed an interrupted stop", "audit", "failure_supervisor", "outcome", "stopping_resumed",
 				"stream_session_id", session.StreamSessionID)
-			if s.deps.Notifier != nil {
-				err := s.deps.Notifier.MarkRuntimeFailed(context.WithoutCancel(ctx), StreamRuntimeFailedNotification{
-					TenantID: session.TenantID, StreamSessionID: session.StreamSessionID,
-					Reason: "runtime_start_timeout", Generation: executionGeneration(session),
-				})
-				if err != nil && !errors.Is(err, ErrStreamCallbackRejected) {
-					s.counters.notifyFailed.Add(1)
-					s.logger.Error("failure supervisor could not notify a failed start", "audit", "failure_supervisor", "outcome", "notify_failed",
-						"stream_session_id", session.StreamSessionID, "error_class", supervisorErrClass(err))
-				}
-			}
 		}
 	}
 }

@@ -522,6 +522,7 @@ func buildFailureSupervisor(ctx context.Context, sessions any, control any, term
 		LiveGoneGrace:         config.GetEnvDuration("FAILURE_SUPERVISOR_LIVE_GONE_GRACE", 30*time.Second),
 		LiveGoneRecheckGap:    config.GetEnvDuration("FAILURE_SUPERVISOR_LIVE_GONE_RECHECK_GAP", 15*time.Second),
 		StartingMax:           config.GetEnvDuration("FAILURE_SUPERVISOR_STARTING_MAX", 15*time.Minute),
+		StoppingStaleAfter:    config.GetEnvDuration("FAILURE_SUPERVISOR_STOPPING_STALE_AFTER", 5*time.Minute),
 		OrphanGrace:           config.GetEnvDuration("FAILURE_SUPERVISOR_ORPHAN_GRACE", 120*time.Second),
 		LivenessWriteInterval: config.GetEnvDuration("FAILURE_SUPERVISOR_LIVENESS_INTERVAL", 30*time.Second),
 		FenceMaxAttempts:      config.GetEnvInt("FAILURE_SUPERVISOR_FENCE_MAX_ATTEMPTS", 12),

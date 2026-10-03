@@ -123,6 +123,10 @@ func (f *supSessions) MarkRuntimeSessionStatus(_ context.Context, tenantID, stre
 		s.Status, s.LastError = status, lastError
 		return f.copyOf(s), nil
 	}
+	if status == domain.AIRuntimeSessionStatusActive && s.Status == domain.AIRuntimeSessionStatusStopping {
+		s.Status, s.LastError = status, lastError
+		return f.copyOf(s), nil
+	}
 	return nil, domain.ErrAIRuntimeInvalidTransition
 }
 
@@ -188,6 +192,8 @@ type supFence struct {
 	stops    int
 	endErr   error
 	stopErr  error
+	onStop   func()
+	stopHook func() error
 }
 
 func (f *supFence) RequestSupervisorEnd(_ context.Context, tenantID, sessionID, generation string) (executioncontract.CommandOutcome, bool, error) {
@@ -204,6 +210,14 @@ func (f *supFence) Stop(_ context.Context, tenantID, sessionID string) (*domain.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stops++
+	if f.onStop != nil {
+		f.onStop()
+	}
+	if f.stopHook != nil {
+		if err := f.stopHook(); err != nil {
+			return nil, err
+		}
+	}
 	if f.stopErr != nil {
 		return nil, f.stopErr
 	}
@@ -1019,7 +1033,7 @@ func TestNoLivenessWhenNotLiveOrUnhealthy(t *testing.T) {
 
 func TestOrphanActiveRuntimeForTerminalBusinessSessionIsStoppedAfterGrace(t *testing.T) {
 	r := newSupRig(t)
-	r.sessions.binding[supStream] = "failed"
+	r.sessions.binding[supStream] = "ended" // an ended outcome has no failure to record; a ghost runtime is only stopped
 	r.scan()
 	if r.fence.stops != 0 {
 		t.Fatal("inside the grace nothing is stopped")
@@ -1153,4 +1167,17 @@ func TestHealthSnapshotIsStableAndCarriesNoSecrets(t *testing.T) {
 			t.Fatalf("health must not carry %q: %s", bad, b)
 		}
 	}
+}
+
+func (f *supSessions) ListStaleStoppingRuntimeSessionsAfter(_ context.Context, olderThan time.Time, after string, limit int) ([]*domain.AIRuntimeSession, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*domain.AIRuntimeSession
+	for _, s := range f.sessions {
+		if s.Status == domain.AIRuntimeSessionStatusStopping && s.UpdatedAt.Before(olderThan) && s.ID > after && len(out) < limit {
+			out = append(out, f.copyOf(s))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }

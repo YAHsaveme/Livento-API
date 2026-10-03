@@ -4,7 +4,7 @@
 -- settlement worker (which already selects dirty meters) re-settles it and appends an adjustment
 -- credit for the over-charged tail. The function runs as its owner (the migration role) because the
 -- inserting role has no UPDATE on the meter table. It changes nothing but needs_settle.
-CREATE FUNCTION ai_runtime_terminal_mark_meter_v1() RETURNS trigger
+CREATE FUNCTION live_credit_mark_meter_for_terminal_v1() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $fn$
@@ -21,8 +21,8 @@ BEGIN
 END;
 $fn$;
 
-REVOKE ALL ON FUNCTION ai_runtime_terminal_mark_meter_v1() FROM PUBLIC;
+REVOKE ALL ON FUNCTION live_credit_mark_meter_for_terminal_v1() FROM PUBLIC;
 
 CREATE TRIGGER trg_ai_runtime_terminal_mark_meter
 AFTER INSERT ON ai_runtime_terminal_outcomes
-FOR EACH ROW EXECUTE FUNCTION ai_runtime_terminal_mark_meter_v1();
+FOR EACH ROW EXECUTE FUNCTION live_credit_mark_meter_for_terminal_v1();

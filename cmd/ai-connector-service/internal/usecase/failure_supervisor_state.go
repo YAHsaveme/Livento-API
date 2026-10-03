@@ -38,19 +38,31 @@ type supervisorDecision struct {
 	Note     string `json:"note,omitempty"`
 }
 
+// faultObs is the durable record of one detector: the first and the latest CONCLUSIVE observation
+// and how many there were. Unknown observations (an error, a 503, an unreadable media read) never
+// touch it, so they can neither confirm a fault nor make an old one look older.
+type faultObs struct {
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+	N     int       `json:"n"`
+}
+
 type supervisorState struct {
 	Generation string `json:"generation"`
-	// Faults maps a failure class to the first time its detector fired (generation scoped).
-	Faults         map[string]time.Time `json:"faults,omitempty"`
-	LastOKAt       *time.Time           `json:"last_ok_at,omitempty"`
-	LastSequence   *uint64              `json:"last_sequence,omitempty"`
-	FirstBroadcast bool                 `json:"first_broadcast,omitempty"`
-	FirstPlayable  *string              `json:"first_playable,omitempty"`
-	LastPhase      string               `json:"last_phase,omitempty"`
-	OrphanSince    *time.Time           `json:"orphan_since,omitempty"`
-	LiveGone       []time.Time          `json:"live_gone,omitempty"`
-	LastLiveness   *time.Time           `json:"last_liveness,omitempty"`
-	Decision       *supervisorDecision  `json:"decision,omitempty"`
+	// Faults maps a detector to its conclusive observations (generation scoped).
+	Faults         map[string]faultObs `json:"faults,omitempty"`
+	LastOKAt       *time.Time          `json:"last_ok_at,omitempty"`
+	LastSequence   *uint64             `json:"last_sequence,omitempty"`
+	FirstBroadcast bool                `json:"first_broadcast,omitempty"`
+	FirstPlayable  *string             `json:"first_playable,omitempty"`
+	LastPhase      string              `json:"last_phase,omitempty"`
+	OrphanSince    *time.Time          `json:"orphan_since,omitempty"`
+	LastLiveness   *time.Time          `json:"last_liveness,omitempty"`
+	Decision       *supervisorDecision `json:"decision,omitempty"`
+
+	// per-scan, never persisted: the configuration and which detectors were concluded this scan
+	cfg   FailureSupervisorConfig
+	fresh map[string]bool
 }
 
 // loadSupervisorState reads the state for generation. State of another generation is dropped:
@@ -70,7 +82,7 @@ func loadSupervisorState(metadata map[string]any, generation string) supervisorS
 		return st
 	}
 	if loaded.Faults == nil {
-		loaded.Faults = map[string]time.Time{}
+		loaded.Faults = map[string]faultObs{}
 	}
 	return loaded
 }
@@ -94,7 +106,7 @@ func (st supervisorState) clone() supervisorState {
 	var out supervisorState
 	_ = json.Unmarshal(encoded, &out)
 	if out.Faults == nil {
-		out.Faults = map[string]time.Time{}
+		out.Faults = map[string]faultObs{}
 	}
 	return out
 }
@@ -119,6 +131,18 @@ func (d *supervisorDecision) allDone() bool {
 	return true
 }
 
+// supervisorTerminalEvidence reports a durable decision for the generation: a supervisor decision
+// (any class) or API-held terminal evidence (failed or ended). The lease recovery scan and every
+// arm path must skip such a session: a failed execution never gets a lease loop back.
+func supervisorTerminalEvidence(metadata map[string]any, generation string) bool {
+	if loadSupervisorState(metadata, generation).Decision != nil {
+		return true
+	}
+	gen, _ := metadata[executioncontract.MetaTerminalGeneration].(string)
+	phase, _ := metadata[executioncontract.MetaTerminalPhase].(string)
+	return gen == generation && (phase == string(executioncontract.Failed) || phase == string(executioncontract.Ended))
+}
+
 // SupervisorHealth is the secret-gated counter snapshot (D10). Values are in-process and reset
 // on restart; they exist so a stuck case is visible, not as an audit store.
 type SupervisorHealth struct {
@@ -137,13 +161,14 @@ type SupervisorHealth struct {
 	LivenessWrites     int64            `json:"liveness_writes"`
 	LivenessWriteError int64            `json:"liveness_write_errors"`
 	StartingFailed     int64            `json:"starting_failed"`
+	StoppingResumed    int64            `json:"stopping_resumed"`
 	OrphansStopped     int64            `json:"orphans_stopped"`
 	LastScanAt         *time.Time       `json:"last_scan_at,omitempty"`
 }
 
 type supervisorCounters struct {
 	scans, scanErrors, checked, terminals, adopted, notifyFailed, fenceFailed, fenceAbandoned atomic.Int64
-	stuck, livenessWrites, livenessErrors, startingFailed, orphansStopped                     atomic.Int64
+	stuck, livenessWrites, livenessErrors, startingFailed, orphansStopped, stoppingResumed    atomic.Int64
 
 	mu         sync.Mutex
 	decisions  map[string]int64
@@ -187,7 +212,7 @@ func (c *supervisorCounters) snapshot() SupervisorHealth {
 		Decisions: decisions, FaultsOpen: faults, TerminalsWritten: c.terminals.Load(), AdoptedExisting: c.adopted.Load(),
 		NotifyFailed: c.notifyFailed.Load(), FenceFailed: c.fenceFailed.Load(), FenceAbandoned: c.fenceAbandoned.Load(),
 		StuckSessions: c.stuck.Load(), LivenessWrites: c.livenessWrites.Load(), LivenessWriteError: c.livenessErrors.Load(),
-		StartingFailed: c.startingFailed.Load(), OrphansStopped: c.orphansStopped.Load(),
+		StartingFailed: c.startingFailed.Load(), OrphansStopped: c.orphansStopped.Load(), StoppingResumed: c.stoppingResumed.Load(),
 	}
 	if !last.IsZero() {
 		h.LastScanAt = &last

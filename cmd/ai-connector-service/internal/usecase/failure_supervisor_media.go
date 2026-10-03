@@ -38,53 +38,38 @@ type SupervisorMedia interface {
 
 const mediaReasonLiveEndedExternally = "live_ended_externally"
 
-// observeSince sets a detector's durable fault time to the evidence's own start (nil clears it).
-func (st *supervisorState) observeSince(d detector, since *time.Time) {
-	if since == nil {
-		delete(st.Faults, d.key)
-		return
-	}
-	st.Faults[d.key] = since.UTC().Truncate(time.Microsecond)
-}
-
-// observeMedia applies F5-F7. An unreadable read drops the media faults (unknown restarts the grace).
+// observeMedia applies F5-F7 from a CONCLUSIVE read. An unreadable read is unknown: it changes
+// nothing (a pending fault stays pending but cannot be confirmed by it). An unusable interval is
+// itself the stream-service's conclusive observation; the supervisor additionally needs two of
+// its own reads spanning the grace window (and, for the Live-gone detector, the recheck gap).
+// A stale platform observation (PlatformUnknownSince) is only UNKNOWN: it raises the
+// platform_unknown gauge and never fails a session (a provider read outage must not kill a
+// healthy broadcast).
 func (s *FailureSupervisor) observeMedia(ctx context.Context, identity executioncontract.Identity, st *supervisorState, state executioncontract.State, now time.Time) {
 	if s.deps.Media == nil || !liveExecutionPhase(state.Phase) {
 		return
 	}
 	health, err := s.deps.Media.MediaHealth(ctx, identity)
 	if err != nil {
-		// Unknown: a failure is decided only on a fresh, successful read, so the faults are dropped
-		// and the grace restarts once media health is readable again.
-		st.observeSince(detMedia, nil)
-		st.observeSince(detPlatform, nil)
-		st.observeSince(detLiveGone, nil)
 		return
 	}
-	var media, platform, gone *time.Time
-	earliest := func(cur *time.Time, t time.Time) *time.Time {
-		if cur == nil || t.Before(*cur) {
-			v := t
-			return &v
-		}
-		return cur
-	}
+	var media, platform, gone bool
 	for _, u := range health.Unusable {
 		switch {
 		case u.Source == "media":
-			media = earliest(media, u.Since)
+			media = true
 		case u.Source == "platform" && u.Reason == mediaReasonLiveEndedExternally:
-			gone = earliest(gone, u.Since)
+			gone = true
 		case u.Source == "platform":
-			platform = earliest(platform, u.Since)
+			platform = true
 		}
 	}
 	if health.PlatformUnknownSince != nil {
-		platform = earliest(platform, *health.PlatformUnknownSince)
+		s.countFault("platform_unknown")
 	}
-	st.observeSince(detMedia, media)
-	st.observeSince(detPlatform, platform)
-	st.observeSince(detLiveGone, gone)
+	st.observe(detMedia, media, now)
+	st.observe(detPlatform, platform, now)
+	st.observe(detLiveGone, gone, now)
 }
 
 // HTTPStreamMediaHealthClient reads stream-service GET /internal/ai/sessions/{tenant}/{session}/media-health

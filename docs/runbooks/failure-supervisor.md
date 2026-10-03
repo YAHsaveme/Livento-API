@@ -10,8 +10,11 @@ broken, or its media/Live is gone. It never maps ENDED or CANCELED, never comput
 Optional: `LIVE_CREDIT_INTERNAL_SECRET` + `USAGE_SERVICE_URL` (liveness writes), `LIVE_CREDIT_ENFORCEMENT` (lease backstop).
 Activation order: terminal storage (019) and the Live Credit lease (018) first, then the supervisor. Without the lease a
 partitioned Runtime that returns is only fenced by the supervisor's retries.
-Grants: the usage-service role needs `GRANT SELECT ON ai_runtime_terminal_outcomes` (see live-credit-ledger.md), else the
-lost-Runtime billing bound is simply not applied. stream-service needs `P0_MEDIA_JOIN_ENABLED` for media faults.
+Set the same `LIVENTO_FAILURE_SUPERVISOR_ENABLED` on ai-connector, usage-service and stream-service: every supervisor behaviour in the
+other two (liveness route, terminal-aware leases and settlement, media-health route, Live-gone interval, READY dead path) is inert
+without it. Migration 000050 makes a supervisor terminal mark its meter dirty, so a late decision re-settles a finalized meter and
+appends an adjustment credit. Grants: the usage-service role needs `GRANT SELECT ON ai_runtime_terminal_outcomes` (see
+live-credit-ledger.md); without it settlement and leases FAIL loudly (startup logs an ERROR) rather than charge more. stream-service needs `P0_MEDIA_JOIN_ENABLED` for media faults.
 
 Temporary DR-CONFIG-001 defaults are the `FAILURE_SUPERVISOR_*` variables read in `cmd/ai-connector-service/main.go`
 (scan 10 s; lost 90 s; unhealthy 120 s; media 120 s; platform 180 s; Live gone 30 s; starting 15 min; orphan 120 s;
@@ -26,5 +29,5 @@ means the Runtime could not be reached to be stopped and its row was marked fail
 
 ## Known limits (follow-up)
 
-Cleanup results of the media join are not yet mirrored into the terminal record's `cleanup`; the Runtime-side bounded
+A stale platform observation is only a gauge (`platform_unknown`), never a failure. Cleanup results of the media join are not yet mirrored into the terminal record's `cleanup`; the Runtime-side bounded
 tick errors and classified provider faults (R1) and the merchant display (021) are separate tasks.

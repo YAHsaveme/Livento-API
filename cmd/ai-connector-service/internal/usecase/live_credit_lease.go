@@ -299,6 +299,9 @@ func (l *LiveCreditLeaseLoop) Recover(ctx context.Context, pager ActiveSessionPa
 			if err != nil {
 				continue
 			}
+			if supervisorTerminalEvidence(session.Metadata, identity.Generation) {
+				continue // a decided or terminal execution is never re-armed (P0-FB-020)
+			}
 			state, _, err := l.runtime.GetExecution(ctx, identity.RuntimeSessionID)
 			if err != nil {
 				if firstErr == nil {

@@ -30,13 +30,11 @@ func mediaRig(t *testing.T, m *supMedia) *supRig {
 func TestMediaFaultsFailWithTheirOwnClassAfterTheirGrace(t *testing.T) {
 	for name, tc := range map[string]struct {
 		unusable []MediaUnusable
-		unknown  bool
 		class    executioncontract.FailureClass
 		grace    time.Duration
 	}{
 		"egress zombie":           {unusable: []MediaUnusable{{Source: "media", Reason: "egress_not_active"}}, class: executioncontract.FailureMediaFailed, grace: 120 * time.Second},
 		"ingest unhealthy":        {unusable: []MediaUnusable{{Source: "platform", Reason: "ingest_unhealthy"}}, class: executioncontract.FailurePlatformFailed, grace: 180 * time.Second},
-		"stale platform":          {unknown: true, class: executioncontract.FailurePlatformFailed, grace: 180 * time.Second},
 		"live ended outside ours": {unusable: []MediaUnusable{{Source: "platform", Reason: mediaReasonLiveEndedExternally}}, class: executioncontract.FailurePlatformFailed, grace: 30 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -47,9 +45,6 @@ func TestMediaFaultsFailWithTheirOwnClassAfterTheirGrace(t *testing.T) {
 				tc.unusable[i].Since = since
 			}
 			m.h.Unusable = tc.unusable
-			if tc.unknown {
-				m.h.PlatformUnknownSince = &since
-			}
 			r.scan()
 			r.clock.advance(tc.grace - time.Second)
 			r.scan()

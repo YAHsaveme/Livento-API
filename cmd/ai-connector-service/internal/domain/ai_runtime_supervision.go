@@ -18,6 +18,8 @@ type RuntimeSessionSupervision interface {
 	// ListStaleStartingRuntimeSessionsAfter pages rows still starting that have not moved since
 	// olderThan (a crash during start), keyset by id.
 	ListStaleStartingRuntimeSessionsAfter(ctx context.Context, olderThan time.Time, afterID string, limit int) ([]*AIRuntimeSession, error)
+	// ListStaleStoppingRuntimeSessionsAfter pages rows left stopping by a crash inside Stop.
+	ListStaleStoppingRuntimeSessionsAfter(ctx context.Context, olderThan time.Time, afterID string, limit int) ([]*AIRuntimeSession, error)
 }
 
 // TerminalReconciler records, once, that the business stream state was reconciled with a

@@ -388,3 +388,30 @@ func (r *postgresAIRuntimeControlRepository) ListStaleStartingRuntimeSessionsAft
 	}
 	return sessions, rows.Err()
 }
+
+// ListStaleStoppingRuntimeSessionsAfter implements domain.RuntimeSessionSupervision (P0-FB-020).
+func (r *postgresAIRuntimeControlRepository) ListStaleStoppingRuntimeSessionsAfter(ctx context.Context, olderThan time.Time, afterID string, limit int) ([]*domain.AIRuntimeSession, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT `+aiRuntimeSessionColumns+`
+		FROM ai_runtime_sessions
+		WHERE status = 'stopping' AND updated_at < $1 AND ($2 = '' OR id > $2::uuid)
+		ORDER BY id ASC
+		LIMIT $3
+	`, olderThan, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list stale stopping AI runtime sessions: %w", err)
+	}
+	defer rows.Close()
+	sessions := make([]*domain.AIRuntimeSession, 0)
+	for rows.Next() {
+		session, scanErr := scanAIRuntimeSession(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan stale stopping AI runtime session: %w", scanErr)
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}

@@ -108,7 +108,7 @@ func (p *rescueRuntime) RequestExecutionCommand(_ context.Context, _ string, req
 		}
 		return prior, true, nil
 	}
-	outcome := executioncontract.CommandOutcome{CommandRequest: req, ResultAt: time.Now().UTC()}
+	outcome := executioncontract.CommandOutcome{CommandRequest: req, ResultAt: time.Now().UTC(), AppliedEndReason: req.EndReason}
 	if reason := executioncontract.ValidateCommand(p.state, req, p.caps); reason != "" {
 		outcome.Status, outcome.ReasonCode = "rejected", reason
 	} else {

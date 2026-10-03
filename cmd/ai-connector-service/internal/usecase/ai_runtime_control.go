@@ -59,6 +59,9 @@ type AIRuntimeControlOptions struct {
 	// RequireLiveForFacebookP0 (P0_MEDIA_JOIN_ENABLED) makes autonomous start
 	// for Facebook P0 wait for business status live (P0-FB-010, FLAG-010-3).
 	RequireLiveForFacebookP0 bool
+	// LeaseGate (LIVE_CREDIT_ENFORCEMENT) acquires the first Live Credit lease
+	// before autonomous start. Nil (default) leaves start untouched.
+	LeaseGate StartLeaseGate
 }
 
 type aiRuntimeControlUsecase struct {
@@ -74,6 +77,7 @@ type aiRuntimeControlUsecase struct {
 	probeTimeout    time.Duration
 
 	requireLiveFacebook bool
+	leaseGate           StartLeaseGate
 }
 
 func NewAIRuntimeControlUsecase(
@@ -108,6 +112,7 @@ func NewAIRuntimeControlUsecase(
 		probeTimeout:    probeTimeout,
 
 		requireLiveFacebook: opts.RequireLiveForFacebookP0,
+		leaseGate:           opts.LeaseGate,
 	}
 }
 

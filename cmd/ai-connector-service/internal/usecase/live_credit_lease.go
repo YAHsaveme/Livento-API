@@ -1,0 +1,533 @@
+package usecase
+
+// P0-FB-018 S5: the ai-connector side of Live Credit enforcement (D4, D5).
+//
+// usage-service owns the balance, the meter and the lease rows. This file only asks
+// it for leases, hands each one to the Runtime, and, when no paid time is left, sends
+// ONE system end (and, if closing overruns, one emergency_end). It does no credit arithmetic:
+// balances and durations stay in usage-service. Everything is DEFAULT OFF: with
+// LIVE_CREDIT_ENFORCEMENT unset no loop, gate or client is built and no call is made.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
+)
+
+// CapabilityBudgetLease is advertised by the Runtime only when it enforces leases.
+const CapabilityBudgetLease = "budget.lease.v1"
+
+// Denial reasons returned by usage-service (cmd/usage-service live_credit_lease.go).
+const (
+	leaseDeniedExhausted = "entitlement_exhausted"
+	leaseDeniedClosed    = "session_closed"
+	leaseDeniedExpired   = "lease_expired"
+	leaseDeniedFinal     = "final_lease_issued"
+	leaseDeniedGap       = "evidence_gap_unresolved"
+)
+
+// LiveCreditLeaseConfig holds DR-CONFIG-001 TEMPORARY defaults (Anh to confirm).
+type LiveCreditLeaseConfig struct {
+	// ClosingReserveMS must equal usage-service LIVE_CREDIT_CLOSING_RESERVE_MS (default 120000).
+	// A lease that leaves only the reserve above it is the last one: closing starts when it ends.
+	ClosingReserveMS int64
+	// RenewMargin: renew (or start closing) this long before the current lease expires.
+	RenewMargin time.Duration
+	// RetryInterval: wait after a failed usage-service or Runtime call.
+	RetryInterval time.Duration
+	// PollInterval: how often closing checks for phase:ending.
+	PollInterval time.Duration
+}
+
+func (c LiveCreditLeaseConfig) withDefaults() LiveCreditLeaseConfig {
+	if c.ClosingReserveMS <= 0 {
+		c.ClosingReserveMS = 120000
+	}
+	if c.RenewMargin <= 0 {
+		c.RenewMargin = 15 * time.Second
+	}
+	if c.RetryInterval <= 0 {
+		c.RetryInterval = 5 * time.Second
+	}
+	if c.PollInterval <= 0 {
+		c.PollInterval = 2 * time.Second
+	}
+	return c
+}
+
+// StartLeaseGate runs before autonomous start sends `start`.
+type StartLeaseGate interface {
+	BeforeStart(ctx context.Context, identity executioncontract.Identity, caps executioncontract.Capabilities) error
+}
+
+type LiveCreditLeaseRequest struct {
+	Identity   executioncontract.Identity
+	RequestKey string
+	Final      bool
+}
+
+// LiveCreditLeaseDecision mirrors the usage-service lease response.
+type LiveCreditLeaseDecision struct {
+	Granted      bool
+	Reason       string
+	AvailableMS  int64
+	LeaseID      string
+	Sequence     int64
+	GrantedMS    int64
+	GrantedUntil time.Time
+	Final        bool
+}
+
+// ErrLiveCreditStale: usage-service no longer binds this identity (409 stale_generation).
+var ErrLiveCreditStale = errors.New("live credit identity is stale")
+
+type LiveCreditLeaseClient interface {
+	IssueLease(ctx context.Context, req LiveCreditLeaseRequest) (LiveCreditLeaseDecision, error)
+}
+
+// LeaseRuntime is the Runtime surface the loop needs.
+type LeaseRuntime interface {
+	GetExecution(ctx context.Context, runtimeSessionID string) (executioncontract.State, executioncontract.Capabilities, error)
+	PushBudgetLease(ctx context.Context, runtimeSessionID string, req BudgetLeasePush) (BudgetLeaseAck, error)
+}
+
+// SystemEndCommander sends the system end/emergency_end (RequestSystemEnd).
+type SystemEndCommander interface {
+	RequestSystemEnd(ctx context.Context, tenantID, streamSessionID, commandID string, command executioncontract.Command, expectedGeneration string) (executioncontract.CommandOutcome, bool, error)
+}
+
+// HTTPLiveCreditClient calls usage-service POST /internal/v1/live-credits/leases.
+type HTTPLiveCreditClient struct {
+	baseURL string
+	secret  string
+	client  *http.Client
+}
+
+func NewHTTPLiveCreditClient(baseURL, secret string, timeout time.Duration) *HTTPLiveCreditClient {
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	return &HTTPLiveCreditClient{baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), secret: strings.TrimSpace(secret), client: &http.Client{Timeout: timeout}}
+}
+
+func (c *HTTPLiveCreditClient) IssueLease(ctx context.Context, req LiveCreditLeaseRequest) (LiveCreditLeaseDecision, error) {
+	if c == nil || c.baseURL == "" || c.secret == "" {
+		return LiveCreditLeaseDecision{}, fmt.Errorf("%w: live credit client is not configured", domain.ErrLiveCreditUnavailable)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"tenant_id": req.Identity.TenantID, "business_session_id": req.Identity.BusinessSessionID,
+		"runtime_session_id": req.Identity.RuntimeSessionID, "generation": req.Identity.Generation,
+		"request_key": req.RequestKey, "final": req.Final,
+	})
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/internal/v1/live-credits/leases", bytes.NewReader(body))
+	if err != nil {
+		return LiveCreditLeaseDecision{}, fmt.Errorf("%w: %v", domain.ErrLiveCreditUnavailable, err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Livento-Internal-Secret", c.secret)
+	resp, err := c.client.Do(httpReq)
+	if err != nil {
+		return LiveCreditLeaseDecision{}, fmt.Errorf("%w: %v", domain.ErrLiveCreditUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	if resp.StatusCode == http.StatusConflict && strings.Contains(string(raw), "stale_generation") {
+		return LiveCreditLeaseDecision{}, ErrLiveCreditStale
+	}
+	if resp.StatusCode != http.StatusOK {
+		return LiveCreditLeaseDecision{}, fmt.Errorf("%w: usage-service returned %d", domain.ErrLiveCreditUnavailable, resp.StatusCode)
+	}
+	var envelope struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Decision    string `json:"decision"`
+			Reason      string `json:"reason"`
+			AvailableMS int64  `json:"available_ms"`
+			Lease       *struct {
+				LeaseID      string    `json:"lease_id"`
+				Sequence     int64     `json:"sequence"`
+				GrantedMS    int64     `json:"granted_ms"`
+				GrantedUntil time.Time `json:"granted_until"`
+				Final        bool      `json:"final"`
+			} `json:"lease"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil || !envelope.Success {
+		return LiveCreditLeaseDecision{}, fmt.Errorf("%w: unreadable lease response", domain.ErrLiveCreditUnavailable)
+	}
+	d := envelope.Data
+	switch {
+	case d.Decision == "denied" && d.Reason != "":
+		return LiveCreditLeaseDecision{Reason: d.Reason, AvailableMS: d.AvailableMS}, nil
+	case d.Decision == "granted" && d.Lease != nil && d.Lease.LeaseID != "" && d.Lease.Sequence >= 1 && !d.Lease.GrantedUntil.IsZero():
+		l := d.Lease
+		return LiveCreditLeaseDecision{Granted: true, AvailableMS: d.AvailableMS, LeaseID: l.LeaseID, Sequence: l.Sequence,
+			GrantedMS: l.GrantedMS, GrantedUntil: l.GrantedUntil.UTC(), Final: l.Final}, nil
+	}
+	return LiveCreditLeaseDecision{}, fmt.Errorf("%w: invalid lease decision", domain.ErrLiveCreditUnavailable)
+}
+
+// LiveCreditLeaseLoop is the lease loop observer and the start gate.
+type LiveCreditLeaseLoop struct {
+	usage     LiveCreditLeaseClient
+	runtime   LeaseRuntime
+	cfg       LiveCreditLeaseConfig
+	clock     func() time.Time
+	sleep     func(ctx context.Context, d time.Duration) bool
+	logger    *slog.Logger
+	baseCtx   context.Context
+	stopAll   context.CancelFunc
+	mu        sync.Mutex
+	commander SystemEndCommander
+	runs      map[string]*leaseRun // by business (stream) session id
+	wg        sync.WaitGroup
+}
+
+func NewLiveCreditLeaseLoop(ctx context.Context, usage LiveCreditLeaseClient, runtime LeaseRuntime, cfg LiveCreditLeaseConfig, logger *slog.Logger) *LiveCreditLeaseLoop {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	return &LiveCreditLeaseLoop{usage: usage, runtime: runtime, cfg: cfg.withDefaults(), logger: logger, baseCtx: ctx, stopAll: cancel,
+		clock: func() time.Time { return time.Now().UTC() },
+		sleep: func(ctx context.Context, d time.Duration) bool {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return false
+			case <-t.C:
+				return true
+			}
+		},
+		runs: map[string]*leaseRun{}}
+}
+
+// SetCommander wires the control usecase (built after the observer).
+func (l *LiveCreditLeaseLoop) SetCommander(c SystemEndCommander) {
+	l.mu.Lock()
+	l.commander = c
+	l.mu.Unlock()
+}
+
+// Close stops every loop and waits for them.
+func (l *LiveCreditLeaseLoop) Close() {
+	l.stopAll()
+	l.wg.Wait()
+}
+
+// Start implements RuntimeSessionObserver. Nothing is leased for a READY session:
+// the first lease is taken by the start gate, immediately before `start`.
+func (l *LiveCreditLeaseLoop) Start(*domain.AIRuntimeSession) {}
+
+// Stop implements RuntimeSessionObserver.
+func (l *LiveCreditLeaseLoop) Stop(streamSessionID string) {
+	l.mu.Lock()
+	r := l.runs[streamSessionID]
+	delete(l.runs, streamSessionID)
+	l.mu.Unlock()
+	if r != nil {
+		r.cancel()
+	}
+}
+
+// Resume re-arms the loop after a restart for every active session whose Runtime shows
+// a claimed start and no terminal phase. usage-service owns the durable lease rows: the
+// first step simply renews (or, once a final lease exists, resumes closing), and the
+// end commands are deterministic, so a restart never double-ends.
+func (l *LiveCreditLeaseLoop) Resume(ctx context.Context, sessions []*domain.AIRuntimeSession) {
+	for _, session := range sessions {
+		identity, err := executionIdentity(session)
+		if err != nil {
+			continue
+		}
+		state, _, err := l.runtime.GetExecution(ctx, identity.RuntimeSessionID)
+		if err != nil || state.Identity != identity || state.StartCommandID == "" {
+			continue
+		}
+		switch state.Phase {
+		case executioncontract.Warming, executioncontract.Selling:
+			l.arm(identity, nil, false)
+		case executioncontract.Closing:
+			l.arm(identity, nil, true)
+		}
+	}
+}
+
+// BeforeStart acquires the first lease right before `start`, pushes it to the Runtime
+// and arms renewal. Any failure refuses the start (fail closed, unlike BUDGET_FAIL_OPEN);
+// the session stays READY and nothing is charged.
+func (l *LiveCreditLeaseLoop) BeforeStart(ctx context.Context, identity executioncontract.Identity, caps executioncontract.Capabilities) error {
+	if !caps.Supports(CapabilityBudgetLease) {
+		return fmt.Errorf("%w: runtime lacks %s", domain.ErrLiveCreditUnavailable, CapabilityBudgetLease)
+	}
+	l.mu.Lock()
+	existing := l.runs[identity.BusinessSessionID]
+	l.mu.Unlock()
+	if existing != nil && existing.id == identity && existing.holdsLiveLease(l.clock()) {
+		return nil // a retry of a start whose first lease is still running
+	}
+	decision, err := l.usage.IssueLease(ctx, LiveCreditLeaseRequest{Identity: identity, RequestKey: "s:" + uuid.NewString()})
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrLiveCreditUnavailable, err)
+	}
+	if !decision.Granted {
+		if decision.Reason == leaseDeniedExhausted {
+			return domain.ErrEntitlementExhausted
+		}
+		return fmt.Errorf("%w: lease denied: %s", domain.ErrLiveCreditUnavailable, decision.Reason)
+	}
+	if _, err := l.runtime.PushBudgetLease(ctx, identity.RuntimeSessionID, pushOf(identity, decision)); err != nil {
+		return fmt.Errorf("%w: lease push failed: %v", domain.ErrLiveCreditUnavailable, err)
+	}
+	l.arm(identity, &decision, false)
+	return nil
+}
+
+func pushOf(identity executioncontract.Identity, d LiveCreditLeaseDecision) BudgetLeasePush {
+	return BudgetLeasePush{Identity: identity, LeaseID: d.LeaseID, Sequence: d.Sequence, ExpiresAt: d.GrantedUntil.UTC().Format(time.RFC3339Nano)}
+}
+
+type leaseRun struct {
+	id     executioncontract.Identity
+	cancel context.CancelFunc
+
+	mu         sync.Mutex // guards lastUntil for BeforeStart's read
+	lastUntil  time.Time
+	haveLease  bool
+	lastLease  bool // the lease in hand leaves only the closing reserve above it
+	pending    *LiveCreditLeaseDecision
+	closing    bool
+	endDone    bool
+	haveFinal  bool
+	finalUntil time.Time
+	emergency  bool
+}
+
+func (r *leaseRun) holdsLiveLease(now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.haveLease && r.lastUntil.After(now)
+}
+
+func (l *LiveCreditLeaseLoop) arm(identity executioncontract.Identity, first *LiveCreditLeaseDecision, closing bool) {
+	l.mu.Lock()
+	if old := l.runs[identity.BusinessSessionID]; old != nil {
+		if old.id == identity {
+			l.mu.Unlock()
+			return
+		}
+		old.cancel() // a newer generation replaces it
+	}
+	ctx, cancel := context.WithCancel(l.baseCtx)
+	r := &leaseRun{id: identity, cancel: cancel, closing: closing}
+	if first != nil {
+		r.lastUntil, r.haveLease = first.GrantedUntil, true
+		r.lastLease = l.lastNormalLease(*first)
+	}
+	l.runs[identity.BusinessSessionID] = r
+	l.mu.Unlock()
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		defer func() {
+			l.mu.Lock()
+			if l.runs[identity.BusinessSessionID] == r {
+				delete(l.runs, identity.BusinessSessionID)
+			}
+			l.mu.Unlock()
+		}()
+		for {
+			delay, done := l.step(ctx, r)
+			if done || !l.sleep(ctx, delay) {
+				return
+			}
+		}
+	}()
+}
+
+// lastNormalLease: nothing but the closing reserve is left above this lease. The time
+// check is on the Runtime-visible lease: when it nears expiry the loop closes instead of
+// renewing, so the end lands before the Runtime's own lease expiry.
+func (l *LiveCreditLeaseLoop) lastNormalLease(d LiveCreditLeaseDecision) bool {
+	return d.AvailableMS-l.cfg.ClosingReserveMS <= d.GrantedMS
+}
+
+// step is one deterministic pass; the goroutine just repeats it after the returned delay.
+func (l *LiveCreditLeaseLoop) step(ctx context.Context, r *leaseRun) (time.Duration, bool) {
+	now := l.clock()
+	if r.pending != nil {
+		if done, delay := l.pushPending(ctx, r, now); done || delay > 0 {
+			return delay, done
+		}
+	}
+	if !r.closing {
+		if r.haveLease {
+			if due := r.lastUntil.Add(-l.cfg.RenewMargin); now.Before(due) {
+				return due.Sub(now), false
+			}
+			if r.lastLease {
+				r.closing = true
+			}
+		}
+		if !r.closing {
+			return l.renew(ctx, r, now)
+		}
+	}
+	return l.closeOut(ctx, r, now)
+}
+
+func (l *LiveCreditLeaseLoop) renew(ctx context.Context, r *leaseRun, now time.Time) (time.Duration, bool) {
+	decision, err := l.usage.IssueLease(ctx, LiveCreditLeaseRequest{Identity: r.id, RequestKey: "r:" + uuid.NewString()})
+	if err != nil {
+		if errors.Is(err, ErrLiveCreditStale) {
+			return 0, true
+		}
+		// Fail closed: no new lease. The Runtime lease runs out and the Runtime ends itself.
+		l.logger.Warn("live credit renewal failed", "stream_session_id", r.id.BusinessSessionID, "error", err)
+		return l.cfg.RetryInterval, false
+	}
+	if !decision.Granted {
+		switch decision.Reason {
+		case leaseDeniedExhausted, leaseDeniedFinal:
+			r.closing = true
+			return 0, false
+		default: // session_closed, lease_expired, evidence_gap_unresolved: nothing more is leased
+			l.logger.Info("live credit renewal stopped", "stream_session_id", r.id.BusinessSessionID, "reason", decision.Reason)
+			return 0, true
+		}
+	}
+	r.mu.Lock()
+	r.lastUntil, r.haveLease, r.lastLease = decision.GrantedUntil, true, l.lastNormalLease(decision)
+	r.mu.Unlock()
+	r.pending = &decision
+	return 0, false
+}
+
+// pushPending hands a granted lease to the Runtime. It returns (done, retry delay).
+func (l *LiveCreditLeaseLoop) pushPending(ctx context.Context, r *leaseRun, now time.Time) (bool, time.Duration) {
+	lease := *r.pending
+	_, err := l.runtime.PushBudgetLease(ctx, r.id.RuntimeSessionID, pushOf(r.id, lease))
+	if err == nil {
+		r.pending = nil
+		return false, 0
+	}
+	var httpErr *AIRuntimeHTTPError
+	if errors.As(err, &httpErr) {
+		switch {
+		case httpErr.StatusCode == http.StatusConflict && (strings.Contains(httpErr.Detail, "stale_generation") || strings.Contains(httpErr.Detail, "already_terminal")):
+			return true, 0 // another generation, or the execution is over
+		case httpErr.StatusCode == http.StatusUnprocessableEntity:
+			l.logger.Error("runtime rejected the lease expiry", "stream_session_id", r.id.BusinessSessionID, "detail", httpErr.Detail)
+			r.pending = nil
+			return false, l.cfg.RetryInterval
+		}
+	}
+	l.logger.Warn("lease push failed", "stream_session_id", r.id.BusinessSessionID, "error", err)
+	if !lease.GrantedUntil.After(now) {
+		r.pending = nil // expired unpushed: a fresh lease is the only way on
+	}
+	return false, l.cfg.RetryInterval
+}
+
+// closeOut is D5: one system end, the final lease, then the overrun guard.
+func (l *LiveCreditLeaseLoop) closeOut(ctx context.Context, r *leaseRun, now time.Time) (time.Duration, bool) {
+	l.mu.Lock()
+	commander := l.commander
+	l.mu.Unlock()
+	if commander == nil {
+		l.logger.Error("live credit loop has no command sender", "stream_session_id", r.id.BusinessSessionID)
+		return l.cfg.RetryInterval, false
+	}
+	send := func(command executioncontract.Command) (sent, done bool) {
+		outcome, _, err := commander.RequestSystemEnd(ctx, r.id.TenantID, r.id.BusinessSessionID,
+			executioncontract.LiveCreditCommandID(r.id, command), command, r.id.Generation)
+		switch {
+		case errors.Is(err, domain.ErrExecutionCommandConflict):
+			l.logger.Error("live credit end command_id conflict", "stream_session_id", r.id.BusinessSessionID)
+			return true, false
+		case err != nil:
+			l.logger.Warn("live credit system command failed", "stream_session_id", r.id.BusinessSessionID, "command", command, "error", err)
+			return false, false
+		case outcome.Status == "rejected" && (outcome.ReasonCode == executioncontract.ReasonAlreadyTerminal || outcome.ReasonCode == executioncontract.ReasonStaleGeneration):
+			return true, true
+		case outcome.Status == "applied" || outcome.Status == "accepted":
+			return true, false
+		}
+		l.logger.Warn("live credit system command rejected", "stream_session_id", r.id.BusinessSessionID, "command", command, "reason", outcome.ReasonCode)
+		return false, false
+	}
+	if !r.endDone {
+		sent, done := send(executioncontract.End)
+		if done {
+			return 0, true
+		}
+		r.endDone = sent
+	}
+	if !r.haveFinal {
+		decision, err := l.usage.IssueLease(ctx, LiveCreditLeaseRequest{Identity: r.id, Final: true, RequestKey: "final:" + leaseKeyHash(r.id)})
+		switch {
+		case errors.Is(err, ErrLiveCreditStale):
+			return 0, true
+		case err != nil:
+			l.logger.Warn("final lease failed", "stream_session_id", r.id.BusinessSessionID, "error", err)
+			return l.cfg.RetryInterval, false
+		case !decision.Granted && decision.Reason == leaseDeniedClosed:
+			return 0, true
+		case !decision.Granted:
+			r.finalUntil, r.haveFinal = now, true // nothing left to cover the closing
+		default:
+			r.finalUntil, r.haveFinal = decision.GrantedUntil, true
+			r.pending = &decision
+			return 0, false
+		}
+	}
+	if state, _, err := l.runtime.GetExecution(ctx, r.id.RuntimeSessionID); err == nil {
+		if state.Identity != r.id || state.Phase == executioncontract.Ending || state.Phase == executioncontract.Ended || state.Phase == executioncontract.Failed {
+			return 0, true
+		}
+	}
+	if !now.Before(r.finalUntil) {
+		if !r.emergency {
+			sent, done := send(executioncontract.EmergencyEnd)
+			if done {
+				return 0, true
+			}
+			r.emergency = sent
+		}
+		return l.cfg.PollInterval, false
+	}
+	return min(l.cfg.PollInterval, r.finalUntil.Sub(now)), false
+}
+
+func leaseKeyHash(i executioncontract.Identity) string {
+	return strings.TrimPrefix(executioncontract.LiveCreditCommandID(i, executioncontract.End), "lce:")
+}
+
+// MultiObserver fans one session event out to several observers (event bridge + lease loop).
+type MultiObserver []RuntimeSessionObserver
+
+func (m MultiObserver) Start(s *domain.AIRuntimeSession) {
+	for _, o := range m {
+		o.Start(s)
+	}
+}
+
+func (m MultiObserver) Stop(id string) {
+	for _, o := range m {
+		o.Stop(id)
+	}
+}

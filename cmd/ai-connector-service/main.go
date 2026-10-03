@@ -128,6 +128,13 @@ func main() {
 	})
 	runtimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
 	defer closeRuntimeObserver()
+	// P0-FB-018 S5: Live Credit lease loop. DEFAULT OFF (LIVE_CREDIT_ENFORCEMENT): when off
+	// nothing is built and no network call is made.
+	leaseLoop := buildLiveCreditLeaseLoop(ctx, aiRuntime, logger)
+	if leaseLoop != nil {
+		defer leaseLoop.Close()
+		runtimeObserver = usecase.MultiObserver{runtimeObserver, leaseLoop}
+	}
 	if executioncontract.RescueCommandsEnabled() {
 		if err := executioncontract.ValidateProbeTiming(executioncontract.ProbeTimingFromEnv()); err != nil {
 			logger.Error("invalid rescue probe timing", "error", err)
@@ -142,11 +149,27 @@ func main() {
 		// Must stay below stream-service STREAM_EXECUTION_PROBE_TIMEOUT.
 		ExecutionProbeTimeout: config.GetEnvDuration("AI_RUNTIME_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout),
 	}
+	if leaseLoop != nil {
+		runtimeControlOptions.LeaseGate = leaseLoop
+	}
 	if ending := newStreamRuntimeNotifier(streamServiceURL); ending != nil {
 		runtimeControlOptions.ExecutionEnding = ending
 		runtimeControlOptions.ExecutionFailed = ending
 	}
 	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, runtimeControlOptions)
+	if leaseLoop != nil {
+		commander, ok := runtimeControlUsecase.(usecase.SystemEndCommander)
+		if !ok {
+			logger.Error("LIVE_CREDIT_ENFORCEMENT requires the runtime control usecase to send system commands")
+			os.Exit(1)
+		}
+		leaseLoop.SetCommander(commander)
+		if active, err := aiRuntimeRepo.ListActiveRuntimeSessions(ctx, getEnvInt("AI_RUNTIME_WS_RESUME_LIMIT", 500)); err != nil {
+			logger.Warn("failed to resume live credit lease loops", "error", err)
+		} else {
+			leaseLoop.Resume(ctx, active)
+		}
+	}
 	runtimeAvatarUsecase := usecase.NewAIRuntimeAvatarUsecase(aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
 		Logger: logger,
 	})
@@ -415,6 +438,33 @@ func buildAIRuntimeEventBridge(
 			logger.Warn("failed to close AI runtime event publisher", "error", err)
 		}
 	}
+}
+
+// buildLiveCreditLeaseLoop returns nil unless LIVE_CREDIT_ENFORCEMENT is on. On, it fails
+// closed at startup: without a real Runtime, an admin token, usage-service and the
+// internal secret, no session could be leased and the service refuses to run.
+func buildLiveCreditLeaseLoop(ctx context.Context, aiRuntime any, logger *slog.Logger) *usecase.LiveCreditLeaseLoop {
+	if !getEnvBool("LIVE_CREDIT_ENFORCEMENT", false) {
+		return nil
+	}
+	runtime, ok := aiRuntime.(usecase.LeaseRuntime)
+	secret := strings.TrimSpace(os.Getenv("LIVE_CREDIT_INTERNAL_SECRET"))
+	if !ok || secret == "" || strings.TrimSpace(os.Getenv("AI_RUNTIME_ADMIN_TOKEN")) == "" {
+		logger.Error("LIVE_CREDIT_ENFORCEMENT requires AI_RUNTIME_BASE_URL, AI_RUNTIME_ADMIN_TOKEN and LIVE_CREDIT_INTERNAL_SECRET")
+		os.Exit(1)
+	}
+	client := usecase.NewHTTPLiveCreditClient(
+		config.GetEnv("USAGE_SERVICE_URL", "http://usage-service:8008"), secret,
+		config.GetEnvDuration("LIVE_CREDIT_SERVICE_TIMEOUT", 3*time.Second))
+	// DR-CONFIG-001 TEMPORARY defaults. LIVE_CREDIT_CLOSING_RESERVE_MS must equal usage-service's.
+	loop := usecase.NewLiveCreditLeaseLoop(ctx, client, runtime, usecase.LiveCreditLeaseConfig{
+		ClosingReserveMS: int64(config.GetEnvInt("LIVE_CREDIT_CLOSING_RESERVE_MS", 120000)),
+		RenewMargin:      config.GetEnvDuration("LIVE_CREDIT_RENEW_MARGIN", 15*time.Second),
+		RetryInterval:    config.GetEnvDuration("LIVE_CREDIT_RETRY_INTERVAL", 5*time.Second),
+		PollInterval:     config.GetEnvDuration("LIVE_CREDIT_CLOSING_POLL_INTERVAL", 2*time.Second),
+	}, logger)
+	logger.Info("Live Credit enforcement enabled (start fails closed if usage-service is unreachable)")
+	return loop
 }
 
 func aiRuntimeViewerToken() string {

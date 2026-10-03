@@ -29,6 +29,8 @@ var supervisorSteps = []string{stepRecord, stepEvidence, stepLease, stepNotify, 
 type supervisorDecision struct {
 	Class     string    `json:"class"`
 	DecidedAt time.Time `json:"decided_at"`
+	// FirstSeen is the first conclusive observation of the deciding fault (terminal_at of the record).
+	FirstSeen time.Time `json:"first_seen"`
 	// Done marks completed steps; every step is idempotent, so a lost write only repeats one.
 	Done     map[string]bool      `json:"done,omitempty"`
 	Attempts map[string]int       `json:"attempts,omitempty"`

@@ -391,7 +391,14 @@ func (st *supervisorState) observe(d detector, active bool, now time.Time) {
 
 // confirmed returns the class to decide, if any open detector's grace has elapsed.
 func (s *FailureSupervisor) confirmed(st supervisorState, now time.Time) (executioncontract.FailureClass, bool) {
+	class, _, ok := s.confirmedSince(st, now)
+	return class, ok
+}
+
+// confirmedSince also returns the first conclusive observation time of the deciding detector.
+func (s *FailureSupervisor) confirmedSince(st supervisorState, now time.Time) (executioncontract.FailureClass, time.Time, bool) {
 	var best executioncontract.FailureClass
+	var first time.Time
 	rank := len(supervisorClassOrder)
 	for _, d := range allDetectors {
 		f, ok := st.Faults[d.key]
@@ -408,11 +415,11 @@ func (s *FailureSupervisor) confirmed(st supervisorState, now time.Time) (execut
 		}
 		for i, c := range supervisorClassOrder {
 			if c == d.class && i < rank {
-				best, rank = c, i
+				best, rank, first = c, i, f.First
 			}
 		}
 	}
-	return best, rank < len(supervisorClassOrder)
+	return best, first, rank < len(supervisorClassOrder)
 }
 
 func liveExecutionPhase(p executioncontract.Phase) bool {
@@ -457,8 +464,12 @@ func (s *FailureSupervisor) checkSession(ctx context.Context, session *domain.AI
 		st.observe(detRuntimeLost, false, now)
 		s.observeAnswer(ctx, session, identity, &st, state, now)
 	}
-	class, ok := s.confirmed(st, now)
+	class, firstSeen, ok := s.confirmedSince(st, now)
 	if !ok && orphanForce {
+		firstSeen = now
+		if st.OrphanSince != nil {
+			firstSeen = *st.OrphanSince
+		}
 		// The business session already failed but the durable terminal record never arrived within
 		// the bounded wait: write the supervisor's own record before the Runtime is stopped.
 		class, ok = executioncontract.FailureRuntimeError, true
@@ -470,7 +481,7 @@ func (s *FailureSupervisor) checkSession(ctx context.Context, session *domain.AI
 			st.LastPhase, st.LastSequence, st.FirstBroadcast, st.FirstPlayable = c.phase, &seq, c.first, c.playable
 		}
 		s.cacheMu.Unlock()
-		st.Decision = &supervisorDecision{Class: string(class), DecidedAt: now}
+		st.Decision = &supervisorDecision{Class: string(class), DecidedAt: now, FirstSeen: firstSeen}
 		s.counters.decided(string(class))
 		s.logger.Warn("failure supervisor decided", "audit", "failure_supervisor", "outcome", "decided",
 			"stream_session_id", identity.BusinessSessionID, "generation", identity.Generation, "class", string(class))
@@ -826,6 +837,13 @@ func (s *FailureSupervisor) complete(ctx context.Context, session *domain.AIRunt
 	}
 }
 
+func firstSeenOf(d *supervisorDecision) time.Time {
+	if d.FirstSeen.IsZero() {
+		return d.DecidedAt
+	}
+	return d.FirstSeen
+}
+
 var errStale = errors.New("the execution mapping moved on")
 var errStepWait = errors.New("another replica is mid-stop")
 
@@ -868,7 +886,7 @@ func (s *FailureSupervisor) runStep(ctx context.Context, session *domain.AIRunti
 	switch step {
 	case stepRecord:
 		record := executioncontract.BuildSupervisorTerminal(executioncontract.SupervisorFault{
-			Identity: identity, Class: class, DetectedAt: d.DecidedAt, LastSequence: st.LastSequence,
+			Identity: identity, Class: class, DetectedAt: firstSeenOf(d), RecordedAt: d.DecidedAt, LastSequence: st.LastSequence,
 			FirstAIBroadcast: st.FirstBroadcast, FirstPlayableEvidenceID: st.FirstPlayable,
 		})
 		_, err := s.deps.Terminals.RecordTerminal(ctx, record)

@@ -13,8 +13,8 @@ import (
 
 // P0-FB-020 against a real PostgreSQL: the liveness write and the lost-Runtime end bound (018 D1).
 
-// detectedAt is the supervisor's detection time of the fixture: 90 s after a liveness at 40 s (the
-// supervisor's lost grace), well inside the liveness trust window.
+// detectedAt is the fixture's first conclusive fault observation: exactly one continuity tolerance
+// (90 s) after a liveness at 40 s, so the liveness is trusted at the very edge.
 func (e *lcEnv) detectedAt() time.Time { return lcT0.Add(130 * time.Second) }
 
 func (e *lcEnv) livenessAt(s lcSession) *time.Time {
@@ -31,9 +31,14 @@ func (e *lcEnv) livenessAt(s lcSession) *time.Time {
 
 // terminalRow inserts a C-TERMINAL-001 record the way the API supervisor (or the Runtime) stores it.
 func (e *lcEnv) terminalRow(s lcSession, source executioncontract.TerminalSource, class executioncontract.FailureClass, generation string) {
+	e.terminalRowAt(s, source, class, generation, e.detectedAt())
+}
+
+// terminalRowAt: firstSeen is the supervisor's FIRST conclusive fault observation (terminal_at).
+func (e *lcEnv) terminalRowAt(s lcSession, source executioncontract.TerminalSource, class executioncontract.FailureClass, generation string, firstSeen time.Time) {
 	e.t.Helper()
 	id := executioncontract.Identity{TenantID: s.TenantID, BusinessSessionID: s.BusinessSessionID, RuntimeSessionID: s.RuntimeSessionID, Generation: generation}
-	rec := executioncontract.BuildSupervisorTerminal(executioncontract.SupervisorFault{Identity: id, Class: class, DetectedAt: e.detectedAt()})
+	rec := executioncontract.BuildSupervisorTerminal(executioncontract.SupervisorFault{Identity: id, Class: class, DetectedAt: firstSeen})
 	rec.Source = source
 	rec = rec.Seal()
 	e.exec(`INSERT INTO ai_runtime_terminal_outcomes (tenant_id, stream_session_id, generation, runtime_session_id, terminal_record_id, record_hash,
@@ -133,7 +138,7 @@ func TestLostRuntimeIsChargedOnlyToItsLastLiveness(t *testing.T) {
 	goLive(c, cc)
 	c.setNow(30)
 	_ = c.leases.RecordLiveness(context.Background(), cc.LiveCreditIdentity, c.at(30))
-	c.terminalRow(cc, executioncontract.SourceAPISupervisor, executioncontract.FailureControlLost, cc.Generation)
+	c.terminalRowAt(cc, executioncontract.SourceAPISupervisor, executioncontract.FailureControlLost, cc.Generation, c.at(90))
 	c.setNow(1000)
 	c.pass()
 	if got := net(c.ledger(cc.LiveCreditIdentity)); got != ms(20) {
@@ -155,68 +160,62 @@ func TestLostRuntimeWithNoLivenessFallsBackToTheLeaseLimitAndRefundsNothing(t *t
 	}
 }
 
-// P1-A: liveness writes failed for 10 minutes while the Runtime kept broadcasting; a later lost decision
-// must not refund that window.
-func TestAStaleLivenessNeverRefundsValidUsage(t *testing.T) {
-	e := supEnv(t)
-	s := e.seedSession()
-	ctx := context.Background()
-	e.grant(s.TenantID, 1_000_000, "g")
-	chainLease(t, e, s, "a")
-	goLive(e, s)
-	e.setNow(40)
-	if err := e.leases.RecordLiveness(ctx, s.LiveCreditIdentity, e.at(40)); err != nil { // the last write that succeeded
-		t.Fatal(err)
-	}
-	e.setNow(1000)
-	e.pass() // settled and finalized at the lease limit: 50 s of valid usage
-	if got := net(e.ledger(s.LiveCreditIdentity)); got != ms(50) {
-		t.Fatalf("setup: %d", got)
-	}
-	// ten minutes later the supervisor declares runtime_lost; its last liveness is 10 minutes old
-	id := executioncontract.Identity{TenantID: s.TenantID, BusinessSessionID: s.BusinessSessionID, RuntimeSessionID: s.RuntimeSessionID, Generation: s.Generation}
-	rec := executioncontract.BuildSupervisorTerminal(executioncontract.SupervisorFault{Identity: id, Class: executioncontract.FailureRuntimeLost, DetectedAt: e.at(40 + 600)})
-	e.exec(`INSERT INTO ai_runtime_terminal_outcomes (tenant_id, stream_session_id, generation, runtime_session_id, terminal_record_id, record_hash,
-			terminal_phase, reason_code, failure_class, business_outcome, source, terminal_sequence, first_ai_broadcast, terminal_at, recorded_at)
-		VALUES ($1, $2, $3, $4, $5, $6, 'failed', 'execution_failed', 'runtime_lost', 'FAILED', 'api_supervisor', 0, true, $7, $7)`,
-		s.TenantID, s.BusinessSessionID, s.Generation, s.RuntimeSessionID, rec.TerminalRecordID, rec.RecordHash, rec.TerminalAt)
-	e.pass()
-	e.pass()
-	rows := e.ledger(s.LiveCreditIdentity)
-	if got := net(rows); got != ms(50) {
-		t.Fatalf("a stale liveness must not refund the unproven window: net %d %+v", got, rows)
-	}
-	// and a fresh liveness (within the window of the detection) still caps
-	f := supEnv(t)
-	fs := f.seedSession()
-	f.grant(fs.TenantID, 1_000_000, "g")
-	chainLease(t, f, fs, "a")
-	goLive(f, fs)
-	f.setNow(40)
-	_ = f.leases.RecordLiveness(ctx, fs.LiveCreditIdentity, f.at(40))
-	f.terminalRow(fs, executioncontract.SourceAPISupervisor, executioncontract.FailureRuntimeLost, fs.Generation)
-	f.setNow(1000)
-	f.pass()
-	if got := net(f.ledger(fs.LiveCreditIdentity)); got != ms(30) {
-		t.Fatalf("trusted liveness caps at 30 s: %d", got)
+// P1-A (round 3): liveness recency is not continuity. Last write at 40 s, the writes then fail while the
+// Runtime keeps broadcasting; the supervisor first sees the fault 3 minutes later and declares it 90 s after
+// that. The cap must NOT refund the unproven 3 minutes.
+func TestLivenessThatStoppedBeforeTheFaultWasFirstSeenNeverRefundsTheGap(t *testing.T) {
+	for name, tc := range map[string]struct {
+		firstSeenSec int
+		wantMS       int64
+	}{
+		"exactly at the continuity tolerance (90 s)":  {40 + 90, ms(30)},
+		"one second beyond the tolerance":             {40 + 91, ms(50)},
+		"the 3 minute gap (00:00 / 00:03 / 00:04:30)": {40 + 180, ms(50)},
+		"a liveness AFTER the fault was first seen":   {30, ms(50)},
+		"first seen exactly at the last liveness":     {40, ms(30)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := supEnv(t)
+			s := e.seedSession()
+			e.grant(s.TenantID, 1_000_000, "g")
+			chainLease(t, e, s, "a")
+			goLive(e, s)
+			e.setNow(40)
+			if err := e.leases.RecordLiveness(context.Background(), s.LiveCreditIdentity, e.at(40)); err != nil {
+				t.Fatal(err)
+			}
+			e.setNow(1000)
+			e.pass() // settled and finalized at the lease limit: 50 s of usage
+			e.terminalRowAt(s, executioncontract.SourceAPISupervisor, executioncontract.FailureRuntimeLost, s.Generation, e.at(tc.firstSeenSec))
+			e.pass()
+			e.pass()
+			rows := e.ledger(s.LiveCreditIdentity)
+			if got := net(rows); got != tc.wantMS {
+				t.Fatalf("net %d, want %d: %+v", got, tc.wantMS, rows)
+			}
+		})
 	}
 }
 
-func TestLivenessTrustWindowBoundary(t *testing.T) {
+func TestLivenessContinuityBoundaryUnit(t *testing.T) {
 	at := lcT0
-	last := at.Add(-5 * time.Minute)
-	in := usecase.SupervisorTerminalState{Present: true, Lost: true, LastLiveness: &last, TerminalAt: at}
-	if in.LostAtWithin(5*time.Minute) == nil {
-		t.Fatal("exactly at the window the evidence is still trusted")
+	liveness := func(before time.Duration) *time.Time { v := at.Add(-before); return &v }
+	cases := []struct {
+		name  string
+		state usecase.SupervisorTerminalState
+		want  bool
+	}{
+		{"exactly at the tolerance", usecase.SupervisorTerminalState{Lost: true, LastLiveness: liveness(usecase.LivenessContinuityTolerance), TerminalAt: at}, true},
+		{"one nanosecond beyond", usecase.SupervisorTerminalState{Lost: true, LastLiveness: liveness(usecase.LivenessContinuityTolerance + 1), TerminalAt: at}, false},
+		{"liveness at the same instant", usecase.SupervisorTerminalState{Lost: true, LastLiveness: liveness(0), TerminalAt: at}, true},
+		{"negative delta (liveness after the fault)", usecase.SupervisorTerminalState{Lost: true, LastLiveness: liveness(-time.Nanosecond), TerminalAt: at}, false},
+		{"no liveness at all", usecase.SupervisorTerminalState{Lost: true, TerminalAt: at}, false},
+		{"not a lost class", usecase.SupervisorTerminalState{Lost: false, LastLiveness: liveness(0), TerminalAt: at}, false},
 	}
-	if in.LostAtWithin(5*time.Minute-time.Second) != nil {
-		t.Fatal("just beyond the window it is not")
-	}
-	if (usecase.SupervisorTerminalState{Present: true, Lost: true, TerminalAt: at}).LostAtWithin(time.Hour) != nil {
-		t.Fatal("no liveness at all is never trusted")
-	}
-	if (usecase.SupervisorTerminalState{Present: true, Lost: false, LastLiveness: &last, TerminalAt: at}).LostAtWithin(time.Hour) != nil {
-		t.Fatal("a non-lost class never caps")
+	for _, tc := range cases {
+		if got := tc.state.LostAt() != nil; got != tc.want {
+			t.Fatalf("%s: trusted = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

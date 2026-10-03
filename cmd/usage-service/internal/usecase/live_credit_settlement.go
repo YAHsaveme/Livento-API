@@ -96,7 +96,7 @@ func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, 
 		if err != nil {
 			return LiveCreditSettleResult{}, err
 		}
-		lostAt = terminal.LostAtWithin(s.cfg.LivenessTrustWindow)
+		lostAt = terminal.LostAt()
 	}
 	res := domain.Billable(domain.BillableInput{Evidence: evidence, Media: media, LeaseLimit: limit, LostAt: lostAt, Now: now, Policy: s.cfg.policy()})
 

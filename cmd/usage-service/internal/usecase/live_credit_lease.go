@@ -205,7 +205,7 @@ func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self 
 				if err != nil {
 					return 0, err
 				}
-				lostAt = terminal.LostAtWithin(s.cfg.LivenessTrustWindow)
+				lostAt = terminal.LostAt()
 			}
 			upper = domain.Billable(domain.BillableInput{Evidence: evidence, Media: media, LeaseLimit: limit, LostAt: lostAt, Now: now, Policy: s.cfg.policy()}).UpperMS
 		}

@@ -26,9 +26,13 @@ func SupervisorCommandID(i Identity, command Command) string {
 // SupervisorFault is what the supervisor knows when it decides. Nothing is guessed:
 // LastSequence is nil when no Runtime read ever succeeded.
 type SupervisorFault struct {
-	Identity                Identity
-	Class                   FailureClass
+	Identity Identity
+	Class    FailureClass
+	// DetectedAt is the supervisor's FIRST conclusive observation of the fault; it becomes terminal_at
+	// (the billing boundary of a lost Runtime is measured from it). RecordedAt is the decision time
+	// (zero: same as DetectedAt).
 	DetectedAt              time.Time
+	RecordedAt              time.Time
 	LastSequence            *uint64
 	FirstAIBroadcast        bool
 	FirstPlayableEvidenceID *string
@@ -48,6 +52,10 @@ func BuildSupervisorTerminal(f SupervisorFault) TerminalRecord {
 	at := f.DetectedAt.UTC().Truncate(time.Microsecond)
 	class := f.Class
 	diag := SupervisorDiagnosticRef(class, at)
+	recorded := f.RecordedAt.UTC().Truncate(time.Microsecond)
+	if f.RecordedAt.IsZero() || recorded.Before(at) {
+		recorded = at
+	}
 	r := TerminalRecord{
 		Identity:                f.Identity,
 		TerminalPhase:           Failed,
@@ -58,7 +66,7 @@ func BuildSupervisorTerminal(f SupervisorFault) TerminalRecord {
 		FirstAIBroadcast:        f.FirstAIBroadcast,
 		FirstPlayableEvidenceID: f.FirstPlayableEvidenceID,
 		TerminalAt:              at,
-		RecordedAt:              at,
+		RecordedAt:              recorded,
 		Cleanup:                 Cleanup{Status: CleanupPending},
 		EvidenceRefs:            EvidenceRefs{DiagnosticRef: &diag},
 	}

@@ -41,10 +41,6 @@ type LiveCreditConfig struct {
 	// SupervisorEnabled (LIVENTO_FAILURE_SUPERVISOR_ENABLED, P0-FB-020) makes settlement and lease
 	// issuance honor the API supervisor's terminal records. Off, no terminal table is read at all.
 	SupervisorEnabled bool
-	// LivenessTrustWindow: how close to the supervisor's detection time the last liveness write must
-	// be for the lost-Runtime cap to apply (default 5 min; DR-CONFIG-001). Wider than the supervisor's
-	// grace plus several liveness intervals, narrower than any real liveness outage.
-	LivenessTrustWindow time.Duration
 }
 
 func (c LiveCreditConfig) policy() domain.LiveCreditPolicy {
@@ -63,9 +59,6 @@ func (c LiveCreditConfig) withDefaults() LiveCreditConfig {
 	}
 	if c.IntakeBatch <= 0 {
 		c.IntakeBatch = 100
-	}
-	if c.LivenessTrustWindow <= 0 {
-		c.LivenessTrustWindow = 5 * time.Minute
 	}
 	c.GraceCapMS = 0
 	return c
@@ -195,13 +188,21 @@ type SupervisorTerminalState struct {
 	TerminalAt   time.Time  // the supervisor's detection time
 }
 
-// LostAtWithin is the end bound for a lost Runtime, applied ONLY when the liveness evidence is
-// trustworthy: the last liveness write must be within `window` of the supervisor's detection time
-// (liveness was written continuously until the fault). Otherwise (liveness writes failed, or were never
-// made) nil: billing falls back to the lease limit. Evidence that is missing is never proof that the
-// Runtime stopped, so a stale cap would refund valid usage.
-func (s SupervisorTerminalState) LostAtWithin(window time.Duration) *time.Time {
-	if !s.Lost || s.LastLiveness == nil || s.TerminalAt.Sub(*s.LastLiveness) > window {
+// LivenessContinuityTolerance: how far before the supervisor's FIRST conclusive fault observation the
+// last liveness write may be (a few 30 s liveness intervals) for the writes to count as continuous.
+const LivenessContinuityTolerance = 90 * time.Second
+
+// LostAt is the end bound for a lost Runtime, applied ONLY when liveness was written CONTINUOUSLY up to
+// the fault: 0 <= (terminal_at, the first conclusive fault observation) - last_liveness_at <=
+// LivenessContinuityTolerance. A larger gap means writes failed while the Runtime may have kept
+// broadcasting, so the window is unproven; a negative gap (liveness after the fault was first seen) is
+// never trusted. In both cases nil: billing falls back to the lease limit and the unproven window
+// stays billed (an operator adjustment can refund it). Missing evidence never refunds valid usage.
+func (s SupervisorTerminalState) LostAt() *time.Time {
+	if !s.Lost || s.LastLiveness == nil {
+		return nil
+	}
+	if gap := s.TerminalAt.Sub(*s.LastLiveness); gap < 0 || gap > LivenessContinuityTolerance {
 		return nil
 	}
 	at := s.LastLiveness.UTC()

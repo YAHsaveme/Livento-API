@@ -68,3 +68,26 @@ func TestBillableClosedFollowsTheEvidencedBoundary(t *testing.T) {
 		t.Fatalf("an ending beyond a gap is still evidence: %+v", r)
 	}
 }
+
+// An unresolved sequence gap past the reconciliation wait is decided (H4): audited and finalized,
+// so it stops holding entitlement; before the wait it stays open.
+func TestBillableUnresolvedGapIsDecidedAfterTheWait(t *testing.T) {
+	l := live()
+	l.seq++ // sequence 3 is missing
+	l.terminal(400, "normal_end")
+	m := media(10, "me-1")
+	before := Billable(BillableInput{Evidence: l.ev, Media: m, Now: at(400 + 599), Policy: gateOn})
+	if before.GapDecided || before.Finalized || len(before.Audits) != 0 {
+		t.Fatalf("before the wait the gap is still open: %+v", before)
+	}
+	after := Billable(BillableInput{Evidence: l.ev, Media: m, Now: at(400 + 600), Policy: gateOn})
+	if !after.GapDecided || !after.Finalized || after.LowerMS != 0 || len(after.Audits) != 1 || after.Audits[0] != LiveCreditAuditMissingEvid {
+		t.Fatalf("after the wait the gap is decided: %+v", after)
+	}
+	// filling it later still settles everything
+	l.ev = append(l.ev, LiveCreditEvidence{Kind: LiveCreditKindPhaseChanged, IntervalKind: "phase:selling", IntervalID: "ui:s", Boundary: "start", UsageSequence: 3, OccurredAt: at(20)})
+	filled := Billable(BillableInput{Evidence: l.ev, Media: m, Now: at(5000), Policy: gateOn})
+	if filled.GapDecided || filled.LowerMS != ms(390) || !filled.Finalized {
+		t.Fatalf("a late fill settles the rest: %+v", filled)
+	}
+}

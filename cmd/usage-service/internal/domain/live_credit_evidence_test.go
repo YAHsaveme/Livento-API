@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -90,6 +91,9 @@ func TestEvidenceValidationRejectsForgeries(t *testing.T) {
 				m["event_id"] = "ue:0000000000000000000000000000000000000000000000000000000000000000"
 			}), "event_id_forged"},
 		{"occurred_at differs from timestamp", goldenTenant, g.EventID, mutate(func(m map[string]any) { payload(m)["occurred_at"] = "2026-10-02T03:04:06.000000Z" }), "occurred_at_mismatch"},
+		{"over-long reason_code (intake column is 64)", goldenTenant, g.EventID, mutate(func(m map[string]any) { payload(m)["reason_code"] = strings.Repeat("r", 100) }), "reason_code_too_long"},
+		{"over-long health_source (intake column is 16)", goldenTenant, g.EventID, mutate(func(m map[string]any) { payload(m)["health_source"] = strings.Repeat("h", 40) }), "health_source_invalid"},
+		{"unknown health_source", goldenTenant, g.EventID, mutate(func(m map[string]any) { payload(m)["health_source"] = "sidecar" }), "health_source_invalid"},
 		{"sequence zero", goldenTenant, g.EventID, mutate(func(m map[string]any) { payload(m)["usage_sequence"] = 0 }), "usage_sequence_invalid"},
 		{"kind and interval disagree", goldenTenant, g.EventID, mutate(func(m map[string]any) { payload(m)["kind"] = "first_ai_broadcast" }), "kind_interval_mismatch"},
 		{"unknown kind", goldenTenant, g.EventID, mutate(func(m map[string]any) { payload(m)["kind"] = "vendor_usage" }), "unsupported_kind"},

@@ -119,6 +119,25 @@ the subtraction. A fresh observation therefore never makes the gap behind it cha
 * **Dirty meters.** An accepted intake row sets `needs_settle` on its meter in the same transaction (reopening a
   finalized meter); the settlement that reads it clears it. The open-meter sweep selects unfinalized or dirty meters,
   so a crash between intake and settlement never loses late evidence.
+* **Clock.** The injected clock is read inside the transaction after the tenant lock, and a settlement never
+  settles through a time earlier than the meter's `settled_at` (the clock of the last committed settlement), so a
+  delayed settler cannot move `settled_through` backwards, append a spurious correction credit or reopen a
+  finalized meter.
+* **No second connection under the lock.** The other open sessions' media evidence is read through the same
+  transaction that holds the tenant lock; a pool of any size cannot self-deadlock on it.
+* **Unresolved gaps are decided.** Past the reconciliation wait an unresolved sequence gap writes the H4 audit and
+  finalizes the meter, drops its upper bound (it no longer holds the tenant's entitlement) and denies further leases
+  for it (`evidence_gap_unresolved`). A gap filled later still settles: the late row marks the meter dirty.
+* **Settlement key.** `lcs:` hashes the identity, a per-meter settlement counter (`settle_seq`, bumped when a
+  settlement appends an entry), the previous total, the new total and `settled_through`, so totals that recur after
+  correction cycles never collide.
+* **Poison rows.** The parser rejects fields wider than the intake columns (`reason_code` 64, `health_source` 16 and
+  enum-checked) as `invalid`; a row the database refuses anyway (SQLSTATE class 22/23) is recorded `invalid` with
+  `rejected_by_database_<code>`; any other per-row failure is logged and counted (`Failed`) and the batch continues,
+  so one row can never block every tenant's intake.
+* **TRUNCATE.** The intake, ledger and observation tables also carry statement-level BEFORE TRUNCATE triggers. The
+  test cleanup uses a superuser session in `session_replication_role = replica` and `DELETE`; nothing in production
+  may do this.
 * **Closure.** Lease issue/renew is denied (`session_closed`) as soon as the evidence shows `phase:ending` or a
   terminal at or before now, independent of accounting finalization.
 

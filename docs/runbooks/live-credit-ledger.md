@@ -13,18 +13,18 @@ COGS ledger (`billing_usage_*`), the USD budget guard, `ConsumeEntitlement`, ai-
 | `LIVE_CREDIT_ENABLED` | `false` | Master switch. Off: no worker runs, no route is mounted (404), no Live Credit table is read or written. |
 | `LIVE_CREDIT_INTERNAL_SECRET` | empty | Secret for the internal routes (`X-Livento-Internal-Secret`, constant-time compare). Empty refuses every call with 503. Dedicated, not `BUDGET_INTERNAL_SECRET`. |
 | `LIVE_CREDIT_BILLING_START_ENABLED` | `false` | Gate on **charging**. While false nothing is ever charged, whatever the evidence. Enforcement accrual (the upper bound) still runs so a lease can never be over-granted. |
-| `LIVE_CREDIT_CLOSING_RESERVE_MS` | `120000` | **DR-CONFIG-001 TEMPORARY default. Needs Anh's confirmation: it moves the stop point.** Kept back from every non-final lease; the size of the final lease. |
+| `LIVE_CREDIT_CLOSING_RESERVE_MS` | `120000` | **Confirmed by Anh 2026-10-03.** It moves the stop point. Kept back from every non-final lease; the size of the final lease. |
 | `LIVE_CREDIT_LEASE_MS` | `60000` | Lease length. DR-CONFIG-001 implementation default. |
 | `LIVE_CREDIT_RECONCILIATION_WAIT` | `10m` | Bounded wait before an unresolved sequence gap (H4), a missing corroboration (H5), or an unbound runtime session is decided. |
-| `LIVE_CREDIT_HEALTH_STALENESS_MS` | `60000` | Ok-observation horizon for UNKNOWN media/platform time (below). **DR-CONFIG-001 TEMPORARY, needs Anh's confirmation.** `0` disables the UNKNOWN subtraction. |
+| `LIVE_CREDIT_HEALTH_STALENESS_MS` | `60000` | Ok-observation horizon for UNKNOWN media/platform time (below). **Confirmed by Anh 2026-10-03.** `0` disables the UNKNOWN subtraction. |
 | `LIVE_CREDIT_POLL_INTERVAL` / `LIVE_CREDIT_INTAKE_BATCH` | `10s` / `100` | Worker cadence and rows per pass. |
 
 Grace cap is **0** (disabled, H3) and is not configurable in this slice: there is no unbilled-grace accounting.
 
 Do not enable in any environment until Main Management records activation. Activation needs all of: Runtime 017
 advertising `usage.evidence.v1`; Runtime 016 advertising `command.end` and `command.emergency_end`; the 010 media
-evidence live (see "Media evidence" below); FLAG-018-1 recorded (S5/S6); and Anh's confirmation of the closing
-reserve. Never enable enforcement against a Runtime that cannot honor the lease, and never bill from the Runtime
+evidence live (see "Media evidence" below); and FLAG-018-1 recorded (S5/S6). The closing reserve (120000 ms) is
+confirmed by Anh (2026-10-03). Never enable enforcement against a Runtime that cannot honor the lease, and never bill from the Runtime
 row alone.
 
 ## Human-decision points as decided by Main Management
@@ -33,7 +33,7 @@ row alone.
 |---|---|
 | H1 credit conversion and rounding | The ledger stores **exact milliseconds**. No credit conversion, no rounding, no price. Instants are truncated to whole milliseconds on input and never rounded afterwards. The summary route returns `unit: "ms"`. |
 | H2 entitlement source | Only auditable test `grant` entries through `POST /internal/v1/live-credits/grants`, which records the acting principal (`actor_id`) and the `reason`; idempotent on `grant_key`. No plan catalog, no `ConsumeEntitlement`. |
-| H3 grace cap and closing reserve | Grace cap 0. Closing reserve is a configuration value, temporary default 120000 ms, DR-CONFIG-001, awaiting Anh. |
+| H3 grace cap and closing reserve | Grace cap 0. Closing reserve is a configuration value, default 120000 ms, confirmed by Anh 2026-10-03. |
 | H4 unresolved sequence gap | After the reconciliation wait, time after an unresolved gap is not charged and is recorded as one audited zero-amount adjustment, reason `unbilled_missing_evidence`. If the gap fills later, the settlement charges the rest (cumulative). |
 | H5 missing corroboration | API media evidence without the Runtime `first_ai_broadcast` row, or the reverse, charges nothing; after the wait one zero-amount `missing_corroboration` adjustment is written. Two different `media_evidence_id` values charge nothing and write `media_evidence_mismatch` at once. |
 | H6 Runtime behavior at lease expiry | Runtime side (S6). Not in this change. The API side never renews a lapsed lease (`lease_expired`) and bills nothing after the last lease's expiry. |
@@ -102,7 +102,7 @@ the subtraction. A fresh observation therefore never makes the gap behind it cha
 * Limits: the Runtime evidence of C-USAGE-EVIDENCE-001 v1 has no periodic ok observation (only `unusable_ended`),
   so Runtime-side UNKNOWN time cannot be derived: it needs a Runtime heartbeat kind (a 017 amendment). Until then
   the Runtime side subtracts recorded `unusable` intervals only.
-* `LIVE_CREDIT_HEALTH_STALENESS_MS` default 60000 is **DR-CONFIG-001 TEMPORARY and needs Anh's confirmation**.
+* `LIVE_CREDIT_HEALTH_STALENESS_MS` default 60000 is confirmed by Anh (2026-10-03).
   Billing start stays gated off by default.
 
 ## Consistency rules (review fixes)
@@ -189,7 +189,103 @@ disposable database only (never a shared one, never port 5432 of a developer mac
 * `conflict` rows are alerts (a Runtime producer bug): the log line carries the webhook event id and tenant.
 * Open meters of sessions that never end (a crashed Runtime) are re-settled every pass until P0-FB-020 supplies a
   terminal; the charge stops at the last lease's expiry.
-* Not in this slice: the ai-connector lease loop and start gate (S5), the Runtime `budget-lease` route (S6), the Web
-  block (S7), FLAG-018-1 (additive `reason_code` on `end`/`emergency_end` accepted from actor
-  `system:live-credits`, and `entitlement_exhausted` as an `ended` reason in `pkg/executioncontract` and the
-  Runtime), liveness-bounded charging for a lost Runtime (020).
+* Not in this slice: the Runtime `budget-lease` route (S6, Runtime PR), the Web block (S7), liveness-bounded
+  charging for a lost Runtime (020). The ai-connector lease loop, start gate and FLAG-018-1 (Go side) are the next section.
+
+## ai-connector lease loop, start gate and system end (S5)
+
+Source: `cmd/ai-connector-service/internal/usecase/live_credit_lease.go`. **Default off.** With
+`LIVE_CREDIT_ENFORCEMENT` unset no client, loop or gate is built and no network call is made; start, commands and the
+observer composition behave exactly as before.
+
+| Variable (ai-connector) | Default | Meaning |
+|---|---|---|
+| `LIVE_CREDIT_ENFORCEMENT` | `false` | Master switch. On, startup **fails closed** unless a real `AI_RUNTIME_BASE_URL`, `AI_RUNTIME_ADMIN_TOKEN` and `LIVE_CREDIT_INTERNAL_SECRET` (the same value usage-service holds) are set. |
+| `USAGE_SERVICE_URL` | `http://usage-service:8008` | Shared with the budget client. |
+| `LIVE_CREDIT_SERVICE_TIMEOUT` | `3s` | Per call to usage-service. |
+| `LIVE_CREDIT_CLOSING_RESERVE_MS` | `120000` | **Confirmed by Anh 2026-10-03; must equal usage-service's.** Decides which lease is the last normal one (nothing but the reserve left above it). A lower value here only makes closing start a little later; a higher one earlier. |
+| `LIVE_CREDIT_RENEW_MARGIN` | `15s` | DR-CONFIG-001 default. Renew, or start closing, this long before the lease the Runtime holds expires. |
+| `LIVE_CREDIT_RETRY_INTERVAL` | `5s` | Wait after a failed usage-service or Runtime call. |
+| `LIVE_CREDIT_CLOSING_POLL_INTERVAL` | `2s` | While closing, how often phase:ending is checked. |
+| `LIVE_CREDIT_PRELIVE_GRACE` / `LIVE_CREDIT_PRELIVE_MAX` | `60s` / `10m` | A session with no claimed start this long after the loop was armed, or a claimed start still not live after the max, releases the loop (no renewals reserve tenant entitlement for a session that never goes live). |
+| `LIVE_CREDIT_RECOVER_INTERVAL` / `LIVE_CREDIT_RECOVER_PAGE_SIZE` | `30s` / `200` | Recovery re-scan period (also the cap of the failed-scan backoff, which starts at the retry interval and doubles) and sessions per page. |
+
+Behavior:
+
+* **Start gate.** Right before `RequestAutonomousStart` sends `start` (and only when no start was claimed yet) the gate
+  requires the Runtime capability `budget.lease.v1`, takes the first lease (`POST /internal/v1/live-credits/leases`) and
+  pushes it (`POST /api/v1/sessions/{id}/execution/budget-lease`, admin token). Denied `entitlement_exhausted` answers
+  409 `ENTITLEMENT_EXHAUSTED`: the session stays READY and nothing is charged (a merchant cancel is
+  `CANCELED(pre_live_cancel)`). Anything else (usage-service down, missing capability, push failure, another denial)
+  answers 503 `LIVE_CREDIT_UNAVAILABLE`: **fail closed**, unlike `BUDGET_FAIL_OPEN`. A first lease that leaves less than the
+  renew margin of paid time is also refused (`ENTITLEMENT_EXHAUSTED`: only the closing reserve is left). The push is retried
+  once; a lease that still cannot be pushed is abandoned (it lapses unused). The gate runs on every start attempt that has no
+  live lease loop for the execution (a restart, a loop that ended), not only the first; with a live loop it is a no-op. The
+  loop is armed by the first lease, so renewal continues even if `start` itself fails and is retried.
+* **Unused first lease.** usage-service denies `lease_expired` for a lapsed latest lease only when the session has start
+  evidence (media evidence or a Runtime first_ai_broadcast): live time may then have passed unleased. A session that never
+  went live holds no billable time, so its lapsed lease is superseded by a fresh one (the lapsed row stays as history;
+  append-only and the tenant lock are unchanged), and a READY session can always be started once entitlement exists.
+* **Billing cutoff = contiguous lease chain.** The lease limit used by settlement and by the enforcement upper bound is the
+  end of the identity's contiguous chain of leases (sequence order, stopping at the first lapsed gap, i.e. a lease that
+  starts after the previous one's `granted_until`), not the latest `granted_until`. A replacement lease issued after a lapse
+  therefore never extends billing over the lapsed gap when start evidence arrives late: the Runtime stopped at the earlier
+  expiry. A gap-free chain is unchanged.
+* **Renewal.** One loop per execution renews `RENEW_MARGIN` before expiry and pushes each lease. A failed renewal pushes
+  nothing and sends nothing: the Runtime lease expires by itself and the Runtime ends the session (S6). A push that fails
+  transiently retries the same lease; 409 `stale_generation` / `already_terminal` stop the loop; a lower sequence is
+  `applied:false` and harmless; 422 `invalid_expires_at` is logged and a fresh lease is taken.
+* **Exhaustion (D5).** When a renewal is denied `entitlement_exhausted` (or the lease in hand is the last normal one) the
+  loop sends ONE system `end` through `RequestSystemEnd` (actor `system:live-credits`, `reason_code`
+  `entitlement_exhausted`, admin plane, `requested_at` = session creation so a retry is the identical intent) with
+  `command_id = "lce:" + hex(SHA-256(L(tenant) L(business) L(runtime) L(generation) L("entitlement_exhausted")))`,
+  reused on every retry and across restarts, then requests the **final** lease (stable key, so a retry returns the same
+  lease). If `phase:ending` has not arrived when the final lease expires it sends a system `emergency_end`; that id
+  additionally appends `L("emergency_end")` because a command_id binds one command. Nothing is charged after that.
+* **Closing never precedes live.** The system end is sent only when the Runtime phase is warming/selling/closing (a READY
+  session with a claimed start waits; one that never started releases the loop and the next start runs the gate again),
+  because the Runtime rejects an early end durably (`invalid_lifecycle_state`). If a stored rejected system command exists
+  anyway, the next attempt uses `LiveCreditCommandIDAttempt(identity, command, n)` (attempt 0 is the canonical id; n appends
+  `L("attempt") L(n)`); true retries replay the same attempt, so idempotency holds and a restart converges on the first
+  unused attempt without a second applied end.
+* **Not live, not renewed.** Before each renewal the loop reads the Runtime: terminal or another generation releases it; a
+  READY session with no claimed start after `PRELIVE_GRACE` (or a claimed start not live after `PRELIVE_MAX`) releases it; when
+  the lease lapses while a claimed start is still not live the loop is released instead of entering closing (nothing to end).
+  Concurrent start attempts for one execution take one lease (per-session lock). The system end/emergency_end attempt ids are
+  capped at 8 per identity and command (ERROR logged), so a Runtime that keeps rejecting cannot create unbounded rows.
+* **Recovery.** A background task scans every active session (keyset pages by id, `LIVE_CREDIT_RECOVER_PAGE_SIZE`) and arms
+  the loop for each whose Runtime shows a claimed start and phase preparing/ready/warming/selling (renews) or closing
+  (resumes closing). A failed scan (listing or a Runtime read) is retried with backoff until it succeeds, and the scan then
+  repeats every `LIVE_CREDIT_RECOVER_INTERVAL`, so a session claimed later is picked up. Lease rows belong to usage-service;
+  end commands replay by `command_id`, so recovery never double-ends. A session whose loop ended because usage-service
+  denied further leases is re-armed by the next scan and denied again (one cheap call per interval).
+* **Ending reason.** An applied system end/emergency_end reports the ending to stream-service with reason
+  `entitlement_exhausted` (accepted by `ExecutionEndingReasons`); the durable `ENDED(entitlement_exhausted)` record is
+  019's, whose migration 000047 already allows the reason.
+* **FLAG-018-1, Go side.** `pkg/executioncontract`: `entitlement_exhausted` is accepted as an `ended` reason; an optional
+  `reason_code` rides `CommandRequest` (wire name `reason_code`, only on `end`/`emergency_end`, only for the system
+  actor; the outcome echoes it as `end_reason`). Absent `reason_code` changes nothing on the wire. Merchants cannot
+  set it: `RequestExecutionCommand` takes no reason, `RequestSystemEnd` is the only producer.
+
+Known limits (documented, not hidden):
+
+* The Runtime commands route authenticates with `viewer_auth` and then checks the admin token inside the handler, so a
+  reason-coded command carrying only the admin token passes only if the Runtime also accepts it on the viewer plane.
+  Verify against the deployed Runtime before activation (the Runtime PR owns this).
+* Clocks: renewal timing uses the ai-connector clock against usage-service `granted_until`; keep both on NTP.
+
+### Activation checklist (per environment; all required)
+
+1. usage-service: `LIVE_CREDIT_ENABLED=true`, `LIVE_CREDIT_INTERNAL_SECRET` set; ledger accounting verified (above).
+2. Runtime advertises `usage.evidence.v1` (017), `command.end` / `command.emergency_end` (016) and `budget.lease.v1` (S6,
+   `LIVE_CREDIT_LEASE_ENFORCEMENT` on the Runtime).
+3. The 010 media-evidence port is frozen and live (until then `start` cannot be established and no session is charged:
+   fail-safe to the merchant).
+4. FLAG-018-1 recorded in the spec and the Runtime side deployed.
+5. Set the closing reserve to the same value in usage-service and ai-connector; confirm the DR-CONFIG-001 numbers with Anh.
+6. Set `LIVE_CREDIT_ENFORCEMENT=true` on ai-connector with `AI_RUNTIME_ADMIN_TOKEN` and `LIVE_CREDIT_INTERNAL_SECRET`.
+7. Smoke: grant a test entitlement, start a session, watch leases pushed every ~45 s, exhaust it, see one system `end`,
+   `phase:ending` and the ending reason `entitlement_exhausted`; with entitlement 0 confirm start is refused 409 and
+   nothing is charged.
+8. Rollback: unset `LIVE_CREDIT_ENFORCEMENT` and restart ai-connector. Sessions in flight keep their Runtime lease until
+   it expires, then the Runtime ends them (S6); turn the Runtime switch off first if that is unwanted.

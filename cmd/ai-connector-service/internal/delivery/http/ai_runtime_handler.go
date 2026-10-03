@@ -472,6 +472,10 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		response.Error(w, r, http.StatusConflict, "AI_RUNTIME_OPERATION_PENDING", err.Error())
 	case errors.Is(err, domain.ErrAIRuntimeInvalidTransition):
 		response.Error(w, r, http.StatusConflict, "AI_RUNTIME_INVALID_STATE", err.Error())
+	case errors.Is(err, domain.ErrEntitlementExhausted):
+		response.Error(w, r, http.StatusConflict, "ENTITLEMENT_EXHAUSTED", "No Live Credit entitlement to start")
+	case errors.Is(err, domain.ErrLiveCreditUnavailable):
+		response.Error(w, r, http.StatusServiceUnavailable, "LIVE_CREDIT_UNAVAILABLE", "Live Credit lease could not be obtained")
 	case errors.As(err, &runtimeErr):
 		status := runtimeErr.StatusCode
 		if status < 400 || status > 599 {

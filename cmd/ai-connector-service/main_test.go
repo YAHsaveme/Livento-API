@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"log/slog"
+	"testing"
+)
 
 func TestAIRuntimeMediaSecretFallbackPolicy(t *testing.T) {
 	t.Run("development accepts operator fallback", func(t *testing.T) {
@@ -92,5 +96,12 @@ func TestRawTopicNeedsExplicitNonProductionOptIn(t *testing.T) {
 	}
 	if err := validateAIChatConsumerTopics("production", raw); err == nil {
 		t.Fatal("production must never accept the raw topic, even with the opt-in set")
+	}
+}
+
+func TestLiveCreditEnforcementIsOffByDefault(t *testing.T) {
+	t.Setenv("LIVE_CREDIT_ENFORCEMENT", "")
+	if loop := buildLiveCreditLeaseLoop(context.Background(), nil, slog.Default()); loop != nil {
+		t.Fatal("no lease loop may be built without LIVE_CREDIT_ENFORCEMENT")
 	}
 }

@@ -537,10 +537,42 @@ func TestLeaseRenewalIsRefusedAfterTheLeaseExpired(t *testing.T) {
 	if d, err := e.leases.IssueLease(ctx, usecase.LeaseRequest{Identity: s.LiveCreditIdentity, RequestKey: "a"}); err != nil || !d.Granted {
 		t.Fatalf("%+v %v", d, err)
 	}
+	// The session went live inside the lease: live time passed, so a lapsed lease is final.
+	e.mediaFor(s, 10, "me-1")
+	e.emit(s.LiveCreditIdentity, e.phase("warming", 1, 0), "processed", true)
+	e.emit(s.LiveCreditIdentity, e.broadcast(2, 10, "me-1"), "processed", true)
+	e.pass()
 	e.setNow(61)
 	d, err := e.leases.IssueLease(ctx, usecase.LeaseRequest{Identity: s.LiveCreditIdentity, RequestKey: "b"})
 	if err != nil || d.Granted || d.Reason != usecase.LeaseDeniedExpired {
 		t.Fatalf("a lapsed lease is never renewed (the Runtime has stopped): %+v %v", d, err)
+	}
+}
+
+// An unused first lease (granted, then the Runtime push failed, start never sent) must not wedge
+// the READY session: after it lapses a fresh lease is issued, the lapsed row stays as history.
+func TestLeaseUnusedFirstLeaseDoesNotWedgeAReadySession(t *testing.T) {
+	e := newLCEnv(t, nil)
+	s := e.seedSession()
+	e.grant(s.TenantID, 1_000_000, "g")
+	ctx := context.Background()
+	first, err := e.leases.IssueLease(ctx, usecase.LeaseRequest{Identity: s.LiveCreditIdentity, RequestKey: "a"})
+	if err != nil || !first.Granted {
+		t.Fatalf("%+v %v", first, err)
+	}
+	e.setNow(61) // lapsed, never started
+	d, err := e.leases.IssueLease(ctx, usecase.LeaseRequest{Identity: s.LiveCreditIdentity, RequestKey: "b"})
+	if err != nil || !d.Granted || d.Lease.Sequence != 2 {
+		t.Fatalf("a never-started session gets a fresh lease: %+v %v", d, err)
+	}
+	if got := e.count(`SELECT count(*) FROM live_credit_leases WHERE tenant_id = $1 AND status = 'expired'`, s.TenantID); got != 1 {
+		t.Fatalf("the lapsed lease stays as an expired history row: %d", got)
+	}
+	if got := e.count(`SELECT count(*) FROM live_credit_leases WHERE tenant_id = $1 AND status = 'active'`, s.TenantID); got != 1 {
+		t.Fatalf("exactly one active lease: %d", got)
+	}
+	if len(e.ledger(s.LiveCreditIdentity)) != 0 {
+		t.Fatal("an unused lease charges nothing")
 	}
 }
 

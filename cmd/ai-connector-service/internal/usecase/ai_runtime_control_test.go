@@ -118,6 +118,13 @@ func (r *memoryRuntimeControlRepo) MergeRuntimeSessionMetadata(
 	return r.session, nil
 }
 
+func (r *memoryRuntimeControlRepo) ListActiveRuntimeSessionsAfter(_ context.Context, afterID string, _ int) ([]*domain.AIRuntimeSession, error) {
+	if afterID != "" || r.session == nil || r.session.Status != domain.AIRuntimeSessionStatusActive {
+		return nil, nil
+	}
+	return []*domain.AIRuntimeSession{r.session}, nil
+}
+
 func (r *memoryRuntimeControlRepo) ListActiveRuntimeSessions(context.Context, int) ([]*domain.AIRuntimeSession, error) {
 	if r.session != nil && r.session.Status == domain.AIRuntimeSessionStatusActive {
 		return []*domain.AIRuntimeSession{r.session}, nil

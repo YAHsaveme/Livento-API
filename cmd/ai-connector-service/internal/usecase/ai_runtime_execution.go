@@ -54,7 +54,11 @@ func (u *aiRuntimeControlUsecase) GetExecution(ctx context.Context, tenantID, st
 	if state.Phase == executioncontract.Ending || state.Phase == executioncontract.Ended {
 		if store, ok := u.sessions.(domain.AIRuntimeExecutionCommandRepository); ok {
 			if record, findErr := store.FindAppliedTerminalCommand(ctx, identity); findErr == nil && record != nil {
-				u.notifyExecutionEnding(ctx, identity, record.Request.Command)
+				var endReason executioncontract.ReasonCode
+				if record.Outcome != nil {
+					endReason = record.Outcome.AppliedEndReason
+				}
+				u.notifyExecutionEnding(ctx, identity, record.Request.Command, endReason)
 			}
 		}
 	}
@@ -188,6 +192,26 @@ const maxExpectedGenerationLength = 128
 // caller pins the generation it saw; the durable record is claimed before the
 // Runtime call and answers every retry of the same command_id.
 func (u *aiRuntimeControlUsecase) RequestExecutionCommand(ctx context.Context, tenantID, streamSessionID, actorID, commandID string, command executioncontract.Command, requestedAt time.Time, expectedGeneration string) (executioncontract.CommandOutcome, bool, error) {
+	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, actorID, commandID, command, requestedAt, expectedGeneration, "")
+}
+
+// RequestSystemEnd is the Live Credit lease loop's end/emergency_end: actor
+// system:live-credits with reason_code entitlement_exhausted (FLAG-018-1). The
+// merchant-facing RequestExecutionCommand can never carry a reason.
+func (u *aiRuntimeControlUsecase) RequestSystemEnd(ctx context.Context, tenantID, streamSessionID, commandID string, command executioncontract.Command, expectedGeneration string) (executioncontract.CommandOutcome, bool, error) {
+	if command != executioncontract.End && command != executioncontract.EmergencyEnd {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: system reason applies to end or emergency_end only", domain.ErrValidation)
+	}
+	session, err := u.GetSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	// requested_at is the session's creation time (as for start): deterministic, so a
+	// retry or a restart presents the identical intent for the same command_id.
+	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, executioncontract.SystemLiveCreditsActor, commandID, command, session.CreatedAt.UTC(), expectedGeneration, executioncontract.ReasonEntitlementExhausted)
+}
+
+func (u *aiRuntimeControlUsecase) requestExecutionCommand(ctx context.Context, tenantID, streamSessionID, actorID, commandID string, command executioncontract.Command, requestedAt time.Time, expectedGeneration string, endReason executioncontract.ReasonCode) (executioncontract.CommandOutcome, bool, error) {
 	if !executioncontract.RescueCommand(command) {
 		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: unsupported execution command", domain.ErrValidation)
 	}
@@ -222,7 +246,10 @@ func (u *aiRuntimeControlUsecase) RequestExecutionCommand(ctx context.Context, t
 	pinned := identity
 	pinned.Generation = expectedGeneration
 	// Postgres keeps microseconds; the bound intent must compare equal on retry.
-	req := executioncontract.CommandRequest{Identity: pinned, CommandID: commandID, Command: command, ActorID: actorID, RequestedAt: requestedAt.UTC().Truncate(time.Microsecond)}
+	req := executioncontract.CommandRequest{Identity: pinned, CommandID: commandID, Command: command, ActorID: actorID, RequestedAt: requestedAt.UTC().Truncate(time.Microsecond), EndReason: endReason}
+	if !req.ValidEndReason() {
+		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: reason_code is not allowed for this command or actor", domain.ErrValidation)
+	}
 	record, err := store.ClaimExecutionCommand(ctx, req)
 	if err != nil {
 		return executioncontract.CommandOutcome{}, false, err
@@ -295,20 +322,20 @@ func (u *aiRuntimeControlUsecase) coupleBusinessState(ctx context.Context, clien
 	identity := outcome.CommandRequest.Identity
 	switch outcome.Command {
 	case executioncontract.EmergencyEnd:
-		u.notifyExecutionEnding(ctx, identity, outcome.Command)
+		u.notifyExecutionEnding(ctx, identity, outcome.Command, outcome.AppliedEndReason)
 	case executioncontract.End:
 		if replayed {
 			if state, _, err := client.GetExecution(ctx, identity.RuntimeSessionID); err == nil && state.Identity == identity &&
 				(state.Phase == executioncontract.Ending || state.Phase == executioncontract.Ended) {
-				u.notifyExecutionEnding(ctx, identity, outcome.Command)
+				u.notifyExecutionEnding(ctx, identity, outcome.Command, outcome.AppliedEndReason)
 			}
 			return
 		}
-		go u.watchEnding(context.WithoutCancel(ctx), client, identity)
+		go u.watchEnding(context.WithoutCancel(ctx), client, identity, outcome.AppliedEndReason)
 	}
 }
 
-func (u *aiRuntimeControlUsecase) watchEnding(ctx context.Context, client RuntimeExecutionClient, identity executioncontract.Identity) {
+func (u *aiRuntimeControlUsecase) watchEnding(ctx context.Context, client RuntimeExecutionClient, identity executioncontract.Identity, endReason executioncontract.ReasonCode) {
 	ctx, cancel := context.WithTimeout(ctx, endingWatchLimit)
 	defer cancel()
 	ticker := time.NewTicker(endingWatchInterval)
@@ -319,7 +346,7 @@ func (u *aiRuntimeControlUsecase) watchEnding(ctx context.Context, client Runtim
 		case err == nil && state.Identity != identity, err == nil && state.Phase == executioncontract.Failed:
 			return
 		case err == nil && (state.Phase == executioncontract.Ending || state.Phase == executioncontract.Ended):
-			u.notifyExecutionEnding(ctx, identity, executioncontract.End)
+			u.notifyExecutionEnding(ctx, identity, executioncontract.End, endReason)
 			return
 		}
 		select {
@@ -331,12 +358,15 @@ func (u *aiRuntimeControlUsecase) watchEnding(ctx context.Context, client Runtim
 	}
 }
 
-func (u *aiRuntimeControlUsecase) notifyExecutionEnding(ctx context.Context, identity executioncontract.Identity, command executioncontract.Command) {
+func (u *aiRuntimeControlUsecase) notifyExecutionEnding(ctx context.Context, identity executioncontract.Identity, command executioncontract.Command, endReason executioncontract.ReasonCode) {
 	if u.executionEnding == nil {
 		return
 	}
 	reason := executioncontract.ReasonNormalEnd
-	if command == executioncontract.EmergencyEnd {
+	switch {
+	case endReason == executioncontract.ReasonEntitlementExhausted:
+		reason = endReason
+	case command == executioncontract.EmergencyEnd:
 		reason = executioncontract.ReasonMerchantEmergencyEnd
 	}
 	err := u.executionEnding.MarkExecutionEnding(context.WithoutCancel(ctx), StreamExecutionEndingNotification{
@@ -396,6 +426,14 @@ func (u *aiRuntimeControlUsecase) RequestAutonomousStart(ctx context.Context, te
 		}
 		if !readiness.OK || (state.Healthy != nil && !*state.Healthy) {
 			return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: dependencies not ready", domain.ErrAIRuntimeUnavailable)
+		}
+	}
+	// P0-FB-018 start gate (LIVE_CREDIT_ENFORCEMENT, default off: leaseGate is nil and
+	// nothing here runs). The gate itself skips when this execution already has a live lease
+	// loop; a retried start with no loop (restart, loop ended) takes a lease again.
+	if u.leaseGate != nil {
+		if err := u.leaseGate.BeforeStart(ctx, identity, caps); err != nil {
+			return executioncontract.CommandOutcome{}, false, err
 		}
 	}
 	req := executioncontract.CommandRequest{Identity: identity, CommandID: executioncontract.StartCommandID(identity), Command: executioncontract.Start, ActorID: strings.TrimSpace(actorID), RequestedAt: session.CreatedAt.UTC()}

@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: b98cbcb58f5616e83aadbaa3c66fe902c4246779
+  CANDIDATE_SHA: 46c7881f2786292d38555c582f709d1cc49afb65
 
 jobs:
 
@@ -425,7 +425,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd cmd/usage-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/usage.log")
-          if grep -E -- '--- SKIP: (TestIntake|TestSettlement|TestLease|TestGrant|TestConcurrent|TestObservation|TestMeterStays|TestLateEvidence|TestStandalone|TestSummaryAndTenantIsolation|TestLedgerShape|TestVendorLedger|TestPostgresMediaEvidence|TestLiveCreditRoutesEndToEnd)' "$RUNNER_TEMP/usage.log"; then
+          if grep -E -- '--- SKIP: (TestIntake|TestSettlement|TestLease|TestGrant|TestConcurrent|TestObservation|TestMeterStays|TestLateEvidence|TestStandalone|TestPoison|TestOneRow|TestADelayed|TestUnresolved|TestAppendOnly|TestDatabaseRefused|TestSummaryAndTenantIsolation|TestLedgerShape|TestVendorLedger|TestPostgresMediaEvidence|TestLiveCreditRoutesEndToEnd)' "$RUNNER_TEMP/usage.log"; then
             echo "A Live Credit Postgres-backed test was skipped" >&2
             exit 1
           fi
@@ -433,7 +433,7 @@ jobs:
             echo "The Live Credit suite was skipped for a missing database URL" >&2
             exit 1
           fi
-          for t in TestIntakeReadsSignedRowsInAnyStatusAndNothingElse TestSettlementFullLifecycleChargesOnceAndStopsAtEnding TestConcurrentSessionsOfOneTenantCannotOverspend TestObservationHistoryLeavesTheGapUnknown TestMeterStaysOpenUntilCorroborationOrTheDeadline TestLateEvidenceReopensAFinalizedMeterAndSurvivesACrash TestLeaseIsDeniedOnceTheEndingIsEvidencedEvenWhileUnfinalized TestStandaloneSettlementWaitsForTheTenantLock TestLeaseRacingASettlementNeverOverspends TestPostgresMediaEvidenceSourceReadsTheProjection TestLiveCreditRoutesEndToEnd; do
+          for t in TestIntakeReadsSignedRowsInAnyStatusAndNothingElse TestSettlementFullLifecycleChargesOnceAndStopsAtEnding TestConcurrentSessionsOfOneTenantCannotOverspend TestObservationHistoryLeavesTheGapUnknown TestMeterStaysOpenUntilCorroborationOrTheDeadline TestLateEvidenceReopensAFinalizedMeterAndSurvivesACrash TestLeaseIsDeniedOnceTheEndingIsEvidencedEvenWhileUnfinalized TestStandaloneSettlementWaitsForTheTenantLock TestLeaseRacingASettlementNeverOverspends TestPostgresMediaEvidenceSourceReadsTheProjection TestLiveCreditRoutesEndToEnd TestPoisonRowsNeverBlockOtherTenantsIntake TestOneRowFailureDoesNotAbortTheBatch TestLeaseWorksOnAOneConnectionPoolWithTwoOpenSessions TestADelayedSettlerNeverSettlesThroughAnEarlierTime TestSettlementClockIsReadAfterTheTenantLock TestUnresolvedGapIsDecidedAndStopsHoldingEntitlement TestSettlementKeyDoesNotCollideAfterCorrectionCycles TestAppendOnlyTablesRejectTruncate TestDatabaseRefusedRowIsRecordedInvalidNotRetriedForever; do
             grep -E -- "--- PASS: ${t} " "$RUNNER_TEMP/usage.log" >/dev/null || { echo "Expected test did not pass: $t" >&2; exit 1; }
           done
           printf 'usage-service PASS lines: %s\n' "$(grep -c -- '--- PASS' "$RUNNER_TEMP/usage.log")"

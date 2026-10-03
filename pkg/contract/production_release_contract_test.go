@@ -3,6 +3,7 @@ package contract
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -401,4 +402,28 @@ func readContractFile(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(content)
+}
+
+func TestGatewayRoutesLiveCreditSummaryButNeverInternalRoutes(t *testing.T) {
+	repositoryRoot := filepath.Join("..", "..")
+	for _, relativePath := range []string{
+		filepath.Join("deployments", "free-preview", "gateway.conf"),
+		filepath.Join("deployments", "be-server", "gateway.conf"),
+	} {
+		path := filepath.Join(repositoryRoot, relativePath)
+		if _, err := os.Stat(path); err != nil {
+			continue // be-server bundle lives on a separate branch until it merges
+		}
+		conf := readContractFile(t, path)
+		summary := regexp.MustCompile(`location ~ \^/api/v1/workspaces/\[\^/\]\+/live-credits/summary\$ \{\s+limit_req zone=api_general burst=40 nodelay;\s+proxy_pass http://usage_service;\s+\}`)
+		if !summary.MatchString(conf) {
+			t.Errorf("%s does not route the Live Credit summary to usage_service like the budget routes", relativePath)
+		}
+		if strings.Contains(conf, "/internal/") || strings.Contains(conf, "live-credits/leases") || strings.Contains(conf, "live-credits/grants") {
+			t.Errorf("%s must not expose internal usage-service routes", relativePath)
+		}
+		if !strings.Contains(conf, `proxy_set_header X-Livento-Internal-Secret "";`) {
+			t.Errorf("%s must blank the internal secret header so client requests cannot authenticate internal routes", relativePath)
+		}
+	}
 }

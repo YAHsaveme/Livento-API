@@ -487,7 +487,7 @@ func TestLeaseRestartResumesWithoutDoubleEnd(t *testing.T) {
 		t.Fatal("setup: one end")
 	}
 	// "Restart": a brand-new loop with no memory, the same durable command rows and usage rows.
-	rig.runtime.state.StartCommandID = "start-1"
+	rig.runtime.setStart("start-1")
 	fresh := NewLiveCreditLeaseLoop(context.Background(), rig.usage, rig.runtime, LiveCreditLeaseConfig{ClosingReserveMS: testReserve}, nil)
 	fresh.clock = rig.clock.Now
 	fresh.sleep = func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false }
@@ -688,9 +688,20 @@ func TestLeaseLoopComputesNoCreditsOrBillableTime(t *testing.T) {
 
 // --- review round 2 (P2-2, P2-3, P2-4) -------------------------------------------------------
 
-type fakePager struct{ list []*domain.AIRuntimeSession }
+type fakePager struct {
+	mu   sync.Mutex
+	list []*domain.AIRuntimeSession
+}
+
+func (p *fakePager) set(list []*domain.AIRuntimeSession) {
+	p.mu.Lock()
+	p.list = list
+	p.mu.Unlock()
+}
 
 func (p *fakePager) ListActiveRuntimeSessionsAfter(_ context.Context, after string, limit int) ([]*domain.AIRuntimeSession, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	var out []*domain.AIRuntimeSession
 	for _, s := range p.list {
 		if s.ID > after && len(out) < limit {
@@ -806,7 +817,7 @@ func TestLeaseRecoveryRetriesAfterATransientFailureAndRescansPeriodically(t *tes
 		rt.states[k] = v
 	}
 	rt.mu.Unlock()
-	pager.list = pager2.list
+	pager.set(pager2.list)
 	waitFor(t, func() bool { loop.mu.Lock(); defer loop.mu.Unlock(); return loop.runs["b00001"] != nil })
 	smu.Lock()
 	defer smu.Unlock()
@@ -909,7 +920,7 @@ func TestLeaseSystemEndIsNeverSentBeforeTheSessionIsLive(t *testing.T) {
 	rig := newLeaseRig(t, testReserve+20000)
 	rig.runtime.rejectEndBeforeLive = true
 	rig.runtime.state.Phase = executioncontract.Ready // start claimed, not live yet
-	rig.runtime.state.StartCommandID = "start-1"
+	rig.runtime.setStart("start-1")
 	run := rig.run(rig.id)
 	rig.drive(run) // the lease in hand is the last one
 	rig.clock.Add(10 * time.Second)
@@ -951,7 +962,7 @@ func TestLeaseARejectedStoredSystemEndDoesNotBlockALaterValidOne(t *testing.T) {
 	rig := newLeaseRig(t, testReserve+20000)
 	rig.runtime.rejectEndBeforeLive = true
 	rig.runtime.state.Phase = executioncontract.Ready
-	rig.runtime.state.StartCommandID = "start-1"
+	rig.runtime.setStart("start-1")
 	canonical := executioncontract.LiveCreditCommandID(rig.id, executioncontract.End)
 	// an earlier attempt (older build, race) sent the canonical end too early: durably rejected
 	out, _, err := rig.control.RequestSystemEnd(context.Background(), rig.id.TenantID, rig.id.BusinessSessionID, canonical, executioncontract.End, rig.id.Generation)

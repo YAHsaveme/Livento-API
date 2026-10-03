@@ -654,3 +654,9 @@ func TestRescueProbeBehindProxyGatewayFailureIsUnreachable(t *testing.T) {
 		}
 	}
 }
+
+func (p *rescueRuntime) setStart(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.state.StartCommandID = id
+}

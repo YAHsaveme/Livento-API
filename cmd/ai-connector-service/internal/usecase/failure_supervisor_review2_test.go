@@ -20,39 +20,34 @@ func (r *supRig) state() supervisorState {
 	return loadSupervisorState(r.sessions.sessions[supStream].Metadata, supGen)
 }
 
-// P1-B: one cached definitive provider answer, read many times, is ONE observation.
-func TestACachedProviderAnswerReadRepeatedlyIsNotAGrowingFault(t *testing.T) {
+// P1-B (round 3): a stored terminal binding is ONE observation whose time never advances; the supervisor
+// decides on time-in-state, and an unreadable read never confirms.
+func TestAStoredLiveGoneFactDecidesOnTimeInStateNotOnRereads(t *testing.T) {
 	m := &supMedia{h: MediaHealth{Unusable: []MediaUnusable{{Source: "platform", Reason: mediaReasonLiveEndedExternally}}}}
 	r := newSupRig(t)
 	m.clock = r.clock
-	r.cfg.LiveGoneGrace, r.cfg.LiveGoneRecheckGap, r.cfg.MediaObservationMaxAge = 5*time.Second, 20*time.Second, 55*time.Second
+	r.cfg.LiveGoneGrace, r.cfg.LiveGoneRecheckGap = 5*time.Second, 20*time.Second
 	r.deps.Media = m
 	r.build()
-	r.scan()        // the monitor observed the Live gone once, at t0 ...
-	m.cached = true // ... and later provider timeouts leave the interval open with that same observation time
-	for range 5 {
+	r.scan()        // the binding turned ended at t0 (its stored change time) ...
+	m.cached = true // ... and every later read returns that same stored time
+	for range 1 {   // 10 s in the state: shorter than the recheck gap
 		r.clock.advance(10 * time.Second)
 		r.scan()
 	}
 	if r.record() != nil {
-		t.Fatal("re-reading one cached answer must never satisfy the recheck gap")
+		t.Fatal("ten seconds in the state is not enough")
 	}
-	if got := r.state().Faults[detLiveGone.key].N; got != 1 {
-		t.Fatalf("one provider reading is one observation, got %d", got)
-	}
-	// beyond the freshness bound the old observation is unknown and still decides nothing
-	r.clock.advance(10 * time.Minute)
+	m.err = errors.New("stream-service down")
+	r.clock.advance(time.Hour)
 	r.scan()
 	if r.record() != nil {
-		t.Fatal("a stale provider observation is unknown")
+		t.Fatal("an unreadable read never confirms")
 	}
-	// two distinct provider readings far enough apart do decide
-	m.cached = false
-	r.scan()
-	r.clock.advance(21 * time.Second)
-	r.scan()
+	m.err = nil
+	r.scan() // a successful read: the stored state has persisted for an hour
 	if r.record() == nil {
-		t.Fatal("two distinct definitive readings apart must decide")
+		t.Fatal("a stored ended state that persisted past the grace and the recheck gap must decide")
 	}
 }
 

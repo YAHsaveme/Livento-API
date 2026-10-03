@@ -6,6 +6,7 @@ import (
 	"github.com/livento/livento/pkg/safeerr"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
@@ -61,6 +62,9 @@ type internalBinding struct {
 	DestinationID     string `json:"destination_id"`
 	ExternalSessionID string `json:"external_session_id"`
 	ProviderStatus    string `json:"provider_status"`
+	// UpdatedAt is when the binding last CHANGED (stored; reading it never advances it). The stream-service
+	// media monitor uses it as the observation time of a definitive "the Live ended" state.
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // healthView is the allowlisted health answer: a status enum and a health word, nothing else.
@@ -69,7 +73,7 @@ func healthView(status, streamHealth string) map[string]string {
 }
 
 func viewOf(b *domain.FacebookLiveBinding) internalBinding {
-	return internalBinding{BindingID: b.ID, State: b.State, DestinationID: b.DestinationID, ExternalSessionID: b.ExternalSessionID, ProviderStatus: safeerr.StatusEnum(b.ProviderStatus)}
+	return internalBinding{BindingID: b.ID, State: b.State, DestinationID: b.DestinationID, ExternalSessionID: b.ExternalSessionID, ProviderStatus: safeerr.StatusEnum(b.ProviderStatus), UpdatedAt: b.UpdatedAt.UTC()}
 }
 
 func (h *FacebookLiveInternalHandler) ids(r *http.Request) (string, string) {

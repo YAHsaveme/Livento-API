@@ -230,10 +230,10 @@ func (j *P0MediaJoin) observeMedia(ctx context.Context, row *domain.P0MediaSessi
 	state, egressErr := j.egressState(ctx, row)
 	switch {
 	case avatarErr == nil && reason != "":
-		_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, "avatar_"+reason, now)
+		_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, "avatar_"+reason, now, now)
 		return false
 	case egressErr == nil && state != egressActive:
-		_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, "egress_not_active", now)
+		_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, "egress_not_active", now, now)
 		return false
 	case avatarErr == nil && egressErr == nil:
 		_ = j.repo.CloseMediaInterval(ctx, row.MediaIdentity, domain.MediaSourceMedia, now)
@@ -249,8 +249,12 @@ func (j *P0MediaJoin) observePlatform(ctx context.Context, row *domain.P0MediaSe
 		// A transient provider error stays unknown. Only a definitive answer (the binding is gone or
 		// the Live ended outside Livento) is recorded, so the API failure supervisor can fail the
 		// session (P0-FB-020 F7) without mistaking an outage for a deleted Live.
-		if j.cfg.LiveGoneDetection && j.liveGoneExternally(ctx, row, err) {
-			_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, domain.MediaReasonLiveEndedExternally, now)
+		if j.cfg.LiveGoneDetection {
+			if gone, observedAt := j.liveGoneExternally(ctx, row, err); gone {
+				// observedAt is the STORED binding's own change time (zero when the binding is gone): re-reading
+				// the same stored fact never advances it, and a failing read leaves the old value alone.
+				_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, domain.MediaReasonLiveEndedExternally, now, observedAt)
+			}
 		}
 		return
 	}
@@ -259,7 +263,7 @@ func (j *P0MediaJoin) observePlatform(ctx context.Context, row *domain.P0MediaSe
 		_ = j.repo.MarkMediaObservedOK(ctx, row.MediaIdentity, domain.MediaSourcePlatform, now)
 		return
 	}
-	_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, "ingest_unhealthy", now)
+	_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, "ingest_unhealthy", now, now)
 }
 
 // firstBroadcast correlates the Runtime opening receipt with the confirmed

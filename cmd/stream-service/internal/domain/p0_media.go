@@ -150,6 +150,8 @@ type MediaLiveBinding struct {
 	ExternalSessionID string `json:"external_session_id"`
 	ProviderStatus    string `json:"provider_status"`
 	BindingID         string `json:"binding_id"`
+	// UpdatedAt is the stored time the binding last changed (zero when the peer does not send it).
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type MediaLiveHealth struct {
@@ -216,7 +218,10 @@ type P0MediaRepository interface {
 	// RecordMediaEvidence stores the first-broadcast correlation once. A replay
 	// returns the stored row with created=false.
 	RecordMediaEvidence(ctx context.Context, id MediaIdentity, evidenceID, openingTurnID, utteranceID string, firstBroadcastAt time.Time) (row *P0MediaSession, created bool, err error)
-	OpenMediaInterval(ctx context.Context, id MediaIdentity, source, reason string, at time.Time) error
+	// OpenMediaInterval opens (or re-observes) the open interval of a source. at is when it started;
+	// observedAt is the time of the DEFINITIVE reading that supports it (zero: no new observation, so a
+	// repeated read of one stored fact never advances it).
+	OpenMediaInterval(ctx context.Context, id MediaIdentity, source, reason string, at, observedAt time.Time) error
 	CloseMediaInterval(ctx context.Context, id MediaIdentity, source string, at time.Time) error
 	// MarkMediaObservedOK records a positive observation of source (never moves backwards).
 	MarkMediaObservedOK(ctx context.Context, id MediaIdentity, source string, at time.Time) error

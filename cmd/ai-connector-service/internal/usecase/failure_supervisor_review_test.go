@@ -207,41 +207,6 @@ func TestStalePlatformObservationIsOnlyAWarningNeverAFailure(t *testing.T) {
 	}
 }
 
-func TestLiveGoneNeedsTwoDefinitiveReadingsSeparatedByTheRecheckGap(t *testing.T) {
-	gone := MediaHealth{Unusable: []MediaUnusable{{Source: "platform", Reason: mediaReasonLiveEndedExternally, Since: time.Now()}}}
-	m := &supMedia{h: gone}
-	r := newSupRig(t)
-	m.clock = r.clock
-	r.cfg.LiveGoneGrace, r.cfg.LiveGoneRecheckGap = 5*time.Second, 20*time.Second
-	r.deps.Media = m
-	r.build()
-	r.scan()
-	r.clock.advance(6 * time.Second) // grace elapsed, recheck gap not
-	r.scan()
-	if r.record() != nil {
-		t.Fatal("two readings inside the recheck gap must not decide")
-	}
-	// one definitive reading, then the platform becomes unreadable: unknown must not be the second reading
-	m.err = errors.New("stream-service down")
-	r.clock.advance(time.Hour)
-	r.scan()
-	if r.record() != nil {
-		t.Fatal("an unreadable read must not satisfy the second reading")
-	}
-	m.err = nil
-	r.clock.advance(time.Second)
-	r.scan() // first conclusive reading after a long unknown stretch restarts the window
-	if r.record() != nil {
-		t.Fatal("the window restarts after an unknown stretch")
-	}
-	r.clock.advance(21 * time.Second)
-	r.scan()
-	rec := r.record()
-	if rec == nil || *rec.FailureClass != executioncontract.FailurePlatformFailed {
-		t.Fatalf("two definitive readings apart must decide: %+v", rec)
-	}
-}
-
 // P2-7: the starting row is retired only after the stream was notified.
 func TestStartingRowStaysUntilTheStreamWasNotifiedAndRetriesBounded(t *testing.T) {
 	r := newSupRig(t)

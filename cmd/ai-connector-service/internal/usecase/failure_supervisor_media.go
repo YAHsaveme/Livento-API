@@ -81,7 +81,28 @@ func (s *FailureSupervisor) observeMedia(ctx context.Context, identity execution
 	}
 	st.observeProvider(detMedia, mediaOpen, media, now, s.cfg.MediaObservationMaxAge)
 	st.observeProvider(detPlatform, platformOpen, platform, now, s.cfg.MediaObservationMaxAge)
-	st.observeProvider(detLiveGone, goneOpen, gone, now, s.cfg.MediaObservationMaxAge)
+	// The Live-gone fact is a STORED terminal binding state: its observation time is the binding's own
+	// change time and never advances on a re-read. It is conclusive while the interval is open on a
+	// successful read, and it decides once that stored state has persisted for the grace and the recheck
+	// gap (time-in-state), not by counting re-reads.
+	if goneOpen {
+		st.observeStored(detLiveGone, gone, now)
+	} else {
+		delete(st.Faults, detLiveGone.key)
+	}
+}
+
+// observeStored records a stored definitive state: First is the state's own observation time, Last is the
+// current successful read. N is not a read count here (a stored fact is one observation).
+func (st *supervisorState) observeStored(d detector, observedAt, now time.Time) {
+	if observedAt.IsZero() {
+		return
+	}
+	st.Faults[d.key] = faultObs{First: observedAt.UTC().Truncate(time.Microsecond), Last: now.UTC().Truncate(time.Microsecond), N: 2}
+	if st.fresh == nil {
+		st.fresh = map[string]bool{}
+	}
+	st.fresh[d.key] = true
 }
 
 // observeProvider records a media/platform fault by the PROVIDER observation time. No open interval is

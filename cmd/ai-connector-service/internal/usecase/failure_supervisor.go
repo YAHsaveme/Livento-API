@@ -622,6 +622,17 @@ func (s *FailureSupervisor) checkOrphan(ctx context.Context, session *domain.AIR
 	if now.Before(st.Orphan.NextAt) {
 		return true, false
 	}
+	if st.Orphan.Attempts >= s.cfg.FenceMaxAttempts {
+		// exhausted (a Stop that keeps crashing never returns a failure): abandon without repeating it
+		s.markStuck(session, "orphan_stop", st.Orphan.Attempts)
+		changed, lerr := s.deps.Sessions.MarkRuntimeSessionLost(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation, "orphan_runtime", now)
+		if lerr == nil {
+			s.counters.fenceAbandoned.Add(1)
+			s.logger.Error("failure supervisor abandoned an orphan runtime", "audit", "failure_supervisor", "outcome", "fence_abandoned",
+				"stream_session_id", session.StreamSessionID, "row_marked_lost", changed, "error_class", "attempts_exhausted")
+		}
+		return true, false
+	}
 	prev := st.clone()
 	st.Orphan.Attempts++
 	if err := s.persist(ctx, session, prev, *st, nil); err != nil {
@@ -941,6 +952,11 @@ func (s *FailureSupervisor) runStep(ctx context.Context, session *domain.AIRunti
 // reached is retried with backoff and, after FenceMaxAttempts, marked lost (never silently).
 func (s *FailureSupervisor) fence(ctx context.Context, session *domain.AIRuntimeSession, identity executioncontract.Identity, st *supervisorState, class executioncontract.FailureClass, now time.Time) error {
 	d := st.Decision
+	// Exhausted attempts are checked BEFORE repeating the side effect: a Stop that keeps crashing (and so
+	// never returns a failure) must still reach abandonment instead of being invoked again forever.
+	if d.Attempts[stepFence] >= s.cfg.FenceMaxAttempts {
+		return s.fenceFailure(ctx, session, identity, d, errors.New("fence attempts exhausted"), now)
+	}
 	// Count the attempt and persist it BEFORE acting: a crash inside the stop still advances the bound.
 	prev := st.clone()
 	if d.Attempts == nil {

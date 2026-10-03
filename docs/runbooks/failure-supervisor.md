@@ -34,9 +34,22 @@ tick errors and classified provider faults (R1) and the merchant display (021) a
 
 ## Billing bound for a lost Runtime
 
-The cap at the last liveness applies only when that liveness is trustworthy: the last write must be within
-`LivenessTrustWindow` (5 min, DR-CONFIG-001) of the supervisor's detection time. If liveness writes failed (or never
-happened) the cap is NOT applied and billing stays bounded by the lease limit: missing evidence never refunds valid usage.
+The cap at the last liveness applies only when liveness was written CONTINUOUSLY up to the fault: the supervisor's first
+conclusive fault observation (the record's `terminal_at`) must be 0 to 90 s (`LivenessContinuityTolerance`) after the last
+`last_liveness_at`. A larger gap means liveness writes failed while the Runtime may have kept broadcasting; a negative gap
+(liveness after the fault was first seen) is never trusted. In both cases the cap is NOT applied: billing stays bounded by
+the lease limit and the unproven window stays billed. Trade-off: this can over-charge a genuinely dead Runtime when
+liveness writes failed; flag such sessions for an operator adjustment (an append-only adjustment credit). Missing evidence
+never refunds valid usage.
+
 Only the supervisor's own in-process writer may create `api_supervisor` terminal records; the Runtime-facing terminal route
-answers 403 for that source. Migration 000050 also adds `p0_media_health_intervals.last_observed_at`: media fault freshness is
-measured on the provider observation time, never on when the row was read.
+answers 403 for that source.
+
+## Media fault evidence
+
+Migration 000050 (idempotent, `SET LOCAL lock_timeout`, re-runnable) adds `p0_media_health_intervals.last_observed_at`.
+With the flag on, unhealthy ingest / egress faults are timed by the provider read each monitor tick returned. The Live-gone
+fact is a STORED terminal binding state: its observation time is the binding's own `updated_at` (never advanced by re-reads,
+never restamped by a failing read) and the supervisor decides on time-in-state (grace and recheck gap). A changed fault
+reason closes the old interval and opens the new one in one transaction. With the flag off the media repository write path is
+the pre-P0-FB-020 one (`INSERT ... ON CONFLICT DO NOTHING`).

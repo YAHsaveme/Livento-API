@@ -160,18 +160,26 @@ func (r *memMediaRepo) RecordMediaEvidence(_ context.Context, id domain.MediaIde
 	return cloneRow(row), true, nil
 }
 
-func (r *memMediaRepo) OpenMediaInterval(_ context.Context, id domain.MediaIdentity, source, reason string, at time.Time) error {
+func (r *memMediaRepo) OpenMediaInterval(_ context.Context, id domain.MediaIdentity, source, reason string, at, observedAt time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := rowKey(id) + "/" + source
 	if index, isOpen := r.open[key]; isOpen {
-		if r.intervals[index].Reason == reason && (r.intervals[index].LastObservedAt == nil || at.After(*r.intervals[index].LastObservedAt)) {
-			seen := at
-			r.intervals[index].LastObservedAt = &seen
+		if r.intervals[index].Reason == reason {
+			if !observedAt.IsZero() && (r.intervals[index].LastObservedAt == nil || observedAt.After(*r.intervals[index].LastObservedAt)) {
+				seen := observedAt
+				r.intervals[index].LastObservedAt = &seen
+			}
+			return nil
 		}
-		return nil
+		end := at // a changed reason closes the old interval and opens the new one
+		r.intervals[index].EndedAt = &end
+		delete(r.open, key)
 	}
 	seen := at
+	if !observedAt.IsZero() {
+		seen = observedAt
+	}
 	r.intervals = append(r.intervals, domain.MediaInterval{Source: source, Reason: reason, StartedAt: at, LastObservedAt: &seen})
 	r.open[key] = len(r.intervals) - 1
 	return nil

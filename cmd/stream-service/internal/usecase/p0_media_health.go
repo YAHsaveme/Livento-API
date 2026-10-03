@@ -20,18 +20,21 @@ const platformStaleAfter = time.Minute
 // refused as not found or as an incompatible state, and the binding itself says the Live ended,
 // failed or no longer exists. Anything else (a provider outage, a timeout, a binding still
 // being reconciled) is unknown and never fails a session.
-func (j *P0MediaJoin) liveGoneExternally(ctx context.Context, row *domain.P0MediaSession, healthErr error) bool {
+func (j *P0MediaJoin) liveGoneExternally(ctx context.Context, row *domain.P0MediaSession, healthErr error) (gone bool, observedAt time.Time) {
 	var upstream *upstreamError
 	if !errors.As(healthErr, &upstream) || (upstream.Status != 404 && upstream.Status != 409) {
-		return false
+		return false, time.Time{}
 	}
 	binding, err := j.platform.LiveBinding(ctx, row.TenantID, row.StreamSessionID)
 	if err != nil {
 		var bindErr *upstreamError
-		return errors.As(err, &bindErr) && bindErr.Status == 404
+		return errors.As(err, &bindErr) && bindErr.Status == 404, time.Time{}
 	}
 	state := strings.ToLower(strings.TrimSpace(binding.State))
-	return state == "ended" || state == "failed" || strings.EqualFold(strings.TrimSpace(binding.ProviderStatus), "VOD")
+	if state == "ended" || state == "failed" || strings.EqualFold(strings.TrimSpace(binding.ProviderStatus), "VOD") {
+		return true, binding.UpdatedAt
+	}
+	return false, time.Time{}
 }
 
 // MediaHealth returns the media health of one execution generation. It reads only: no claim, no

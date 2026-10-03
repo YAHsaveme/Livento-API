@@ -59,6 +59,9 @@ func TestMediaFaultsFailWithTheirOwnClassAfterTheirGrace(t *testing.T) {
 			}
 			m.h.Unusable = tc.unusable
 			r.scan()
+			if tc.unusable[0].Reason == mediaReasonLiveEndedExternally {
+				m.cached = true // a stored terminal state keeps its own observation time
+			}
 			r.clock.advance(tc.grace - time.Second)
 			r.scan()
 			if r.record() != nil {

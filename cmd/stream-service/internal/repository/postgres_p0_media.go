@@ -18,6 +18,16 @@ import (
 // and ai_runtime_sessions are read-only here.
 type PostgresP0MediaRepository struct {
 	db *pgxpool.Pool
+	// observeIntervals (LIVENTO_FAILURE_SUPERVISOR_ENABLED, P0-FB-020) turns on the observation-time
+	// refresh and the atomic reason change of open intervals. Off, OpenMediaInterval is exactly the
+	// pre-P0-FB-020 INSERT ... ON CONFLICT DO NOTHING.
+	observeIntervals bool
+}
+
+// WithIntervalObservations enables the P0-FB-020 interval write path.
+func (r *PostgresP0MediaRepository) WithIntervalObservations(on bool) *PostgresP0MediaRepository {
+	r.observeIntervals = on
+	return r
 }
 
 func NewPostgresP0MediaRepository(db *pgxpool.Pool) *PostgresP0MediaRepository {
@@ -268,14 +278,36 @@ func (r *PostgresP0MediaRepository) RecordMediaEvidence(ctx context.Context, id 
 	return row, created, nil
 }
 
-func (r *PostgresP0MediaRepository) OpenMediaInterval(ctx context.Context, id domain.MediaIdentity, source, reason string, at time.Time) error {
+func (r *PostgresP0MediaRepository) OpenMediaInterval(ctx context.Context, id domain.MediaIdentity, source, reason string, at, observedAt time.Time) error {
+	if !r.observeIntervals {
+		return r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO p0_media_health_intervals (tenant_id, stream_session_id, generation, source, reason, started_at)
+				VALUES ($1, $2, $3, $4, $5, $6)
+				ON CONFLICT DO NOTHING`, id.TenantID, id.StreamSessionID, id.Generation, source, reason, at)
+			return err
+		})
+	}
+	var observed *time.Time
+	if !observedAt.IsZero() {
+		observed = &observedAt
+	}
 	return r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
+		// A new reason for the same source: close the old interval (history is preserved) and open the
+		// new one in this same transaction, so a changing fault never leaves a stale interval behind.
+		if _, err := tx.Exec(ctx, `
+			UPDATE p0_media_health_intervals SET ended_at = GREATEST($5, started_at)
+			WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3 AND source = $4
+			  AND ended_at IS NULL AND reason <> $6`, id.TenantID, id.StreamSessionID, id.Generation, source, at, reason); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO p0_media_health_intervals (tenant_id, stream_session_id, generation, source, reason, started_at, last_observed_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $6)
+			VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, $6))
 			ON CONFLICT (tenant_id, stream_session_id, generation, source) WHERE ended_at IS NULL DO UPDATE
-			   SET last_observed_at = GREATEST(COALESCE(p0_media_health_intervals.last_observed_at, EXCLUDED.last_observed_at), EXCLUDED.last_observed_at)
-			 WHERE p0_media_health_intervals.reason = EXCLUDED.reason`, id.TenantID, id.StreamSessionID, id.Generation, source, reason, at)
+			   SET last_observed_at = GREATEST(p0_media_health_intervals.last_observed_at, $7::timestamptz)
+			 WHERE p0_media_health_intervals.reason = EXCLUDED.reason`,
+			id.TenantID, id.StreamSessionID, id.Generation, source, reason, at, observed)
 		return err
 	})
 }

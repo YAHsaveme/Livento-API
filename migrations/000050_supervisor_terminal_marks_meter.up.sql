@@ -1,10 +1,19 @@
--- P0-FB-020 / P1-2: a lost-Runtime decision by the API supervisor can arrive after the Live Credit
--- meter already settled and finalized (for example at lease expiry, before the supervisor's detection
--- grace ran out). Recording that terminal must make the meter dirty in the SAME transaction, so the
--- settlement worker (which already selects dirty meters) re-settles it and appends an adjustment
--- credit for the over-charged tail. The function runs as its owner (the migration role) because the
--- inserting role has no UPDATE on the meter table. It changes nothing but needs_settle.
-CREATE FUNCTION live_credit_mark_meter_for_terminal_v1() RETURNS trigger
+-- P0-FB-020: supervisor support. Idempotent and re-runnable (CREATE OR REPLACE, DROP ... IF EXISTS,
+-- ADD COLUMN IF NOT EXISTS). Everything here is inert until the supervisor writes api_supervisor
+-- terminal records or the media monitor records provider observation times (both behind
+-- LIVENTO_FAILURE_SUPERVISOR_ENABLED): the trigger only fires for source = 'api_supervisor' and the
+-- new column stays NULL otherwise.
+
+-- Never queue behind a long transaction while taking the table locks below: fail fast and retry the
+-- migration instead of blocking the writers of the live tables. Applies to this migration transaction only.
+SET LOCAL lock_timeout = '5s';
+
+-- 1. A lost-Runtime decision can arrive after the Live Credit meter already settled and finalized (for
+-- example at lease expiry, before the supervisor's grace ran out). Recording that terminal makes the meter
+-- dirty in the SAME transaction, so the settlement worker (which already selects dirty meters) re-settles
+-- it and appends an adjustment credit for any over-charged tail. The function runs as its owner (the
+-- migration role) because the inserting role has no UPDATE on the meter table. It changes only needs_settle.
+CREATE OR REPLACE FUNCTION live_credit_mark_meter_for_terminal_v1() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $fn$
@@ -23,15 +32,16 @@ $fn$;
 
 REVOKE ALL ON FUNCTION live_credit_mark_meter_for_terminal_v1() FROM PUBLIC;
 
+DROP TRIGGER IF EXISTS trg_ai_runtime_terminal_mark_meter ON ai_runtime_terminal_outcomes;
 CREATE TRIGGER trg_ai_runtime_terminal_mark_meter
 AFTER INSERT ON ai_runtime_terminal_outcomes
 FOR EACH ROW EXECUTE FUNCTION live_credit_mark_meter_for_terminal_v1();
 
--- P0-FB-020 / media freshness: every definitive provider observation of an OPEN interval records its
--- own observation time, so the API supervisor can tell two distinct readings from one cached answer
--- read twice. The close-once guard keeps every other column immutable; while the interval is open
--- only last_observed_at may move, and only forward.
-ALTER TABLE p0_media_health_intervals ADD COLUMN last_observed_at TIMESTAMPTZ;
+-- 2. Provider observation time on open media intervals: every definitive provider observation of an OPEN
+-- interval records its own time, so the supervisor can tell two distinct readings from one stored fact read
+-- twice. The close-once guard keeps every other column immutable; while the interval is open only
+-- last_observed_at may move, and only forward.
+ALTER TABLE p0_media_health_intervals ADD COLUMN IF NOT EXISTS last_observed_at TIMESTAMPTZ;
 
 CREATE OR REPLACE FUNCTION p0_media_health_intervals_close_only() RETURNS trigger AS $$
 BEGIN

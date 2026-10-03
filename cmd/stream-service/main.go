@@ -102,7 +102,7 @@ func main() {
 	}
 
 	// P0-FB-010: media join (inert unless P0_MEDIA_JOIN_ENABLED=true).
-	mediaRepo := repository.NewPostgresP0MediaRepository(dbPool)
+	mediaRepo := repository.NewPostgresP0MediaRepository(dbPool).WithIntervalObservations(config.GetEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false))
 	mediaPlatform := usecase.NewMediaPlatformClient(
 		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_URL", "http://platform-connector-service:8005"),
 		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_SECRET", ""),

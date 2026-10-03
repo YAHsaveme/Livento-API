@@ -3,7 +3,6 @@ package usecase_test
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +39,7 @@ func (e *lcEnv) terminalRow(s lcSession, source executioncontract.TerminalSource
 }
 
 func TestLivenessMovesForwardOnlyAndRefusesAStaleIdentity(t *testing.T) {
-	e := newLCEnv(t, nil)
+	e := supEnv(t)
 	s := e.seedSession()
 	ctx := context.Background()
 	e.setNow(1000)
@@ -82,7 +81,7 @@ func TestLivenessMovesForwardOnlyAndRefusesAStaleIdentity(t *testing.T) {
 
 func TestLostRuntimeIsChargedOnlyToItsLastLiveness(t *testing.T) {
 	// control: nothing declared lost, so billing runs to the lease limit (60 s lease, live from 10 s)
-	control := newLCEnv(t, nil)
+	control := supEnv(t)
 	cs := control.seedSession()
 	control.grant(cs.TenantID, 1_000_000, "g")
 	chainLease(t, control, cs, "a")
@@ -98,7 +97,7 @@ func TestLostRuntimeIsChargedOnlyToItsLastLiveness(t *testing.T) {
 	}
 
 	// the same session, declared lost by the API supervisor: only time up to the last liveness is charged
-	e := newLCEnv(t, nil)
+	e := supEnv(t)
 	s := e.seedSession()
 	e.grant(s.TenantID, 1_000_000, "g")
 	chainLease(t, e, s, "a")
@@ -123,7 +122,7 @@ func TestLostRuntimeIsChargedOnlyToItsLastLiveness(t *testing.T) {
 		t.Fatalf("settlement must be idempotent: %d", got)
 	}
 	// control_lost is a lost class too
-	c := newLCEnv(t, nil)
+	c := supEnv(t)
 	cc := c.seedSession()
 	c.grant(cc.TenantID, 1_000_000, "g")
 	chainLease(t, c, cc, "a")
@@ -139,7 +138,7 @@ func TestLostRuntimeIsChargedOnlyToItsLastLiveness(t *testing.T) {
 }
 
 func TestLostRuntimeWithNoLivenessIsNotChargedAndIsAudited(t *testing.T) {
-	e := newLCEnv(t, nil)
+	e := supEnv(t)
 	s := e.seedSession()
 	e.grant(s.TenantID, 1_000_000, "g")
 	chainLease(t, e, s, "a")
@@ -175,7 +174,7 @@ func TestOnlyASupervisorLostDecisionForThisGenerationBoundsBilling(t *testing.T)
 		"record of another generation": {source: executioncontract.SourceAPISupervisor, class: executioncontract.FailureRuntimeLost, other: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := newLCEnv(t, nil)
+			e := supEnv(t)
 			s := e.seedSession()
 			e.grant(s.TenantID, 1_000_000, "g")
 			chainLease(t, e, s, "a")
@@ -193,30 +192,5 @@ func TestOnlyASupervisorLostDecisionForThisGenerationBoundsBilling(t *testing.T)
 				t.Fatalf("only a runtime_lost or control_lost supervisor decision for this generation bounds billing; got %d ms", got)
 			}
 		})
-	}
-}
-
-func TestSettlementDegradesWhenTheTerminalTableIsNotReadable(t *testing.T) {
-	e := newLCEnv(t, nil)
-	s := e.seedSession()
-	e.grant(s.TenantID, 1_000_000, "g")
-	chainLease(t, e, s, "a")
-	goLive(e, s)
-	e.setNow(40)
-	_ = e.leases.RecordLiveness(context.Background(), s.LiveCreditIdentity, e.at(40))
-	e.terminalRow(s, executioncontract.SourceAPISupervisor, executioncontract.FailureRuntimeLost, s.Generation)
-	var role string
-	if err := e.app.QueryRow(context.Background(), `SELECT current_user`).Scan(&role); err != nil {
-		t.Fatal(err)
-	}
-	e.exec(`REVOKE SELECT ON ai_runtime_terminal_outcomes FROM ` + role)
-	t.Cleanup(func() { e.exec(`GRANT SELECT ON ai_runtime_terminal_outcomes TO ` + role) })
-	e.setNow(1000)
-	e.pass() // must not fail: an unreadable terminal table only means the bound is not applied
-	if got := net(e.ledger(s.LiveCreditIdentity)); got != ms(50) {
-		t.Fatalf("without the grant billing falls back to the lease limit, never to an error: %d", got)
-	}
-	if strings.TrimSpace(role) == "" {
-		t.Fatal("role not resolved")
 	}
 }

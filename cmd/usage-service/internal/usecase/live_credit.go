@@ -38,6 +38,9 @@ type LiveCreditConfig struct {
 	HealthStaleness time.Duration
 	// IntakeBatch bounds the rows one worker pass reads.
 	IntakeBatch int
+	// SupervisorEnabled (LIVENTO_FAILURE_SUPERVISOR_ENABLED, P0-FB-020) makes settlement and lease
+	// issuance honor the API supervisor's terminal records. Off, no terminal table is read at all.
+	SupervisorEnabled bool
 }
 
 func (c LiveCreditConfig) policy() domain.LiveCreditPolicy {
@@ -158,12 +161,10 @@ type LiveCreditTx interface {
 	RecordObservation(ctx context.Context, id domain.LiveCreditIdentity, source string, at time.Time) error
 	Observations(ctx context.Context, id domain.LiveCreditIdentity) (media, platform []time.Time, err error)
 	LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error)
-	// LostAt (P0-FB-020) is the end of the last positive liveness evidence of an identity the API
-	// supervisor declared lost (an api_supervisor terminal with class runtime_lost or control_lost),
-	// read from the 019 terminal table inside this tenant transaction. It is nil when the identity
-	// was not declared lost, and the zero time when it was but no liveness was ever evidenced
-	// (nothing is proven billable). Without SELECT on the terminal table it is nil.
-	LostAt(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error)
+	// SupervisorTerminal (P0-FB-020) reads the API supervisor's terminal record for the identity from
+	// the 019 table inside this tenant transaction. A table that cannot be read is an ERROR
+	// (ErrSupervisorTerminalUnreadable), never "no decision": billing must not silently continue.
+	SupervisorTerminal(ctx context.Context, id domain.LiveCreditIdentity) (SupervisorTerminalState, error)
 	// RecordLiveness moves last_liveness_at forward (never back); it has no ledger effect.
 	RecordLiveness(ctx context.Context, id domain.LiveCreditIdentity, at time.Time) error
 	InsertEntry(ctx context.Context, tenantID string, e LiveCreditEntry) (bool, error)
@@ -176,6 +177,18 @@ type LiveCreditTx interface {
 	InsertLease(ctx context.Context, l LiveCreditLease) (LiveCreditLease, error)
 	Summary(ctx context.Context) (LiveCreditSummary, error)
 }
+
+// SupervisorTerminalState: Present when ANY api_supervisor terminal exists for the identity (every
+// failure class); LostAt is set only for runtime_lost / control_lost: the end of the last liveness,
+// the zero time when none was ever evidenced.
+type SupervisorTerminalState struct {
+	Present bool
+	LostAt  *time.Time
+}
+
+// ErrSupervisorTerminalUnreadable: supervisor awareness is on but the service role cannot SELECT the
+// terminal table. Settlement and leases fail loudly (and are retried) instead of charging more.
+var ErrSupervisorTerminalUnreadable = errors.New("live credit: the supervisor terminal table is not readable (grant SELECT on ai_runtime_terminal_outcomes)")
 
 type LiveCreditSummary struct {
 	BalanceMS        int64

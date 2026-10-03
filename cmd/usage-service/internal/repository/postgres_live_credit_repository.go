@@ -427,38 +427,53 @@ func (t *liveCreditTx) LeaseLimit(ctx context.Context, id domain.LiveCreditIdent
 	return limit, rows.Err()
 }
 
-// LostAt implements usecase.LiveCreditTx (P0-FB-020). It reads the 019 terminal table through this
-// tenant transaction (the row level security policy applies). A role without SELECT on it, or a
-// database without the table, means no supervisor decision is visible: nil, never an error that
-// would block every settlement.
-func (t *liveCreditTx) LostAt(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error) {
+// CheckSupervisorTerminalReadable reports whether the service role can SELECT the 019 terminal table.
+func (r *PostgresLiveCreditRepository) CheckSupervisorTerminalReadable(ctx context.Context) error {
 	var readable bool
-	if err := t.tx.QueryRow(ctx, `SELECT COALESCE(has_table_privilege(current_user, to_regclass('ai_runtime_terminal_outcomes'), 'SELECT'), false)`).Scan(&readable); err != nil {
-		return nil, err
+	if err := r.db.QueryRow(ctx, `SELECT COALESCE(has_table_privilege(current_user, to_regclass('ai_runtime_terminal_outcomes'), 'SELECT'), false)`).Scan(&readable); err != nil {
+		return err
 	}
 	if !readable {
-		return nil, nil
+		return usecase.ErrSupervisorTerminalUnreadable
+	}
+	return nil
+}
+
+// SupervisorTerminal implements usecase.LiveCreditTx (P0-FB-020). It reads the 019 terminal table
+// through this tenant transaction (the row level security policy applies). An unreadable table is an
+// error, never "no decision".
+func (t *liveCreditTx) SupervisorTerminal(ctx context.Context, id domain.LiveCreditIdentity) (usecase.SupervisorTerminalState, error) {
+	var readable bool
+	if err := t.tx.QueryRow(ctx, `SELECT COALESCE(has_table_privilege(current_user, to_regclass('ai_runtime_terminal_outcomes'), 'SELECT'), false)`).Scan(&readable); err != nil {
+		return usecase.SupervisorTerminalState{}, err
+	}
+	if !readable {
+		return usecase.SupervisorTerminalState{}, usecase.ErrSupervisorTerminalUnreadable
 	}
 	var lastLiveness *time.Time
+	var lostClass bool
 	err := t.tx.QueryRow(ctx, `
-SELECT m.last_liveness_at
+SELECT m.last_liveness_at, t.failure_class IN ('runtime_lost', 'control_lost')
   FROM ai_runtime_terminal_outcomes t
   LEFT JOIN live_credit_session_meters m
     ON m.tenant_id = t.tenant_id AND m.business_session_id = $2 AND m.runtime_session_id = $3 AND m.generation = $4
  WHERE t.tenant_id = $1 AND t.stream_session_id::text = $2 AND t.runtime_session_id = $3 AND t.generation = $4
-   AND t.source = 'api_supervisor' AND t.failure_class IN ('runtime_lost', 'control_lost')`, identityArgs(id)...).Scan(&lastLiveness)
+   AND t.source = 'api_supervisor'`, identityArgs(id)...).Scan(&lastLiveness, &lostClass)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return usecase.SupervisorTerminalState{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return usecase.SupervisorTerminalState{}, err
 	}
-	if lastLiveness == nil {
-		zero := time.Time{}
-		return &zero, nil
+	out := usecase.SupervisorTerminalState{Present: true}
+	if lostClass {
+		at := time.Time{}
+		if lastLiveness != nil {
+			at = lastLiveness.UTC()
+		}
+		out.LostAt = &at
 	}
-	at := lastLiveness.UTC()
-	return &at, nil
+	return out, nil
 }
 
 // RecordLiveness implements usecase.LiveCreditTx: last_liveness_at only moves forward.

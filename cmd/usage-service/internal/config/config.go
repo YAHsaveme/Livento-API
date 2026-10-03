@@ -25,6 +25,7 @@ type Config struct {
 
 	// P0-FB-018 Live Credit (S1-S4). Disabled by default: nothing is read, written or routed.
 	LiveCreditEnabled             bool
+	FailureSupervisorEnabled      bool // LIVENTO_FAILURE_SUPERVISOR_ENABLED (P0-FB-020); every supervisor behaviour here is inert without it
 	LiveCreditInternalSecret      string
 	LiveCreditBillingStartEnabled bool          // stays false until 010 media evidence is wired
 	LiveCreditClosingReserveMS    int           // confirmed by Anh 2026-10-03 (H3)
@@ -52,6 +53,7 @@ func Load() Config {
 		BudgetInternalSecret:   pkgconfig.GetEnv("BUDGET_INTERNAL_SECRET", ""),
 
 		LiveCreditEnabled:             getBool("LIVE_CREDIT_ENABLED", false),
+		FailureSupervisorEnabled:      getBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false),
 		LiveCreditInternalSecret:      pkgconfig.GetEnv("LIVE_CREDIT_INTERNAL_SECRET", ""),
 		LiveCreditBillingStartEnabled: getBool("LIVE_CREDIT_BILLING_START_ENABLED", false),
 		LiveCreditClosingReserveMS:    pkgconfig.GetEnvInt("LIVE_CREDIT_CLOSING_RESERVE_MS", 120000),

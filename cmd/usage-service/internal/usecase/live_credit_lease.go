@@ -104,6 +104,17 @@ func (s *LiveCreditLeases) IssueLease(ctx context.Context, req LeaseRequest) (Le
 		if settled.Billable.Closed {
 			return deny(LeaseDeniedClosed)
 		}
+		// Any durable supervisor decision (every failure class) closes the session for leases: a
+		// surviving loop on another replica, or a recovery scan, can never extend a failed execution.
+		if s.cfg.SupervisorEnabled {
+			terminal, err := tx.SupervisorTerminal(ctx, id)
+			if err != nil {
+				return err
+			}
+			if terminal.Present {
+				return deny(LeaseDeniedClosed)
+			}
+		}
 		if settled.Billable.GapDecided {
 			return deny(LeaseDeniedGap) // an unresolved evidence gap past the wait: nothing more is leased
 		}
@@ -188,9 +199,13 @@ func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self 
 			if err != nil {
 				return 0, err
 			}
-			lostAt, err := tx.LostAt(ctx, m.Identity)
-			if err != nil {
-				return 0, err
+			var lostAt *time.Time
+			if s.cfg.SupervisorEnabled {
+				terminal, err := tx.SupervisorTerminal(ctx, m.Identity)
+				if err != nil {
+					return 0, err
+				}
+				lostAt = terminal.LostAt
 			}
 			upper = domain.Billable(domain.BillableInput{Evidence: evidence, Media: media, LeaseLimit: limit, LostAt: lostAt, Now: now, Policy: s.cfg.policy()}).UpperMS
 		}

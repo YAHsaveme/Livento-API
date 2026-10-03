@@ -1,0 +1,195 @@
+# Live Credit ledger (P0-FB-018 slices S1-S4, disabled)
+
+Briefs and contracts: P0-FB-018 implementation brief, C-USAGE-EVIDENCE-001, C-RESCUE-CMD-001, C-TERMINAL-001.
+Migration `000049_live_credit_ledger` (renumber at merge if the chain moved, Parallel Lanes 2.5).
+Service: `usage-service`. This slice derives billable AI-live time from durably stored Runtime evidence, keeps an
+append-only ledger in **exact milliseconds**, and issues bounded budget leases. It does **not** touch the vendor
+COGS ledger (`billing_usage_*`), the USD budget guard, `ConsumeEntitlement`, ai-connector, the Runtime or the Web.
+
+## Status: DISABLED
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LIVE_CREDIT_ENABLED` | `false` | Master switch. Off: no worker runs, no route is mounted (404), no Live Credit table is read or written. |
+| `LIVE_CREDIT_INTERNAL_SECRET` | empty | Secret for the internal routes (`X-Livento-Internal-Secret`, constant-time compare). Empty refuses every call with 503. Dedicated, not `BUDGET_INTERNAL_SECRET`. |
+| `LIVE_CREDIT_BILLING_START_ENABLED` | `false` | Gate on **charging**. While false nothing is ever charged, whatever the evidence. Enforcement accrual (the upper bound) still runs so a lease can never be over-granted. |
+| `LIVE_CREDIT_CLOSING_RESERVE_MS` | `120000` | **DR-CONFIG-001 TEMPORARY default. Needs Anh's confirmation: it moves the stop point.** Kept back from every non-final lease; the size of the final lease. |
+| `LIVE_CREDIT_LEASE_MS` | `60000` | Lease length. DR-CONFIG-001 implementation default. |
+| `LIVE_CREDIT_RECONCILIATION_WAIT` | `10m` | Bounded wait before an unresolved sequence gap (H4), a missing corroboration (H5), or an unbound runtime session is decided. |
+| `LIVE_CREDIT_HEALTH_STALENESS_MS` | `60000` | Ok-observation horizon for UNKNOWN media/platform time (below). **DR-CONFIG-001 TEMPORARY, needs Anh's confirmation.** `0` disables the UNKNOWN subtraction. |
+| `LIVE_CREDIT_POLL_INTERVAL` / `LIVE_CREDIT_INTAKE_BATCH` | `10s` / `100` | Worker cadence and rows per pass. |
+
+Grace cap is **0** (disabled, H3) and is not configurable in this slice: there is no unbilled-grace accounting.
+
+Do not enable in any environment until Main Management records activation. Activation needs all of: Runtime 017
+advertising `usage.evidence.v1`; Runtime 016 advertising `command.end` and `command.emergency_end`; the 010 media
+evidence live (see "Media evidence" below); FLAG-018-1 recorded (S5/S6); and Anh's confirmation of the closing
+reserve. Never enable enforcement against a Runtime that cannot honor the lease, and never bill from the Runtime
+row alone.
+
+## Human-decision points as decided by Main Management
+
+| Point | Decision implemented |
+|---|---|
+| H1 credit conversion and rounding | The ledger stores **exact milliseconds**. No credit conversion, no rounding, no price. Instants are truncated to whole milliseconds on input and never rounded afterwards. The summary route returns `unit: "ms"`. |
+| H2 entitlement source | Only auditable test `grant` entries through `POST /internal/v1/live-credits/grants`, which records the acting principal (`actor_id`) and the `reason`; idempotent on `grant_key`. No plan catalog, no `ConsumeEntitlement`. |
+| H3 grace cap and closing reserve | Grace cap 0. Closing reserve is a configuration value, temporary default 120000 ms, DR-CONFIG-001, awaiting Anh. |
+| H4 unresolved sequence gap | After the reconciliation wait, time after an unresolved gap is not charged and is recorded as one audited zero-amount adjustment, reason `unbilled_missing_evidence`. If the gap fills later, the settlement charges the rest (cumulative). |
+| H5 missing corroboration | API media evidence without the Runtime `first_ai_broadcast` row, or the reverse, charges nothing; after the wait one zero-amount `missing_corroboration` adjustment is written. Two different `media_evidence_id` values charge nothing and write `media_evidence_mismatch` at once. |
+| H6 Runtime behavior at lease expiry | Runtime side (S6). Not in this change. The API side never renews a lapsed lease (`lease_expired`) and bills nothing after the last lease's expiry. |
+| H7 Hold | Always billable while `ai_live`. `hold_*` evidence changes nothing. |
+
+## How it works
+
+* **Intake (D2).** `live_credit_pending_evidence_v1(limit)` (SECURITY DEFINER) lists `webhook_events` rows with
+  `source='ai_runtime'`, `event_type='ai.execution.usage_evidence'`, `signature_valid=true`, **any** status, that
+  have no `live_credit_evidence_intake` row (anti-join, no timestamp cursor). Unsigned rows are never read. Each
+  row is validated (schema, tenant equality body/identity/row, event id equals the row's, `interval_id` and
+  `event_id` recomputed with the contract's length-prefixed SHA-256, `occurred_at` equals `timestamp`, a
+  kind/interval/boundary table) and bound to the identity the API holds (`live_credit_bind_v1(runtime_session_id)`).
+  Result statuses: `accepted`, `duplicate` (same fact again), `conflict` (a different fact for the same
+  `(identity, interval_id, boundary)` or a reused `usage_sequence`; logged at warn level, never billed), `stale`
+  (not the current generation), `invalid` (including a runtime session that belongs to another tenant). A row
+  for a runtime session the API has not yet bound is retried until the wait elapses, then `stale`.
+  `unusable_ended` repeats its start's interval id but the start's `execution_sequence` is not on the end row, so
+  that one id cannot be recomputed from the row; the end only counts when it pairs with an accepted start.
+* **Settlement (D3).** Per identity, under `FOR UPDATE` on the meter, `Billable(evidence, media, now)` (a pure
+  function, injected clock) gives a lower bound (the charge) and an upper bound (enforcement). `delta = lower -
+  billed_ms_total`: positive appends a `usage` debit, negative an `adjustment` credit with reason
+  `late_evidence_correction`. The key is `lcs:` + SHA-256 over the identity, the previous billed total, the new
+  total and `settled_through`. The brief's formula omitted the previous total; it is included so a total that
+  recurs after a correction cannot collide with an earlier key. Audit entries (zero amount) are keyed per
+  identity and reason.
+* **Lease (D4).** `POST /internal/v1/live-credits/leases` (identity + `request_key`, optional `final`). Under a
+  per-tenant advisory lock it settles the identity through now and grants `min(lease_ms, available -
+  closing_reserve)`, where `available = credits - debits - sum(upper-bound unsettled accrual of every open session
+  of the tenant) - sum(remaining time of the other sessions' active leases)`. Concurrent sessions of one tenant
+  therefore cannot overspend. `final: true` grants `closing_reserve + grace_cap`. A denial is HTTP 200
+  `decision: denied` with a reason (`entitlement_exhausted`, `session_closed`, `lease_expired`,
+  `final_lease_issued`). A stale identity is `409 stale_generation`. A retried `request_key` returns the same lease.
+  Nothing is charged or accrued after the last lease's expiry.
+* **Summary.** `GET /api/v1/workspaces/{tenantID}/live-credits/summary` (JWT, tenant membership): balance, granted,
+  used, outstanding lease time, the 20 most recent session meters with their stop reason, and the last adjustment.
+
+## Media evidence (the 010 port)
+
+`usecase.LiveCreditMediaSource` is the port. The Postgres implementation reads the 010 projection
+`p0_media_evidence_v1` (media_evidence_id, first_broadcast_at, merged with 000046) and the API-owned
+`p0_media_health_intervals` (media/platform unusable intervals). Billing start needs **both** this row and the
+Runtime `first_ai_broadcast` row with the same `media_evidence_id`; the start instant is the API's
+`first_broadcast_at`. Test double: `fakeMedia` in the usecase tests.
+
+UNKNOWN health time (Main Management decision): missing health evidence is never proof of billable health.
+The **charge** (lower bound) subtracts recorded unusable intervals **and** UNKNOWN windows. 010 keeps only the
+**latest** `media_last_ok_at` / `platform_last_ok_at`, so 018 keeps the history itself: every settlement samples the
+current values and appends each distinct one to `live_credit_health_observations` (append-only, deduplicated on
+value). **Coverage per source is the union of `[ok_i, ok_i + LIVE_CREDIT_HEALTH_STALENESS_MS]` over every recorded
+observation; live time outside the union is UNKNOWN and is not charged**, including the head before the first
+observation. A source never observed is unknown throughout; the staler of the two sources decides; `0` disables
+the subtraction. A fresh observation therefore never makes the gap behind it chargeable (observations at 0 and
+300 s with a 60 s horizon leave 60-300 s unknown). The **enforcement upper bound never subtracts UNKNOWN time**
+(no free continuation). All of it is in the pure `Billable` function on the injected clock.
+
+* **Sampling dependency:** the history is only as dense as the settlement sweeps. The worker runs every
+  `LIVE_CREDIT_POLL_INTERVAL` (default 10 s) and settles every open meter each pass; the poll interval must stay well
+  below the staleness horizon. A missed intermediate observation can only make the charge lower (safe). A sweep that
+  is down for longer than the horizon leaves that time unknown, which is the safe direction.
+* Direction of corrections: a later sample covers only its own `[ok, ok + horizon]` window and appends a new `usage`
+  debit for it (history untouched). A newly recorded unusable interval makes the charge shrink, appended as a
+  `late_evidence_correction` credit. Both directions are append-only.
+* A meter whose charge was reduced by UNKNOWN time stays open for the reconciliation wait after the session end so a
+  late sample can still settle.
+* Limits: the Runtime evidence of C-USAGE-EVIDENCE-001 v1 has no periodic ok observation (only `unusable_ended`),
+  so Runtime-side UNKNOWN time cannot be derived: it needs a Runtime heartbeat kind (a 017 amendment). Until then
+  the Runtime side subtracts recorded `unusable` intervals only.
+* `LIVE_CREDIT_HEALTH_STALENESS_MS` default 60000 is **DR-CONFIG-001 TEMPORARY and needs Anh's confirmation**.
+  Billing start stays gated off by default.
+
+## Consistency rules (review fixes)
+
+* **Per-tenant serialization.** Lease issuance and every standalone settlement take the same per-tenant advisory
+  lock (`pg_advisory_xact_lock(hashtextextended(tenant, 19))`) before reading any balance, accrual or lease, under
+  READ COMMITTED. Lock order is always tenant lock first, then the meter row (`FOR UPDATE`, one identity per
+  transaction, so no ordering among meters is needed). Intake takes only a per-identity advisory lock and then the
+  meter row; it never waits for the tenant lock, so no cycle exists. Grants take no lock (they only raise the
+  balance). A lease can therefore never read a balance that excludes a settlement that finalized between its reads.
+* **Finalization.** A meter finalizes only when the evidence ended the session, no sequence gap is open, the start is
+  decided (corroborated, mismatched, or the reconciliation wait elapsed, at which point the H5 audit is written), and
+  no UNKNOWN-time reconciliation is pending. Corroboration arriving before the deadline is processed.
+* **Dirty meters.** An accepted intake row sets `needs_settle` on its meter in the same transaction (reopening a
+  finalized meter); the settlement that reads it clears it. The open-meter sweep selects unfinalized or dirty meters,
+  so a crash between intake and settlement never loses late evidence.
+* **Clock.** The injected clock is read inside the transaction after the tenant lock, and a settlement never
+  settles through a time earlier than the meter's `settled_at` (the clock of the last committed settlement), so a
+  delayed settler cannot move `settled_through` backwards, append a spurious correction credit or reopen a
+  finalized meter.
+* **No second connection under the lock.** The other open sessions' media evidence is read through the same
+  transaction that holds the tenant lock; a pool of any size cannot self-deadlock on it.
+* **Unresolved gaps are decided.** Past the reconciliation wait an unresolved sequence gap writes the H4 audit and
+  finalizes the meter, drops its upper bound (it no longer holds the tenant's entitlement) and denies further leases
+  for it (`evidence_gap_unresolved`). A gap filled later still settles: the late row marks the meter dirty.
+* **Settlement key.** `lcs:` hashes the identity, a per-meter settlement counter (`settle_seq`, bumped when a
+  settlement appends an entry), the previous total, the new total and `settled_through`, so totals that recur after
+  correction cycles never collide.
+* **Poison rows.** The parser rejects fields wider than the intake columns (`reason_code` 64, `health_source` 16 and
+  enum-checked) as `invalid`; a row the database refuses anyway (SQLSTATE class 22/23) is recorded `invalid` with
+  `rejected_by_database_<code>`; any other per-row failure is logged and counted (`Failed`) and the batch continues,
+  so one row can never block every tenant's intake.
+* **TRUNCATE.** The intake, ledger and observation tables also carry statement-level BEFORE TRUNCATE triggers. The
+  test cleanup uses a superuser session in `session_replication_role = replica` and `DELETE`; nothing in production
+  may do this.
+* **Closure.** Lease issue/renew is denied (`session_closed`) as soon as the evidence shows `phase:ending` or a
+  terminal at or before now, independent of accounting finalization.
+
+## Database
+
+* Tables: `live_credit_evidence_intake`, `live_credit_health_observations` (append-only), `live_credit_ledger_entries` (append-only trigger,
+  `prevent_billing_usage_mutation()`), `live_credit_session_meters`, `live_credit_leases`.
+  Functions: `live_credit_pending_evidence_v1`, `live_credit_bind_v1`, `live_credit_open_meters_v1`
+  (`SECURITY DEFINER`, pinned `search_path`, `EXECUTE` revoked from `PUBLIC`).
+* RLS on `app.current_tenant`: ledger and leases are also `FORCE`d. Intake and meters are `ENABLE`d only,
+  because the cross-tenant scan functions run as the migration role and must read them across tenants. As in
+  `terminal-outcomes.md`: `app.current_tenant` is a settable setting, so RLS guards against a missing `WHERE`, not
+  against a role that can run arbitrary SQL. Use a non-superuser, non-`BYPASSRLS` role for the service.
+* The definer functions run as their owner, which must be able to read `webhook_events` and `ai_runtime_sessions`
+  without RLS (the migration role that owns them). The migration creates no roles and issues no grants. If the
+  service role is not the migration role, grant exactly:
+
+```sql
+GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries,
+      live_credit_health_observations TO <usage_role>;
+GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO <usage_role>;
+GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text),
+      live_credit_open_meters_v1(integer) TO <usage_role>;
+GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO <usage_role>;
+```
+
+  The Postgres test suite applies precisely this set to its non-superuser role, so a passing run shows it suffices.
+* History is durable: no table cascades from `tenants`; deleting a tenant that has Live Credit history fails until
+  the history is archived.
+* Rollback: `000049_live_credit_ledger.down.sql` drops the five tables and three functions. Disabled, nothing
+  depends on them. With data present, archive first.
+
+## Running the Postgres suite
+
+```
+LIVENTO_018_TEST_DATABASE_URL=postgres://<superuser>@127.0.0.1:<port>/livento_018_x    # seed/inspect only
+LIVENTO_018_TEST_APP_DATABASE_URL=postgres://<nosuper_nobypassrls>@127.0.0.1:<port>/livento_018_x
+cd cmd/usage-service && GOWORK=off go test -p 1 ./...
+```
+
+Both URLs must be loopback `livento_018_*` databases with migrations 1..49 applied. Without them the Postgres tests
+skip. The suite truncates the Live Credit tables and deletes `source='ai_runtime'` webhook rows, so use a
+disposable database only (never a shared one, never port 5432 of a developer machine).
+
+## Operating notes
+
+* A settlement or intake failure loses nothing: intake rows are durable and the meter stays open, so the next pass
+  retries. The worker logs `live credit pass failed` / `live credit settlement failed`.
+* `conflict` rows are alerts (a Runtime producer bug): the log line carries the webhook event id and tenant.
+* Open meters of sessions that never end (a crashed Runtime) are re-settled every pass until P0-FB-020 supplies a
+  terminal; the charge stops at the last lease's expiry.
+* Not in this slice: the ai-connector lease loop and start gate (S5), the Runtime `budget-lease` route (S6), the Web
+  block (S7), FLAG-018-1 (additive `reason_code` on `end`/`emergency_end` accepted from actor
+  `system:live-credits`, and `entitlement_exhausted` as an `ended` reason in `pkg/executioncontract` and the
+  Runtime), liveness-bounded charging for a lost Runtime (020).

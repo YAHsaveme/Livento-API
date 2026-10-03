@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/livento/livento/cmd/usage-service/internal/domain"
@@ -114,6 +115,19 @@ func (r *PostgresLiveCreditRepository) OpenMeters(ctx context.Context, limit int
 // conflict and is never billed. It also opens the identity's meter for an accepted row, so a failed
 // settlement is retried by the open-meter sweep.
 func (r *PostgresLiveCreditRepository) RecordIntake(ctx context.Context, rec usecase.LiveCreditIntakeRecord, now time.Time) (string, error) {
+	status, err := r.recordIntake(ctx, rec, now)
+	var pgErr *pgconn.PgError
+	if err != nil && errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "23")) {
+		// The database refuses this row's data (too long, a constraint): it can never be stored, so
+		// it must not come back first on every pass. Record it as invalid, with the SQLSTATE.
+		return r.recordIntake(ctx, usecase.LiveCreditIntakeRecord{
+			WebhookEventID: rec.WebhookEventID, TenantID: rec.TenantID, Status: usecase.IntakeInvalid, Reason: "rejected_by_database_" + pgErr.Code,
+		}, now)
+	}
+	return status, err
+}
+
+func (r *PostgresLiveCreditRepository) recordIntake(ctx context.Context, rec usecase.LiveCreditIntakeRecord, now time.Time) (string, error) {
 	status := rec.Status
 	err := r.tenantTx(ctx, rec.TenantID, func(tx pgx.Tx) error {
 		reason := rec.Reason
@@ -212,49 +226,63 @@ func nullableTime(t time.Time) any {
 // MediaEvidence reads the 010 read-only projection p0_media_evidence_v1 plus the API-owned
 // media/platform unusable intervals. It returns nil when no correlated first broadcast exists.
 func (r *PostgresLiveCreditRepository) MediaEvidence(ctx context.Context, id domain.LiveCreditIdentity) (*domain.LiveCreditMedia, error) {
+	var out *domain.LiveCreditMedia
+	err := r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
+		var err error
+		out, err = readMedia(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+// readMedia reads the projection inside an open tenant transaction (the caller set app.current_tenant
+// to id.TenantID).
+func readMedia(ctx context.Context, tx pgx.Tx, id domain.LiveCreditIdentity) (*domain.LiveCreditMedia, error) {
 	session, err := uuid.Parse(id.BusinessSessionID)
 	if err != nil {
 		return nil, nil // not a stream session id: no media row can exist for it
 	}
-	var out *domain.LiveCreditMedia
-	err = r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
-		var m domain.LiveCreditMedia
-		var mediaOK, platformOK *time.Time
-		err := tx.QueryRow(ctx, `
+	var m domain.LiveCreditMedia
+	var mediaOK, platformOK *time.Time
+	err = tx.QueryRow(ctx, `
 SELECT media_evidence_id, first_broadcast_at, media_last_ok_at, platform_last_ok_at FROM p0_media_evidence_v1
  WHERE tenant_id = $1 AND business_session_id = $2 AND runtime_session_id = $3 AND generation = $4`,
-			id.TenantID, session, id.RuntimeSessionID, id.Generation).Scan(&m.MediaEvidenceID, &m.FirstBroadcastAt, &mediaOK, &platformOK)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if mediaOK != nil {
-			m.MediaOKAt = []time.Time{*mediaOK} // the latest only; settlement keeps the history
-		}
-		if platformOK != nil {
-			m.PlatformOKAt = []time.Time{*platformOK}
-		}
-		rows, err := tx.Query(ctx, `
+		id.TenantID, session, id.RuntimeSessionID, id.Generation).Scan(&m.MediaEvidenceID, &m.FirstBroadcastAt, &mediaOK, &platformOK)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if mediaOK != nil {
+		m.MediaOKAt = []time.Time{*mediaOK} // the latest only; settlement keeps the history
+	}
+	if platformOK != nil {
+		m.PlatformOKAt = []time.Time{*platformOK}
+	}
+	rows, err := tx.Query(ctx, `
 SELECT started_at, ended_at FROM p0_media_health_intervals
  WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3 ORDER BY started_at`,
-			id.TenantID, session, id.Generation)
-		if err != nil {
-			return err
+		id.TenantID, session, id.Generation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var iv domain.LiveCreditInterval
+		if err := rows.Scan(&iv.Start, &iv.End); err != nil {
+			return nil, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var iv domain.LiveCreditInterval
-			if err := rows.Scan(&iv.Start, &iv.End); err != nil {
-				return err
-			}
-			m.Unusable = append(m.Unusable, iv)
-		}
-		out = &m
-		return rows.Err()
-	})
-	return out, err
+		m.Unusable = append(m.Unusable, iv)
+	}
+	return &m, rows.Err()
+}
+
+func (t *liveCreditTx) MediaEvidence(ctx context.Context, id domain.LiveCreditIdentity) (*domain.LiveCreditMedia, error) {
+	if !strings.EqualFold(id.TenantID, t.tenantID) {
+		return nil, usecase.ErrLiveCreditInvalid // never read another tenant through this transaction
+	}
+	return readMedia(ctx, t.tx, id)
 }
 
 type liveCreditTx struct {
@@ -281,17 +309,18 @@ VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, identityArgs(id)...); err != ni
 	}
 	m := usecase.LiveCreditMeter{Identity: id}
 	err := t.tx.QueryRow(ctx, `
-SELECT billed_ms_total, settled_through, stop_state, finalized_at FROM live_credit_session_meters
- WHERE `+identityWhere+` FOR UPDATE`, identityArgs(id)...).Scan(&m.BilledMS, &m.SettledThrough, &m.StopState, &m.FinalizedAt)
+SELECT billed_ms_total, settled_through, stop_state, finalized_at, settled_at, settle_seq FROM live_credit_session_meters
+ WHERE `+identityWhere+` FOR UPDATE`, identityArgs(id)...).Scan(&m.BilledMS, &m.SettledThrough, &m.StopState, &m.FinalizedAt, &m.SettledAt, &m.SettleSeq)
 	return m, err
 }
 
-func (t *liveCreditTx) SaveMeter(ctx context.Context, id domain.LiveCreditIdentity, billedMS int64, settledThrough *time.Time, finalized bool, now time.Time) error {
+func (t *liveCreditTx) SaveMeter(ctx context.Context, id domain.LiveCreditIdentity, billedMS int64, settledThrough *time.Time, finalized, bumpSeq bool, now time.Time) error {
 	_, err := t.tx.Exec(ctx, `
 UPDATE live_credit_session_meters
-   SET billed_ms_total = $5, settled_through = $6, needs_settle = false,
+   SET billed_ms_total = $5, settled_through = $6, needs_settle = false, settled_at = $8::timestamptz,
+       settle_seq = settle_seq + CASE WHEN $9::boolean THEN 1 ELSE 0 END,
        finalized_at = CASE WHEN $7::boolean THEN COALESCE(finalized_at, $8::timestamptz) ELSE NULL END
- WHERE `+identityWhere, append(identityArgs(id), billedMS, settledThrough, finalized, now)...)
+ WHERE `+identityWhere, append(identityArgs(id), billedMS, settledThrough, finalized, now, bumpSeq)...)
 	return err
 }
 

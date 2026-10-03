@@ -123,6 +123,14 @@ func ParseLiveCreditEvidence(rowTenantID, rowEventID string, raw []byte) (Parsed
 			return invalid("field_too_long")
 		}
 	}
+	// The intake columns are narrower than the envelope fields: reject what cannot be stored, so a
+	// signature-valid row can never fail the insert (health_source VARCHAR(16), reason_code VARCHAR(64)).
+	if len(p.ReasonCode) > 64 {
+		return invalid("reason_code_too_long")
+	}
+	if p.HealthSource != "" && p.HealthSource != "runtime" && p.HealthSource != "media" {
+		return invalid("health_source_invalid")
+	}
 	if id.BusinessSessionID == "" || id.RuntimeSessionID == "" || id.Generation == "" {
 		return invalid("identity_incomplete")
 	}

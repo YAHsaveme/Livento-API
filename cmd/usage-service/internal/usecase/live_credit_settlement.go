@@ -27,6 +27,7 @@ func NewLiveCreditSettlement(store LiveCreditStore, media LiveCreditMediaSource,
 type LiveCreditSettleResult struct {
 	Billable domain.BillableResult
 	DeltaMS  int64
+	Now      time.Time // the effective clock of this settlement
 	Meter    LiveCreditMeter
 }
 
@@ -40,7 +41,6 @@ func (s *LiveCreditSettlement) Settle(ctx context.Context, id domain.LiveCreditI
 		return LiveCreditSettleResult{}, fmt.Errorf("read media evidence: %w", err)
 	}
 	var out LiveCreditSettleResult
-	now := s.clock()
 	err = s.store.InTenantTx(ctx, id.TenantID, func(tx LiveCreditTx) error {
 		// Same per-tenant lock as lease issuance, taken first (lock order: tenant lock, then the
 		// meter row): a lease's balance and accrual reads can never interleave with a settlement.
@@ -48,7 +48,9 @@ func (s *LiveCreditSettlement) Settle(ctx context.Context, id domain.LiveCreditI
 			return err
 		}
 		var err error
-		out, err = s.settleInTx(ctx, tx, id, media, now)
+		// The clock is read inside the transaction, after the lock: a settler that waited must not
+		// compute with a now that predates the settler it waited for (settleInTx also clamps).
+		out, err = s.settleInTx(ctx, tx, id, media, s.clock())
 		return err
 	})
 	return out, err
@@ -58,6 +60,9 @@ func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, 
 	meter, err := tx.EnsureMeter(ctx, id) // takes the row lock
 	if err != nil {
 		return LiveCreditSettleResult{}, err
+	}
+	if meter.SettledAt != nil && now.Before(*meter.SettledAt) {
+		now = *meter.SettledAt // never settle through an earlier time than an already committed settlement
 	}
 	if media != nil {
 		// Sample the current ok observations into the append-only history, then settle against the
@@ -106,7 +111,7 @@ func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, 
 			// The previous total is part of the key: the same (total, through) can recur after a
 			// correction, and a key that ignored it would swallow that settlement.
 			IdempotencyKey: domain.LiveCreditKey("lcs:", id.TenantID, id.BusinessSessionID, id.RuntimeSessionID, id.Generation,
-				strconv.FormatInt(meter.BilledMS, 10), strconv.FormatInt(res.LowerMS, 10), throughText(through)),
+				strconv.FormatInt(meter.SettleSeq, 10), strconv.FormatInt(meter.BilledMS, 10), strconv.FormatInt(res.LowerMS, 10), throughText(through)),
 		}
 		if delta < 0 {
 			entry.Kind, entry.Direction, entry.AmountMS, entry.ReasonCode = "adjustment", "credit", -delta, "late_evidence_correction"
@@ -129,11 +134,11 @@ func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, 
 			return LiveCreditSettleResult{}, err
 		}
 	}
-	if err := tx.SaveMeter(ctx, id, res.LowerMS, through, res.Finalized, now); err != nil {
+	if err := tx.SaveMeter(ctx, id, res.LowerMS, through, res.Finalized, delta != 0, now); err != nil {
 		return LiveCreditSettleResult{}, err
 	}
 	meter.BilledMS = res.LowerMS
-	return LiveCreditSettleResult{Billable: res, DeltaMS: delta, Meter: meter}, nil
+	return LiveCreditSettleResult{Billable: res, DeltaMS: delta, Meter: meter, Now: now}, nil
 }
 
 func throughText(t *time.Time) string {

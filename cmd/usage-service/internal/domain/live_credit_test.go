@@ -148,7 +148,7 @@ func TestBillable(t *testing.T) {
 				l := live()
 				l.seq++
 				return l.terminal(300, "normal_end")
-			}(), media: media(10, "me-1"), nowSec: 300 + 600, policy: gateOn, lower: 0, upper: ms(290), end: LiveCreditEndOpen, audits: []string{LiveCreditAuditMissingEvid}},
+			}(), media: media(10, "me-1"), nowSec: 300 + 600, policy: gateOn, lower: 0, upper: ms(290), end: LiveCreditEndOpen, audits: []string{LiveCreditAuditMissingEvid}, finalized: true},
 		{name: "gap filled: everything settles",
 			tl: live().unusable("ui:u1", 40, 60, "runtime").terminal(300, "normal_end"), media: media(10, "me-1"),
 			nowSec: 900, policy: gateOn, lower: ms(290 - 20), upper: ms(290 - 20), end: LiveCreditEndTerminal, finalized: true},

@@ -15,6 +15,7 @@ const (
 	LeaseDeniedClosed    = "session_closed"
 	LeaseDeniedExpired   = "lease_expired"
 	LeaseDeniedFinal     = "final_lease_issued"
+	LeaseDeniedGap       = "evidence_gap_unresolved"
 )
 
 // LiveCreditLeases issues and renews bounded budget leases and keeps the grant ledger (D4).
@@ -74,7 +75,6 @@ func (s *LiveCreditLeases) IssueLease(ctx context.Context, req LeaseRequest) (Le
 	if err != nil {
 		return LeaseDecision{}, fmt.Errorf("read media evidence: %w", err)
 	}
-	now := s.clock()
 	var decision LeaseDecision
 	err = s.store.InTenantTx(ctx, id.TenantID, func(tx LiveCreditTx) error {
 		if err := tx.LockTenant(ctx); err != nil {
@@ -89,11 +89,13 @@ func (s *LiveCreditLeases) IssueLease(ctx context.Context, req LeaseRequest) (Le
 			decision = LeaseDecision{Granted: true, Lease: prior, Replayed: true}
 			return nil
 		}
-		if err := tx.ExpireLeases(ctx, now); err != nil {
+		// now is read inside the transaction, after the tenant lock; settlement may clamp it forward.
+		settled, err := s.settlement.settleInTx(ctx, tx, id, media, s.clock())
+		if err != nil {
 			return err
 		}
-		settled, err := s.settlement.settleInTx(ctx, tx, id, media, now)
-		if err != nil {
+		now := settled.Now
+		if err := tx.ExpireLeases(ctx, now); err != nil {
 			return err
 		}
 		deny := func(reason string) error { decision = LeaseDecision{Reason: reason}; return nil }
@@ -101,6 +103,9 @@ func (s *LiveCreditLeases) IssueLease(ctx context.Context, req LeaseRequest) (Le
 		// or not accounting has finalized yet. A lapse of the lease itself is lease_expired below.
 		if settled.Billable.Closed {
 			return deny(LeaseDeniedClosed)
+		}
+		if settled.Billable.GapDecided {
+			return deny(LeaseDeniedGap) // an unresolved evidence gap past the wait: nothing more is leased
 		}
 		prev, err := tx.LatestLease(ctx, id)
 		if err != nil {
@@ -167,7 +172,7 @@ func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self 
 		if m.Identity == self {
 			upper = selfSettled.Billable.UpperMS
 		} else {
-			media, err := s.media.MediaEvidence(ctx, m.Identity)
+			media, err := tx.MediaEvidence(ctx, m.Identity) // same transaction: no second pool connection
 			if err != nil {
 				return 0, fmt.Errorf("read media evidence: %w", err)
 			}

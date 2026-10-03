@@ -105,6 +105,8 @@ type LiveCreditMeter struct {
 	SettledThrough *time.Time
 	StopState      string
 	FinalizedAt    *time.Time
+	SettledAt      *time.Time // the injected clock of the last settlement
+	SettleSeq      int64
 }
 
 type LiveCreditEntry struct {
@@ -144,7 +146,10 @@ type LiveCreditStore interface {
 type LiveCreditTx interface {
 	LockTenant(ctx context.Context) error
 	EnsureMeter(ctx context.Context, id domain.LiveCreditIdentity) (LiveCreditMeter, error)
-	SaveMeter(ctx context.Context, id domain.LiveCreditIdentity, billedMS int64, settledThrough *time.Time, finalized bool, now time.Time) error
+	SaveMeter(ctx context.Context, id domain.LiveCreditIdentity, billedMS int64, settledThrough *time.Time, finalized, bumpSeq bool, now time.Time) error
+	// MediaEvidence reads the 010 projection through THIS transaction: opening a second pool
+	// connection while holding the tenant lock can deadlock a small pool.
+	MediaEvidence(ctx context.Context, id domain.LiveCreditIdentity) (*domain.LiveCreditMedia, error)
 	SetStopState(ctx context.Context, id domain.LiveCreditIdentity, state string) error
 	OpenTenantMeters(ctx context.Context) ([]LiveCreditMeter, error)
 	AcceptedEvidence(ctx context.Context, id domain.LiveCreditIdentity) ([]domain.LiveCreditEvidence, error)

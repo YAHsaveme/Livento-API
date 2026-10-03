@@ -110,6 +110,9 @@ type BillableResult struct {
 	// Closed is true when the evidence shows the session reached phase:ending or a terminal
 	// (at or before now), whatever the accounting state: no lease may be issued after it.
 	Closed bool
+	// GapDecided is true when a sequence gap stayed unresolved past the reconciliation wait (H4):
+	// the unbilled_missing_evidence audit is due and the meter is decided, not open forever.
+	GapDecided bool
 }
 
 type liveCreditView struct {
@@ -175,12 +178,13 @@ func Billable(in BillableInput) BillableResult {
 		first := ev[k].OccurredAt
 		if !in.Now.Before(first.Add(in.Policy.ReconciliationWait)) {
 			res.Audits = append(res.Audits, LiveCreditAuditMissingEvid)
+			res.GapDecided = true
 		}
 	}
 	if res.UpperMS < res.LowerMS {
 		res.UpperMS = res.LowerMS
 	}
-	res.Finalized = reason != LiveCreditEndOpen && !gapOpen && !unknownPending && !corroborationPending
+	res.Finalized = res.GapDecided || (reason != LiveCreditEndOpen && !gapOpen && !unknownPending && !corroborationPending)
 	res.Closed = all.end != nil && !all.end.After(in.Now)
 	return res
 }

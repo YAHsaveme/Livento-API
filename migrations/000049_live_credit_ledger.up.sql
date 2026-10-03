@@ -102,6 +102,11 @@ CREATE TABLE live_credit_session_meters (
     -- Set by an accepted intake row in the SAME transaction, cleared by the settlement that reads it:
     -- late evidence for a finalized meter is never lost to a crash between intake and settlement.
     needs_settle BOOLEAN NOT NULL DEFAULT false,
+    -- The injected clock of the last settlement: a later settler never settles through an earlier now.
+    settled_at TIMESTAMP WITH TIME ZONE,
+    -- Counts settlements that appended a ledger entry; part of the settlement idempotency key so a
+    -- total that recurs after correction cycles cannot collide with an earlier key.
+    settle_seq BIGINT NOT NULL DEFAULT 0,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (tenant_id, business_session_id, runtime_session_id, generation),
@@ -175,6 +180,16 @@ FOR EACH ROW EXECUTE FUNCTION prevent_billing_usage_mutation();
 CREATE TRIGGER trg_live_credit_health_no_delete
 BEFORE DELETE ON live_credit_health_observations
 FOR EACH ROW EXECUTE FUNCTION prevent_billing_usage_mutation();
+-- TRUNCATE bypasses row triggers: block it too.
+CREATE TRIGGER trg_live_credit_intake_no_truncate
+BEFORE TRUNCATE ON live_credit_evidence_intake
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_billing_usage_mutation();
+CREATE TRIGGER trg_live_credit_ledger_no_truncate
+BEFORE TRUNCATE ON live_credit_ledger_entries
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_billing_usage_mutation();
+CREATE TRIGGER trg_live_credit_health_no_truncate
+BEFORE TRUNCATE ON live_credit_health_observations
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_billing_usage_mutation();
 CREATE TRIGGER trg_live_credit_ledger_no_update
 BEFORE UPDATE ON live_credit_ledger_entries
 FOR EACH ROW EXECUTE FUNCTION prevent_billing_usage_mutation();

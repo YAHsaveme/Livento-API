@@ -122,8 +122,9 @@ func newLCEnv(t *testing.T, mutate func(*usecase.LiveCreditConfig)) *lcEnv {
 		}
 	}
 	// Tests share one database and every pass scans all pending rows: start each from a clean slate.
-	// TRUNCATE does not fire the append-only row triggers; nothing but a test may do this.
-	e.exec(`TRUNCATE live_credit_leases, live_credit_session_meters, live_credit_ledger_entries, live_credit_evidence_intake, live_credit_health_observations`)
+	// The append-only triggers (row and TRUNCATE) are disabled for this cleanup only, by a superuser
+	// session in replica mode; nothing but a test may do this.
+	e.resetLiveCreditTables()
 	e.exec(`DELETE FROM webhook_events WHERE source = 'ai_runtime'`)
 	e.build()
 	return e
@@ -369,4 +370,25 @@ func (e *lcEnv) intakeStatus(id domain.LiveCreditIdentity) map[string]int {
 
 func (e *lcEnv) mediaFor(s lcSession, firstSec int, id string) {
 	e.media.set(s.LiveCreditIdentity, &domain.LiveCreditMedia{MediaEvidenceID: id, FirstBroadcastAt: e.at(firstSec)})
+}
+
+func (e *lcEnv) resetLiveCreditTables() {
+	e.t.Helper()
+	ctx := context.Background()
+	tx, err := e.admin.Begin(ctx)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, table := range []string{"live_credit_leases", "live_credit_session_meters", "live_credit_ledger_entries", "live_credit_evidence_intake", "live_credit_health_observations"} {
+		if _, err := tx.Exec(ctx, `DELETE FROM `+table); err != nil {
+			e.t.Fatalf("%s: %v", table, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		e.t.Fatal(err)
+	}
 }

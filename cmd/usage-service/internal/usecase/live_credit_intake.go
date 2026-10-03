@@ -31,8 +31,8 @@ func NewLiveCreditIntake(store LiveCreditStore, settlement *LiveCreditSettlement
 }
 
 type LiveCreditPassStats struct {
-	Read, Skipped, Settled int
-	ByStatus               map[string]int
+	Read, Skipped, Settled, Failed int
+	ByStatus                       map[string]int
 }
 
 // RunOnce is one worker pass: intake the pending rows, then settle every identity that gained an
@@ -50,7 +50,10 @@ func (w *LiveCreditIntake) RunOnce(ctx context.Context) (LiveCreditPassStats, er
 		stats.Read++
 		rec, skip, err := w.decide(ctx, row, now)
 		if err != nil {
-			return stats, err
+			// one row's failure must not block every tenant's intake: log, count, continue
+			w.logger.Error("live credit intake decide failed", "webhook_event_id", row.WebhookEventID, "error", err)
+			stats.Failed++
+			continue
 		}
 		if skip {
 			stats.Skipped++
@@ -58,7 +61,9 @@ func (w *LiveCreditIntake) RunOnce(ctx context.Context) (LiveCreditPassStats, er
 		}
 		status, err := w.store.RecordIntake(ctx, rec, now)
 		if err != nil {
-			return stats, fmt.Errorf("record intake %s: %w", row.WebhookEventID, err)
+			w.logger.Error("live credit intake record failed", "webhook_event_id", row.WebhookEventID, "tenant_id", row.TenantID, "error", err)
+			stats.Failed++
+			continue
 		}
 		stats.ByStatus[status]++
 		if status == IntakeConflict {

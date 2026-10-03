@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	usageconfig "github.com/livento/livento/cmd/usage-service/internal/config"
 	usageconsumer "github.com/livento/livento/cmd/usage-service/internal/delivery/consumer"
@@ -78,7 +79,9 @@ func main() {
 	billingConsumer := usageconsumer.NewBillingConsumer(billingUsecase, logger)
 	startUsageConsumers(rootCtx, cfg, billingConsumer.Handle, logger)
 
-	router := buildRouter(cfg, dbPool, budgetHandler)
+	liveCreditHandler := startLiveCredit(rootCtx, cfg, dbPool, logger)
+
+	router := buildRouter(cfg, dbPool, budgetHandler, liveCreditHandler)
 	addr := fmt.Sprintf(":%s", cfg.Port)
 	if err := httpserver.Run(rootCtx, addr, router, logger, cfg.ReadHeaderTimeout, cfg.ReadTimeout, cfg.WriteTimeout, cfg.IdleTimeout, cfg.ShutdownTimeout); err != nil {
 		logger.Error("usage-service server error", "error", err)
@@ -147,7 +150,32 @@ func runUsageConsumer(ctx context.Context, kafkaCfg pkgconfig.KafkaConfig, topic
 	}
 }
 
-func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.BudgetHandler) chi.Router {
+// startLiveCredit wires P0-FB-018 only when LIVE_CREDIT_ENABLED is set. Disabled, it returns nil:
+// no worker runs, no route is mounted and no Live Credit table is touched.
+func startLiveCredit(ctx context.Context, cfg usageconfig.Config, db *pgxpool.Pool, logger *slog.Logger) *usagehttp.LiveCreditHandler {
+	if !cfg.LiveCreditEnabled {
+		logger.Info("live credit disabled")
+		return nil
+	}
+	creditCfg := usecase.LiveCreditConfig{
+		BillingStartEnabled: cfg.LiveCreditBillingStartEnabled, ClosingReserveMS: int64(cfg.LiveCreditClosingReserveMS),
+		LeaseMS: int64(cfg.LiveCreditLeaseMS), ReconciliationWait: cfg.LiveCreditReconciliationWait,
+		HealthStaleness: time.Duration(cfg.LiveCreditHealthStalenessMS) * time.Millisecond, IntakeBatch: cfg.LiveCreditIntakeBatch,
+	}
+	repo := repository.NewPostgresLiveCreditRepository(db)
+	settlement := usecase.NewLiveCreditSettlement(repo, repo, creditCfg, nil)
+	intake := usecase.NewLiveCreditIntake(repo, settlement, creditCfg, nil, logger)
+	leases := usecase.NewLiveCreditLeases(repo, settlement, repo, creditCfg, nil)
+	go usecase.RunLiveCreditWorker(ctx, intake, cfg.LiveCreditPollInterval, logger)
+	logger.Info("live credit enabled",
+		"billing_start_enabled", cfg.LiveCreditBillingStartEnabled,
+		"closing_reserve_ms", cfg.LiveCreditClosingReserveMS,
+		"closing_reserve_note", "DR-CONFIG-001 temporary default, needs Anh confirmation",
+	)
+	return usagehttp.NewLiveCreditHandler(leases, cfg.LiveCreditInternalSecret)
+}
+
+func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.BudgetHandler, liveCreditHandler *usagehttp.LiveCreditHandler) chi.Router {
 	r := chi.NewRouter()
 	r.Use(chimiddleware.RequestID)
 	r.Use(pkgmiddleware.TrustedRealIP(strings.EqualFold(pkgconfig.GetEnv("APP_ENV", "development"), "production")))
@@ -190,6 +218,16 @@ func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.B
 		})
 		r.Post("/internal/v1/budget/evaluate", budgetHandler.Evaluate)
 		r.Post("/internal/v1/budget/reservations/{requestID}/release", budgetHandler.Release)
+	}
+
+	if liveCreditHandler != nil {
+		r.Route("/api/v1/workspaces/{tenantID}/live-credits", func(r chi.Router) {
+			r.Use(pkgmiddleware.Auth(pkgconfig.LoadJWTConfig()))
+			r.Use(pkgmiddleware.WorkspaceContext)
+			r.Get("/summary", liveCreditHandler.GetSummary)
+		})
+		r.Post("/internal/v1/live-credits/leases", liveCreditHandler.IssueLease)
+		r.Post("/internal/v1/live-credits/grants", liveCreditHandler.Grant)
 	}
 
 	return r

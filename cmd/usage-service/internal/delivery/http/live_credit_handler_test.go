@@ -1,0 +1,126 @@
+package httpdelivery
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/livento/livento/cmd/usage-service/internal/usecase"
+	"github.com/livento/livento/pkg/middleware"
+)
+
+type liveCreditStub struct {
+	lease    usecase.LeaseRequest
+	decision usecase.LeaseDecision
+	err      error
+	grants   int
+}
+
+func (s *liveCreditStub) IssueLease(_ context.Context, r usecase.LeaseRequest) (usecase.LeaseDecision, error) {
+	s.lease = r
+	return s.decision, s.err
+}
+func (s *liveCreditStub) Grant(context.Context, string, int64, string, string, string) (int64, bool, error) {
+	s.grants++
+	return 5000, false, s.err
+}
+func (s *liveCreditStub) Summary(context.Context, string) (usecase.LiveCreditSummary, error) {
+	return usecase.LiveCreditSummary{BalanceMS: 7, Sessions: []usecase.LiveCreditSessionSummary{{BusinessSessionID: "b", StopState: "entitlement_exhausted"}}}, s.err
+}
+
+const leaseBody = `{"tenant_id":"11111111-1111-4111-8111-111111111111","business_session_id":"b","runtime_session_id":"r","generation":"g","request_key":"k"}`
+
+func serve(h *LiveCreditHandler, path, secret, body string) *httptest.ResponseRecorder {
+	router := chi.NewRouter()
+	router.Post("/internal/v1/live-credits/leases", h.IssueLease)
+	router.Post("/internal/v1/live-credits/grants", h.Grant)
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	if secret != "" {
+		req.Header.Set("X-Livento-Internal-Secret", secret)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestLiveCreditInternalRoutesRefuseWithoutTheSecret(t *testing.T) {
+	stub := &liveCreditStub{}
+	for _, path := range []string{"/internal/v1/live-credits/leases", "/internal/v1/live-credits/grants"} {
+		if rec := serve(NewLiveCreditHandler(stub, ""), path, "anything", leaseBody); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s: an empty configured secret refuses every call (503), got %d", path, rec.Code)
+		}
+		if rec := serve(NewLiveCreditHandler(stub, "  "), path, "", leaseBody); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s: a blank secret is empty, got %d", path, rec.Code)
+		}
+		if rec := serve(NewLiveCreditHandler(stub, "s3cret"), path, "", leaseBody); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: a missing header is refused, got %d", path, rec.Code)
+		}
+		if rec := serve(NewLiveCreditHandler(stub, "s3cret"), path, "wrong", leaseBody); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: a wrong secret is refused, got %d", path, rec.Code)
+		}
+	}
+	if stub.grants != 0 || stub.lease.RequestKey != "" {
+		t.Fatal("an unauthenticated call must never reach the use case")
+	}
+}
+
+func TestLiveCreditLeaseRouteMapsDecisions(t *testing.T) {
+	granted := &liveCreditStub{decision: usecase.LeaseDecision{Granted: true, Lease: &usecase.LiveCreditLease{LeaseID: "L1", Sequence: 4, GrantedMS: 60000, GrantedUntil: time.Date(2026, 10, 2, 3, 1, 0, 0, time.UTC)}}}
+	rec := serve(NewLiveCreditHandler(granted, "s"), "/internal/v1/live-credits/leases", "s", leaseBody)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"decision":"granted"`) || !strings.Contains(rec.Body.String(), `"sequence":4`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if granted.lease.Identity.Generation != "g" || granted.lease.RequestKey != "k" {
+		t.Fatalf("request mapping: %+v", granted.lease)
+	}
+	denied := &liveCreditStub{decision: usecase.LeaseDecision{Reason: usecase.LeaseDeniedExhausted}}
+	rec = serve(NewLiveCreditHandler(denied, "s"), "/internal/v1/live-credits/leases", "s", leaseBody)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"decision":"denied"`) || !strings.Contains(rec.Body.String(), "entitlement_exhausted") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	stale := &liveCreditStub{err: usecase.ErrLiveCreditStale}
+	if rec = serve(NewLiveCreditHandler(stale, "s"), "/internal/v1/live-credits/leases", "s", leaseBody); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "stale_generation") {
+		t.Fatalf("a stale identity is a 409 stale_generation: %d %s", rec.Code, rec.Body)
+	}
+	if rec = serve(NewLiveCreditHandler(granted, "s"), "/internal/v1/live-credits/leases", "s", `{"unknown":1}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown fields are refused: %d", rec.Code)
+	}
+}
+
+func TestLiveCreditGrantRoute(t *testing.T) {
+	stub := &liveCreditStub{}
+	rec := serve(NewLiveCreditHandler(stub, "s"), "/internal/v1/live-credits/grants", "s",
+		`{"tenant_id":"11111111-1111-4111-8111-111111111111","amount_ms":1000,"actor_id":"ops","reason":"test","grant_key":"k"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"balance_ms":5000`) || stub.grants != 1 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	bad := &liveCreditStub{err: usecase.ErrLiveCreditInvalid}
+	if rec = serve(NewLiveCreditHandler(bad, "s"), "/internal/v1/live-credits/grants", "s", `{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("%d", rec.Code)
+	}
+}
+
+func TestLiveCreditSummaryIsTenantScoped(t *testing.T) {
+	h := NewLiveCreditHandler(&liveCreditStub{}, "s")
+	call := func(allowed []string) *httptest.ResponseRecorder {
+		router := chi.NewRouter()
+		router.Get("/api/v1/workspaces/{tenantID}/live-credits/summary", h.GetSummary)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/11111111-1111-4111-8111-111111111111/live-credits/summary", nil)
+		req = req.WithContext(context.WithValue(req.Context(), middleware.TenantIDsKey, allowed))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call([]string{"someone-else"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("a tenant the caller does not belong to is refused: %d", rec.Code)
+	}
+	rec := call([]string{"11111111-1111-4111-8111-111111111111"})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"unit":"ms"`) || !strings.Contains(rec.Body.String(), `"stop_reason":"entitlement_exhausted"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}

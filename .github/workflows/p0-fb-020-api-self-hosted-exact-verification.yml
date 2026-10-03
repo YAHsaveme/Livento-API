@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: b8570781c43ae1b77ae7c8d0bec162b62061e958
+  CANDIDATE_SHA: 514d7ee083390aafc0c32b058ae02dbd0a01e942
 
 jobs:
 
@@ -575,7 +575,7 @@ jobs:
           (cd cmd/stream-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/stream.log")
           (cd cmd/ai-connector-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/ai.log")
           (cd cmd/moderation-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/moderation.log")
-          if grep -E -- '--- SKIP: (TestP0Media|TestEgress|TestCancelWithEndedRequestContext|TestWithGoLiveLock|TestWithEgress|TestPostgresAI|TestReviewStaleWorker|TestExecutionCommand|TestRealHTTP.*/postgres|TestTerminal|TestPostgres(Gate|Decide|NotDelivered|Relay|Count|Session)|TestMigration000048|TestFailureSupervisorPostgres|TestP0MediaInterval|TestP0MediaLastObserved)' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/moderation.log"; then
+          if grep -E -- '--- SKIP: (TestP0Media|TestEgress|TestCancelWithEndedRequestContext|TestWithGoLiveLock|TestWithEgress|TestPostgresAI|TestReviewStaleWorker|TestExecutionCommand|TestRealHTTP.*/postgres|TestTerminal|TestPostgres(Gate|Decide|NotDelivered|Relay|Count|Session)|TestMigration000048|TestFailureSupervisorPostgres|TestP0MediaInterval|TestP0MediaLastObserved|TestP0MediaLastObserved)' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/moderation.log"; then
             echo "A Postgres-backed fence test was skipped" >&2
             exit 1
           fi
@@ -839,7 +839,7 @@ jobs:
         run: |
           set -euo pipefail
           (cd cmd/usage-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/usage.log")
-          if grep -E -- '--- SKIP: (TestAStaleLiveness|TestReplayOfAnEarlier|TestAnySupervisor|TestLateSupervisor|TestSupervisorAwareness|TestLostRuntime|TestLiveness|TestOnlyASupervisor|TestIntake|TestSettlement|TestLease|TestGrant|TestConcurrent|TestObservation|TestMeterStays|TestLateEvidence|TestStandalone|TestPoison|TestOneRow|TestADelayed|TestUnresolved|TestAppendOnly|TestDatabaseRefused|TestSummaryAndTenantIsolation|TestLedgerShape|TestVendorLedger|TestPostgresMediaEvidence|TestLiveCreditRoutesEndToEnd)' "$RUNNER_TEMP/usage.log"; then
+          if grep -E -- '--- SKIP: (TestLivenessThatStopped|TestLivenessContinuity|TestAStaleLiveness|TestReplayOfAnEarlier|TestAnySupervisor|TestLateSupervisor|TestSupervisorAwareness|TestLostRuntime|TestLiveness|TestOnlyASupervisor|TestIntake|TestSettlement|TestLease|TestGrant|TestConcurrent|TestObservation|TestMeterStays|TestLateEvidence|TestStandalone|TestPoison|TestOneRow|TestADelayed|TestUnresolved|TestAppendOnly|TestDatabaseRefused|TestSummaryAndTenantIsolation|TestLedgerShape|TestVendorLedger|TestPostgresMediaEvidence|TestLiveCreditRoutesEndToEnd)' "$RUNNER_TEMP/usage.log"; then
             echo "A Live Credit Postgres-backed test was skipped" >&2
             exit 1
           fi

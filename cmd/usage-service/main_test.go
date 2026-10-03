@@ -60,7 +60,21 @@ func TestLiveCreditRoutesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer super.Close()
-	tenant, owner, host, config, stream, gen := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "g-http"
+	var role string
+	if err := app.QueryRow(ctx, `SELECT current_user`).Scan(&role); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []string{
+		`GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries, live_credit_health_observations TO ` + role,
+		`GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO ` + role,
+		`GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO ` + role,
+		`GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO ` + role,
+	} {
+		if _, err := super.Exec(ctx, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tenant, owner, host, config, stream, gen :=uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "g-http"
 	for _, q := range [][]any{
 		{`INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')`, owner, owner + "@018.test"},
 		{`INSERT INTO tenants (id, name, slug, created_by) VALUES ($1, 'T', $2, $3)`, tenant, "t-" + tenant, owner},

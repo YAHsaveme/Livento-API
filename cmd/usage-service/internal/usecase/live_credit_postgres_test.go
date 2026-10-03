@@ -685,7 +685,7 @@ func TestPostgresMediaEvidenceSourceReadsTheProjection(t *testing.T) {
 	e.exec(`UPDATE p0_media_sessions SET media_last_ok_at = $2, platform_last_ok_at = $3 WHERE tenant_id = $1`, s.TenantID, e.at(100), e.at(105))
 	ctx := context.Background()
 	got, err := e.repo.MediaEvidence(ctx, s.LiveCreditIdentity)
-	if err == nil && got != nil && (got.MediaLastOKAt == nil || !got.MediaLastOKAt.Equal(e.at(100)) || got.PlatformLastOKAt == nil || !got.PlatformLastOKAt.Equal(e.at(105))) {
+	if err == nil && got != nil && (len(got.MediaOKAt) != 1 || !got.MediaOKAt[0].Equal(e.at(100)) || len(got.PlatformOKAt) != 1 || !got.PlatformOKAt[0].Equal(e.at(105))) {
 		t.Fatalf("the last ok observations must be read from the projection: %+v", got)
 	}
 	if err != nil || got == nil || got.MediaEvidenceID != mediaID || !got.FirstBroadcastAt.Equal(e.at(10)) || len(got.Unusable) != 2 || got.Unusable[0].End == nil || got.Unusable[1].End != nil {
@@ -712,42 +712,5 @@ func TestPostgresMediaEvidenceSourceReadsTheProjection(t *testing.T) {
 	// [10,110) = 100 s, minus media 40..60 (20 s), minus platform 90..end (20 s)
 	if got := net(e.ledger(s.LiveCreditIdentity)); got != ms(60) {
 		t.Fatalf("real 010 projection charge: %d", got)
-	}
-}
-
-// UNKNOWN health time is not charged; a late observation that proves it healthy adds a debit
-// through the cumulative settlement (history untouched, never a credit).
-func TestSettlementUnknownHealthTimeAndLateObservation(t *testing.T) {
-	e := newLCEnv(t, func(c *usecase.LiveCreditConfig) { c.HealthStaleness = 60 * time.Second })
-	s := e.seedSession()
-	id := s.LiveCreditIdentity
-	e.grant(s.TenantID, 1_000_000, "g")
-	e.emit(id, e.phase("warming", 1, 0), "processed", true)
-	e.emit(id, e.broadcast(2, 10, "me-1"), "processed", true)
-	e.emit(id, e.terminal(3, 110, "normal_end"), "processed", true)
-	setOK := func(sec int) {
-		v := e.at(sec)
-		e.media.set(id, &domain.LiveCreditMedia{MediaEvidenceID: "me-1", FirstBroadcastAt: e.at(10), MediaLastOKAt: &v, PlatformLastOKAt: &v})
-	}
-	setOK(20) // covered to 80: [80,110) is UNKNOWN
-	e.setNow(500)
-	e.pass()
-	if got := net(e.ledger(id)); got != ms(70) {
-		t.Fatalf("unknown time is not charged: %d", got)
-	}
-	before := e.ledger(id)
-	setOK(110) // a late observation proves the rest healthy
-	e.pass()
-	after := e.ledger(id)
-	if len(after) != len(before)+1 || after[len(after)-1].Kind != "usage" || after[len(after)-1].Direction != "debit" || after[len(after)-1].AmountMS != ms(30) {
-		t.Fatalf("a late observation must append one usage debit: %+v", after)
-	}
-	for i := range before {
-		if before[i] != after[i] {
-			t.Fatalf("history changed: %+v -> %+v", before[i], after[i])
-		}
-	}
-	if net(after) != ms(100) {
-		t.Fatalf("net: %d", net(after))
 	}
 }

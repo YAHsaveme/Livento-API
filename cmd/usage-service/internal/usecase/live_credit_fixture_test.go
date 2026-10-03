@@ -63,7 +63,7 @@ func lcPool(t *testing.T, key string, conns int32) *pgxpool.Pool {
 // The grant set the runbook documents for the usage-service role. The suite applies it, so a
 // passing run proves that set is sufficient.
 var appGrants = []string{
-	`GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries TO %[1]s`,
+	`GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries, live_credit_health_observations TO %[1]s`,
 	`GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO %[1]s`,
 	`GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO %[1]s`,
 	`GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO %[1]s`,
@@ -123,7 +123,7 @@ func newLCEnv(t *testing.T, mutate func(*usecase.LiveCreditConfig)) *lcEnv {
 	}
 	// Tests share one database and every pass scans all pending rows: start each from a clean slate.
 	// TRUNCATE does not fire the append-only row triggers; nothing but a test may do this.
-	e.exec(`TRUNCATE live_credit_leases, live_credit_session_meters, live_credit_ledger_entries, live_credit_evidence_intake`)
+	e.exec(`TRUNCATE live_credit_leases, live_credit_session_meters, live_credit_ledger_entries, live_credit_evidence_intake, live_credit_health_observations`)
 	e.exec(`DELETE FROM webhook_events WHERE source = 'ai_runtime'`)
 	e.build()
 	return e

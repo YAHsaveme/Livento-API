@@ -16,6 +16,7 @@ COGS ledger (`billing_usage_*`), the USD budget guard, `ConsumeEntitlement`, ai-
 | `LIVE_CREDIT_CLOSING_RESERVE_MS` | `120000` | **DR-CONFIG-001 TEMPORARY default. Needs Anh's confirmation: it moves the stop point.** Kept back from every non-final lease; the size of the final lease. |
 | `LIVE_CREDIT_LEASE_MS` | `60000` | Lease length. DR-CONFIG-001 implementation default. |
 | `LIVE_CREDIT_RECONCILIATION_WAIT` | `10m` | Bounded wait before an unresolved sequence gap (H4), a missing corroboration (H5), or an unbound runtime session is decided. |
+| `LIVE_CREDIT_HEALTH_STALENESS_MS` | `60000` | Ok-observation horizon for UNKNOWN media/platform time (below). **DR-CONFIG-001 TEMPORARY, needs Anh's confirmation.** `0` disables the UNKNOWN subtraction. |
 | `LIVE_CREDIT_POLL_INTERVAL` / `LIVE_CREDIT_INTAKE_BATCH` | `10s` / `100` | Worker cadence and rows per pass. |
 
 Grace cap is **0** (disabled, H3) and is not configurable in this slice: there is no unbilled-grace accounting.
@@ -78,12 +79,25 @@ row alone.
 Runtime `first_ai_broadcast` row with the same `media_evidence_id`; the start instant is the API's
 `first_broadcast_at`. Test double: `fakeMedia` in the usecase tests.
 
-Gap, stated precisely: `p0_media_sessions.media_last_ok_at` / `platform_last_ok_at` mean "last positively
-observed healthy"; 010 documents any time neither inside an interval nor covered by them as UNKNOWN, not
-billable-healthy. This slice subtracts only recorded unusable intervals (an open one is closed at the end) and does
-**not** subtract UNKNOWN windows, because no observation cadence is frozen. Until Main Management decides that rule,
-UNKNOWN media time between observations is charged. That favors the provider over the merchant, which is the
-reason billing start stays gated.
+UNKNOWN health time (Main Management decision): missing health evidence is never proof of billable health.
+The **charge** (lower bound) subtracts recorded unusable intervals **and** UNKNOWN windows, where UNKNOWN is media
+or platform time not covered by an ok observation within `LIVE_CREDIT_HEALTH_STALENESS_MS`
+(`media_last_ok_at` / `platform_last_ok_at` from 010). A source never observed is unknown throughout; the staler of
+the two sources decides; `0` disables the subtraction. The **enforcement upper bound never subtracts UNKNOWN time**
+(no free continuation). It is computed in the pure `Billable` function on the injected clock.
+
+* Direction of corrections: a late observation that proves subtracted time healthy makes the charge grow, which the
+  cumulative settlement appends as a new `usage` debit (history untouched). A newly recorded unusable interval
+  makes it shrink, appended as a `late_evidence_correction` credit. The safe-for-merchant rule is that time is
+  charged only once health is evidenced; both directions are append-only. A meter whose charge was reduced by
+  UNKNOWN time stays open for the reconciliation wait after the session end so a late observation can still settle.
+* Limits: 010 keeps only the latest observation, so a gap between two observations that is later followed by a
+  fresh one cannot be seen and counts as covered; only the tail after `last_ok + horizon` is unknown. The Runtime
+  evidence of C-USAGE-EVIDENCE-001 v1 has no periodic ok observation (only `unusable_ended`), so Runtime-side
+  UNKNOWN time cannot be derived: it needs a Runtime heartbeat kind (a 017 amendment). Until then the Runtime side
+  subtracts recorded `unusable` intervals only.
+* `LIVE_CREDIT_HEALTH_STALENESS_MS` default 60000 is **DR-CONFIG-001 TEMPORARY and needs Anh's confirmation**.
+  Billing start stays gated off by default.
 
 ## Database
 

@@ -30,6 +30,7 @@ type Config struct {
 	LiveCreditClosingReserveMS    int           // DR-CONFIG-001 TEMPORARY, needs Anh's confirmation (H3)
 	LiveCreditLeaseMS             int           // DR-CONFIG-001 default
 	LiveCreditReconciliationWait  time.Duration // H4/H5 bounded wait
+	LiveCreditHealthStalenessMS   int           // DR-CONFIG-001 TEMPORARY, needs Anh's confirmation; 0 disables UNKNOWN subtraction
 	LiveCreditPollInterval        time.Duration
 	LiveCreditIntakeBatch         int
 }
@@ -56,6 +57,7 @@ func Load() Config {
 		LiveCreditClosingReserveMS:    pkgconfig.GetEnvInt("LIVE_CREDIT_CLOSING_RESERVE_MS", 120000),
 		LiveCreditLeaseMS:             pkgconfig.GetEnvInt("LIVE_CREDIT_LEASE_MS", 60000),
 		LiveCreditReconciliationWait:  pkgconfig.GetEnvDuration("LIVE_CREDIT_RECONCILIATION_WAIT", 10*time.Minute),
+		LiveCreditHealthStalenessMS:   pkgconfig.GetEnvInt("LIVE_CREDIT_HEALTH_STALENESS_MS", 60000),
 		LiveCreditPollInterval:        pkgconfig.GetEnvDuration("LIVE_CREDIT_POLL_INTERVAL", 10*time.Second),
 		LiveCreditIntakeBatch:         pkgconfig.GetEnvInt("LIVE_CREDIT_INTAKE_BATCH", 100),
 	}

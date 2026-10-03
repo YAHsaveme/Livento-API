@@ -216,9 +216,9 @@ func (r *PostgresLiveCreditRepository) MediaEvidence(ctx context.Context, id dom
 	err = r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
 		var m domain.LiveCreditMedia
 		err := tx.QueryRow(ctx, `
-SELECT media_evidence_id, first_broadcast_at FROM p0_media_evidence_v1
+SELECT media_evidence_id, first_broadcast_at, media_last_ok_at, platform_last_ok_at FROM p0_media_evidence_v1
  WHERE tenant_id = $1 AND business_session_id = $2 AND runtime_session_id = $3 AND generation = $4`,
-			id.TenantID, session, id.RuntimeSessionID, id.Generation).Scan(&m.MediaEvidenceID, &m.FirstBroadcastAt)
+			id.TenantID, session, id.RuntimeSessionID, id.Generation).Scan(&m.MediaEvidenceID, &m.FirstBroadcastAt, &m.MediaLastOKAt, &m.PlatformLastOKAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

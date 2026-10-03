@@ -159,7 +159,8 @@ func startLiveCredit(ctx context.Context, cfg usageconfig.Config, db *pgxpool.Po
 	}
 	creditCfg := usecase.LiveCreditConfig{
 		BillingStartEnabled: cfg.LiveCreditBillingStartEnabled, ClosingReserveMS: int64(cfg.LiveCreditClosingReserveMS),
-		LeaseMS: int64(cfg.LiveCreditLeaseMS), ReconciliationWait: cfg.LiveCreditReconciliationWait, IntakeBatch: cfg.LiveCreditIntakeBatch,
+		LeaseMS: int64(cfg.LiveCreditLeaseMS), ReconciliationWait: cfg.LiveCreditReconciliationWait,
+		HealthStaleness: time.Duration(cfg.LiveCreditHealthStalenessMS) * time.Millisecond, IntakeBatch: cfg.LiveCreditIntakeBatch,
 	}
 	repo := repository.NewPostgresLiveCreditRepository(db)
 	settlement := usecase.NewLiveCreditSettlement(repo, repo, creditCfg, nil)

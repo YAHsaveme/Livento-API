@@ -33,12 +33,15 @@ type LiveCreditConfig struct {
 	// ReconciliationWait is how long an unresolved sequence gap, or a start missing its
 	// corroboration, may wait before it is audited as unbilled (H4, H5).
 	ReconciliationWait time.Duration
+	// HealthStaleness is the ok-observation horizon for UNKNOWN media/platform time (0 disables).
+	// DR-CONFIG-001 TEMPORARY default 60s (set by the env loader); needs Anh's confirmation.
+	HealthStaleness time.Duration
 	// IntakeBatch bounds the rows one worker pass reads.
 	IntakeBatch int
 }
 
 func (c LiveCreditConfig) policy() domain.LiveCreditPolicy {
-	return domain.LiveCreditPolicy{BillingStartEnabled: c.BillingStartEnabled, ReconciliationWait: c.ReconciliationWait}
+	return domain.LiveCreditPolicy{BillingStartEnabled: c.BillingStartEnabled, ReconciliationWait: c.ReconciliationWait, HealthStaleness: c.HealthStaleness}
 }
 
 func (c LiveCreditConfig) withDefaults() LiveCreditConfig {

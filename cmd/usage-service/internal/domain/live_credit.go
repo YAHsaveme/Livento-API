@@ -65,6 +65,10 @@ type LiveCreditMedia struct {
 	MediaEvidenceID  string
 	FirstBroadcastAt time.Time
 	Unusable         []LiveCreditInterval // media/platform unusable intervals
+	// Last positive observation per source (010 media_last_ok_at / platform_last_ok_at). Nil means
+	// never observed. Used only for the UNKNOWN-time subtraction of the charge.
+	MediaLastOKAt    *time.Time
+	PlatformLastOKAt *time.Time
 }
 
 type LiveCreditPolicy struct {
@@ -73,6 +77,10 @@ type LiveCreditPolicy struct {
 	BillingStartEnabled bool
 	// ReconciliationWait bounds how long an unresolved usage_sequence gap may hold settlement back.
 	ReconciliationWait time.Duration
+	// HealthStaleness is the horizon of an ok observation: media/platform time not covered by one
+	// within it is UNKNOWN and is not charged (missing health evidence is never proof of billable
+	// health). 0 disables the UNKNOWN subtraction. The enforcement upper bound never subtracts it.
+	HealthStaleness time.Duration
 }
 
 type BillableInput struct {
@@ -135,6 +143,7 @@ func Billable(in BillableInput) BillableResult {
 	// Lower bound (charge).
 	end, reason := boundedEnd(pre, in.LeaseLimit, in.Now)
 	res.EndReason = reason
+	unknownPending := false
 	start, startOK, audits := chargeStart(pre, in.Media, in.Policy, in.Now)
 	res.Audits = audits
 	if startOK {
@@ -148,8 +157,13 @@ func Billable(in BillableInput) BillableResult {
 				res.Audits = append(res.Audits, LiveCreditAuditEndBefore)
 			}
 		default:
-			res.LowerMS = accrued(start, end, openClosedAt(pre.unusable, in.Media, true, end))
+			ivs := openClosedAt(pre.unusable, in.Media, true, end)
+			unknown := unknownWindows(in.Media, end, in.Policy.HealthStaleness)
+			res.LowerMS = accrued(start, end, append(ivs, unknown...))
 			res.SettledThrough = end
+			// A late observation can still prove subtracted UNKNOWN time healthy: stay open for the
+			// reconciliation wait after the end.
+			unknownPending = accrued(start, end, ivs) != res.LowerMS && in.Now.Before(end.Add(in.Policy.ReconciliationWait))
 		}
 	}
 	if gapOpen {
@@ -161,7 +175,7 @@ func Billable(in BillableInput) BillableResult {
 	if res.UpperMS < res.LowerMS {
 		res.UpperMS = res.LowerMS
 	}
-	res.Finalized = reason != LiveCreditEndOpen && !gapOpen
+	res.Finalized = reason != LiveCreditEndOpen && !gapOpen && !unknownPending
 	return res
 }
 
@@ -355,4 +369,27 @@ func accrued(start, end time.Time, ivs []LiveCreditInterval) int64 {
 		total -= curB - curA
 	}
 	return total
+}
+
+// unknownWindows returns the time that no ok observation covers within the staleness horizon, per
+// source (media and platform), as closed intervals ending at `end`. A source never observed is
+// unknown throughout. Observations only move forward (010 keeps the latest), so an observation
+// older than the horizon leaves the tail after last_ok+horizon unknown. Earlier gaps between
+// observations cannot be seen from a single latest timestamp and are treated as covered.
+func unknownWindows(m *LiveCreditMedia, end time.Time, horizon time.Duration) []LiveCreditInterval {
+	if m == nil || horizon <= 0 {
+		return nil
+	}
+	var out []LiveCreditInterval
+	for _, last := range []*time.Time{m.MediaLastOKAt, m.PlatformLastOKAt} {
+		from := time.Time{} // never observed: unknown from the beginning (clipped to the start)
+		if last != nil {
+			from = last.Add(horizon)
+		}
+		if from.Before(end) {
+			e := end
+			out = append(out, LiveCreditInterval{Start: from, End: &e})
+		}
+	}
+	return out
 }

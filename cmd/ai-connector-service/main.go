@@ -502,6 +502,7 @@ func buildFailureSupervisor(ctx context.Context, sessions any, control any, term
 	if lease != nil {
 		deps.Lease = lease
 	}
+	deps.Media = usecase.NewHTTPStreamMediaHealthClient(streamServiceURL, os.Getenv("STREAM_SERVICE_WEBHOOK_SECRET"), config.GetEnvDuration("STREAM_SERVICE_RUNTIME_TIMEOUT", 5*time.Second))
 	if secret := strings.TrimSpace(os.Getenv("LIVE_CREDIT_INTERNAL_SECRET")); secret != "" {
 		deps.Liveness = usecase.NewHTTPLiveCreditLivenessClient(
 			config.GetEnv("USAGE_SERVICE_URL", "http://usage-service:8008"), secret,

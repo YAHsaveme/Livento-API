@@ -192,7 +192,7 @@ const maxExpectedGenerationLength = 128
 // caller pins the generation it saw; the durable record is claimed before the
 // Runtime call and answers every retry of the same command_id.
 func (u *aiRuntimeControlUsecase) RequestExecutionCommand(ctx context.Context, tenantID, streamSessionID, actorID, commandID string, command executioncontract.Command, requestedAt time.Time, expectedGeneration string) (executioncontract.CommandOutcome, bool, error) {
-	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, actorID, commandID, command, requestedAt, expectedGeneration, "")
+	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, actorID, commandID, command, requestedAt, expectedGeneration, "", true)
 }
 
 // RequestSystemEnd is the Live Credit lease loop's end/emergency_end: actor
@@ -208,10 +208,31 @@ func (u *aiRuntimeControlUsecase) RequestSystemEnd(ctx context.Context, tenantID
 	}
 	// requested_at is the session's creation time (as for start): deterministic, so a
 	// retry or a restart presents the identical intent for the same command_id.
-	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, executioncontract.SystemLiveCreditsActor, commandID, command, session.CreatedAt.UTC(), expectedGeneration, executioncontract.ReasonEntitlementExhausted)
+	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, executioncontract.SystemLiveCreditsActor, commandID, command, session.CreatedAt.UTC(), expectedGeneration, executioncontract.ReasonEntitlementExhausted, true)
 }
 
-func (u *aiRuntimeControlUsecase) requestExecutionCommand(ctx context.Context, tenantID, streamSessionID, actorID, commandID string, command executioncontract.Command, requestedAt time.Time, expectedGeneration string, endReason executioncontract.ReasonCode) (executioncontract.CommandOutcome, bool, error) {
+// RequestSupervisorEnd is the failure supervisor's fence (P0-FB-020): an emergency_end from
+// system:failure-supervisor with no reason code and a deterministic command id, so speech and
+// turns are hard-cancelled once. It does NOT couple business state: the supervisor has already
+// failed (or is failing) the stream, and an ending(merchant_emergency_end) callback would
+// contradict it. A repeat or a second replica replays the recorded outcome.
+func (u *aiRuntimeControlUsecase) RequestSupervisorEnd(ctx context.Context, tenantID, streamSessionID, expectedGeneration string) (executioncontract.CommandOutcome, bool, error) {
+	session, err := u.GetSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	identity, err := executionIdentity(session)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	pinned := identity
+	pinned.Generation = expectedGeneration
+	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, executioncontract.SystemFailureSupervisorActor,
+		executioncontract.SupervisorCommandID(pinned, executioncontract.EmergencyEnd), executioncontract.EmergencyEnd,
+		session.CreatedAt.UTC(), expectedGeneration, "", false)
+}
+
+func (u *aiRuntimeControlUsecase) requestExecutionCommand(ctx context.Context, tenantID, streamSessionID, actorID, commandID string, command executioncontract.Command, requestedAt time.Time, expectedGeneration string, endReason executioncontract.ReasonCode, couple bool) (executioncontract.CommandOutcome, bool, error) {
 	if !executioncontract.RescueCommand(command) {
 		return executioncontract.CommandOutcome{}, false, fmt.Errorf("%w: unsupported execution command", domain.ErrValidation)
 	}
@@ -261,7 +282,9 @@ func (u *aiRuntimeControlUsecase) requestExecutionCommand(ctx context.Context, t
 		if err := store.MarkExecutionCommandReplayed(ctx, req.Identity, req.CommandID); err != nil {
 			u.logger.Warn("execution command replay count not recorded", "command_id", req.CommandID, "error", err)
 		}
-		u.coupleBusinessState(ctx, client, *record.Outcome, true)
+		if couple {
+			u.coupleBusinessState(ctx, client, *record.Outcome, true)
+		}
 		return *record.Outcome, true, nil
 	}
 	if pinned != identity {
@@ -292,7 +315,9 @@ func (u *aiRuntimeControlUsecase) requestExecutionCommand(ctx context.Context, t
 	if err != nil {
 		return executioncontract.CommandOutcome{}, false, err
 	}
-	u.coupleBusinessState(ctx, client, recorded, false)
+	if couple {
+		u.coupleBusinessState(ctx, client, recorded, false)
+	}
 	return recorded, replayed, nil
 }
 

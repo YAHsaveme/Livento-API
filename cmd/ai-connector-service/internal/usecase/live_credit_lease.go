@@ -728,3 +728,17 @@ func (m MultiObserver) Stop(id string) {
 		o.Stop(id)
 	}
 }
+
+// LeaseExpiry reports when the lease this loop holds for the identity ends (P0-FB-020 F4). It
+// is false when the loop holds no lease for that exact identity.
+func (l *LiveCreditLeaseLoop) LeaseExpiry(identity executioncontract.Identity) (time.Time, bool) {
+	l.mu.Lock()
+	r := l.runs[identity.BusinessSessionID]
+	l.mu.Unlock()
+	if r == nil || r.id != identity {
+		return time.Time{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lastUntil, r.haveLease
+}

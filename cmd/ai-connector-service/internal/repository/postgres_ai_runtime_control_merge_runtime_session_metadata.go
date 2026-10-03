@@ -345,3 +345,46 @@ func (r *postgresAIRuntimeControlRepository) getRuntimeSessionByStreamOrKey(
 type rowScanner interface {
 	Scan(dest ...any) error
 }
+
+// MarkRuntimeSessionLost implements domain.RuntimeSessionSupervision (P0-FB-020).
+func (r *postgresAIRuntimeControlRepository) MarkRuntimeSessionLost(ctx context.Context, tenantID, streamSessionID, generation, lastError string, at time.Time) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE ai_runtime_sessions
+		SET status = 'failed', last_error = NULLIF($4, ''), stopped_at = $5
+		WHERE tenant_id = $1
+		  AND stream_session_id = $2
+		  AND status IN ('active', 'stopping')
+		  AND metadata->>'execution_generation' = $3`,
+		tenantID, streamSessionID, generation, lastError, at)
+	if err != nil {
+		return false, fmt.Errorf("mark AI runtime session lost: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// ListStaleStartingRuntimeSessionsAfter implements domain.RuntimeSessionSupervision (P0-FB-020).
+func (r *postgresAIRuntimeControlRepository) ListStaleStartingRuntimeSessionsAfter(ctx context.Context, olderThan time.Time, afterID string, limit int) ([]*domain.AIRuntimeSession, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT `+aiRuntimeSessionColumns+`
+		FROM ai_runtime_sessions
+		WHERE status = 'starting' AND updated_at < $1 AND ($2 = '' OR id > $2::uuid)
+		ORDER BY id ASC
+		LIMIT $3
+	`, olderThan, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list stale starting AI runtime sessions: %w", err)
+	}
+	defer rows.Close()
+	sessions := make([]*domain.AIRuntimeSession, 0)
+	for rows.Next() {
+		session, scanErr := scanAIRuntimeSession(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan stale starting AI runtime session: %w", scanErr)
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}

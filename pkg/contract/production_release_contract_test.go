@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -406,24 +407,50 @@ func readContractFile(t *testing.T, path string) string {
 
 func TestGatewayRoutesLiveCreditSummaryButNeverInternalRoutes(t *testing.T) {
 	repositoryRoot := filepath.Join("..", "..")
+	// Every prefix-stripping proxy whose upstream registers /internal/ handlers.
+	strippedInternalPrefixes := []string{"usage", "ai", "platforms", "sessions"}
+	found := 0
 	for _, relativePath := range []string{
 		filepath.Join("deployments", "free-preview", "gateway.conf"),
 		filepath.Join("deployments", "be-server", "gateway.conf"),
+		filepath.Join("deployments", "nginx", "nginx.conf"),
 	} {
 		path := filepath.Join(repositoryRoot, relativePath)
 		if _, err := os.Stat(path); err != nil {
 			continue // be-server bundle lives on a separate branch until it merges
 		}
-		conf := readContractFile(t, path)
+		found++
+		conf := regexp.MustCompile(`(?m)^\s*#.*\n`).ReplaceAllString(strings.ReplaceAll(readContractFile(t, path), "\r\n", "\n"), "")
 		summary := regexp.MustCompile(`location ~ \^/api/v1/workspaces/\[\^/\]\+/live-credits/summary\$ \{\s+limit_req zone=api_general burst=40 nodelay;\s+proxy_pass http://usage_service;\s+\}`)
 		if !summary.MatchString(conf) {
 			t.Errorf("%s does not route the Live Credit summary to usage_service like the budget routes", relativePath)
 		}
-		if strings.Contains(conf, "/internal/") || strings.Contains(conf, "live-credits/leases") || strings.Contains(conf, "live-credits/grants") {
+		if strings.Contains(conf, "live-credits/leases") || strings.Contains(conf, "live-credits/grants") {
 			t.Errorf("%s must not expose internal usage-service routes", relativePath)
 		}
 		if !strings.Contains(conf, `proxy_set_header X-Livento-Internal-Secret "";`) {
 			t.Errorf("%s must blank the internal secret header so client requests cannot authenticate internal routes", relativePath)
 		}
+		if regexp.MustCompile(`proxy_pass\s+[^;]*/internal/`).MatchString(conf) || regexp.MustCompile(`rewrite\s+[^;]*/internal/`).MatchString(conf) {
+			t.Errorf("%s must not proxy or rewrite to an /internal/ path", relativePath)
+		}
+		for _, prefix := range strippedInternalPrefixes {
+			deny := fmt.Sprintf("location ^~ /api/v1/%s/internal/ {\n            return 404;\n        }", prefix)
+			generic := fmt.Sprintf("location /api/v1/%s/ {", prefix)
+			denyAt := strings.Index(conf, deny)
+			genericAt := strings.Index(conf, generic)
+			if denyAt < 0 {
+				t.Errorf("%s must deny /api/v1/%s/internal/ with a ^~ location returning 404", relativePath, prefix)
+			} else if genericAt >= 0 && denyAt > genericAt {
+				t.Errorf("%s must declare the /api/v1/%s/internal/ deny before the generic /api/v1/%s/ location", relativePath, prefix, prefix)
+			}
+		}
+		// Every /internal/ mention must be one of the deny locations.
+		if strings.Count(conf, "/internal/") != len(strippedInternalPrefixes) {
+			t.Errorf("%s mentions /internal/ outside the explicit deny locations", relativePath)
+		}
+	}
+	if found == 0 {
+		t.Fatal("no gateway config found")
 	}
 }

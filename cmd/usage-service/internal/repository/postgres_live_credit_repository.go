@@ -1,0 +1,478 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/livento/livento/cmd/usage-service/internal/domain"
+	"github.com/livento/livento/cmd/usage-service/internal/usecase"
+)
+
+// PostgresLiveCreditRepository implements usecase.LiveCreditStore and
+// usecase.LiveCreditMediaSource. Every tenant-scoped statement runs in a transaction that has set
+// app.current_tenant. The three cross-tenant reads are SECURITY DEFINER functions (migration
+// 000049); it only ever SELECTs from ai-connector and stream-service tables.
+type PostgresLiveCreditRepository struct{ db *pgxpool.Pool }
+
+func NewPostgresLiveCreditRepository(db *pgxpool.Pool) *PostgresLiveCreditRepository {
+	return &PostgresLiveCreditRepository{db: db}
+}
+
+var (
+	_ usecase.LiveCreditStore       = (*PostgresLiveCreditRepository)(nil)
+	_ usecase.LiveCreditMediaSource = (*PostgresLiveCreditRepository)(nil)
+)
+
+func (r *PostgresLiveCreditRepository) tenantTx(ctx context.Context, tenantID string, fn func(pgx.Tx) error) error {
+	if r == nil || r.db == nil {
+		return errors.New("postgres live credit repository is not configured")
+	}
+	if _, err := uuid.Parse(tenantID); err != nil {
+		return fmt.Errorf("%w: tenant_id", usecase.ErrLiveCreditInvalid)
+	}
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin live credit transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenantID); err != nil {
+		return fmt.Errorf("set live credit tenant context: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r *PostgresLiveCreditRepository) InTenantTx(ctx context.Context, tenantID string, fn func(usecase.LiveCreditTx) error) error {
+	return r.tenantTx(ctx, tenantID, func(tx pgx.Tx) error { return fn(&liveCreditTx{tx: tx, tenantID: tenantID}) })
+}
+
+func (r *PostgresLiveCreditRepository) PendingEvidence(ctx context.Context, limit int) ([]usecase.LiveCreditPendingRow, error) {
+	rows, err := r.db.Query(ctx, `SELECT webhook_event_id::text, tenant_id::text, event_id, received_at, raw_payload::text FROM live_credit_pending_evidence_v1($1)`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []usecase.LiveCreditPendingRow
+	for rows.Next() {
+		var row usecase.LiveCreditPendingRow
+		var raw string
+		if err := rows.Scan(&row.WebhookEventID, &row.TenantID, &row.EventID, &row.ReceivedAt, &raw); err != nil {
+			return nil, err
+		}
+		row.Raw = []byte(raw)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (r *PostgresLiveCreditRepository) BindRuntime(ctx context.Context, runtimeSessionID string) (*usecase.LiveCreditBinding, error) {
+	var b usecase.LiveCreditBinding
+	var gen *string
+	err := r.db.QueryRow(ctx, `SELECT tenant_id::text, business_session_id, generation FROM live_credit_bind_v1($1)`, runtimeSessionID).Scan(&b.TenantID, &b.BusinessSessionID, &gen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if gen != nil {
+		b.Generation = *gen
+	}
+	return &b, nil
+}
+
+func (r *PostgresLiveCreditRepository) OpenMeters(ctx context.Context, limit int) ([]domain.LiveCreditIdentity, error) {
+	rows, err := r.db.Query(ctx, `SELECT tenant_id::text, business_session_id, runtime_session_id, generation FROM live_credit_open_meters_v1($1)`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.LiveCreditIdentity
+	for rows.Next() {
+		var id domain.LiveCreditIdentity
+		if err := rows.Scan(&id.TenantID, &id.BusinessSessionID, &id.RuntimeSessionID, &id.Generation); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// RecordIntake decides and stores one webhook row. Under a per-identity advisory lock it applies
+// semantic dedup: the same (identity, interval_id, boundary) is one fact whatever its event id; an
+// identical repeat is a duplicate, a different one (another time, kind, media id or sequence) is a
+// conflict and is never billed. It also opens the identity's meter for an accepted row, so a failed
+// settlement is retried by the open-meter sweep.
+func (r *PostgresLiveCreditRepository) RecordIntake(ctx context.Context, rec usecase.LiveCreditIntakeRecord, now time.Time) (string, error) {
+	status := rec.Status
+	err := r.tenantTx(ctx, rec.TenantID, func(tx pgx.Tx) error {
+		reason := rec.Reason
+		p := rec.Parsed
+		if p != nil {
+			id := p.Identity
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 18))`, identityLockKey(id)); err != nil {
+				return err
+			}
+			if status == "" {
+				var err error
+				if status, reason, err = classify(ctx, tx, id, p.Evidence); err != nil {
+					return err
+				}
+			}
+		}
+		var e domain.LiveCreditEvidence
+		var id domain.LiveCreditIdentity
+		if p != nil {
+			e, id = p.Evidence, p.Identity
+		}
+		tag, err := tx.Exec(ctx, `
+INSERT INTO live_credit_evidence_intake (tenant_id, webhook_event_id, status, status_reason,
+    business_session_id, runtime_session_id, generation, kind, interval_kind, interval_id, boundary,
+    usage_sequence, occurred_at, health_source, reason_code, media_evidence_id)
+VALUES ($1, $2, $3, $4, NULLIF($5,''), NULLIF($6,''), NULLIF($7,''), NULLIF($8,''), NULLIF($9,''), NULLIF($10,''), NULLIF($11,''),
+    NULLIF($12::bigint,0), $13, NULLIF($14,''), NULLIF($15,''), NULLIF($16,''))
+ON CONFLICT (webhook_event_id) DO NOTHING`,
+			rec.TenantID, rec.WebhookEventID, status, reason,
+			id.BusinessSessionID, id.RuntimeSessionID, id.Generation, e.Kind, e.IntervalKind, e.IntervalID, e.Boundary,
+			e.UsageSequence, nullableTime(e.OccurredAt), e.HealthSource, e.ReasonCode, e.MediaEvidenceID)
+		if err != nil {
+			return fmt.Errorf("insert intake row: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			status = "exists"
+			return nil
+		}
+		if status == usecase.IntakeAccepted {
+			_, err = (&liveCreditTx{tx: tx, tenantID: rec.TenantID}).EnsureMeter(ctx, id)
+		}
+		return err
+	})
+	return status, err
+}
+
+func classify(ctx context.Context, tx pgx.Tx, id domain.LiveCreditIdentity, e domain.LiveCreditEvidence) (string, string, error) {
+	var kind, media string
+	var seq int64
+	var occurred time.Time
+	err := tx.QueryRow(ctx, `
+SELECT kind, usage_sequence, occurred_at, COALESCE(media_evidence_id, '')
+  FROM live_credit_evidence_intake
+ WHERE tenant_id = $1 AND business_session_id = $2 AND runtime_session_id = $3 AND generation = $4
+   AND interval_id = $5 AND boundary = $6 AND status = 'accepted'`,
+		id.TenantID, id.BusinessSessionID, id.RuntimeSessionID, id.Generation, e.IntervalID, e.Boundary).
+		Scan(&kind, &seq, &occurred, &media)
+	switch {
+	case err == nil:
+		if kind == e.Kind && seq == e.UsageSequence && occurred.Equal(e.OccurredAt) && media == e.MediaEvidenceID {
+			return usecase.IntakeDuplicate, "same_fact", nil
+		}
+		return usecase.IntakeConflict, "different_" + e.Boundary + "_for_interval", nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return "", "", err
+	}
+	var taken bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM live_credit_evidence_intake
+ WHERE tenant_id = $1 AND business_session_id = $2 AND runtime_session_id = $3 AND generation = $4
+   AND usage_sequence = $5 AND status = 'accepted')`,
+		id.TenantID, id.BusinessSessionID, id.RuntimeSessionID, id.Generation, e.UsageSequence).Scan(&taken); err != nil {
+		return "", "", err
+	}
+	if taken {
+		return usecase.IntakeConflict, "usage_sequence_reused", nil
+	}
+	return usecase.IntakeAccepted, "", nil
+}
+
+func identityLockKey(id domain.LiveCreditIdentity) string {
+	return strings.Join([]string{id.TenantID, id.BusinessSessionID, id.RuntimeSessionID, id.Generation}, "\x1f")
+}
+
+func nullableTime(t time.Time) any {
+	if t.IsZero() {
+		return nil
+	}
+	return t
+}
+
+// MediaEvidence reads the 010 read-only projection p0_media_evidence_v1 plus the API-owned
+// media/platform unusable intervals. It returns nil when no correlated first broadcast exists.
+func (r *PostgresLiveCreditRepository) MediaEvidence(ctx context.Context, id domain.LiveCreditIdentity) (*domain.LiveCreditMedia, error) {
+	session, err := uuid.Parse(id.BusinessSessionID)
+	if err != nil {
+		return nil, nil // not a stream session id: no media row can exist for it
+	}
+	var out *domain.LiveCreditMedia
+	err = r.tenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
+		var m domain.LiveCreditMedia
+		err := tx.QueryRow(ctx, `
+SELECT media_evidence_id, first_broadcast_at FROM p0_media_evidence_v1
+ WHERE tenant_id = $1 AND business_session_id = $2 AND runtime_session_id = $3 AND generation = $4`,
+			id.TenantID, session, id.RuntimeSessionID, id.Generation).Scan(&m.MediaEvidenceID, &m.FirstBroadcastAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+SELECT started_at, ended_at FROM p0_media_health_intervals
+ WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3 ORDER BY started_at`,
+			id.TenantID, session, id.Generation)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var iv domain.LiveCreditInterval
+			if err := rows.Scan(&iv.Start, &iv.End); err != nil {
+				return err
+			}
+			m.Unusable = append(m.Unusable, iv)
+		}
+		out = &m
+		return rows.Err()
+	})
+	return out, err
+}
+
+type liveCreditTx struct {
+	tx       pgx.Tx
+	tenantID string
+}
+
+func identityArgs(id domain.LiveCreditIdentity) []any {
+	return []any{id.TenantID, id.BusinessSessionID, id.RuntimeSessionID, id.Generation}
+}
+
+const identityWhere = `tenant_id = $1 AND business_session_id = $2 AND runtime_session_id = $3 AND generation = $4`
+
+func (t *liveCreditTx) LockTenant(ctx context.Context) error {
+	_, err := t.tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 19))`, t.tenantID)
+	return err
+}
+
+func (t *liveCreditTx) EnsureMeter(ctx context.Context, id domain.LiveCreditIdentity) (usecase.LiveCreditMeter, error) {
+	if _, err := t.tx.Exec(ctx, `
+INSERT INTO live_credit_session_meters (tenant_id, business_session_id, runtime_session_id, generation)
+VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, identityArgs(id)...); err != nil {
+		return usecase.LiveCreditMeter{}, err
+	}
+	m := usecase.LiveCreditMeter{Identity: id}
+	err := t.tx.QueryRow(ctx, `
+SELECT billed_ms_total, settled_through, stop_state, finalized_at FROM live_credit_session_meters
+ WHERE `+identityWhere+` FOR UPDATE`, identityArgs(id)...).Scan(&m.BilledMS, &m.SettledThrough, &m.StopState, &m.FinalizedAt)
+	return m, err
+}
+
+func (t *liveCreditTx) SaveMeter(ctx context.Context, id domain.LiveCreditIdentity, billedMS int64, settledThrough *time.Time, finalized bool, now time.Time) error {
+	_, err := t.tx.Exec(ctx, `
+UPDATE live_credit_session_meters
+   SET billed_ms_total = $5, settled_through = $6,
+       finalized_at = CASE WHEN $7::boolean THEN COALESCE(finalized_at, $8::timestamptz) ELSE NULL END
+ WHERE `+identityWhere, append(identityArgs(id), billedMS, settledThrough, finalized, now)...)
+	return err
+}
+
+func (t *liveCreditTx) SetStopState(ctx context.Context, id domain.LiveCreditIdentity, state string) error {
+	_, err := t.tx.Exec(ctx, `UPDATE live_credit_session_meters SET stop_state = $5 WHERE `+identityWhere, append(identityArgs(id), state)...)
+	return err
+}
+
+func (t *liveCreditTx) OpenTenantMeters(ctx context.Context) ([]usecase.LiveCreditMeter, error) {
+	rows, err := t.tx.Query(ctx, `
+SELECT tenant_id::text, business_session_id, runtime_session_id, generation, billed_ms_total, settled_through, stop_state, finalized_at
+  FROM live_credit_session_meters WHERE tenant_id = $1 AND finalized_at IS NULL ORDER BY business_session_id, generation`, t.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []usecase.LiveCreditMeter
+	for rows.Next() {
+		var m usecase.LiveCreditMeter
+		if err := rows.Scan(&m.Identity.TenantID, &m.Identity.BusinessSessionID, &m.Identity.RuntimeSessionID, &m.Identity.Generation,
+			&m.BilledMS, &m.SettledThrough, &m.StopState, &m.FinalizedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (t *liveCreditTx) AcceptedEvidence(ctx context.Context, id domain.LiveCreditIdentity) ([]domain.LiveCreditEvidence, error) {
+	rows, err := t.tx.Query(ctx, `
+SELECT kind, interval_kind, interval_id, boundary, usage_sequence, occurred_at,
+       COALESCE(health_source, ''), COALESCE(reason_code, ''), COALESCE(media_evidence_id, '')
+  FROM live_credit_evidence_intake WHERE `+identityWhere+` AND status = 'accepted' ORDER BY usage_sequence`, identityArgs(id)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.LiveCreditEvidence
+	for rows.Next() {
+		var e domain.LiveCreditEvidence
+		if err := rows.Scan(&e.Kind, &e.IntervalKind, &e.IntervalID, &e.Boundary, &e.UsageSequence, &e.OccurredAt, &e.HealthSource, &e.ReasonCode, &e.MediaEvidenceID); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (t *liveCreditTx) LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error) {
+	var limit *time.Time
+	err := t.tx.QueryRow(ctx, `SELECT max(granted_until) FROM live_credit_leases WHERE `+identityWhere, identityArgs(id)...).Scan(&limit)
+	return limit, err
+}
+
+func (t *liveCreditTx) InsertEntry(ctx context.Context, tenantID string, e usecase.LiveCreditEntry) (bool, error) {
+	basis, err := json.Marshal(e.Basis)
+	if err != nil {
+		return false, err
+	}
+	var id domain.LiveCreditIdentity
+	if e.Identity != nil {
+		id = *e.Identity
+	}
+	tag, err := t.tx.Exec(ctx, `
+INSERT INTO live_credit_ledger_entries (tenant_id, business_session_id, runtime_session_id, generation, entry_kind, direction,
+    amount_ms, settled_through, basis, reason_code, actor_id, idempotency_key)
+VALUES ($1, NULLIF($2,''), NULLIF($3,''), NULLIF($4,''), $5, $6, $7, $8, $9::jsonb, $10, $11, $12)
+ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
+		tenantID, id.BusinessSessionID, id.RuntimeSessionID, id.Generation, e.Kind, e.Direction,
+		e.AmountMS, e.SettledThrough, string(basis), e.ReasonCode, e.ActorID, e.IdempotencyKey)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (t *liveCreditTx) EntryByKey(ctx context.Context, tenantID, key string) (*usecase.LiveCreditEntry, error) {
+	var e usecase.LiveCreditEntry
+	err := t.tx.QueryRow(ctx, `
+SELECT entry_kind, direction, amount_ms, reason_code, actor_id, idempotency_key FROM live_credit_ledger_entries
+ WHERE tenant_id = $1 AND idempotency_key = $2`, tenantID, key).Scan(&e.Kind, &e.Direction, &e.AmountMS, &e.ReasonCode, &e.ActorID, &e.IdempotencyKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &e, err
+}
+
+func (t *liveCreditTx) Balance(ctx context.Context) (int64, int64, error) {
+	var credits, debits int64
+	err := t.tx.QueryRow(ctx, `
+SELECT COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'credit'), 0)::bigint,
+       COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'debit'), 0)::bigint
+  FROM live_credit_ledger_entries WHERE tenant_id = $1`, t.tenantID).Scan(&credits, &debits)
+	return credits, debits, err
+}
+
+func (t *liveCreditTx) ExpireLeases(ctx context.Context, now time.Time) error {
+	_, err := t.tx.Exec(ctx, `UPDATE live_credit_leases SET status = 'expired' WHERE tenant_id = $1 AND status = 'active' AND granted_until <= $2`, t.tenantID, now)
+	return err
+}
+
+const leaseColumns = `lease_id::text, tenant_id::text, business_session_id, runtime_session_id, generation, sequence, request_key, final, granted_ms, granted_until, status`
+
+func scanLease(row pgx.Row) (usecase.LiveCreditLease, error) {
+	var l usecase.LiveCreditLease
+	err := row.Scan(&l.LeaseID, &l.Identity.TenantID, &l.Identity.BusinessSessionID, &l.Identity.RuntimeSessionID, &l.Identity.Generation,
+		&l.Sequence, &l.RequestKey, &l.Final, &l.GrantedMS, &l.GrantedUntil, &l.Status)
+	return l, err
+}
+
+func (t *liveCreditTx) ActiveLeases(ctx context.Context, now time.Time) ([]usecase.LiveCreditLease, error) {
+	rows, err := t.tx.Query(ctx, `SELECT `+leaseColumns+` FROM live_credit_leases WHERE tenant_id = $1 AND status = 'active' AND granted_until > $2`, t.tenantID, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []usecase.LiveCreditLease
+	for rows.Next() {
+		l, err := scanLease(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (t *liveCreditTx) LatestLease(ctx context.Context, id domain.LiveCreditIdentity) (*usecase.LiveCreditLease, error) {
+	l, err := scanLease(t.tx.QueryRow(ctx, `SELECT `+leaseColumns+` FROM live_credit_leases WHERE `+identityWhere+` ORDER BY sequence DESC LIMIT 1`, identityArgs(id)...))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &l, err
+}
+
+func (t *liveCreditTx) LeaseByRequestKey(ctx context.Context, key string) (*usecase.LiveCreditLease, error) {
+	l, err := scanLease(t.tx.QueryRow(ctx, `SELECT `+leaseColumns+` FROM live_credit_leases WHERE tenant_id = $1 AND request_key = $2`, t.tenantID, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &l, err
+}
+
+func (t *liveCreditTx) InsertLease(ctx context.Context, l usecase.LiveCreditLease) (usecase.LiveCreditLease, error) {
+	if _, err := t.tx.Exec(ctx, `UPDATE live_credit_leases SET status = 'superseded' WHERE `+identityWhere+` AND status = 'active'`, identityArgs(l.Identity)...); err != nil {
+		return l, err
+	}
+	return scanLease(t.tx.QueryRow(ctx, `
+INSERT INTO live_credit_leases (tenant_id, business_session_id, runtime_session_id, generation, sequence, request_key, final, granted_ms, granted_until)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+leaseColumns,
+		l.Identity.TenantID, l.Identity.BusinessSessionID, l.Identity.RuntimeSessionID, l.Identity.Generation, l.Sequence, l.RequestKey, l.Final, l.GrantedMS, l.GrantedUntil))
+}
+
+func (t *liveCreditTx) Summary(ctx context.Context) (usecase.LiveCreditSummary, error) {
+	var s usecase.LiveCreditSummary
+	if err := t.tx.QueryRow(ctx, `
+SELECT COALESCE(SUM(amount_ms) FILTER (WHERE entry_kind = 'grant'), 0)::bigint,
+       (COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'debit' AND entry_kind <> 'grant'), 0)
+        - COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'credit' AND entry_kind <> 'grant'), 0))::bigint,
+       (COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'credit'), 0)
+        - COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'debit'), 0))::bigint
+  FROM live_credit_ledger_entries WHERE tenant_id = $1`, t.tenantID).Scan(&s.GrantedMS, &s.UsedMS, &s.BalanceMS); err != nil {
+		return s, err
+	}
+	rows, err := t.tx.Query(ctx, `
+SELECT business_session_id, generation, billed_ms_total, settled_through, stop_state, finalized_at IS NOT NULL
+  FROM live_credit_session_meters WHERE tenant_id = $1 ORDER BY updated_at DESC LIMIT 20`, t.tenantID)
+	if err != nil {
+		return s, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m usecase.LiveCreditSessionSummary
+		if err := rows.Scan(&m.BusinessSessionID, &m.Generation, &m.BilledMS, &m.SettledThrough, &m.StopState, &m.Finalized); err != nil {
+			return s, err
+		}
+		s.Sessions = append(s.Sessions, m)
+	}
+	if err := rows.Err(); err != nil {
+		return s, err
+	}
+	rows.Close()
+	var adj usecase.LiveCreditAdjustment
+	err = t.tx.QueryRow(ctx, `
+SELECT reason_code, direction, amount_ms, created_at FROM live_credit_ledger_entries
+ WHERE tenant_id = $1 AND entry_kind = 'adjustment' ORDER BY created_at DESC, id DESC LIMIT 1`, t.tenantID).
+		Scan(&adj.ReasonCode, &adj.Direction, &adj.AmountMS, &adj.CreatedAt)
+	switch {
+	case err == nil:
+		s.LastAdjustment = &adj
+	case !errors.Is(err, pgx.ErrNoRows):
+		return s, err
+	}
+	return s, nil
+}

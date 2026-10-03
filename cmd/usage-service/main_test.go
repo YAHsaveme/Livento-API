@@ -1,0 +1,112 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	usageconfig "github.com/livento/livento/cmd/usage-service/internal/config"
+)
+
+// P0-FB-018 ships disabled: with no environment nothing is enabled and no Live Credit route exists.
+func TestLiveCreditIsDisabledByDefault(t *testing.T) {
+	for _, key := range []string{"LIVE_CREDIT_ENABLED", "LIVE_CREDIT_BILLING_START_ENABLED", "LIVE_CREDIT_INTERNAL_SECRET"} {
+		t.Setenv(key, "")
+	}
+	cfg := usageconfig.Load()
+	if cfg.LiveCreditEnabled || cfg.LiveCreditBillingStartEnabled || cfg.LiveCreditInternalSecret != "" {
+		t.Fatalf("Live Credit must default off: %+v", cfg)
+	}
+	if cfg.LiveCreditClosingReserveMS != 120000 {
+		t.Fatalf("closing reserve default (DR-CONFIG-001 temporary): %d", cfg.LiveCreditClosingReserveMS)
+	}
+	router := buildRouter(cfg, nil, nil, nil)
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, "/internal/v1/live-credits/leases"},
+		{http.MethodPost, "/internal/v1/live-credits/grants"},
+		{http.MethodGet, "/api/v1/workspaces/11111111-1111-4111-8111-111111111111/live-credits/summary"},
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(route.method, route.path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s must not be mounted while disabled, got %d", route.method, route.path, rec.Code)
+		}
+	}
+}
+
+// The wired routes against a real database (skipped unless the 018 suite variables are set).
+func TestLiveCreditRoutesEndToEnd(t *testing.T) {
+	appURL, adminURL := os.Getenv("LIVENTO_018_TEST_APP_DATABASE_URL"), os.Getenv("LIVENTO_018_TEST_DATABASE_URL")
+	if appURL == "" || adminURL == "" {
+		t.Skip("set LIVENTO_018_TEST_DATABASE_URL and LIVENTO_018_TEST_APP_DATABASE_URL")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app, err := pgxpool.New(ctx, appURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	super, err := pgxpool.New(ctx, adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer super.Close()
+	tenant, owner, host, config, stream, gen := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "g-http"
+	for _, q := range [][]any{
+		{`INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')`, owner, owner + "@018.test"},
+		{`INSERT INTO tenants (id, name, slug, created_by) VALUES ($1, 'T', $2, $3)`, tenant, "t-" + tenant, owner},
+		{`INSERT INTO ai_hosts (id, tenant_id, name) VALUES ($1, $2, 'h')`, host, tenant},
+		{`INSERT INTO ai_host_configs (id, ai_host_id, tenant_id, version, status) VALUES ($1, $2, $3, 1, 'active')`, config, host, tenant},
+		{`INSERT INTO stream_sessions (id, tenant_id, ai_host_id, ai_host_config_id, title, platform_account_id, status, scheduled_start_at, scheduled_end_at, catalog_preparation_mode)
+		  VALUES ($1, $2, $3, $4, 't', 'a', 'live', now(), now() + interval '1 hour', 'merchant_preparation_required')`, stream, tenant, host, config},
+		{`INSERT INTO ai_runtime_sessions (tenant_id, stream_session_id, ai_host_id, ai_host_config_id, runtime_session_id, idempotency_key, request_hash, status, metadata)
+		  VALUES ($1, $2, $3, $4, $5, $6, repeat('a', 64), 'active', jsonb_build_object('execution_generation', $7::text))`, tenant, stream, host, config, "rt-" + stream, "k-" + stream, gen},
+	} {
+		if _, err := super.Exec(ctx, q[0].(string), q[1:]...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := usageconfig.Load()
+	cfg.LiveCreditEnabled, cfg.LiveCreditInternalSecret = true, "route-secret"
+	cfg.LiveCreditPollInterval = time.Hour
+	handler := startLiveCredit(ctx, cfg, app, slog.Default())
+	if handler == nil {
+		t.Fatal("enabled Live Credit must build its handler")
+	}
+	router := buildRouter(cfg, nil, nil, handler)
+	post := func(path, secret, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Header.Set("X-Livento-Internal-Secret", secret)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	leaseBody := `{"tenant_id":"` + tenant + `","business_session_id":"` + stream + `","runtime_session_id":"rt-` + stream + `","generation":"` + gen + `","request_key":"http-1"}`
+	if rec := post("/internal/v1/live-credits/leases", "wrong", leaseBody); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", rec.Code)
+	}
+	if rec := post("/internal/v1/live-credits/leases", "route-secret", leaseBody); rec.Code != 200 || !strings.Contains(rec.Body.String(), "entitlement_exhausted") {
+		t.Fatalf("no entitlement yet: %d %s", rec.Code, rec.Body)
+	}
+	grant := `{"tenant_id":"` + tenant + `","amount_ms":500000,"actor_id":"ops:test","reason":"http test","grant_key":"http-g"}`
+	if rec := post("/internal/v1/live-credits/grants", "route-secret", grant); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"balance_ms":500000`) {
+		t.Fatalf("grant: %d %s", rec.Code, rec.Body)
+	}
+	leaseBody = strings.Replace(leaseBody, "http-1", "http-2", 1)
+	if rec := post("/internal/v1/live-credits/leases", "route-secret", leaseBody); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"decision":"granted"`) {
+		t.Fatalf("lease: %d %s", rec.Code, rec.Body)
+	}
+	stale := strings.Replace(leaseBody, gen, "other-gen", 1)
+	if rec := post("/internal/v1/live-credits/leases", "route-secret", stale); rec.Code != http.StatusConflict {
+		t.Fatalf("stale: %d %s", rec.Code, rec.Body)
+	}
+}

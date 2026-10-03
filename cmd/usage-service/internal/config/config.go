@@ -22,6 +22,16 @@ type Config struct {
 	WriteTimeout           time.Duration
 	IdleTimeout            time.Duration
 	BudgetInternalSecret   string
+
+	// P0-FB-018 Live Credit (S1-S4). Disabled by default: nothing is read, written or routed.
+	LiveCreditEnabled             bool
+	LiveCreditInternalSecret      string
+	LiveCreditBillingStartEnabled bool          // stays false until 010 media evidence is wired
+	LiveCreditClosingReserveMS    int           // DR-CONFIG-001 TEMPORARY, needs Anh's confirmation (H3)
+	LiveCreditLeaseMS             int           // DR-CONFIG-001 default
+	LiveCreditReconciliationWait  time.Duration // H4/H5 bounded wait
+	LiveCreditPollInterval        time.Duration
+	LiveCreditIntakeBatch         int
 }
 
 func Load() Config {
@@ -39,6 +49,15 @@ func Load() Config {
 		WriteTimeout:           pkgconfig.GetEnvDuration("USAGE_HTTP_WRITE_TIMEOUT", 10*time.Second),
 		IdleTimeout:            pkgconfig.GetEnvDuration("USAGE_HTTP_IDLE_TIMEOUT", 120*time.Second),
 		BudgetInternalSecret:   pkgconfig.GetEnv("BUDGET_INTERNAL_SECRET", ""),
+
+		LiveCreditEnabled:             getBool("LIVE_CREDIT_ENABLED", false),
+		LiveCreditInternalSecret:      pkgconfig.GetEnv("LIVE_CREDIT_INTERNAL_SECRET", ""),
+		LiveCreditBillingStartEnabled: getBool("LIVE_CREDIT_BILLING_START_ENABLED", false),
+		LiveCreditClosingReserveMS:    pkgconfig.GetEnvInt("LIVE_CREDIT_CLOSING_RESERVE_MS", 120000),
+		LiveCreditLeaseMS:             pkgconfig.GetEnvInt("LIVE_CREDIT_LEASE_MS", 60000),
+		LiveCreditReconciliationWait:  pkgconfig.GetEnvDuration("LIVE_CREDIT_RECONCILIATION_WAIT", 10*time.Minute),
+		LiveCreditPollInterval:        pkgconfig.GetEnvDuration("LIVE_CREDIT_POLL_INTERVAL", 10*time.Second),
+		LiveCreditIntakeBatch:         pkgconfig.GetEnvInt("LIVE_CREDIT_INTAKE_BATCH", 100),
 	}
 }
 

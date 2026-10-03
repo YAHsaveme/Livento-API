@@ -2757,6 +2757,132 @@ paths:
           description: Missing or invalid bearer token
         "403":
           description: Tenant is outside the authenticated workspace scope
+  /api/v1/workspaces/{tenantID}/live-credits/summary:
+    get:
+      tags: [Live Credits]
+      summary: Get the tenant Live Credit balance and per-session meters (P0-FB-018)
+      description: |
+        Exact milliseconds only (no credit conversion). Served only when usage-service runs with
+        LIVE_CREDIT_ENABLED=true; otherwise the route does not exist (404).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Balance, grants, usage, outstanding lease time, session meters and the last adjustment
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  unit:
+                    type: string
+                    enum: [ms]
+                  balance_ms:
+                    type: integer
+                    format: int64
+                  granted_ms:
+                    type: integer
+                    format: int64
+                  used_ms:
+                    type: integer
+                    format: int64
+                  outstanding_lease_ms:
+                    type: integer
+                    format: int64
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                  last_adjustment:
+                    type: object
+                    nullable: true
+        "403":
+          description: Tenant access denied
+  /internal/v1/live-credits/leases:
+    post:
+      tags: [Internal Live Credits]
+      summary: Issue or renew a bounded Live Credit lease (P0-FB-018)
+      description: |
+        Settles the identity through now, then grants min(lease length, available - closing reserve).
+        A denied decision is HTTP 200 with `decision: denied` and a reason. `request_key` makes a
+        retry idempotent. Disabled unless LIVE_CREDIT_ENABLED=true.
+      security:
+        - internalSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, business_session_id, runtime_session_id, generation, request_key]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                business_session_id:
+                  type: string
+                runtime_session_id:
+                  type: string
+                generation:
+                  type: string
+                request_key:
+                  type: string
+                  maxLength: 200
+                final:
+                  type: boolean
+      responses:
+        "200":
+          description: Granted lease or denial decision
+        "400":
+          description: Invalid request
+        "401":
+          description: Invalid internal secret
+        "409":
+          description: stale_generation, or request_key reused with different content
+        "503":
+          description: Internal authentication is not configured
+  /internal/v1/live-credits/grants:
+    post:
+      tags: [Internal Live Credits]
+      summary: Record an auditable test Live Credit grant (P0-FB-018, H2)
+      description: Writes a grant ledger entry with the acting principal and the reason. Idempotent on `grant_key`.
+      security:
+        - internalSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, amount_ms, actor_id, reason, grant_key]
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+                amount_ms:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                actor_id:
+                  type: string
+                reason:
+                  type: string
+                grant_key:
+                  type: string
+                  maxLength: 200
+      responses:
+        "200":
+          description: Resulting balance in milliseconds
+        "400":
+          description: Invalid request
+        "401":
+          description: Invalid internal secret
+        "409":
+          description: grant_key reused with different content
+        "503":
+          description: Internal authentication is not configured
   /api/v1/workspaces/{tenantID}/budget/summary:
     get:
       tags: [Budget Policy]

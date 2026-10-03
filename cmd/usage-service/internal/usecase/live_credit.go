@@ -1,0 +1,183 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/livento/livento/cmd/usage-service/internal/domain"
+)
+
+// P0-FB-018 S2-S4: Live Credit intake, settlement and leases. Every amount is exact milliseconds
+// (H1); there is no price, credit conversion or rounding anywhere in this package.
+
+var (
+	ErrLiveCreditStale    = errors.New("live credit: stale generation or unbound identity")
+	ErrLiveCreditInvalid  = errors.New("live credit: invalid request")
+	ErrLiveCreditConflict = errors.New("live credit: idempotency key reused with different content")
+)
+
+// LiveCreditConfig holds the implementation defaults. The numeric values are DR-CONFIG-001
+// temporary defaults, not product decisions.
+type LiveCreditConfig struct {
+	// BillingStartEnabled gates charging until 010 media evidence is wired (default false).
+	BillingStartEnabled bool
+	// ClosingReserveMS is kept back from every lease so closing can finish (H3).
+	// DR-CONFIG-001 TEMPORARY default 120000 ms; Anh must confirm: it moves the stop point.
+	ClosingReserveMS int64
+	// GraceCapMS is the unbilled grace after zero entitlement. H3 sets it to 0 (disabled); this
+	// slice has no unbilled-grace accounting, so it is not configurable and stays 0.
+	GraceCapMS int64
+	// LeaseMS is the length of one lease. DR-CONFIG-001 temporary default.
+	LeaseMS int64
+	// ReconciliationWait is how long an unresolved sequence gap, or a start missing its
+	// corroboration, may wait before it is audited as unbilled (H4, H5).
+	ReconciliationWait time.Duration
+	// IntakeBatch bounds the rows one worker pass reads.
+	IntakeBatch int
+}
+
+func (c LiveCreditConfig) policy() domain.LiveCreditPolicy {
+	return domain.LiveCreditPolicy{BillingStartEnabled: c.BillingStartEnabled, ReconciliationWait: c.ReconciliationWait}
+}
+
+func (c LiveCreditConfig) withDefaults() LiveCreditConfig {
+	if c.ClosingReserveMS <= 0 {
+		c.ClosingReserveMS = 120000
+	}
+	if c.LeaseMS <= 0 {
+		c.LeaseMS = 60000
+	}
+	if c.ReconciliationWait <= 0 {
+		c.ReconciliationWait = 10 * time.Minute
+	}
+	if c.IntakeBatch <= 0 {
+		c.IntakeBatch = 100
+	}
+	c.GraceCapMS = 0
+	return c
+}
+
+// LiveCreditMediaSource is the MediaEvidence port (C-MEDIA-001 / 010). It returns nil when the API
+// has no correlated first-broadcast evidence for the identity.
+type LiveCreditMediaSource interface {
+	MediaEvidence(ctx context.Context, id domain.LiveCreditIdentity) (*domain.LiveCreditMedia, error)
+}
+
+type LiveCreditPendingRow struct {
+	WebhookEventID string
+	TenantID       string
+	EventID        string
+	ReceivedAt     time.Time
+	Raw            []byte
+}
+
+type LiveCreditBinding struct {
+	TenantID          string
+	BusinessSessionID string
+	Generation        string // empty until the API has recorded the generation
+}
+
+const (
+	IntakeAccepted  = "accepted"
+	IntakeDuplicate = "duplicate"
+	IntakeConflict  = "conflict"
+	IntakeStale     = "stale"
+	IntakeInvalid   = "invalid"
+	intakeExists    = "exists" // another worker recorded the same webhook row first
+)
+
+// LiveCreditIntakeRecord is one decided row. Evidence is nil for an unparseable (invalid) row.
+type LiveCreditIntakeRecord struct {
+	WebhookEventID string
+	TenantID       string
+	Status         string // invalid, stale, or empty = decide accepted/duplicate/conflict in the store
+	Reason         string
+	Parsed         *domain.ParsedLiveCreditEvidence
+}
+
+type LiveCreditMeter struct {
+	Identity       domain.LiveCreditIdentity
+	BilledMS       int64
+	SettledThrough *time.Time
+	StopState      string
+	FinalizedAt    *time.Time
+}
+
+type LiveCreditEntry struct {
+	Identity       *domain.LiveCreditIdentity // nil for a grant
+	Kind           string
+	Direction      string
+	AmountMS       int64
+	SettledThrough *time.Time
+	Basis          map[string]any
+	ReasonCode     string
+	ActorID        string
+	IdempotencyKey string
+}
+
+type LiveCreditLease struct {
+	LeaseID      string
+	Identity     domain.LiveCreditIdentity
+	Sequence     int64
+	RequestKey   string
+	Final        bool
+	GrantedMS    int64
+	GrantedUntil time.Time
+	Status       string
+}
+
+// LiveCreditStore is the persistence port. InTenantTx runs fn in one transaction with
+// app.current_tenant set; the other methods are the narrow cross-tenant system reads and the
+// intake write.
+type LiveCreditStore interface {
+	PendingEvidence(ctx context.Context, limit int) ([]LiveCreditPendingRow, error)
+	BindRuntime(ctx context.Context, runtimeSessionID string) (*LiveCreditBinding, error)
+	RecordIntake(ctx context.Context, rec LiveCreditIntakeRecord, now time.Time) (string, error)
+	OpenMeters(ctx context.Context, limit int) ([]domain.LiveCreditIdentity, error)
+	InTenantTx(ctx context.Context, tenantID string, fn func(LiveCreditTx) error) error
+}
+
+type LiveCreditTx interface {
+	LockTenant(ctx context.Context) error
+	EnsureMeter(ctx context.Context, id domain.LiveCreditIdentity) (LiveCreditMeter, error)
+	SaveMeter(ctx context.Context, id domain.LiveCreditIdentity, billedMS int64, settledThrough *time.Time, finalized bool, now time.Time) error
+	SetStopState(ctx context.Context, id domain.LiveCreditIdentity, state string) error
+	OpenTenantMeters(ctx context.Context) ([]LiveCreditMeter, error)
+	AcceptedEvidence(ctx context.Context, id domain.LiveCreditIdentity) ([]domain.LiveCreditEvidence, error)
+	LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error)
+	InsertEntry(ctx context.Context, tenantID string, e LiveCreditEntry) (bool, error)
+	EntryByKey(ctx context.Context, tenantID, key string) (*LiveCreditEntry, error)
+	Balance(ctx context.Context) (credits, debits int64, err error)
+	ExpireLeases(ctx context.Context, now time.Time) error
+	ActiveLeases(ctx context.Context, now time.Time) ([]LiveCreditLease, error)
+	LatestLease(ctx context.Context, id domain.LiveCreditIdentity) (*LiveCreditLease, error)
+	LeaseByRequestKey(ctx context.Context, key string) (*LiveCreditLease, error)
+	InsertLease(ctx context.Context, l LiveCreditLease) (LiveCreditLease, error)
+	Summary(ctx context.Context) (LiveCreditSummary, error)
+}
+
+type LiveCreditSummary struct {
+	BalanceMS        int64
+	GrantedMS        int64
+	UsedMS           int64 // usage debits net of adjustments
+	OutstandingLease int64 // ms still granted on active leases at `now`; filled by the service
+	Sessions         []LiveCreditSessionSummary
+	LastAdjustment   *LiveCreditAdjustment
+}
+
+type LiveCreditSessionSummary struct {
+	BusinessSessionID string
+	Generation        string
+	BilledMS          int64
+	SettledThrough    *time.Time
+	StopState         string
+	Finalized         bool
+}
+
+type LiveCreditAdjustment struct {
+	ReasonCode string
+	Direction  string
+	AmountMS   int64
+	CreatedAt  time.Time
+}

@@ -308,10 +308,20 @@ const SystemLiveCreditsActor = "system:live-credits"
 // execution: "lce:" + hex(SHA-256(L(identity...) L(reason))). EmergencyEnd needs
 // its own id because a command_id binds one command; it appends L("emergency_end").
 func LiveCreditCommandID(i Identity, command Command) string {
+	return LiveCreditCommandIDAttempt(i, command, 0)
+}
+
+// LiveCreditCommandIDAttempt: attempt 0 is the canonical id. A later attempt appends
+// L("attempt") L(n) and exists only so a durably REJECTED system command (e.g. sent before the
+// session was live) cannot block a later valid one; true retries reuse the same attempt.
+func LiveCreditCommandIDAttempt(i Identity, command Command, attempt int) string {
 	var input strings.Builder
 	parts := []string{i.TenantID, i.BusinessSessionID, i.RuntimeSessionID, i.Generation, string(ReasonEntitlementExhausted)}
 	if command == EmergencyEnd {
 		parts = append(parts, string(EmergencyEnd))
+	}
+	if attempt > 0 {
+		parts = append(parts, "attempt", fmt.Sprint(attempt))
 	}
 	for _, value := range parts {
 		fmt.Fprintf(&input, "%d:%s", len(value), value)

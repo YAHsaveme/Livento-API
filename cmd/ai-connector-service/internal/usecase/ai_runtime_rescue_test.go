@@ -72,14 +72,17 @@ func (r *memoryCommandRepo) FindAppliedTerminalCommand(_ context.Context, id exe
 // hot-meta replay by command_id.
 type rescueRuntime struct {
 	*DummyAIRuntime
-	mu         sync.Mutex
-	state      executioncontract.State
-	caps       executioncontract.Capabilities
-	calls      []executioncontract.CommandRequest
-	outcomes   map[string]executioncontract.CommandOutcome
-	lose       int // responses lost after applying
-	interrupts int
-	getErr     error
+	mu       sync.Mutex
+	state    executioncontract.State
+	caps     executioncontract.Capabilities
+	calls    []executioncontract.CommandRequest
+	outcomes map[string]executioncontract.CommandOutcome
+	lose     int // responses lost after applying
+	// rejectEndBeforeLive: end/emergency_end before the session is live is rejected durably, as
+	// the Runtime does (invalid_lifecycle_state).
+	rejectEndBeforeLive bool
+	interrupts          int
+	getErr              error
 }
 
 func (p *rescueRuntime) GetExecution(context.Context, string) (executioncontract.State, executioncontract.Capabilities, error) {
@@ -111,6 +114,9 @@ func (p *rescueRuntime) RequestExecutionCommand(_ context.Context, _ string, req
 	outcome := executioncontract.CommandOutcome{CommandRequest: req, ResultAt: time.Now().UTC(), AppliedEndReason: req.EndReason}
 	if reason := executioncontract.ValidateCommand(p.state, req, p.caps); reason != "" {
 		outcome.Status, outcome.ReasonCode = "rejected", reason
+	} else if (req.Command == executioncontract.End || req.Command == executioncontract.EmergencyEnd) && p.rejectEndBeforeLive &&
+		(p.state.Phase == executioncontract.Ready || p.state.Phase == executioncontract.Preparing) {
+		outcome.Status, outcome.ReasonCode = "rejected", executioncontract.ReasonInvalidLifecycleState
 	} else {
 		held := false
 		p.state.Sequence++

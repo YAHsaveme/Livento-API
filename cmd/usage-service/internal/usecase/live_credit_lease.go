@@ -115,8 +115,12 @@ func (s *LiveCreditLeases) IssueLease(ctx context.Context, req LeaseRequest) (Le
 			if prev.Final {
 				return deny(LeaseDeniedFinal)
 			}
-			if !prev.GrantedUntil.After(now) {
-				return deny(LeaseDeniedExpired) // the Runtime stopped at expiry: nothing is renewed after it
+			// A lapsed lease of a session that has live evidence is never renewed (the Runtime
+			// stopped at expiry). One that never went live (no start evidence) holds no billable
+			// time: it was granted but unused (e.g. the push failed), so a fresh lease supersedes it
+			// and a READY session is not wedged. The lapsed row stays as history (append-only).
+			if !prev.GrantedUntil.After(now) && settled.Billable.Started {
+				return deny(LeaseDeniedExpired)
 			}
 		}
 		available, err := s.available(ctx, tx, id, settled, now)

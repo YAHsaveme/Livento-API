@@ -164,11 +164,8 @@ func main() {
 			os.Exit(1)
 		}
 		leaseLoop.SetCommander(commander)
-		if active, err := aiRuntimeRepo.ListActiveRuntimeSessions(ctx, getEnvInt("AI_RUNTIME_WS_RESUME_LIMIT", 500)); err != nil {
-			logger.Warn("failed to resume live credit lease loops", "error", err)
-		} else {
-			leaseLoop.Resume(ctx, active)
-		}
+		// Retrying, paginated and periodic: a failed scan or a session claimed later is picked up.
+		leaseLoop.RunRecovery(aiRuntimeRepo)
 	}
 	runtimeAvatarUsecase := usecase.NewAIRuntimeAvatarUsecase(aiRuntimeRepo, aiRuntime, usecase.AIRuntimeControlOptions{
 		Logger: logger,
@@ -462,6 +459,8 @@ func buildLiveCreditLeaseLoop(ctx context.Context, aiRuntime any, logger *slog.L
 		RenewMargin:      config.GetEnvDuration("LIVE_CREDIT_RENEW_MARGIN", 15*time.Second),
 		RetryInterval:    config.GetEnvDuration("LIVE_CREDIT_RETRY_INTERVAL", 5*time.Second),
 		PollInterval:     config.GetEnvDuration("LIVE_CREDIT_CLOSING_POLL_INTERVAL", 2*time.Second),
+		RecoverInterval:  config.GetEnvDuration("LIVE_CREDIT_RECOVER_INTERVAL", 30*time.Second),
+		RecoverPageSize:  config.GetEnvInt("LIVE_CREDIT_RECOVER_PAGE_SIZE", 200),
 	}, logger)
 	logger.Info("Live Credit enforcement enabled (start fails closed if usage-service is unreachable)")
 	return loop

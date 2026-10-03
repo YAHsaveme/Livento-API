@@ -135,6 +135,9 @@ type AIRuntimeSessionRepository interface {
 	MergeRuntimeSessionMetadata(ctx context.Context, tenantID, streamSessionID string, patch map[string]any) (*AIRuntimeSession, error)
 	GetRuntimeSession(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeSession, error)
 	ListActiveRuntimeSessions(ctx context.Context, limit int) ([]*AIRuntimeSession, error)
+	// ListActiveRuntimeSessionsAfter pages every active session by id (keyset, stable under
+	// concurrent updates). afterID is "" for the first page.
+	ListActiveRuntimeSessionsAfter(ctx context.Context, afterID string, limit int) ([]*AIRuntimeSession, error)
 	ResolveAISessionID(ctx context.Context, tenantID, streamSessionID string) (string, error)
 }
 

@@ -71,6 +71,32 @@ func (r *postgresAIRuntimeControlRepository) ListActiveRuntimeSessions(ctx conte
 	return sessions, nil
 }
 
+func (r *postgresAIRuntimeControlRepository) ListActiveRuntimeSessionsAfter(ctx context.Context, afterID string, limit int) ([]*domain.AIRuntimeSession, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT `+aiRuntimeSessionColumns+`
+		FROM ai_runtime_sessions
+		WHERE status = 'active' AND ($1 = '' OR id > $1::uuid)
+		ORDER BY id ASC
+		LIMIT $2
+	`, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list active AI runtime sessions page: %w", err)
+	}
+	defer rows.Close()
+	sessions := make([]*domain.AIRuntimeSession, 0)
+	for rows.Next() {
+		session, scanErr := scanAIRuntimeSession(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan active AI runtime session: %w", scanErr)
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}
+
 func (r *postgresAIRuntimeControlRepository) ResolveAISessionID(ctx context.Context, tenantID, streamSessionID string) (string, error) {
 	var runtimeSessionID string
 	err := r.db.QueryRow(ctx, `

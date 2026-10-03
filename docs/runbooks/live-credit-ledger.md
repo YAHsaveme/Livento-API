@@ -207,6 +207,7 @@ observer composition behave exactly as before.
 | `LIVE_CREDIT_RENEW_MARGIN` | `15s` | DR-CONFIG-001 default. Renew, or start closing, this long before the lease the Runtime holds expires. |
 | `LIVE_CREDIT_RETRY_INTERVAL` | `5s` | Wait after a failed usage-service or Runtime call. |
 | `LIVE_CREDIT_CLOSING_POLL_INTERVAL` | `2s` | While closing, how often phase:ending is checked. |
+| `LIVE_CREDIT_RECOVER_INTERVAL` / `LIVE_CREDIT_RECOVER_PAGE_SIZE` | `30s` / `200` | Recovery re-scan period (also the cap of the failed-scan backoff, which starts at the retry interval and doubles) and sessions per page. |
 
 Behavior:
 
@@ -215,8 +216,15 @@ Behavior:
   pushes it (`POST /api/v1/sessions/{id}/execution/budget-lease`, admin token). Denied `entitlement_exhausted` answers
   409 `ENTITLEMENT_EXHAUSTED`: the session stays READY and nothing is charged (a merchant cancel is
   `CANCELED(pre_live_cancel)`). Anything else (usage-service down, missing capability, push failure, another denial)
-  answers 503 `LIVE_CREDIT_UNAVAILABLE`: **fail closed**, unlike `BUDGET_FAIL_OPEN`. The loop is armed by the first lease,
-  so renewal continues even if `start` itself fails and is retried.
+  answers 503 `LIVE_CREDIT_UNAVAILABLE`: **fail closed**, unlike `BUDGET_FAIL_OPEN`. A first lease that leaves less than the
+  renew margin of paid time is also refused (`ENTITLEMENT_EXHAUSTED`: only the closing reserve is left). The push is retried
+  once; a lease that still cannot be pushed is abandoned (it lapses unused). The gate runs on every start attempt that has no
+  live lease loop for the execution (a restart, a loop that ended), not only the first; with a live loop it is a no-op. The
+  loop is armed by the first lease, so renewal continues even if `start` itself fails and is retried.
+* **Unused first lease.** usage-service denies `lease_expired` for a lapsed latest lease only when the session has start
+  evidence (media evidence or a Runtime first_ai_broadcast): live time may then have passed unleased. A session that never
+  went live holds no billable time, so its lapsed lease is superseded by a fresh one (the lapsed row stays as history;
+  append-only and the tenant lock are unchanged), and a READY session can always be started once entitlement exists.
 * **Renewal.** One loop per execution renews `RENEW_MARGIN` before expiry and pushes each lease. A failed renewal pushes
   nothing and sends nothing: the Runtime lease expires by itself and the Runtime ends the session (S6). A push that fails
   transiently retries the same lease; 409 `stale_generation` / `already_terminal` stop the loop; a lower sequence is
@@ -228,9 +236,18 @@ Behavior:
   reused on every retry and across restarts, then requests the **final** lease (stable key, so a retry returns the same
   lease). If `phase:ending` has not arrived when the final lease expires it sends a system `emergency_end`; that id
   additionally appends `L("emergency_end")` because a command_id binds one command. Nothing is charged after that.
-* **Restart.** On startup the loop re-arms every active session whose Runtime shows a claimed start and a phase of
-  warming/selling (renews) or closing (resumes closing). Lease rows belong to usage-service; end commands replay by
-  `command_id`, so a restart never double-ends.
+* **Closing never precedes live.** The system end is sent only when the Runtime phase is warming/selling/closing (a READY
+  session with a claimed start waits; one that never started releases the loop and the next start runs the gate again),
+  because the Runtime rejects an early end durably (`invalid_lifecycle_state`). If a stored rejected system command exists
+  anyway, the next attempt uses `LiveCreditCommandIDAttempt(identity, command, n)` (attempt 0 is the canonical id; n appends
+  `L("attempt") L(n)`); true retries replay the same attempt, so idempotency holds and a restart converges on the first
+  unused attempt without a second applied end.
+* **Recovery.** A background task scans every active session (keyset pages by id, `LIVE_CREDIT_RECOVER_PAGE_SIZE`) and arms
+  the loop for each whose Runtime shows a claimed start and phase preparing/ready/warming/selling (renews) or closing
+  (resumes closing). A failed scan (listing or a Runtime read) is retried with backoff until it succeeds, and the scan then
+  repeats every `LIVE_CREDIT_RECOVER_INTERVAL`, so a session claimed later is picked up. Lease rows belong to usage-service;
+  end commands replay by `command_id`, so recovery never double-ends. A session whose loop ended because usage-service
+  denied further leases is re-armed by the next scan and denied again (one cheap call per interval).
 * **Ending reason.** An applied system end/emergency_end reports the ending to stream-service with reason
   `entitlement_exhausted` (accepted by `ExecutionEndingReasons`); the durable `ENDED(entitlement_exhausted)` record is
   019's, whose migration 000047 already allows the reason.
@@ -244,9 +261,6 @@ Known limits (documented, not hidden):
 * The Runtime commands route authenticates with `viewer_auth` and then checks the admin token inside the handler, so a
   reason-coded command carrying only the admin token passes only if the Runtime also accepts it on the viewer plane.
   Verify against the deployed Runtime before activation (the Runtime PR owns this).
-* A first lease the loop does not renew (start gate passed but `start` never retried) expires; a start retried more than
-  one lease length later is denied `lease_expired` by usage-service until it lets a not-yet-billed session take a fresh
-  first lease (usage-service follow-up).
 * Clocks: renewal timing uses the ai-connector clock against usage-service `granted_until`; keep both on NTP.
 
 ### Activation checklist (per environment; all required)

@@ -67,6 +67,10 @@ func TestLiveCreditCommandIDIsDeterministicAndPerCommand(t *testing.T) {
 		LiveCreditCommandID(a, End) == LiveCreditCommandID(a, EmergencyEnd) {
 		t.Fatal("command id must be stable per identity and distinct per generation and command")
 	}
+	if LiveCreditCommandIDAttempt(a, End, 0) != LiveCreditCommandID(a, End) || LiveCreditCommandIDAttempt(a, End, 1) == LiveCreditCommandID(a, End) ||
+		LiveCreditCommandIDAttempt(a, End, 1) != LiveCreditCommandIDAttempt(a, End, 1) || LiveCreditCommandIDAttempt(a, End, 1) == LiveCreditCommandIDAttempt(a, End, 2) {
+		t.Fatal("attempt 0 is canonical; later attempts are stable and distinct")
+	}
 	// Length-prefixed: delimiters inside an id cannot collide two identities.
 	c, d := a, a
 	c.TenantID, c.BusinessSessionID = "t:1", "b"

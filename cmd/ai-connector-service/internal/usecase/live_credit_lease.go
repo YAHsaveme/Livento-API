@@ -50,6 +50,11 @@ type LiveCreditLeaseConfig struct {
 	RetryInterval time.Duration
 	// PollInterval: how often closing checks for phase:ending.
 	PollInterval time.Duration
+	// RecoverInterval: how often active sessions are re-scanned for a missing loop; the failed-scan
+	// backoff starts at RetryInterval and doubles up to RecoverInterval.
+	RecoverInterval time.Duration
+	// RecoverPageSize: sessions per page of the recovery scan.
+	RecoverPageSize int
 }
 
 func (c LiveCreditLeaseConfig) withDefaults() LiveCreditLeaseConfig {
@@ -64,6 +69,12 @@ func (c LiveCreditLeaseConfig) withDefaults() LiveCreditLeaseConfig {
 	}
 	if c.PollInterval <= 0 {
 		c.PollInterval = 2 * time.Second
+	}
+	if c.RecoverInterval <= 0 {
+		c.RecoverInterval = 30 * time.Second
+	}
+	if c.RecoverPageSize <= 0 {
+		c.RecoverPageSize = 200
 	}
 	return c
 }
@@ -244,32 +255,82 @@ func (l *LiveCreditLeaseLoop) Stop(streamSessionID string) {
 	}
 }
 
-// Resume re-arms the loop after a restart for every active session whose Runtime shows
-// a claimed start and no terminal phase. usage-service owns the durable lease rows: the
-// first step simply renews (or, once a final lease exists, resumes closing), and the
-// end commands are deterministic, so a restart never double-ends.
-func (l *LiveCreditLeaseLoop) Resume(ctx context.Context, sessions []*domain.AIRuntimeSession) {
-	for _, session := range sessions {
-		identity, err := executionIdentity(session)
+// ActiveSessionPager pages every active runtime session (keyset by id).
+type ActiveSessionPager interface {
+	ListActiveRuntimeSessionsAfter(ctx context.Context, afterID string, limit int) ([]*domain.AIRuntimeSession, error)
+}
+
+// Recover scans every active session once and arms the loop for each whose Runtime shows a
+// claimed start and no terminal phase: warming/selling (renews), closing (resumes closing), and
+// a claimed start still in READY/preparing (renews; closing waits until the session is live).
+// usage-service owns the lease rows, so the first step simply renews; end commands are
+// deterministic, so a recovery never double-ends. It returns an error if the listing or any
+// session's Runtime read failed, so the caller retries; arming is idempotent.
+func (l *LiveCreditLeaseLoop) Recover(ctx context.Context, pager ActiveSessionPager) error {
+	var firstErr error
+	after := ""
+	for {
+		page, err := pager.ListActiveRuntimeSessionsAfter(ctx, after, l.cfg.RecoverPageSize)
 		if err != nil {
-			continue
+			return err
 		}
-		state, _, err := l.runtime.GetExecution(ctx, identity.RuntimeSessionID)
-		if err != nil || state.Identity != identity || state.StartCommandID == "" {
-			continue
+		if len(page) == 0 {
+			return firstErr
 		}
-		switch state.Phase {
-		case executioncontract.Warming, executioncontract.Selling:
-			l.arm(identity, nil, false)
-		case executioncontract.Closing:
-			l.arm(identity, nil, true)
+		for _, session := range page {
+			after = session.ID
+			identity, err := executionIdentity(session)
+			if err != nil {
+				continue
+			}
+			state, _, err := l.runtime.GetExecution(ctx, identity.RuntimeSessionID)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if state.Identity != identity || state.StartCommandID == "" {
+				continue
+			}
+			switch state.Phase {
+			case executioncontract.Preparing, executioncontract.Ready, executioncontract.Warming, executioncontract.Selling:
+				l.arm(identity, nil, false)
+			case executioncontract.Closing:
+				l.arm(identity, nil, true)
+			}
 		}
 	}
 }
 
+// RunRecovery repeats Recover until the first success (backoff RetryInterval doubling up to
+// RecoverInterval), then every RecoverInterval so a session claimed later is picked up too.
+func (l *LiveCreditLeaseLoop) RunRecovery(pager ActiveSessionPager) {
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		delay := l.cfg.RetryInterval
+		for {
+			if err := l.Recover(l.baseCtx, pager); err != nil {
+				l.logger.Warn("live credit recovery scan failed, retrying", "error", err)
+				delay = min(delay*2, l.cfg.RecoverInterval)
+				if !l.sleep(l.baseCtx, delay) {
+					return
+				}
+				continue
+			}
+			delay = l.cfg.RetryInterval
+			if !l.sleep(l.baseCtx, l.cfg.RecoverInterval) {
+				return
+			}
+		}
+	}()
+}
+
 // BeforeStart acquires the first lease right before `start`, pushes it to the Runtime
 // and arms renewal. Any failure refuses the start (fail closed, unlike BUDGET_FAIL_OPEN);
-// the session stays READY and nothing is charged.
+// the session stays READY and nothing is charged. A lease that could not be pushed is
+// abandoned (it lapses unused; usage-service supersedes a never-started session's lapsed lease).
 func (l *LiveCreditLeaseLoop) BeforeStart(ctx context.Context, identity executioncontract.Identity, caps executioncontract.Capabilities) error {
 	if !caps.Supports(CapabilityBudgetLease) {
 		return fmt.Errorf("%w: runtime lacks %s", domain.ErrLiveCreditUnavailable, CapabilityBudgetLease)
@@ -277,8 +338,12 @@ func (l *LiveCreditLeaseLoop) BeforeStart(ctx context.Context, identity executio
 	l.mu.Lock()
 	existing := l.runs[identity.BusinessSessionID]
 	l.mu.Unlock()
-	if existing != nil && existing.id == identity && existing.holdsLiveLease(l.clock()) {
-		return nil // a retry of a start whose first lease is still running
+	if existing != nil && existing.id == identity {
+		if existing.holdsLiveLease(l.clock()) {
+			return nil // a retry of a start whose lease loop is running
+		}
+		// The loop exists but holds no live lease (renewals failing): fail closed.
+		return fmt.Errorf("%w: no live lease", domain.ErrLiveCreditUnavailable)
 	}
 	decision, err := l.usage.IssueLease(ctx, LiveCreditLeaseRequest{Identity: identity, RequestKey: "s:" + uuid.NewString()})
 	if err != nil {
@@ -290,8 +355,18 @@ func (l *LiveCreditLeaseLoop) BeforeStart(ctx context.Context, identity executio
 		}
 		return fmt.Errorf("%w: lease denied: %s", domain.ErrLiveCreditUnavailable, decision.Reason)
 	}
-	if _, err := l.runtime.PushBudgetLease(ctx, identity.RuntimeSessionID, pushOf(identity, decision)); err != nil {
-		return fmt.Errorf("%w: lease push failed: %v", domain.ErrLiveCreditUnavailable, err)
+	if decision.GrantedMS < l.cfg.RenewMargin.Milliseconds() {
+		// Only the closing reserve (plus a sliver) is left: not enough to run, so do not start.
+		return domain.ErrEntitlementExhausted
+	}
+	var pushErr error
+	for range 2 { // one immediate retry of the push
+		if _, pushErr = l.runtime.PushBudgetLease(ctx, identity.RuntimeSessionID, pushOf(identity, decision)); pushErr == nil {
+			break
+		}
+	}
+	if pushErr != nil {
+		return fmt.Errorf("%w: lease push failed: %v", domain.ErrLiveCreditUnavailable, pushErr)
 	}
 	l.arm(identity, &decision, false)
 	return nil
@@ -315,6 +390,7 @@ type leaseRun struct {
 	haveFinal  bool
 	finalUntil time.Time
 	emergency  bool
+	attempts   map[executioncontract.Command]int
 }
 
 func (r *leaseRun) holdsLiveLease(now time.Time) bool {
@@ -387,7 +463,45 @@ func (l *LiveCreditLeaseLoop) step(ctx context.Context, r *leaseRun) (time.Durat
 			return l.renew(ctx, r, now)
 		}
 	}
+	if !r.endDone {
+		// Never send the system end before the session is live: the Runtime would reject it
+		// durably (invalid_lifecycle_state).
+		switch l.liveness(ctx, r) {
+		case livenessOver:
+			return 0, true
+		case livenessWait:
+			return l.cfg.RetryInterval, false
+		}
+	}
 	return l.closeOut(ctx, r, now)
+}
+
+type liveness int
+
+const (
+	livenessLive liveness = iota
+	livenessWait          // start claimed, not live yet (or the Runtime is unreadable)
+	livenessOver          // never started, or already ending/terminal/another generation
+)
+
+func (l *LiveCreditLeaseLoop) liveness(ctx context.Context, r *leaseRun) liveness {
+	state, _, err := l.runtime.GetExecution(ctx, r.id.RuntimeSessionID)
+	switch {
+	case err != nil:
+		return livenessWait
+	case state.Identity != r.id:
+		return livenessOver
+	}
+	switch state.Phase {
+	case executioncontract.Warming, executioncontract.Selling, executioncontract.Closing:
+		return livenessLive
+	case executioncontract.Preparing, executioncontract.Ready:
+		if state.StartCommandID == "" {
+			return livenessOver // never started: a later start runs the gate again
+		}
+		return livenessWait
+	}
+	return livenessOver
 }
 
 func (l *LiveCreditLeaseLoop) renew(ctx context.Context, r *leaseRun, now time.Time) (time.Duration, bool) {
@@ -453,21 +567,30 @@ func (l *LiveCreditLeaseLoop) closeOut(ctx context.Context, r *leaseRun, now tim
 		return l.cfg.RetryInterval, false
 	}
 	send := func(command executioncontract.Command) (sent, done bool) {
-		outcome, _, err := commander.RequestSystemEnd(ctx, r.id.TenantID, r.id.BusinessSessionID,
-			executioncontract.LiveCreditCommandID(r.id, command), command, r.id.Generation)
-		switch {
-		case errors.Is(err, domain.ErrExecutionCommandConflict):
-			l.logger.Error("live credit end command_id conflict", "stream_session_id", r.id.BusinessSessionID)
-			return true, false
-		case err != nil:
-			l.logger.Warn("live credit system command failed", "stream_session_id", r.id.BusinessSessionID, "command", command, "error", err)
-			return false, false
-		case outcome.Status == "rejected" && (outcome.ReasonCode == executioncontract.ReasonAlreadyTerminal || outcome.ReasonCode == executioncontract.ReasonStaleGeneration):
-			return true, true
-		case outcome.Status == "applied" || outcome.Status == "accepted":
-			return true, false
+		if r.attempts == nil {
+			r.attempts = map[executioncontract.Command]int{}
 		}
-		l.logger.Warn("live credit system command rejected", "stream_session_id", r.id.BusinessSessionID, "command", command, "reason", outcome.ReasonCode)
+		for range 8 {
+			outcome, _, err := commander.RequestSystemEnd(ctx, r.id.TenantID, r.id.BusinessSessionID,
+				executioncontract.LiveCreditCommandIDAttempt(r.id, command, r.attempts[command]), command, r.id.Generation)
+			switch {
+			case errors.Is(err, domain.ErrExecutionCommandConflict):
+				l.logger.Error("live credit end command_id conflict", "stream_session_id", r.id.BusinessSessionID)
+				return true, false
+			case err != nil:
+				l.logger.Warn("live credit system command failed", "stream_session_id", r.id.BusinessSessionID, "command", command, "error", err)
+				return false, false
+			case outcome.Status == "rejected" && outcome.ReasonCode == executioncontract.ReasonInvalidLifecycleState:
+				r.attempts[command]++ // a durable rejection is final for that id: the next attempt uses a new one
+				continue
+			case outcome.Status == "rejected" && (outcome.ReasonCode == executioncontract.ReasonAlreadyTerminal || outcome.ReasonCode == executioncontract.ReasonStaleGeneration):
+				return true, true
+			case outcome.Status == "applied" || outcome.Status == "accepted":
+				return true, false
+			}
+			l.logger.Warn("live credit system command rejected", "stream_session_id", r.id.BusinessSessionID, "command", command, "reason", outcome.ReasonCode)
+			return false, false
+		}
 		return false, false
 	}
 	if !r.endDone {

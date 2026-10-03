@@ -429,8 +429,9 @@ func (u *aiRuntimeControlUsecase) RequestAutonomousStart(ctx context.Context, te
 		}
 	}
 	// P0-FB-018 start gate (LIVE_CREDIT_ENFORCEMENT, default off: leaseGate is nil and
-	// nothing here runs). An already-claimed start skips it: its lease loop exists.
-	if u.leaseGate != nil && state.StartCommandID == "" {
+	// nothing here runs). The gate itself skips when this execution already has a live lease
+	// loop; a retried start with no loop (restart, loop ended) takes a lease again.
+	if u.leaseGate != nil {
 		if err := u.leaseGate.BeforeStart(ctx, identity, caps); err != nil {
 			return executioncontract.CommandOutcome{}, false, err
 		}

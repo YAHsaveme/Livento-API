@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -48,10 +49,14 @@ type fakeUsage struct {
 	finals  map[string]LiveCreditLeaseDecision
 	seq     map[string]int64
 	events  *[]string
+	// started: the session has live evidence (usage-service Billable.Started); a lapsed lease of a
+	// started session is denied lease_expired, a never-started one is superseded.
+	started bool
+	until   map[string]time.Time
 }
 
 func newFakeUsage(clock *fakeClock, balance int64) *fakeUsage {
-	return &fakeUsage{clock: clock, balance: balance, out: map[string]int64{}, finals: map[string]LiveCreditLeaseDecision{}, seq: map[string]int64{}}
+	return &fakeUsage{clock: clock, balance: balance, out: map[string]int64{}, finals: map[string]LiveCreditLeaseDecision{}, seq: map[string]int64{}, until: map[string]time.Time{}}
 }
 
 func (u *fakeUsage) IssueLease(_ context.Context, req LiveCreditLeaseRequest) (LiveCreditLeaseDecision, error) {
@@ -75,6 +80,9 @@ func (u *fakeUsage) IssueLease(_ context.Context, req LiveCreditLeaseRequest) (L
 			return prior, nil
 		}
 	}
+	if prev, ok := u.until[req.Identity.BusinessSessionID]; ok && !prev.After(u.clock.Now()) && u.started {
+		return LiveCreditLeaseDecision{Reason: leaseDeniedExpired}, nil
+	}
 	grant := min(testLease, avail-testReserve)
 	if req.Final {
 		grant = min(testReserve, avail)
@@ -84,6 +92,7 @@ func (u *fakeUsage) IssueLease(_ context.Context, req LiveCreditLeaseRequest) (L
 	}
 	u.seq[req.Identity.BusinessSessionID]++
 	u.out[req.Identity.BusinessSessionID] = grant
+	u.until[req.Identity.BusinessSessionID] = u.clock.Now().Add(time.Duration(grant) * time.Millisecond)
 	d := LiveCreditLeaseDecision{Granted: true, AvailableMS: avail, LeaseID: "lease-" + req.Identity.BusinessSessionID, Sequence: u.seq[req.Identity.BusinessSessionID],
 		GrantedMS: grant, GrantedUntil: u.clock.Now().Add(time.Duration(grant) * time.Millisecond), Final: req.Final}
 	if req.Final {
@@ -484,7 +493,10 @@ func TestLeaseRestartResumesWithoutDoubleEnd(t *testing.T) {
 	fresh.sleep = func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false }
 	fresh.SetCommander(rig.control)
 	t.Cleanup(fresh.Close)
-	fresh.Resume(context.Background(), []*domain.AIRuntimeSession{rig.repo.session})
+	rig.repo.session.ID = "000001"
+	if err := fresh.Recover(context.Background(), &fakePager{list: []*domain.AIRuntimeSession{rig.repo.session}}); err != nil {
+		t.Fatal(err)
+	}
 	deadline := time.After(5 * time.Second)
 	for {
 		fresh.mu.Lock()
@@ -620,6 +632,13 @@ func TestLeaseRuntimeClientWireAndAuthPlanes(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
 		got = append(got, seen{r.URL.Path, r.Header.Get("Authorization"), body})
+		_, hasReason := body["reason_code"]
+		adminOnly := strings.HasSuffix(r.URL.Path, "/budget-lease") || hasReason
+		if (adminOnly && r.Header.Get("Authorization") != "Bearer admin") || (!adminOnly && r.Header.Get("Authorization") != "Bearer viewer") {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"detail":"invalid credentials"}`)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/budget-lease") {
 			_, _ = io.WriteString(w, `{"lease":{"lease_id":"L","sequence":1,"expires_at":"x","received_at":"y"},"applied":false}`)
 			return
@@ -664,5 +683,303 @@ func TestLeaseLoopComputesNoCreditsOrBillableTime(t *testing.T) {
 		if strings.Contains(source, banned) {
 			t.Fatalf("lease loop must not do billing math (found %q)", banned)
 		}
+	}
+}
+
+// --- review round 2 (P2-2, P2-3, P2-4) -------------------------------------------------------
+
+type fakePager struct{ list []*domain.AIRuntimeSession }
+
+func (p *fakePager) ListActiveRuntimeSessionsAfter(_ context.Context, after string, limit int) ([]*domain.AIRuntimeSession, error) {
+	var out []*domain.AIRuntimeSession
+	for _, s := range p.list {
+		if s.ID > after && len(out) < limit {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// fleetRuntime answers GetExecution per runtime session id and accepts every lease push.
+type fleetRuntime struct {
+	mu     sync.Mutex
+	states map[string]executioncontract.State
+	getErr error
+}
+
+func (f *fleetRuntime) GetExecution(_ context.Context, id string) (executioncontract.State, executioncontract.Capabilities, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr != nil {
+		return executioncontract.State{}, executioncontract.Capabilities{}, f.getErr
+	}
+	return f.states[id], executioncontract.Capabilities{}, nil
+}
+
+func (f *fleetRuntime) PushBudgetLease(context.Context, string, BudgetLeasePush) (BudgetLeaseAck, error) {
+	return BudgetLeaseAck{Applied: true}, nil
+}
+
+func fleet(n int, phase executioncontract.Phase, started bool) (*fleetRuntime, *fakePager) {
+	rt := &fleetRuntime{states: map[string]executioncontract.State{}}
+	pager := &fakePager{}
+	for i := range n {
+		id := executioncontract.Identity{TenantID: "t", BusinessSessionID: fmt.Sprintf("b%05d", i), RuntimeSessionID: fmt.Sprintf("r%05d", i), Generation: "g"}
+		state := executioncontract.State{Identity: id, Phase: phase}
+		if started {
+			state.StartCommandID = "start"
+		}
+		rt.states[id.RuntimeSessionID] = state
+		pager.list = append(pager.list, &domain.AIRuntimeSession{ID: fmt.Sprintf("%06d", i), TenantID: id.TenantID, StreamSessionID: id.BusinessSessionID,
+			RuntimeSessionID: id.RuntimeSessionID, Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_generation": "g"}})
+	}
+	return rt, pager
+}
+
+func quietLoop(t *testing.T, rt LeaseRuntime, usage LiveCreditLeaseClient, cfg LiveCreditLeaseConfig) *LiveCreditLeaseLoop {
+	t.Helper()
+	loop := NewLiveCreditLeaseLoop(context.Background(), usage, rt, cfg, nil)
+	loop.sleep = func(ctx context.Context, _ time.Duration) bool { <-ctx.Done(); return false }
+	t.Cleanup(loop.Close)
+	return loop
+}
+
+func TestLeaseRecoveryPaginatesBeyondFiveHundredSessions(t *testing.T) {
+	rt, pager := fleet(1234, executioncontract.Selling, true)
+	loop := quietLoop(t, rt, newFakeUsage(&fakeClock{t: time.Now()}, 1<<40), LiveCreditLeaseConfig{RecoverPageSize: 100})
+	if err := loop.Recover(context.Background(), pager); err != nil {
+		t.Fatal(err)
+	}
+	loop.mu.Lock()
+	armed := len(loop.runs)
+	loop.mu.Unlock()
+	if armed != 1234 {
+		t.Fatalf("every active session must be recovered, got %d", armed)
+	}
+}
+
+func TestLeaseRecoveryClaimedStartStillReadyIsArmedAndUnstartedIsNot(t *testing.T) {
+	rt, pager := fleet(2, executioncontract.Ready, true)
+	st := rt.states["r00001"]
+	st.StartCommandID = "" // never claimed a start
+	rt.states["r00001"] = st
+	loop := quietLoop(t, rt, newFakeUsage(&fakeClock{t: time.Now()}, 1<<40), LiveCreditLeaseConfig{})
+	if err := loop.Recover(context.Background(), pager); err != nil {
+		t.Fatal(err)
+	}
+	loop.mu.Lock()
+	defer loop.mu.Unlock()
+	if loop.runs["b00000"] == nil || loop.runs["b00001"] != nil {
+		t.Fatalf("claimed-start READY must be armed, unstarted must not: %v", loop.runs)
+	}
+}
+
+func TestLeaseRecoveryRetriesAfterATransientFailureAndRescansPeriodically(t *testing.T) {
+	rt, pager := fleet(1, executioncontract.Selling, true)
+	rt.getErr = errors.New("runtime unreachable at startup")
+	loop := quietLoop(t, rt, newFakeUsage(&fakeClock{t: time.Now()}, 1<<40), LiveCreditLeaseConfig{RetryInterval: time.Second, RecoverInterval: 7 * time.Second})
+	var sleeps []time.Duration
+	var smu sync.Mutex
+	loop.sleep = func(ctx context.Context, d time.Duration) bool {
+		if d > 7*time.Second {
+			<-ctx.Done() // the per-session renewal waits
+			return false
+		}
+		smu.Lock()
+		sleeps = append(sleeps, d)
+		n := len(sleeps)
+		smu.Unlock()
+		if n == 2 { // after two failed scans the Runtime comes back
+			rt.mu.Lock()
+			rt.getErr = nil
+			rt.mu.Unlock()
+		}
+		time.Sleep(time.Millisecond)
+		return ctx.Err() == nil
+	}
+	loop.RunRecovery(pager)
+	waitFor(t, func() bool { loop.mu.Lock(); defer loop.mu.Unlock(); return loop.runs["b00000"] != nil })
+	// a session claimed later is picked up by the periodic re-scan
+	later, pager2 := fleet(2, executioncontract.Selling, true)
+	rt.mu.Lock()
+	for k, v := range later.states {
+		rt.states[k] = v
+	}
+	rt.mu.Unlock()
+	pager.list = pager2.list
+	waitFor(t, func() bool { loop.mu.Lock(); defer loop.mu.Unlock(); return loop.runs["b00001"] != nil })
+	smu.Lock()
+	defer smu.Unlock()
+	if len(sleeps) < 2 || sleeps[0] != 2*time.Second || sleeps[1] != 4*time.Second {
+		t.Fatalf("failed scans must back off (2s, 4s, capped at 7s): %v", sleeps)
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestLeaseGateRunsAgainWhenAClaimedStartIsRetriedWithoutALoop(t *testing.T) {
+	control, provider, id := autonomousFixture()
+	clock := &fakeClock{t: time.Now().UTC()}
+	usage := newFakeUsage(clock, 10*testReserve)
+	provider.caps.Available = append(provider.caps.Available, CapabilityBudgetLease)
+	rt := &leaseRuntime{rescueRuntime: &rescueRuntime{}}
+	loop := quietLoop(t, rt, usage, LiveCreditLeaseConfig{ClosingReserveMS: testReserve})
+	loop.clock = clock.Now
+	control.leaseGate = loop
+	start := func() {
+		t.Helper()
+		if _, _, err := control.RequestAutonomousStart(context.Background(), id.TenantID, id.BusinessSessionID, "owner", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start()
+	if provider.state.StartCommandID == "" || usage.callCount() != 1 {
+		t.Fatal("setup: start claimed after one lease")
+	}
+	start() // loop alive: no second lease
+	if usage.callCount() != 1 {
+		t.Fatalf("a live loop must not take another lease: %d", usage.callCount())
+	}
+	loop.Stop(id.BusinessSessionID) // the loop is gone (restart, early exit); the start is retried
+	start()
+	if usage.callCount() != 2 {
+		t.Fatalf("a retried start without a loop must run the gate: %d", usage.callCount())
+	}
+}
+
+func TestLeaseUnpushedFirstLeaseDoesNotWedgeTheSession(t *testing.T) {
+	rig := newLeaseRig(t, 10*testReserve)
+	caps := executioncontract.Capabilities{Version: executioncontract.Version, Available: []string{CapabilityBudgetLease}}
+	pushFails := true
+	rig.runtime.pushErr = func(BudgetLeasePush) error {
+		if pushFails {
+			return errors.New("runtime unreachable")
+		}
+		return nil
+	}
+	if err := rig.loop.BeforeStart(context.Background(), rig.id, caps); !errors.Is(err, domain.ErrLiveCreditUnavailable) {
+		t.Fatalf("push failure must fail the start closed: %v", err)
+	}
+	if rig.runtime.pushCount() != 2 {
+		t.Fatalf("the push is retried once immediately: %d", rig.runtime.pushCount())
+	}
+	if len(rig.loop.runs) != 0 {
+		t.Fatal("an unpushed lease arms nothing")
+	}
+	rig.clock.Add(61 * time.Second) // the unused lease lapsed; the session never went live
+	pushFails = false
+	if err := rig.loop.BeforeStart(context.Background(), rig.id, caps); err != nil {
+		t.Fatalf("a retry after expiry must get a fresh lease: %v", err)
+	}
+	// the faithful usage-service denies a lapsed lease once the session has live evidence
+	rig.usage.started = true
+	other := rig.id
+	other.BusinessSessionID, other.RuntimeSessionID = "business-9", "runtime-9"
+	if err := rig.loop.BeforeStart(context.Background(), other, caps); err != nil {
+		t.Fatal(err)
+	}
+	rig.clock.Add(61 * time.Second)
+	rig.loop.Stop(other.BusinessSessionID)
+	if err := rig.loop.BeforeStart(context.Background(), other, caps); !errors.Is(err, domain.ErrLiveCreditUnavailable) {
+		t.Fatalf("a started session's lapsed lease stays denied: %v", err)
+	}
+}
+
+func TestLeaseShortFirstLeaseRefusesTheStart(t *testing.T) {
+	rig := newLeaseRig(t, testReserve+1000) // one second above the reserve
+	caps := executioncontract.Capabilities{Version: executioncontract.Version, Available: []string{CapabilityBudgetLease}}
+	if err := rig.loop.BeforeStart(context.Background(), rig.id, caps); !errors.Is(err, domain.ErrEntitlementExhausted) {
+		t.Fatalf("a sliver of paid time must not start a session: %v", err)
+	}
+	if rig.runtime.pushCount() != 0 || len(rig.loop.runs) != 0 {
+		t.Fatal("nothing is pushed or armed for a refused start")
+	}
+}
+
+func TestLeaseSystemEndIsNeverSentBeforeTheSessionIsLive(t *testing.T) {
+	rig := newLeaseRig(t, testReserve+20000)
+	rig.runtime.rejectEndBeforeLive = true
+	rig.runtime.state.Phase = executioncontract.Ready // start claimed, not live yet
+	rig.runtime.state.StartCommandID = "start-1"
+	run := rig.run(rig.id)
+	rig.drive(run) // the lease in hand is the last one
+	rig.clock.Add(10 * time.Second)
+	for range 3 {
+		if delay, done := rig.loop.step(context.Background(), run); done || delay != rig.loop.cfg.RetryInterval {
+			t.Fatalf("closing must wait for the session to be live: %v %v", delay, done)
+		}
+	}
+	if n := len(rig.endCalls(executioncontract.End)); n != 0 {
+		t.Fatalf("READY-time end calls: %d", n)
+	}
+	rig.runtime.setPhase(executioncontract.Selling) // now live
+	rig.drive(run)
+	ends := rig.endCalls(executioncontract.End)
+	if len(ends) != 1 || ends[0].CommandID != executioncontract.LiveCreditCommandID(rig.id, executioncontract.End) {
+		t.Fatalf("exactly one end with the canonical id once live: %+v", ends)
+	}
+	if rig.runtime.state.Phase != executioncontract.Closing {
+		t.Fatalf("phase %s", rig.runtime.state.Phase)
+	}
+}
+
+func TestLeaseNeverStartedReadySessionDisarmsInsteadOfEnding(t *testing.T) {
+	rig := newLeaseRig(t, testReserve+20000)
+	rig.runtime.rejectEndBeforeLive = true
+	rig.runtime.state.Phase = executioncontract.Ready // no start claimed
+	run := rig.run(rig.id)
+	rig.drive(run)
+	rig.clock.Add(10 * time.Second)
+	if _, done := rig.loop.step(context.Background(), run); !done {
+		t.Fatal("an unstarted session must release the loop")
+	}
+	if len(rig.endCalls(executioncontract.End)) != 0 {
+		t.Fatal("no end for a session that never started")
+	}
+}
+
+func TestLeaseARejectedStoredSystemEndDoesNotBlockALaterValidOne(t *testing.T) {
+	rig := newLeaseRig(t, testReserve+20000)
+	rig.runtime.rejectEndBeforeLive = true
+	rig.runtime.state.Phase = executioncontract.Ready
+	rig.runtime.state.StartCommandID = "start-1"
+	canonical := executioncontract.LiveCreditCommandID(rig.id, executioncontract.End)
+	// an earlier attempt (older build, race) sent the canonical end too early: durably rejected
+	out, _, err := rig.control.RequestSystemEnd(context.Background(), rig.id.TenantID, rig.id.BusinessSessionID, canonical, executioncontract.End, rig.id.Generation)
+	if err != nil || out.Status != "rejected" || out.ReasonCode != executioncontract.ReasonInvalidLifecycleState {
+		t.Fatalf("setup: %+v %v", out, err)
+	}
+	rig.runtime.setPhase(executioncontract.Selling)
+	run := rig.run(rig.id)
+	rig.drive(run)
+	rig.clock.Add(10 * time.Second)
+	rig.drive(run)
+	applied := 0
+	rig.runtime.mu.Lock()
+	for _, o := range rig.runtime.outcomes {
+		if o.Command == executioncontract.End && o.Status == "applied" {
+			applied++
+		}
+	}
+	rig.runtime.mu.Unlock()
+	if applied != 1 || rig.runtime.state.Phase != executioncontract.Closing {
+		t.Fatalf("exactly one successful end is expected: applied=%d phase=%s", applied, rig.runtime.state.Phase)
+	}
+	retried := len(rig.endCalls(executioncontract.End))
+	rig.drive(run) // a later pass (and a restart) reuse the same attempt id: no further end
+	if len(rig.endCalls(executioncontract.End)) != retried {
+		t.Fatal("a true retry must not send another end")
+	}
+	if executioncontract.LiveCreditCommandIDAttempt(rig.id, executioncontract.End, 1) == canonical {
+		t.Fatal("the attempt id must differ from the canonical id")
 	}
 }

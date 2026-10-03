@@ -158,6 +158,14 @@ type LiveCreditTx interface {
 	RecordObservation(ctx context.Context, id domain.LiveCreditIdentity, source string, at time.Time) error
 	Observations(ctx context.Context, id domain.LiveCreditIdentity) (media, platform []time.Time, err error)
 	LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error)
+	// LostAt (P0-FB-020) is the end of the last positive liveness evidence of an identity the API
+	// supervisor declared lost (an api_supervisor terminal with class runtime_lost or control_lost),
+	// read from the 019 terminal table inside this tenant transaction. It is nil when the identity
+	// was not declared lost, and the zero time when it was but no liveness was ever evidenced
+	// (nothing is proven billable). Without SELECT on the terminal table it is nil.
+	LostAt(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error)
+	// RecordLiveness moves last_liveness_at forward (never back); it has no ledger effect.
+	RecordLiveness(ctx context.Context, id domain.LiveCreditIdentity, at time.Time) error
 	InsertEntry(ctx context.Context, tenantID string, e LiveCreditEntry) (bool, error)
 	EntryByKey(ctx context.Context, tenantID, key string) (*LiveCreditEntry, error)
 	Balance(ctx context.Context) (credits, debits int64, err error)

@@ -21,6 +21,7 @@ type LiveCreditApplication interface {
 	IssueLease(context.Context, usecase.LeaseRequest) (usecase.LeaseDecision, error)
 	Grant(ctx context.Context, tenantID string, amountMS int64, actor, reason, key string) (int64, bool, error)
 	Summary(context.Context, string) (usecase.LiveCreditSummary, error)
+	RecordLiveness(ctx context.Context, id domain.LiveCreditIdentity, observedAt time.Time) error
 }
 
 // LiveCreditHandler serves the internal lease and grant routes (internal secret, same scheme as
@@ -79,6 +80,38 @@ func (h *LiveCreditHandler) IssueLease(w http.ResponseWriter, r *http.Request) {
 		"decision": "granted", "replayed": decision.Replayed, "available_ms": decision.AvailableMS,
 		"lease": leaseDTO{LeaseID: l.LeaseID, Sequence: l.Sequence, GrantedMS: l.GrantedMS, GrantedUntil: l.GrantedUntil.UTC(), Final: l.Final},
 	})
+}
+
+type livenessRequestDTO struct {
+	TenantID          string `json:"tenant_id"`
+	BusinessSessionID string `json:"business_session_id"`
+	RuntimeSessionID  string `json:"runtime_session_id"`
+	Generation        string `json:"generation"`
+	ObservedAt        string `json:"observed_at"`
+}
+
+// RecordLiveness stores a positive liveness observation (P0-FB-020). It has no ledger effect.
+func (h *LiveCreditHandler) RecordLiveness(w http.ResponseWriter, r *http.Request) {
+	if !h.authorizeInternal(w, r) {
+		return
+	}
+	var in livenessRequestDTO
+	if err := decodeJSON(w, r, &in); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "LIVE_CREDIT_INVALID", "Invalid liveness request.")
+		return
+	}
+	observedAt, err := time.Parse(time.RFC3339Nano, in.ObservedAt)
+	if err != nil {
+		response.Error(w, r, http.StatusBadRequest, "LIVE_CREDIT_INVALID", "Invalid liveness request.")
+		return
+	}
+	err = h.service.RecordLiveness(r.Context(), domain.LiveCreditIdentity{TenantID: in.TenantID, BusinessSessionID: in.BusinessSessionID,
+		RuntimeSessionID: in.RuntimeSessionID, Generation: in.Generation}, observedAt)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"recorded": true})
 }
 
 type grantRequestDTO struct {

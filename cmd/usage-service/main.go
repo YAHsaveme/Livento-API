@@ -228,6 +228,7 @@ func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.B
 		})
 		r.Post("/internal/v1/live-credits/leases", liveCreditHandler.IssueLease)
 		r.Post("/internal/v1/live-credits/grants", liveCreditHandler.Grant)
+		r.Post("/internal/v1/live-credits/liveness", liveCreditHandler.RecordLiveness)
 	}
 
 	return r

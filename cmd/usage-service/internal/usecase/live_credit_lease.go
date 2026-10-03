@@ -188,7 +188,11 @@ func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self 
 			if err != nil {
 				return 0, err
 			}
-			upper = domain.Billable(domain.BillableInput{Evidence: evidence, Media: media, LeaseLimit: limit, Now: now, Policy: s.cfg.policy()}).UpperMS
+			lostAt, err := tx.LostAt(ctx, m.Identity)
+			if err != nil {
+				return 0, err
+			}
+			upper = domain.Billable(domain.BillableInput{Evidence: evidence, Media: media, LeaseLimit: limit, LostAt: lostAt, Now: now, Policy: s.cfg.policy()}).UpperMS
 		}
 		if unsettled := upper - m.BilledMS; unsettled > 0 {
 			available -= unsettled
@@ -204,6 +208,31 @@ func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self 
 		}
 	}
 	return available, nil
+}
+
+// RecordLiveness stores a positive liveness observation of an identity the API binds
+// (P0-FB-020 D8). The instant is the supervisor's own clock, clamped so a skewed or malicious caller
+// cannot move it into the future. It changes no ledger row: settlement only uses it as the end bound
+// of an identity the supervisor later declares lost (018 D1).
+func (s *LiveCreditLeases) RecordLiveness(ctx context.Context, id domain.LiveCreditIdentity, observedAt time.Time) error {
+	if _, err := uuid.Parse(id.TenantID); err != nil || id.BusinessSessionID == "" || id.RuntimeSessionID == "" || id.Generation == "" || observedAt.IsZero() {
+		return ErrLiveCreditInvalid
+	}
+	id.TenantID = strings.ToLower(id.TenantID)
+	bound, err := s.store.BindRuntime(ctx, id.RuntimeSessionID)
+	if err != nil {
+		return err
+	}
+	if bound == nil || !strings.EqualFold(bound.TenantID, id.TenantID) || bound.BusinessSessionID != id.BusinessSessionID || bound.Generation != id.Generation {
+		return ErrLiveCreditStale
+	}
+	now := s.clock()
+	if observedAt.After(now) {
+		observedAt = now // a liveness observation is never in the future
+	}
+	return s.store.InTenantTx(ctx, id.TenantID, func(tx LiveCreditTx) error {
+		return tx.RecordLiveness(ctx, id, observedAt.UTC().Truncate(time.Millisecond))
+	})
 }
 
 // Grant records a test entitlement (H2): an auditable grant entry with the acting principal and

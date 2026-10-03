@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/livento/livento/cmd/usage-service/internal/domain"
 	"github.com/livento/livento/cmd/usage-service/internal/usecase"
 	"github.com/livento/livento/pkg/middleware"
 )
@@ -19,6 +20,14 @@ type liveCreditStub struct {
 	decision usecase.LeaseDecision
 	err      error
 	grants   int
+	liveness []time.Time
+	liveID   domain.LiveCreditIdentity
+}
+
+func (s *liveCreditStub) RecordLiveness(_ context.Context, id domain.LiveCreditIdentity, at time.Time) error {
+	s.liveID = id
+	s.liveness = append(s.liveness, at)
+	return s.err
 }
 
 func (s *liveCreditStub) IssueLease(_ context.Context, r usecase.LeaseRequest) (usecase.LeaseDecision, error) {

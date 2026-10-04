@@ -6,10 +6,10 @@
 // Defence in depth:
 //  1. PUBLIC and DURABLE boundaries (ledger columns, API responses, returned egress objects) carry a
 //     stable class only (ClassOfText / the callers' own class mapping), never free provider text.
-//  2. Where bounded detail is still wanted (logs), Redact removes secrets. It redacts the raw text,
-//     then normalises (percent-decoding up to a bound, JSON \uXXXX and \" unescaping, fullwidth and
-//     dash look-alikes) and redacts the normalised form again, so an encoded secret is removed whether
-//     or not the decoding was needed. Key names are matched case-insensitively with any separator
+//  2. Where bounded detail is still wanted (logs), Redact removes secrets. It first normalises
+//     percent escapes up to a bound, JSON escapes, fullwidth and dash look-alikes, and invisible
+//     formatting. Normalisation precedes redaction so an encoded delimiter cannot split a value
+//     across a replacement placeholder. Key names are matched case-insensitively with any separator
 //     and the value is removed whatever its length.
 package safeerr
 
@@ -49,13 +49,12 @@ var (
 
 // Redact returns s with URLs, credential-shaped parameters and opaque tokens replaced, truncated on a
 // rune boundary AFTER redaction to max runes (max <= 0 means 200), so no secret can be split by the
-// cut. Both the raw and the normalised form are redacted.
+// cut. Encoded wrappers are normalised before matching credential values.
 func Redact(s string, max int) string {
 	if max <= 0 {
 		max = 200
 	}
-	s = redactOnce(strings.ToValidUTF8(s, ""))
-	s = redactOnce(Normalize(s))
+	s = redactOnce(Normalize(strings.ToValidUTF8(s, "")))
 	if utf8.RuneCountInString(s) > max {
 		s = string([]rune(s)[:max])
 	}

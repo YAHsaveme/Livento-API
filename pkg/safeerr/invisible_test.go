@@ -20,3 +20,14 @@ func TestRedactDoesNotExposeInvisibleSplitCredentialTail(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactEncodedDelimiterCannotExposeValueSuffix(t *testing.T) {
+	for _, prefix := range []string{"token=", "password=", "ｓｔｒｅａｍ＿ｋｅｙ＝", "https://example.test/"} {
+		for _, separator := range []string{"%20", "%26", "%3B", `%5Cu200b`, "%E2%80%8B"} {
+			out := Redact(prefix+"head1"+separator+"tailX", 200)
+			if strings.Contains(out, "head1") || strings.Contains(out, "tailX") {
+				t.Fatalf("encoded delimiter exposed a credential fragment")
+			}
+		}
+	}
+}

@@ -8,8 +8,9 @@
 //     stable class only (ClassOfText / the callers' own class mapping), never free provider text.
 //  2. Where bounded detail is still wanted (logs), Redact removes secrets. It first normalises
 //     percent escapes up to a bound, JSON escapes, fullwidth and dash look-alikes, and invisible
-//     formatting. Normalisation precedes redaction so an encoded delimiter cannot split a value
-//     across a replacement placeholder. Key names are matched case-insensitively with any separator
+//     formatting. If that changes text containing a secret-shaped value, the entire detail is
+//     suppressed: decoding may introduce delimiters within a single raw credential. Key names are
+//     matched case-insensitively with any separator
 //     and the value is removed whatever its length.
 package safeerr
 
@@ -54,7 +55,18 @@ func Redact(s string, max int) string {
 	if max <= 0 {
 		max = 200
 	}
-	s = redactOnce(Normalize(strings.ToValidUTF8(s, "")))
+	s = strings.ToValidUTF8(s, "")
+	normalized := Normalize(s)
+	redacted := redactOnce(normalized)
+	if normalized != s && redacted != normalized {
+		// Neither representation safely describes the original value extent:
+		// escaped whitespace can split a value, and removing formatting can join
+		// a suffix after a raw-pass placeholder. Debug detail may be suppressed;
+		// public/durable boundaries use only the separate stable error class.
+		s = placeholder
+	} else {
+		s = redactOnce(Normalize(redactOnce(s)))
+	}
 	if utf8.RuneCountInString(s) > max {
 		s = string([]rune(s)[:max])
 	}

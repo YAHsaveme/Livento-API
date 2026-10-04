@@ -27,6 +27,7 @@ const (
 	LiveCreditEndTerminal      = "terminal_ended"
 	LiveCreditEndFailed        = "terminal_failed"
 	LiveCreditEndLeaseExpired  = "lease_expired"
+	LiveCreditEndRuntimeLost   = "runtime_lost"
 	liveCreditReasonFailed     = "execution_failed"
 	LiveCreditAuditMismatch    = "media_evidence_mismatch"
 	LiveCreditAuditUncorrobo   = "missing_corroboration"
@@ -92,8 +93,13 @@ type BillableInput struct {
 	// nil when none was issued.
 	// Nothing is billed or accrued after it: the Runtime stops at lease expiry.
 	LeaseLimit *time.Time
-	Now        time.Time
-	Policy     LiveCreditPolicy
+	// LostAt (P0-FB-020 / 018 D1) is the end of the last positive liveness evidence of an identity the
+	// API supervisor declared lost (runtime_lost or control_lost). Nothing is billed or accrued after
+	// it. The zero time means no liveness was ever evidenced: nothing is proven billable, so nothing
+	// is charged. Nil means the identity was not declared lost.
+	LostAt *time.Time
+	Now    time.Time
+	Policy LiveCreditPolicy
 }
 
 type BillableResult struct {
@@ -149,12 +155,12 @@ func Billable(in BillableInput) BillableResult {
 	}
 	res.Started = !upperStart.IsZero()
 	if !upperStart.IsZero() {
-		end, _ := boundedEnd(all, in.LeaseLimit, in.Now)
+		end, _ := boundedEnd(all, in.LeaseLimit, in.LostAt, in.Now)
 		res.UpperMS = accrued(upperStart, end, closedOnly(all.unusable, in.Media, true))
 	}
 
 	// Lower bound (charge).
-	end, reason := boundedEnd(pre, in.LeaseLimit, in.Now)
+	end, reason := boundedEnd(pre, in.LeaseLimit, in.LostAt, in.Now)
 	res.EndReason = reason
 	unknownPending := false
 	start, startOK, audits, corroborationPending := chargeStart(pre, in.Media, in.Policy, in.Now)
@@ -190,7 +196,7 @@ func Billable(in BillableInput) BillableResult {
 		res.UpperMS = res.LowerMS
 	}
 	res.Finalized = res.GapDecided || (reason != LiveCreditEndOpen && !gapOpen && !unknownPending && !corroborationPending)
-	res.Closed = all.end != nil && !all.end.After(in.Now)
+	res.Closed = (all.end != nil && !all.end.After(in.Now)) || (in.LostAt != nil && !in.LostAt.After(in.Now))
 	return res
 }
 
@@ -225,14 +231,17 @@ func chargeStart(v liveCreditView, media *LiveCreditMedia, p LiveCreditPolicy, n
 }
 
 // boundedEnd is the earliest of the evidenced end (phase:ending start or terminal), the lease
-// limit, and now (an open session accrues to now).
-func boundedEnd(v liveCreditView, lease *time.Time, now time.Time) (time.Time, string) {
+// limit, the last liveness of a lost Runtime, and now (an open session accrues to now).
+func boundedEnd(v liveCreditView, lease, lost *time.Time, now time.Time) (time.Time, string) {
 	end, reason := now, LiveCreditEndOpen
 	if v.end != nil && !v.end.After(end) {
 		end, reason = *v.end, v.endReason
 	}
 	if lease != nil && lease.Before(end) {
 		end, reason = *lease, LiveCreditEndLeaseExpired
+	}
+	if lost != nil && lost.Before(end) {
+		end, reason = *lost, LiveCreditEndRuntimeLost
 	}
 	return end, reason
 }

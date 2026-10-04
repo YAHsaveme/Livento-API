@@ -102,7 +102,7 @@ func main() {
 	}
 
 	// P0-FB-010: media join (inert unless P0_MEDIA_JOIN_ENABLED=true).
-	mediaRepo := repository.NewPostgresP0MediaRepository(dbPool)
+	mediaRepo := repository.NewPostgresP0MediaRepository(dbPool).WithIntervalObservations(config.GetEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false))
 	mediaPlatform := usecase.NewMediaPlatformClient(
 		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_URL", "http://platform-connector-service:8005"),
 		config.GetEnv("PLATFORM_CONNECTOR_INTERNAL_SECRET", ""),
@@ -133,6 +133,7 @@ func main() {
 		ExecutionUnreachableGrace: config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),
 		ExecutionProbeTimeout:     executionProbeTimeout,
 		MediaGate:                 mediaGate,
+		SupervisorEnabled:         config.GetEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false),
 		ExecutionProber: usecase.NewAIRuntimeProbeClient(
 			config.GetEnv("AI_CONNECTOR_INTERNAL_URL", "http://ai-connector-service:8006"),
 			resolveAIConnectorInternalSecret(),
@@ -208,6 +209,10 @@ func main() {
 		runtimeWebhookSecret = config.GetEnv("STREAM_AI_WEBHOOK_SECRET", "")
 	}
 	aiRuntimeHandler := httpdelivery.NewInternalAIRuntimeHandler(streamUsecase, runtimeWebhookSecret, logger)
+	if p0MediaJoin != nil && config.GetEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false) {
+		// P0-FB-020: the failure supervisor reads media health here (read-only, same internal secret).
+		aiRuntimeHandler.SetMediaHealth(p0MediaJoin)
+	}
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)

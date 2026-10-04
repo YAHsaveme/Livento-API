@@ -60,6 +60,9 @@ type Options struct {
 	// MediaGate is non-nil only when P0_MEDIA_JOIN_ENABLED is on. It makes
 	// media readiness a precondition of READY and GoLive for Facebook P0.
 	MediaGate domain.MediaGoLiveGate
+	// SupervisorEnabled (LIVENTO_FAILURE_SUPERVISOR_ENABLED, P0-FB-020) lets the runtime-failed
+	// callback fail a READY P0 stream on dead evidence. Off, behavior is exactly as before.
+	SupervisorEnabled bool
 }
 
 type realClock struct{}

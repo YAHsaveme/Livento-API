@@ -210,3 +210,20 @@ func TestTerminalReaderValidatesIdentifiersAndMapsNotFound(t *testing.T) {
 		t.Errorf("read: %d %v", rec.Code, rec.Header())
 	}
 }
+
+func TestTerminalReceiverRejectsApiSupervisorRecordsFromTheCallbackRoute(t *testing.T) {
+	repo := &fakeTerminalRepo{record: func(executioncontract.TerminalRecord) (domain.TerminalRecordResult, error) {
+		t.Fatal("a supervisor record must never reach the repository through the Runtime-facing route")
+		return domain.TerminalRecordResult{}, nil
+	}}
+	rec := handlerRecord()
+	class := executioncontract.FailureRuntimeLost
+	rec.TerminalPhase, rec.ReasonCode, rec.BusinessOutcome, rec.FailureClass, rec.Source =
+		executioncontract.Failed, executioncontract.ReasonExecutionFailed, executioncontract.OutcomeFailed, &class, executioncontract.SourceAPISupervisor
+	rec = rec.Seal()
+	body, _ := json.Marshal(rec)
+	h := terminalHandlerRouter(repo, true, "s3cret")
+	if out := call(h, nethttp.MethodPost, "/internal/v1/execution-terminal/records", "s3cret", body); out.Code != nethttp.StatusForbidden {
+		t.Fatalf("status = %d, want 403", out.Code)
+	}
+}

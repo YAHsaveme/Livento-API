@@ -364,3 +364,18 @@ func (r *postgresTerminalOutcomeRepository) RecordTerminal(ctx context.Context, 
 	}
 	return result, nil
 }
+
+// MarkTerminalReconciled implements domain.TerminalReconciler (P0-FB-020): reconciled_at is
+// set once, the first call wins, and a repeat is a no-op. The terminal core is untouched.
+func (r *postgresTerminalOutcomeRepository) MarkTerminalReconciled(ctx context.Context, tenantID, streamSessionID, generation string, at time.Time) error {
+	if _, err := uuid.Parse(streamSessionID); err != nil {
+		return fmt.Errorf("%w: business_session_id must be a UUID", executioncontract.ErrInvalidTerminalRecord)
+	}
+	return r.inTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE ai_runtime_terminal_outcomes SET reconciled_at = $4
+			 WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3 AND reconciled_at IS NULL`,
+			tenantID, streamSessionID, generation, at.UTC().Truncate(time.Microsecond))
+		return err
+	})
+}

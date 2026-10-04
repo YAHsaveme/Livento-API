@@ -161,8 +161,15 @@ func startLiveCredit(ctx context.Context, cfg usageconfig.Config, db *pgxpool.Po
 		BillingStartEnabled: cfg.LiveCreditBillingStartEnabled, ClosingReserveMS: int64(cfg.LiveCreditClosingReserveMS),
 		LeaseMS: int64(cfg.LiveCreditLeaseMS), ReconciliationWait: cfg.LiveCreditReconciliationWait,
 		HealthStaleness: time.Duration(cfg.LiveCreditHealthStalenessMS) * time.Millisecond, IntakeBatch: cfg.LiveCreditIntakeBatch,
+		SupervisorEnabled: cfg.FailureSupervisorEnabled,
 	}
 	repo := repository.NewPostgresLiveCreditRepository(db)
+	if cfg.FailureSupervisorEnabled {
+		if err := repo.CheckSupervisorTerminalReadable(ctx); err != nil {
+			// Loud, never silent: settlement and leases fail (and are retried) until the grant exists.
+			logger.Error("failure supervisor is enabled but the terminal table is not readable: settlement and leases will fail until it is granted", "error", err)
+		}
+	}
 	settlement := usecase.NewLiveCreditSettlement(repo, repo, creditCfg, nil)
 	intake := usecase.NewLiveCreditIntake(repo, settlement, creditCfg, nil, logger)
 	leases := usecase.NewLiveCreditLeases(repo, settlement, repo, creditCfg, nil)
@@ -228,6 +235,9 @@ func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.B
 		})
 		r.Post("/internal/v1/live-credits/leases", liveCreditHandler.IssueLease)
 		r.Post("/internal/v1/live-credits/grants", liveCreditHandler.Grant)
+		if cfg.FailureSupervisorEnabled {
+			r.Post("/internal/v1/live-credits/liveness", liveCreditHandler.RecordLiveness)
+		}
 	}
 
 	return r

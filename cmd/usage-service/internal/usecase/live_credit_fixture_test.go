@@ -67,6 +67,8 @@ var appGrants = []string{
 	`GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO %[1]s`,
 	`GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO %[1]s`,
 	`GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO %[1]s`,
+	// P0-FB-020: settlement bounds a lost Runtime at its last liveness, read from the 019 terminal table.
+	`GRANT SELECT ON ai_runtime_terminal_outcomes TO %[1]s`,
 }
 
 type fakeMedia struct {

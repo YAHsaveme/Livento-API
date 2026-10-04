@@ -132,6 +132,7 @@ func main() {
 	// nothing is built and no network call is made.
 	leaseLoop := buildLiveCreditLeaseLoop(ctx, aiRuntime, logger)
 	if leaseLoop != nil {
+		leaseLoop.SetSupervisorAware(getEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false))
 		defer leaseLoop.Close()
 		runtimeObserver = usecase.MultiObserver{runtimeObserver, leaseLoop}
 	}
@@ -217,11 +218,20 @@ func main() {
 	)
 	// P0-FB-019 C-TERMINAL-001 receiver: DISABLED unless both the flag and a
 	// dedicated secret are set; otherwise every call is rejected 503.
+	terminalRepo := repository.NewPostgresTerminalOutcomeRepository(dbPool)
 	terminalHandler := aihttp.NewAIRuntimeTerminalHandler(
-		repository.NewPostgresTerminalOutcomeRepository(dbPool),
+		terminalRepo,
 		getEnvBool("AI_EXECUTION_TERMINAL_ENABLED", false),
 		os.Getenv("AI_EXECUTION_TERMINAL_SECRET"),
 	)
+	// P0-FB-020 failure supervisor: DEFAULT OFF (LIVENTO_FAILURE_SUPERVISOR_ENABLED). When off
+	// nothing is built, no goroutine runs and the health route answers 503.
+	failureSupervisor := buildFailureSupervisor(ctx, aiRuntimeRepo, runtimeControlUsecase, terminalRepo, runtimeObserver, leaseLoop, streamServiceURL, logger)
+	failureSupervisorHandler := aihttp.NewFailureSupervisorHandler(nil, "")
+	if failureSupervisor != nil {
+		failureSupervisorHandler = aihttp.NewFailureSupervisorHandler(failureSupervisor, os.Getenv("FAILURE_SUPERVISOR_SECRET"))
+		go failureSupervisor.Run(ctx)
+	}
 	chatConsumers := startChatConsumers(ctx, liveChatUsecase, logger)
 	defer closeChatConsumers(chatConsumers, logger)
 	runtimeLifecycleConsumers := startRuntimeLifecycleConsumers(ctx, runtimeControlUsecase, runtimeCatalogPreparer, aiRuntimeRepo, streamServiceURL, logger)
@@ -293,6 +303,7 @@ func main() {
 	})
 	r.Route("/internal/v1/tts-voice-reconciliation", ttsVoiceReconciliationHandler.RegisterRoutes)
 	r.Route("/internal/v1/execution-terminal", terminalHandler.RegisterRoutes)
+	r.Route("/internal/v1/failure-supervisor", failureSupervisorHandler.RegisterRoutes)
 
 	// Webhook Routes
 	r.Group(func(r chi.Router) {
@@ -467,6 +478,70 @@ func buildLiveCreditLeaseLoop(ctx context.Context, aiRuntime any, logger *slog.L
 	}, logger)
 	logger.Info("Live Credit enforcement enabled (start fails closed if usage-service is unreachable)")
 	return loop
+}
+
+// buildFailureSupervisor returns nil unless LIVENTO_FAILURE_SUPERVISOR_ENABLED is on. On, it fails
+// closed at startup: without the runtime-session store, the control usecase, the terminal store, the
+// stream-service callback and the health secret, no failure could be driven to a safe terminal.
+func buildFailureSupervisor(ctx context.Context, sessions any, control any, terminals any, observer usecase.RuntimeSessionObserver, lease *usecase.LiveCreditLeaseLoop, streamServiceURL string, logger *slog.Logger) *usecase.FailureSupervisor {
+	if !getEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false) {
+		return nil
+	}
+	// A partitioned Runtime can only be fenced after Stop is abandoned by its
+	// own 018 lease expiry. Never start the supervisor without that backstop
+	// and the enabled 019 terminal receiver.
+	if lease == nil || !getEnvBool("AI_EXECUTION_TERMINAL_ENABLED", false) || strings.TrimSpace(os.Getenv("AI_EXECUTION_TERMINAL_SECRET")) == "" {
+		logger.Error("LIVENTO_FAILURE_SUPERVISOR_ENABLED requires LIVE_CREDIT_ENFORCEMENT, AI_EXECUTION_TERMINAL_ENABLED and AI_EXECUTION_TERMINAL_SECRET")
+		os.Exit(1)
+	}
+	repo, repoOK := sessions.(usecase.SupervisorSessions)
+	execution, execOK := control.(usecase.SupervisorExecution)
+	fence, fenceOK := control.(usecase.SupervisorFence)
+	store, storeOK := terminals.(usecase.SupervisorTerminals)
+	notifier := newStreamRuntimeNotifier(streamServiceURL)
+	if !repoOK || !execOK || !fenceOK || !storeOK || notifier == nil || strings.TrimSpace(os.Getenv("FAILURE_SUPERVISOR_SECRET")) == "" ||
+		strings.TrimSpace(os.Getenv("AI_RUNTIME_BASE_URL")) == "" || strings.TrimSpace(os.Getenv("AI_RUNTIME_ADMIN_TOKEN")) == "" {
+		logger.Error("LIVENTO_FAILURE_SUPERVISOR_ENABLED requires AI_RUNTIME_BASE_URL, AI_RUNTIME_ADMIN_TOKEN, STREAM_SERVICE_URL, STREAM_SERVICE_WEBHOOK_SECRET and FAILURE_SUPERVISOR_SECRET")
+		os.Exit(1)
+	}
+	deps := usecase.FailureSupervisorDeps{
+		Sessions: repo, Execution: execution, Fence: fence, Terminals: store, Notifier: notifier, Observer: observer, Logger: logger,
+	}
+	if lease != nil {
+		deps.Lease = lease
+	}
+	deps.Media = usecase.NewHTTPStreamMediaHealthClient(streamServiceURL, os.Getenv("STREAM_SERVICE_WEBHOOK_SECRET"), config.GetEnvDuration("STREAM_SERVICE_RUNTIME_TIMEOUT", 5*time.Second))
+	if secret := strings.TrimSpace(os.Getenv("LIVE_CREDIT_INTERNAL_SECRET")); secret != "" {
+		deps.Liveness = usecase.NewHTTPLiveCreditLivenessClient(
+			config.GetEnv("USAGE_SERVICE_URL", "http://usage-service:8008"), secret,
+			config.GetEnvDuration("LIVE_CREDIT_SERVICE_TIMEOUT", 3*time.Second))
+	}
+	supervisor, err := usecase.NewFailureSupervisor(usecase.FailureSupervisorConfig{
+		Interval:              config.GetEnvDuration("FAILURE_SUPERVISOR_INTERVAL", 10*time.Second),
+		PageSize:              config.GetEnvInt("FAILURE_SUPERVISOR_PAGE_SIZE", 200),
+		Concurrency:           config.GetEnvInt("FAILURE_SUPERVISOR_CONCURRENCY", 8),
+		ReadTimeout:           config.GetEnvDuration("FAILURE_SUPERVISOR_READ_TIMEOUT", usecase.DefaultExecutionProbeTimeout),
+		RuntimeLostGrace:      config.GetEnvDuration("FAILURE_SUPERVISOR_RUNTIME_LOST_GRACE", 90*time.Second),
+		RuntimeTerminalGrace:  config.GetEnvDuration("FAILURE_SUPERVISOR_RUNTIME_TERMINAL_GRACE", 120*time.Second),
+		UnhealthyGrace:        config.GetEnvDuration("FAILURE_SUPERVISOR_UNHEALTHY_GRACE", 120*time.Second),
+		LeaseBackstopGrace:    config.GetEnvDuration("FAILURE_SUPERVISOR_LEASE_BACKSTOP_GRACE", 60*time.Second),
+		MediaFaultGrace:       config.GetEnvDuration("FAILURE_SUPERVISOR_MEDIA_FAULT_GRACE", 120*time.Second),
+		PlatformFaultGrace:    config.GetEnvDuration("FAILURE_SUPERVISOR_PLATFORM_FAULT_GRACE", 180*time.Second),
+		LiveGoneGrace:         config.GetEnvDuration("FAILURE_SUPERVISOR_LIVE_GONE_GRACE", 30*time.Second),
+		LiveGoneRecheckGap:    config.GetEnvDuration("FAILURE_SUPERVISOR_LIVE_GONE_RECHECK_GAP", 15*time.Second),
+		StartingMax:           config.GetEnvDuration("FAILURE_SUPERVISOR_STARTING_MAX", 15*time.Minute),
+		StoppingStaleAfter:    config.GetEnvDuration("FAILURE_SUPERVISOR_STOPPING_STALE_AFTER", 5*time.Minute),
+		OrphanGrace:           config.GetEnvDuration("FAILURE_SUPERVISOR_ORPHAN_GRACE", 120*time.Second),
+		LivenessWriteInterval: config.GetEnvDuration("FAILURE_SUPERVISOR_LIVENESS_INTERVAL", 30*time.Second),
+		FenceMaxAttempts:      config.GetEnvInt("FAILURE_SUPERVISOR_FENCE_MAX_ATTEMPTS", 12),
+		NotifyMaxAttempts:     config.GetEnvInt("FAILURE_SUPERVISOR_NOTIFY_MAX_ATTEMPTS", 12),
+	}, deps)
+	if err != nil {
+		logger.Error("failure supervisor could not be built", "error", err)
+		os.Exit(1)
+	}
+	logger.Info("failure supervisor enabled")
+	return supervisor
 }
 
 func aiRuntimeViewerToken() string {

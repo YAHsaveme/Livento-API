@@ -14,10 +14,16 @@ import (
 // Emergency End reach ending (never failed) only on Runtime evidence.
 func newRescueUsecase(t *testing.T, readiness domain.RuntimeReadiness, status domain.StreamStatus) (*gatedRepo, *recordingPublisher, *recordingEngine, domain.StreamUsecase, *domain.StreamSession) {
 	t.Helper()
+	return newRescueUsecaseOpts(t, readiness, status, Options{})
+}
+
+func newRescueUsecaseOpts(t *testing.T, readiness domain.RuntimeReadiness, status domain.StreamStatus, opts Options) (*gatedRepo, *recordingPublisher, *recordingEngine, domain.StreamUsecase, *domain.StreamSession) {
+	t.Helper()
 	now := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
 	repo := &gatedRepo{memoryRepo: newMemoryRepo(), readiness: readiness}
 	publisher, engine := &recordingPublisher{}, &recordingEngine{}
-	uc := NewStreamUsecase(repo, publisher, engine, Options{Clock: fixedClock{now: now}})
+	opts.Clock = fixedClock{now: now}
+	uc := NewStreamUsecase(repo, publisher, engine, opts)
 	session := mustCreateSession(t, uc, now)
 	repo.sessions[session.ID].Status = status
 	publisher.events = nil

@@ -109,6 +109,9 @@ type MediaInterval struct {
 	Reason    string     `json:"reason"`
 	StartedAt time.Time  `json:"started_at"`
 	EndedAt   *time.Time `json:"ended_at"`
+	// LastObservedAt is the time of the latest DEFINITIVE provider observation of this open interval
+	// (P0-FB-020): freshness comes from it, never from when somebody read the row.
+	LastObservedAt *time.Time `json:"last_observed_at"`
 }
 
 // MediaEvidence is the read-only D3 port for usage/billing (018).
@@ -147,6 +150,8 @@ type MediaLiveBinding struct {
 	ExternalSessionID string `json:"external_session_id"`
 	ProviderStatus    string `json:"provider_status"`
 	BindingID         string `json:"binding_id"`
+	// UpdatedAt is the stored time the binding last changed (zero when the peer does not send it).
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type MediaLiveHealth struct {
@@ -213,12 +218,17 @@ type P0MediaRepository interface {
 	// RecordMediaEvidence stores the first-broadcast correlation once. A replay
 	// returns the stored row with created=false.
 	RecordMediaEvidence(ctx context.Context, id MediaIdentity, evidenceID, openingTurnID, utteranceID string, firstBroadcastAt time.Time) (row *P0MediaSession, created bool, err error)
-	OpenMediaInterval(ctx context.Context, id MediaIdentity, source, reason string, at time.Time) error
+	// OpenMediaInterval opens (or re-observes) the open interval of a source. at is when it started;
+	// observedAt is the time of the DEFINITIVE reading that supports it (zero: no new observation, so a
+	// repeated read of one stored fact never advances it).
+	OpenMediaInterval(ctx context.Context, id MediaIdentity, source, reason string, at, observedAt time.Time) error
 	CloseMediaInterval(ctx context.Context, id MediaIdentity, source string, at time.Time) error
 	// MarkMediaObservedOK records a positive observation of source (never moves backwards).
 	MarkMediaObservedOK(ctx context.Context, id MediaIdentity, source string, at time.Time) error
 	ListMediaIntervals(ctx context.Context, id MediaIdentity) ([]MediaInterval, error)
 	GetMediaEvidence(ctx context.Context, tenantID, mediaEvidenceID string) (*MediaEvidence, error)
+	// MediaLastObserved returns the last positive observation time per source (P0-FB-020 read-only).
+	MediaLastObserved(ctx context.Context, id MediaIdentity) (media, platform *time.Time, err error)
 }
 
 // MediaGoLiveGate is the stream usecase's seam into the media join. It exists

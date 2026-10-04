@@ -243,11 +243,11 @@ func TestP0MediaRepositoryIntervalsAreCloseOnce(t *testing.T) {
 		start := time.Now().UTC().Truncate(time.Microsecond)
 
 		for i := 0; i < 3; i++ { // repeated observations keep one open interval
-			if err := e.repo.OpenMediaInterval(ctx, id, domain.MediaSourceMedia, "egress_not_active", start.Add(time.Duration(i)*time.Second)); err != nil {
+			if err := e.repo.OpenMediaInterval(ctx, id, domain.MediaSourceMedia, "egress_not_active", start.Add(time.Duration(i)*time.Second), start.Add(time.Duration(i)*time.Second)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := e.repo.OpenMediaInterval(ctx, id, domain.MediaSourcePlatform, "ingest_unhealthy", start); err != nil {
+		if err := e.repo.OpenMediaInterval(ctx, id, domain.MediaSourcePlatform, "ingest_unhealthy", start, start); err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := e.repo.ListMediaIntervals(ctx, id); len(got) != 2 {

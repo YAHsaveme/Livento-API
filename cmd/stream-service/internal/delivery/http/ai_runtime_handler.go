@@ -13,9 +13,10 @@ import (
 )
 
 type InternalAIRuntimeHandler struct {
-	streams domain.StreamUsecase
-	secret  string
-	logger  *slog.Logger
+	streams     domain.StreamUsecase
+	secret      string
+	logger      *slog.Logger
+	mediaHealth MediaHealthSource
 }
 
 type runtimeReadyRequest struct {
@@ -48,6 +49,7 @@ func (h *InternalAIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/runtime-ready", h.MarkReady)
 	r.Post("/runtime-failed", h.MarkFailed)
 	r.Post("/execution-ending", h.MarkExecutionEnding)
+	r.Get("/sessions/{tenantID}/{sessionID}/media-health", h.MediaHealth)
 }
 
 func (h *InternalAIRuntimeHandler) MarkReady(w http.ResponseWriter, r *http.Request) {

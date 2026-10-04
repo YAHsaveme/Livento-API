@@ -162,6 +162,10 @@ GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases T
 GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text),
       live_credit_open_meters_v1(integer) TO <usage_role>;
 GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO <usage_role>;
+-- P0-FB-020 (failure supervisor): settlement bounds an identity the supervisor declared lost at its
+-- last liveness. Without this grant the bound is simply not applied (billing is then bounded by the
+-- lease limit only) and nothing fails; grant it before enabling LIVENTO_FAILURE_SUPERVISOR_ENABLED.
+GRANT SELECT ON ai_runtime_terminal_outcomes TO <usage_role>;
 ```
 
   The Postgres test suite applies precisely this set to its non-superuser role, so a passing run shows it suffices.

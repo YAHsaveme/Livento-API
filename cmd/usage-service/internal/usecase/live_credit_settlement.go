@@ -90,7 +90,15 @@ func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, 
 	if err != nil {
 		return LiveCreditSettleResult{}, err
 	}
-	res := domain.Billable(domain.BillableInput{Evidence: evidence, Media: media, LeaseLimit: limit, Now: now, Policy: s.cfg.policy()})
+	var lostAt *time.Time
+	if s.cfg.SupervisorEnabled {
+		terminal, err := tx.SupervisorTerminal(ctx, id)
+		if err != nil {
+			return LiveCreditSettleResult{}, err
+		}
+		lostAt = terminal.LostAt()
+	}
+	res := domain.Billable(domain.BillableInput{Evidence: evidence, Media: media, LeaseLimit: limit, LostAt: lostAt, Now: now, Policy: s.cfg.policy()})
 
 	basis := map[string]any{
 		"lower_ms": res.LowerMS, "upper_ms": res.UpperMS, "end_reason": res.EndReason,

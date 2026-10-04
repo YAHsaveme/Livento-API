@@ -134,17 +134,19 @@ type SupervisorLiveness interface {
 
 // FailureSupervisorDeps are the ports. Notifier, Observer, Lease, Liveness and Media are optional.
 type FailureSupervisorDeps struct {
-	Sessions  SupervisorSessions
-	Execution SupervisorExecution
-	Fence     SupervisorFence
-	Terminals SupervisorTerminals
-	Notifier  StreamRuntimeFailedNotifier
-	Observer  RuntimeSessionObserver
-	Lease     SupervisorLease
-	Liveness  SupervisorLiveness
-	Media     SupervisorMedia
-	Logger    *slog.Logger
-	Clock     func() time.Time
+	Sessions         SupervisorSessions
+	Execution        SupervisorExecution
+	Fence            SupervisorFence
+	Terminals        SupervisorTerminals
+	Notifier         StreamRuntimeFailedNotifier
+	Observer         RuntimeSessionObserver
+	Lease            SupervisorLease
+	Liveness         SupervisorLiveness
+	Media            SupervisorMedia
+	CleanupSessions  SupervisorCleanupSessions
+	CleanupTerminals SupervisorCleanupTerminals
+	Logger           *slog.Logger
+	Clock            func() time.Time
 }
 
 // FailureSupervisor scans active P0 runtime sessions and fails safely.
@@ -155,21 +157,26 @@ type FailureSupervisor struct {
 	clock    func() time.Time
 	logger   *slog.Logger
 
-	stuckMu    sync.Mutex
-	stuckLast  map[string]time.Time // session id -> last ERROR line
-	stuckNow   map[string]bool      // this scan
-	cacheMu    sync.Mutex
-	liveAt     map[string]time.Time // last successful liveness write per session (in memory: not persisted)
-	obsCache   map[string]obsSnapshot
-	startMu    sync.Mutex
-	startRetry map[string]*startRetryState // stale starting rows whose callback is still failing
-	faultsNow  map[string]int64            // this scan
+	stuckMu       sync.Mutex
+	stuckLast     map[string]time.Time // session id -> last ERROR line
+	stuckNow      map[string]bool      // this scan
+	cleanupCursor string               // owned only by the cleanup worker
+	cacheMu       sync.Mutex
+	cleanupRetry  sync.Map             // exact execution identity -> cleanupMirrorRetry
+	liveAt        map[string]time.Time // last successful liveness write per session (in memory: not persisted)
+	obsCache      map[string]obsSnapshot
+	startMu       sync.Mutex
+	startRetry    map[string]*startRetryState // stale starting rows whose callback is still failing
+	faultsNow     map[string]int64            // this scan
 }
 
 // NewFailureSupervisor validates the required ports. Missing ones fail closed at startup.
 func NewFailureSupervisor(cfg FailureSupervisorConfig, deps FailureSupervisorDeps) (*FailureSupervisor, error) {
 	if deps.Sessions == nil || deps.Execution == nil || deps.Fence == nil || deps.Terminals == nil {
 		return nil, errors.New("failure supervisor needs the runtime sessions, execution reader, fence and terminal store")
+	}
+	if (deps.CleanupSessions == nil) != (deps.CleanupTerminals == nil) || (deps.CleanupSessions != nil && deps.Media == nil) {
+		return nil, errors.New("failure supervisor cleanup requires mapping pager, terminal merger and media reader")
 	}
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
@@ -190,6 +197,12 @@ func (s *FailureSupervisor) Health() SupervisorHealth { return s.counters.snapsh
 
 // Run scans until ctx ends.
 func (s *FailureSupervisor) Run(ctx context.Context) {
+	if s.deps.CleanupSessions != nil {
+		cleanupCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); s.runCleanup(cleanupCtx) }()
+		defer func() { cancel(); <-done }()
+	}
 	s.logger.Info("failure supervisor started", "interval", s.cfg.Interval.String())
 	ticker := time.NewTicker(s.cfg.Interval)
 	defer ticker.Stop()

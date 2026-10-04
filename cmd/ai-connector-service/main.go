@@ -498,14 +498,17 @@ func buildFailureSupervisor(ctx context.Context, sessions any, control any, term
 	execution, execOK := control.(usecase.SupervisorExecution)
 	fence, fenceOK := control.(usecase.SupervisorFence)
 	store, storeOK := terminals.(usecase.SupervisorTerminals)
+	cleanupSessions, cleanupSessionsOK := sessions.(usecase.SupervisorCleanupSessions)
+	cleanupTerminals, cleanupTerminalsOK := terminals.(usecase.SupervisorCleanupTerminals)
 	notifier := newStreamRuntimeNotifier(streamServiceURL)
-	if !repoOK || !execOK || !fenceOK || !storeOK || notifier == nil || strings.TrimSpace(os.Getenv("FAILURE_SUPERVISOR_SECRET")) == "" ||
+	if !repoOK || !execOK || !fenceOK || !storeOK || !cleanupSessionsOK || !cleanupTerminalsOK || notifier == nil || strings.TrimSpace(os.Getenv("FAILURE_SUPERVISOR_SECRET")) == "" ||
 		strings.TrimSpace(os.Getenv("AI_RUNTIME_BASE_URL")) == "" || strings.TrimSpace(os.Getenv("AI_RUNTIME_ADMIN_TOKEN")) == "" {
 		logger.Error("LIVENTO_FAILURE_SUPERVISOR_ENABLED requires AI_RUNTIME_BASE_URL, AI_RUNTIME_ADMIN_TOKEN, STREAM_SERVICE_URL, STREAM_SERVICE_WEBHOOK_SECRET and FAILURE_SUPERVISOR_SECRET")
 		os.Exit(1)
 	}
 	deps := usecase.FailureSupervisorDeps{
 		Sessions: repo, Execution: execution, Fence: fence, Terminals: store, Notifier: notifier, Observer: observer, Logger: logger,
+		CleanupSessions: cleanupSessions, CleanupTerminals: cleanupTerminals,
 	}
 	if lease != nil {
 		deps.Lease = lease

@@ -157,27 +157,32 @@ func supervisorTerminalEvidence(metadata map[string]any, generation string) bool
 // SupervisorHealth is the secret-gated counter snapshot (D10). Values are in-process and reset
 // on restart; they exist so a stuck case is visible, not as an audit store.
 type SupervisorHealth struct {
-	Enabled            bool             `json:"enabled"`
-	Scans              int64            `json:"scans"`
-	ScanErrors         int64            `json:"scan_errors"`
-	SessionsChecked    int64            `json:"sessions_checked"`
-	Decisions          map[string]int64 `json:"decisions"`
-	FaultsOpen         map[string]int64 `json:"faults_open"`
-	TerminalsWritten   int64            `json:"terminals_written"`
-	AdoptedExisting    int64            `json:"adopted_existing"`
-	NotifyFailed       int64            `json:"notify_failed"`
-	FenceFailed        int64            `json:"fence_failed"`
-	FenceAbandoned     int64            `json:"fence_abandoned"`
-	StuckSessions      int64            `json:"stuck_sessions"`
-	LivenessWrites     int64            `json:"liveness_writes"`
-	LivenessWriteError int64            `json:"liveness_write_errors"`
-	StartingFailed     int64            `json:"starting_failed"`
-	StoppingResumed    int64            `json:"stopping_resumed"`
-	OrphansStopped     int64            `json:"orphans_stopped"`
-	LastScanAt         *time.Time       `json:"last_scan_at,omitempty"`
+	CleanupChecked            int64            `json:"cleanup_checked"`
+	CleanupErrors             int64            `json:"cleanup_errors"`
+	CleanupPending            int64            `json:"cleanup_pending"`
+	CleanupFailedObservations int64            `json:"cleanup_failed_observations"`
+	Enabled                   bool             `json:"enabled"`
+	Scans                     int64            `json:"scans"`
+	ScanErrors                int64            `json:"scan_errors"`
+	SessionsChecked           int64            `json:"sessions_checked"`
+	Decisions                 map[string]int64 `json:"decisions"`
+	FaultsOpen                map[string]int64 `json:"faults_open"`
+	TerminalsWritten          int64            `json:"terminals_written"`
+	AdoptedExisting           int64            `json:"adopted_existing"`
+	NotifyFailed              int64            `json:"notify_failed"`
+	FenceFailed               int64            `json:"fence_failed"`
+	FenceAbandoned            int64            `json:"fence_abandoned"`
+	StuckSessions             int64            `json:"stuck_sessions"`
+	LivenessWrites            int64            `json:"liveness_writes"`
+	LivenessWriteError        int64            `json:"liveness_write_errors"`
+	StartingFailed            int64            `json:"starting_failed"`
+	StoppingResumed           int64            `json:"stopping_resumed"`
+	OrphansStopped            int64            `json:"orphans_stopped"`
+	LastScanAt                *time.Time       `json:"last_scan_at,omitempty"`
 }
 
 type supervisorCounters struct {
+	cleanupChecked, cleanupErrors, cleanupPending, cleanupFailed                              atomic.Int64
 	scans, scanErrors, checked, terminals, adopted, notifyFailed, fenceFailed, fenceAbandoned atomic.Int64
 	stuck, livenessWrites, livenessErrors, startingFailed, orphansStopped, stoppingResumed    atomic.Int64
 
@@ -219,6 +224,7 @@ func (c *supervisorCounters) snapshot() SupervisorHealth {
 	last := c.lastScan
 	c.mu.Unlock()
 	h := SupervisorHealth{
+		CleanupChecked: c.cleanupChecked.Load(), CleanupErrors: c.cleanupErrors.Load(), CleanupPending: c.cleanupPending.Load(), CleanupFailedObservations: c.cleanupFailed.Load(),
 		Enabled: true, Scans: c.scans.Load(), ScanErrors: c.scanErrors.Load(), SessionsChecked: c.checked.Load(),
 		Decisions: decisions, FaultsOpen: faults, TerminalsWritten: c.terminals.Load(), AdoptedExisting: c.adopted.Load(),
 		NotifyFailed: c.notifyFailed.Load(), FenceFailed: c.fenceFailed.Load(), FenceAbandoned: c.fenceAbandoned.Load(),

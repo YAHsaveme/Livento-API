@@ -379,20 +379,24 @@ func fillRef(existing, incoming *string) *string {
 	return incoming
 }
 
-// ReduceCleanup merges a cleanup report monotonically: a final status is never
-// reopened, attempts never decrease, and refs are only filled, never replaced.
+// ReduceCleanup follows the frozen monotonic cleanup amendment. Finals retain
+// fill-only refs; succeeded may advance to failed, and failed cannot reopen.
 func ReduceCleanup(existing, incoming Cleanup) (Cleanup, bool) {
-	if cleanupFinal(existing.Status) {
+	if incoming.Attempts < existing.Attempts {
 		return existing, false
 	}
-	newer := incoming.Attempts > existing.Attempts ||
-		(incoming.Attempts == existing.Attempts && cleanupRank(incoming.Status) > cleanupRank(existing.Status))
-	if !newer {
-		return existing, false
-	}
-	merged := incoming
-	if merged.LastErrorClass == nil {
-		merged.LastErrorClass = existing.LastErrorClass // the error class is append-only
+	merged := existing
+	if existing.Status != CleanupFailed && (existing.Status != CleanupSucceeded || incoming.Status == CleanupSucceeded || incoming.Status == CleanupFailed) {
+		merged.Attempts = max(existing.Attempts, incoming.Attempts)
+		if cleanupRank(incoming.Status) > cleanupRank(existing.Status) ||
+			(existing.Status == CleanupSucceeded && incoming.Status == CleanupFailed) {
+			merged.Status = incoming.Status
+		}
+		if existing.LastErrorClass == nil || (merged.Status == CleanupFailed && existing.Status != CleanupFailed) {
+			if incoming.LastErrorClass != nil {
+				merged.LastErrorClass = incoming.LastErrorClass
+			}
+		}
 	}
 	merged.Refs = CleanupRefs{
 		Media:        fillRef(existing.Refs.Media, incoming.Refs.Media),
@@ -400,7 +404,12 @@ func ReduceCleanup(existing, incoming Cleanup) (Cleanup, bool) {
 		Egress:       fillRef(existing.Refs.Egress, incoming.Refs.Egress),
 		PlatformLive: fillRef(existing.Refs.PlatformLive, incoming.Refs.PlatformLive),
 	}
-	return merged, true
+	eq := func(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
+	changed := merged.Status != existing.Status || merged.Attempts != existing.Attempts ||
+		!eq(merged.LastErrorClass, existing.LastErrorClass) || !eq(merged.Refs.Media, existing.Refs.Media) ||
+		!eq(merged.Refs.LiveKitRoom, existing.Refs.LiveKitRoom) || !eq(merged.Refs.Egress, existing.Refs.Egress) ||
+		!eq(merged.Refs.PlatformLive, existing.Refs.PlatformLive)
+	return merged, changed
 }
 
 // ApplyLateFailure records a failure found after ENDED as cleanup evidence.

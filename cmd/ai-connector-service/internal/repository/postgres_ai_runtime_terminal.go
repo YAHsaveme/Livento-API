@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -329,7 +330,7 @@ func (r *postgresTerminalOutcomeRepository) RecordTerminal(ctx context.Context, 
 			if err := updateMutable(ctx, tx, id, cleanup, refs); err != nil {
 				return result, err
 			}
-			if err := insertEvent(ctx, tx, rec, "cleanup_update", fmt.Sprintf("%s:%d:%s", rec.RecordHash, cleanup.Attempts, cleanup.Status)); err != nil {
+			if err := insertEvent(ctx, tx, rec, "cleanup_update", cleanupEventKey(cleanup, refs)); err != nil {
 				return result, err
 			}
 			if stored, err = selectTerminal(ctx, tx, tenant, id.BusinessSessionID, &id.Generation, false); err != nil {
@@ -378,4 +379,59 @@ func (r *postgresTerminalOutcomeRepository) MarkTerminalReconciled(ctx context.C
 			tenantID, streamSessionID, generation, at.UTC().Truncate(time.Microsecond))
 		return err
 	})
+}
+
+// cleanupEventKey includes fill-only evidence, so equal-attempt progress is audited.
+func cleanupEventKey(cleanup executioncontract.Cleanup, refs executioncontract.EvidenceRefs) string {
+	raw, _ := json.Marshal(struct {
+		Cleanup executioncontract.Cleanup
+		Refs    executioncontract.EvidenceRefs
+	}{cleanup, refs})
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+// MergeTerminalCleanup updates only an existing exact execution, under its tenant
+// and row lock. The immutable producer record and canonical hash never change.
+func (r *postgresTerminalOutcomeRepository) MergeTerminalCleanup(ctx context.Context, id executioncontract.Identity, incoming executioncontract.Cleanup) (bool, error) {
+	var changed bool
+	err := r.inTenantTx(ctx, id.TenantID, func(tx pgx.Tx) error {
+		stored, err := selectTerminal(ctx, tx, id.TenantID, id.BusinessSessionID, &id.Generation, true)
+		if err != nil {
+			return err
+		}
+		if stored.Identity.RuntimeSessionID != id.RuntimeSessionID {
+			return domain.ErrTerminalBindingMismatch
+		}
+		candidate := stored.TerminalRecord
+		candidate.Cleanup = incoming
+		if err := executioncontract.ValidateTerminalRecord(candidate); err != nil {
+			return err
+		}
+		// Runtime and API count their independently owned cleanup attempts.
+		// Their shared record keeps the maximum; an API attempt numbered one
+		// can still fill refs or report a late failure after Runtime attempt three.
+		incoming.Attempts = max(incoming.Attempts, stored.Cleanup.Attempts)
+		cleanup, update := executioncontract.ReduceCleanup(stored.Cleanup, incoming)
+		if stored.Cleanup.Status != executioncontract.CleanupFailed && incoming.Attempts > cleanup.Attempts {
+			cleanup.Attempts = incoming.Attempts
+			update = true // API attempts progress even after Runtime's owned teardown succeeded.
+		}
+		if !update {
+			return nil
+		}
+		record := stored.TerminalRecord
+		record.Cleanup = cleanup
+		if err := executioncontract.ValidateTerminalRecord(record); err != nil {
+			return err
+		}
+		if err := updateMutable(ctx, tx, id, cleanup, stored.EvidenceRefs); err != nil {
+			return err
+		}
+		if err := insertEvent(ctx, tx, record, "cleanup_update", cleanupEventKey(cleanup, stored.EvidenceRefs)); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	return changed, err
 }

@@ -415,3 +415,30 @@ func (r *postgresAIRuntimeControlRepository) ListStaleStoppingRuntimeSessionsAft
 	}
 	return sessions, rows.Err()
 }
+
+// Includes retired P0 mappings: cleanup outlives supervisor fencing.
+func (r *postgresAIRuntimeControlRepository) ListCleanupRuntimeSessionsAfter(ctx context.Context, afterID string, limit int) ([]*domain.AIRuntimeSession, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT `+aiRuntimeSessionColumns+`
+		FROM ai_runtime_sessions
+		WHERE status IN ('active', 'stopping', 'stopped', 'failed') AND metadata->>'execution_contract' = 'p0.execution.v1' AND ($1 = '' OR id > $1::uuid)
+		ORDER BY id ASC
+		LIMIT $2
+	`, afterID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list active AI runtime sessions page: %w", err)
+	}
+	defer rows.Close()
+	sessions := make([]*domain.AIRuntimeSession, 0)
+	for rows.Next() {
+		session, scanErr := scanAIRuntimeSession(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan active AI runtime session: %w", scanErr)
+		}
+		sessions = append(sessions, session)
+	}
+	return sessions, rows.Err()
+}

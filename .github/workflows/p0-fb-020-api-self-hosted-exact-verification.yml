@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: cfce86237d91060978ac92adc249e1fdbc01500a
+  CANDIDATE_SHA: 15219b0f772d1df94d85a925565a912a0302849b
 
 jobs:
 

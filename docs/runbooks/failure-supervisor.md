@@ -55,3 +55,11 @@ fact is a STORED terminal binding state: its observation time is the binding's o
 never restamped by a failing read) and the supervisor decides on time-in-state (grace and recheck gap). A changed fault
 reason closes the old interval and opens the new one in one transaction. With the flag off the media repository write path is
 the pre-P0-FB-020 one (`INSERT ... ON CONFLICT DO NOTHING`).
+
+## Cleanup mirror (020 A4)
+
+The enabled supervisor also keyset-pages P0 mappings after runtime retirement, then reads the exact tenant/runtime/generation terminal. Stream media-health must report the requested generation. Missing, malformed, stale or unreadable data remains unknown. `cleanup_unknown`, `cleanup_pending` and `cleanup_failed` appear in the existing secret-gated health fault counters. Unknown/pending work keeps bounded exponential retry/backoff and emits a stuck audit; the media join remains the owner of provider retries and exhaustion.
+
+The cleanup-only transaction locks the existing terminal row and preserves its phase, reason, source, timestamps and canonical hash. Independent Runtime/API attempt counters merge by maximum. Definitive egress `stopped`/`absent` and platform `ended`/`not_published` refs fill once; provisional `error` and `delegated` values are never frozen as proof. Same-attempt new refs receive distinct idempotent audit events. A late definitive cleanup failure may advance succeeded to failed without rewriting an ENDED business outcome.
+
+Runtime cleanup succeeded describes its own teardown. Missing API refs still mean unknown; this mirror never downgrades succeeded to pending/retrying or invents API success from that status. No new route, capability, flag or activation is introduced; the existing supervisor flag remains default off. Local PostgreSQL/fake-provider evidence does not establish023 real-service acceptance.

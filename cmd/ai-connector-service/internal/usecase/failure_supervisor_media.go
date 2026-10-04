@@ -19,12 +19,20 @@ import (
 type MediaHealth struct {
 	// Unusable lists the currently open unusable intervals.
 	Unusable []MediaUnusable
+	Cleanup  *MediaCleanupObservation
 	// PlatformUnknownSince is when the platform was last positively observed OK, set only while that
 	// observation is stale (unreadable, ended or deleted outside Livento).
 	PlatformUnknownSince *time.Time
 }
 
 // MediaUnusable is one open interval: Source is "media" or "platform".
+type MediaCleanupObservation struct {
+	Status         string            `json:"status"`
+	Attempts       int               `json:"attempts"`
+	LastErrorClass string            `json:"last_error_class"`
+	Refs           map[string]string `json:"refs"`
+}
+
 type MediaUnusable struct {
 	Source string
 	Reason string
@@ -150,8 +158,8 @@ func NewHTTPStreamMediaHealthClient(baseURL, secret string, timeout time.Duratio
 	return &HTTPStreamMediaHealthClient{baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), secret: strings.TrimSpace(secret), client: &http.Client{Timeout: timeout}}
 }
 
-// MediaHealth implements SupervisorMedia. 404 (no media row yet, or the join is disabled) is "no
-// data", not a fault.
+// MediaHealth implements SupervisorMedia. Missing/malformed/stale data is
+// unknown, never a healthy observation or proof of cleanup success.
 func (c *HTTPStreamMediaHealthClient) MediaHealth(ctx context.Context, id executioncontract.Identity) (MediaHealth, error) {
 	if c == nil || c.baseURL == "" || c.secret == "" {
 		return MediaHealth{}, fmt.Errorf("%w: media health client is not configured", domain.ErrAIRuntimeUnavailable)
@@ -170,14 +178,17 @@ func (c *HTTPStreamMediaHealthClient) MediaHealth(ctx context.Context, id execut
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	if resp.StatusCode == http.StatusNotFound {
-		return MediaHealth{}, nil
+		return MediaHealth{}, fmt.Errorf("%w: media health absent", domain.ErrAIRuntimeUnavailable)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return MediaHealth{}, fmt.Errorf("%w: stream-service returned %d", domain.ErrAIRuntimeUnavailable, resp.StatusCode)
 	}
 	var envelope struct {
-		Data struct {
-			Unusable []struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Generation string                   `json:"generation"`
+			Cleanup    *MediaCleanupObservation `json:"cleanup"`
+			Unusable   []struct {
 				Source         string     `json:"source"`
 				Reason         string     `json:"reason"`
 				StartedAt      time.Time  `json:"started_at"`
@@ -189,7 +200,10 @@ func (c *HTTPStreamMediaHealthClient) MediaHealth(ctx context.Context, id execut
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return MediaHealth{}, fmt.Errorf("%w: unreadable media health", domain.ErrAIRuntimeUnavailable)
 	}
-	out := MediaHealth{PlatformUnknownSince: envelope.Data.PlatformUnknownSince}
+	if !envelope.Success || envelope.Data.Generation != id.Generation {
+		return MediaHealth{}, fmt.Errorf("%w: media health generation mismatch", domain.ErrAIRuntimeUnavailable)
+	}
+	out := MediaHealth{PlatformUnknownSince: envelope.Data.PlatformUnknownSince, Cleanup: envelope.Data.Cleanup}
 	for _, u := range envelope.Data.Unusable {
 		observed := time.Time{}
 		if u.LastObservedAt != nil {

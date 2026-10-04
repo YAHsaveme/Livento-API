@@ -22,7 +22,7 @@ type supMedia struct {
 // MediaHealth stamps every open interval with the current provider observation time, like the media
 // monitor does on each definitive reading (unless the answer is pinned/cached).
 func (m *supMedia) MediaHealth(context.Context, executioncontract.Identity) (MediaHealth, error) {
-	out := MediaHealth{PlatformUnknownSince: m.h.PlatformUnknownSince, Unusable: append([]MediaUnusable(nil), m.h.Unusable...)}
+	out := MediaHealth{Cleanup: m.h.Cleanup, PlatformUnknownSince: m.h.PlatformUnknownSince, Unusable: append([]MediaUnusable(nil), m.h.Unusable...)}
 	for i := range out.Unusable {
 		if m.clock != nil && !m.cached {
 			m.stamp = m.clock.now()
@@ -117,9 +117,9 @@ func TestMediaIsOnlyReadForLivePhases(t *testing.T) {
 	}
 }
 
-func TestMediaHealthClientShapesAndTreats404AsNoData(t *testing.T) {
+func TestMediaHealthClientShapesAndTreats404AsUnknown(t *testing.T) {
 	var gotPath, gotQuery, gotSecret string
-	status, body := http.StatusOK, `{"success":true,"data":{"unusable":[{"source":"media","reason":"egress_not_active","started_at":"2026-10-03T10:00:00Z","ended_at":null}],"platform_unknown_since":"2026-10-03T09:59:00Z"}}`
+	status, body := http.StatusOK, `{"success":true,"data":{"generation":"g 1","unusable":[{"source":"media","reason":"egress_not_active","started_at":"2026-10-03T10:00:00Z","ended_at":null}],"platform_unknown_since":"2026-10-03T09:59:00Z"}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		gotPath, gotQuery, gotSecret = req.URL.Path, req.URL.RawQuery, req.Header.Get("X-Livento-Internal-Secret")
 		w.WriteHeader(status)
@@ -135,9 +135,24 @@ func TestMediaHealthClientShapesAndTreats404AsNoData(t *testing.T) {
 	if gotPath != "/internal/ai/sessions/t/b/media-health" || gotQuery != "generation=g+1" || gotSecret != "s3cret" {
 		t.Fatalf("request = %s ? %s %s", gotPath, gotQuery, gotSecret)
 	}
+	for _, malformed := range []string{
+		`{}`, `{"success":true,"data":{}}`,
+		`{"success":true,"data":{"generation":"old"}}`,
+		`{"success":false,"data":{"generation":"g 1"}}`,
+	} {
+		body = malformed
+		if _, err := c.MediaHealth(context.Background(), id); err == nil {
+			t.Fatalf("malformed/stale observation accepted: %s", malformed)
+		}
+	}
+	body = `{"success":true,"data":{"generation":"g 1","cleanup":{"status":"done","attempts":2,"refs":{"egress":"stopped","platform_live":"ended"}}}}`
+	h, err = c.MediaHealth(context.Background(), id)
+	if err != nil || h.Cleanup == nil || h.Cleanup.Status != "done" || h.Cleanup.Refs["egress"] != "stopped" {
+		t.Fatalf("cleanup envelope lost: %+v %v", h, err)
+	}
 	status = http.StatusNotFound
-	if h, err := c.MediaHealth(context.Background(), id); err != nil || len(h.Unusable) != 0 {
-		t.Fatalf("404 is no data: %+v %v", h, err)
+	if h, err := c.MediaHealth(context.Background(), id); err == nil || len(h.Unusable) != 0 {
+		t.Fatalf("404 must stay unknown: %+v %v", h, err)
 	}
 	status = http.StatusInternalServerError
 	if _, err := c.MediaHealth(context.Background(), id); err == nil {

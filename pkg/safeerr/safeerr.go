@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -148,6 +149,10 @@ func lookalikes(s string) string {
 	}
 	return strings.Map(func(r rune) rune {
 		switch {
+		case unicode.Is(unicode.Cf, r):
+			// Invisible formatting is not a value delimiter. Joining the visible
+			// fragments lets the following redaction pass remove the entire value.
+			return -1
 		case r >= 0xFF01 && r <= 0xFF5E: // fullwidth ASCII
 			return r - 0xFEE0
 		case r >= 0x2010 && r <= 0x2015, r == 0x2212, r == 0xFE63:
@@ -156,7 +161,7 @@ func lookalikes(s string) string {
 			return '_'
 		case r == 0xFE66, r == 0x207C, r == 0x208C:
 			return '='
-		case r == 0xA0, r == 0x2000, r == 0x200B, r == 0x200C, r == 0x200D, r == 0xFEFF:
+		case r == 0xA0, r == 0x2000:
 			return ' '
 		}
 		return r

@@ -25,49 +25,76 @@ type cleanupMirrorRetry struct {
 	fault    string
 }
 
+// Historical cleanup never runs inline with active failure detection. Each
+// independent batch has a total deadline and resumes after its last queued row.
+func (s *FailureSupervisor) runCleanup(ctx context.Context) {
+	ticker := time.NewTicker(s.cfg.Interval)
+	defer ticker.Stop()
+	for {
+		if err := s.scanCleanup(ctx); err != nil && ctx.Err() == nil {
+			s.counters.cleanupErrors.Add(1)
+			s.logger.Error("cleanup mirror batch failed", "audit", "failure_supervisor", "error_class", supervisorErrClass(err))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func (s *FailureSupervisor) scanCleanup(ctx context.Context) error {
 	if s.deps.CleanupSessions == nil {
 		return nil
 	}
-	after := ""
-	for {
-		readCtx, cancel := context.WithTimeout(ctx, s.cfg.ReadTimeout)
-		page, err := s.deps.CleanupSessions.ListCleanupRuntimeSessionsAfter(readCtx, after, s.cfg.PageSize)
-		cancel()
-		if err != nil {
-			return err
-		}
-		if len(page) == 0 {
-			return nil
-		}
-		next := page[len(page)-1].ID
-		if next <= after {
+	defer func() {
+		var pending int64
+		s.cleanupRetry.Range(func(_, _ any) bool { pending++; return true })
+		s.counters.cleanupPending.Store(pending)
+	}()
+	batchCtx, cancel := context.WithTimeout(ctx, s.cfg.ReadTimeout)
+	defer cancel()
+	page, err := s.deps.CleanupSessions.ListCleanupRuntimeSessionsAfter(batchCtx, s.cleanupCursor, s.cfg.PageSize)
+	if err != nil {
+		return err
+	}
+	if len(page) == 0 {
+		s.cleanupCursor = ""
+		return nil
+	}
+	sem := make(chan struct{}, s.cfg.Concurrency)
+	var wg sync.WaitGroup
+	for _, session := range page {
+		if session == nil || session.ID <= s.cleanupCursor {
+			wg.Wait()
 			return errors.New("cleanup pager did not advance")
 		}
-		after = next
-		sem := make(chan struct{}, s.cfg.Concurrency)
-		var wg sync.WaitGroup
-		for _, session := range page {
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				wg.Wait()
-				return ctx.Err()
-			}
-			wg.Add(1)
-			go func(session *domain.AIRuntimeSession) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				attemptCtx, cancel := context.WithTimeout(ctx, s.cfg.ReadTimeout)
-				defer cancel()
-				s.mirrorCleanup(attemptCtx, session)
-			}(session)
-		}
-		wg.Wait()
-		if ctx.Err() != nil {
+		select {
+		case sem <- struct{}{}:
+		case <-batchCtx.Done():
+			wg.Wait()
 			return ctx.Err()
 		}
+		if batchCtx.Err() != nil {
+			<-sem
+			break
+		}
+		s.cleanupCursor = session.ID
+		wg.Add(1)
+		go func(session *domain.AIRuntimeSession) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			defer func() {
+				if recover() != nil {
+					s.counters.cleanupErrors.Add(1)
+					s.logger.Error("cleanup mirror worker panicked", "audit", "failure_supervisor", "error_class", "panic")
+				}
+			}()
+			s.mirrorCleanup(batchCtx, session)
+		}(session)
 	}
+	wg.Wait()
+	return ctx.Err()
 }
 
 func (s *FailureSupervisor) mirrorCleanup(ctx context.Context, session *domain.AIRuntimeSession) {
@@ -79,7 +106,7 @@ func (s *FailureSupervisor) mirrorCleanup(ctx context.Context, session *domain.A
 	if prior, ok := s.cleanupRetry.Load(key); ok {
 		retry := prior.(cleanupMirrorRetry)
 		if s.clock().Before(retry.next) {
-			s.countFault(retry.fault)
+			// Cached pending work remains in the independent pending gauge.
 			return
 		}
 	}
@@ -89,9 +116,12 @@ func (s *FailureSupervisor) mirrorCleanup(ctx context.Context, session *domain.A
 			attempts = prior.(cleanupMirrorRetry).attempts + 1
 		}
 		s.cleanupRetry.Store(key, cleanupMirrorRetry{attempts, s.clock().Add(s.backoff(attempts)), fault})
-		s.countFault(fault)
+		if fault == "cleanup_unknown" {
+			s.counters.cleanupErrors.Add(1)
+		}
 		s.markStuck(session, "cleanup_mirror", attempts)
 	}
+	s.counters.cleanupChecked.Add(1)
 	terminal, err := s.deps.Terminals.GetTerminal(ctx, id.TenantID, id.BusinessSessionID, id.Generation)
 	if errors.Is(err, domain.ErrTerminalNotFound) {
 		s.cleanupRetry.Delete(key)
@@ -122,7 +152,7 @@ func (s *FailureSupervisor) mirrorCleanup(ctx context.Context, session *domain.A
 	} else {
 		s.cleanupRetry.Delete(key)
 		if incoming.Status == executioncontract.CleanupFailed {
-			s.countFault("cleanup_failed")
+			s.counters.cleanupFailed.Add(1)
 		}
 	}
 }

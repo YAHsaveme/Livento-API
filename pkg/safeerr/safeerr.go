@@ -6,10 +6,11 @@
 // Defence in depth:
 //  1. PUBLIC and DURABLE boundaries (ledger columns, API responses, returned egress objects) carry a
 //     stable class only (ClassOfText / the callers' own class mapping), never free provider text.
-//  2. Where bounded detail is still wanted (logs), Redact removes secrets. It redacts the raw text,
-//     then normalises (percent-decoding up to a bound, JSON \uXXXX and \" unescaping, fullwidth and
-//     dash look-alikes) and redacts the normalised form again, so an encoded secret is removed whether
-//     or not the decoding was needed. Key names are matched case-insensitively with any separator
+//  2. Where bounded detail is still wanted (logs), Redact removes secrets. It first normalises
+//     percent escapes up to a bound, JSON escapes, fullwidth and dash look-alikes, and invisible
+//     formatting. If that changes text containing a secret-shaped value, the entire detail is
+//     suppressed: decoding may introduce delimiters within a single raw credential. Key names are
+//     matched case-insensitively with any separator
 //     and the value is removed whatever its length.
 package safeerr
 
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -48,13 +50,23 @@ var (
 
 // Redact returns s with URLs, credential-shaped parameters and opaque tokens replaced, truncated on a
 // rune boundary AFTER redaction to max runes (max <= 0 means 200), so no secret can be split by the
-// cut. Both the raw and the normalised form are redacted.
+// cut. Encoded wrappers are normalised before matching credential values.
 func Redact(s string, max int) string {
 	if max <= 0 {
 		max = 200
 	}
-	s = redactOnce(strings.ToValidUTF8(s, ""))
-	s = redactOnce(Normalize(s))
+	s = strings.ToValidUTF8(s, "")
+	normalized := Normalize(s)
+	redacted := redactOnce(normalized)
+	if normalized != s && redacted != normalized {
+		// Neither representation safely describes the original value extent:
+		// escaped whitespace can split a value, and removing formatting can join
+		// a suffix after a raw-pass placeholder. Debug detail may be suppressed;
+		// public/durable boundaries use only the separate stable error class.
+		s = placeholder
+	} else {
+		s = redactOnce(Normalize(redactOnce(s)))
+	}
 	if utf8.RuneCountInString(s) > max {
 		s = string([]rune(s)[:max])
 	}
@@ -148,6 +160,10 @@ func lookalikes(s string) string {
 	}
 	return strings.Map(func(r rune) rune {
 		switch {
+		case unicode.Is(unicode.Cf, r):
+			// Invisible formatting is not a value delimiter. Joining the visible
+			// fragments lets the following redaction pass remove the entire value.
+			return -1
 		case r >= 0xFF01 && r <= 0xFF5E: // fullwidth ASCII
 			return r - 0xFEE0
 		case r >= 0x2010 && r <= 0x2015, r == 0x2212, r == 0xFE63:
@@ -156,7 +172,7 @@ func lookalikes(s string) string {
 			return '_'
 		case r == 0xFE66, r == 0x207C, r == 0x208C:
 			return '='
-		case r == 0xA0, r == 0x2000, r == 0x200B, r == 0x200C, r == 0x200D, r == 0xFEFF:
+		case r == 0xA0, r == 0x2000:
 			return ' '
 		}
 		return r

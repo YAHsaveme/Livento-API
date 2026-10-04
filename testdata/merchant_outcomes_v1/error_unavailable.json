@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "MERCHANT_OUTCOMES_UNAVAILABLE",
+    "message": "merchant outcomes are temporarily unavailable"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "stale_generation",
+    "message": "expected_generation does not match the current generation",
+    "current_generation": "4"
+  }
+}

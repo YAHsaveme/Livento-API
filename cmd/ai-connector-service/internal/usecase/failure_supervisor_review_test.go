@@ -212,7 +212,7 @@ func TestStartingRowStaysUntilTheStreamWasNotifiedAndRetriesBounded(t *testing.T
 	r := newSupRig(t)
 	const stream = "33333333-3333-3333-3333-333333333333"
 	r.sessions.add(&domain.AIRuntimeSession{ID: "00000000-0000-0000-0000-000000000002", TenantID: supTenant, StreamSessionID: stream,
-		Status: domain.AIRuntimeSessionStatusStarting, UpdatedAt: r.clock.now().Add(-20 * time.Minute), Metadata: map[string]any{"execution_generation": "g9"}})
+		Status: domain.AIRuntimeSessionStatusStarting, UpdatedAt: r.clock.now().Add(-20 * time.Minute), Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_generation": "g9"}})
 	r.notifier.err = errors.New("stream-service down")
 	r.scan()
 	if r.sessions.status(stream) != domain.AIRuntimeSessionStatusStarting {
@@ -234,7 +234,7 @@ func TestStartingRowStaysUntilTheStreamWasNotifiedAndRetriesBounded(t *testing.T
 	// stuck is loud
 	s := newSupRig(t)
 	s.sessions.add(&domain.AIRuntimeSession{ID: "00000000-0000-0000-0000-000000000009", TenantID: supTenant, StreamSessionID: "44444444-4444-4444-4444-444444444444",
-		Status: domain.AIRuntimeSessionStatusStarting, UpdatedAt: s.clock.now().Add(-20 * time.Minute), Metadata: map[string]any{}})
+		Status: domain.AIRuntimeSessionStatusStarting, UpdatedAt: s.clock.now().Add(-20 * time.Minute), Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_generation": "g9"}})
 	s.notifier.err = errors.New("down")
 	for range 8 {
 		s.scan()

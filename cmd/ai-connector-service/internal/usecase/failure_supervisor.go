@@ -696,6 +696,9 @@ func (s *FailureSupervisor) scanStarting(ctx context.Context) error {
 }
 
 func (s *FailureSupervisor) failStaleStarting(ctx context.Context, session *domain.AIRuntimeSession, now time.Time) {
+	if session == nil || session.Metadata["execution_contract"] != executioncontract.Version {
+		return // legacy rows are outside P0 supervision
+	}
 	s.startMu.Lock()
 	retry := s.startRetry[session.ID]
 	s.startMu.Unlock()
@@ -759,6 +762,9 @@ func (s *FailureSupervisor) scanStopping(ctx context.Context) error {
 			after = session.ID
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if session.Metadata["execution_contract"] != executioncontract.Version {
+				continue // legacy rows are outside P0 supervision
 			}
 			if _, err := s.deps.Sessions.MarkRuntimeSessionStatus(ctx, session.TenantID, session.StreamSessionID,
 				domain.AIRuntimeSessionStatusActive, "stop_interrupted", now); err != nil {

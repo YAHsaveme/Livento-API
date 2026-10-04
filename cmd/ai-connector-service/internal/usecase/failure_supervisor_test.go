@@ -1071,7 +1071,7 @@ func TestOrphanActiveRuntimeForTerminalBusinessSessionIsStoppedAfterGrace(t *tes
 func TestStaleStartingRowIsFailedAndTheStreamNotified(t *testing.T) {
 	r := newSupRig(t)
 	r.sessions.add(&domain.AIRuntimeSession{ID: "00000000-0000-0000-0000-000000000002", TenantID: supTenant, StreamSessionID: "33333333-3333-3333-3333-333333333333",
-		Status: domain.AIRuntimeSessionStatusStarting, UpdatedAt: r.clock.now().Add(-20 * time.Minute), Metadata: map[string]any{"execution_generation": "g9"}})
+		Status: domain.AIRuntimeSessionStatusStarting, UpdatedAt: r.clock.now().Add(-20 * time.Minute), Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_generation": "g9"}})
 	r.sessions.add(&domain.AIRuntimeSession{ID: "00000000-0000-0000-0000-000000000003", TenantID: supTenant, StreamSessionID: "44444444-4444-4444-4444-444444444444",
 		Status: domain.AIRuntimeSessionStatusStarting, UpdatedAt: r.clock.now().Add(-5 * time.Minute), Metadata: map[string]any{}})
 	r.scan()

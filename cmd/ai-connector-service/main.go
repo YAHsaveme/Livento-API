@@ -487,6 +487,13 @@ func buildFailureSupervisor(ctx context.Context, sessions any, control any, term
 	if !getEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false) {
 		return nil
 	}
+	// A partitioned Runtime can only be fenced after Stop is abandoned by its
+	// own 018 lease expiry. Never start the supervisor without that backstop
+	// and the enabled 019 terminal receiver.
+	if lease == nil || !getEnvBool("AI_EXECUTION_TERMINAL_ENABLED", false) || strings.TrimSpace(os.Getenv("AI_EXECUTION_TERMINAL_SECRET")) == "" {
+		logger.Error("LIVENTO_FAILURE_SUPERVISOR_ENABLED requires LIVE_CREDIT_ENFORCEMENT, AI_EXECUTION_TERMINAL_ENABLED and AI_EXECUTION_TERMINAL_SECRET")
+		os.Exit(1)
+	}
 	repo, repoOK := sessions.(usecase.SupervisorSessions)
 	execution, execOK := control.(usecase.SupervisorExecution)
 	fence, fenceOK := control.(usecase.SupervisorFence)

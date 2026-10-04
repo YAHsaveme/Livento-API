@@ -7,9 +7,11 @@ broken, or its media/Live is gone. It never maps ENDED or CANCELED, never comput
 
 `LIVENTO_FAILURE_SUPERVISOR_ENABLED=true` needs `AI_RUNTIME_BASE_URL`, `AI_RUNTIME_ADMIN_TOKEN`, `STREAM_SERVICE_URL`,
 `STREAM_SERVICE_WEBHOOK_SECRET` and `FAILURE_SUPERVISOR_SECRET` (health route), or the service refuses to start.
-Optional: `LIVE_CREDIT_INTERNAL_SECRET` + `USAGE_SERVICE_URL` (liveness writes), `LIVE_CREDIT_ENFORCEMENT` (lease backstop).
+Required: `LIVE_CREDIT_ENFORCEMENT=true` (lease backstop), its credentials including `LIVE_CREDIT_INTERNAL_SECRET`,
+and `AI_EXECUTION_TERMINAL_ENABLED=true` with `AI_EXECUTION_TERMINAL_SECRET`. Startup refuses missing prerequisites.
+`USAGE_SERVICE_URL` selects the usage endpoint. Enable the Runtime's own 018 lease enforcement and 019 terminal producer too.
 Activation order: terminal storage (019) and the Live Credit lease (018) first, then the supervisor. Without the lease a
-partitioned Runtime that returns is only fenced by the supervisor's retries.
+partitioned Runtime that returns cannot be safely fenced after the supervisor abandons Stop; this configuration is forbidden.
 Set the same `LIVENTO_FAILURE_SUPERVISOR_ENABLED` on ai-connector, usage-service and stream-service: every supervisor behaviour in the
 other two (liveness route, terminal-aware leases and settlement, media-health route, Live-gone interval, READY dead path) is inert
 without it. Migration 000050 makes a supervisor terminal mark its meter dirty, so a late decision re-settles a finalized meter and

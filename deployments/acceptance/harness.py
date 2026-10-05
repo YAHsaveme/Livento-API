@@ -8,8 +8,8 @@ import hmac
 import json
 import sys
 import time
-import urllib.error
-import urllib.request
+import http.client as httpc
+import urllib.parse
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,28 +42,30 @@ def http(method: str, base: str, path: str, body=None, token=None, internal=None
         headers["Authorization"] = "Bearer " + token
     if internal:
         headers["X-Livento-Internal-Secret"] = internal
-    req = urllib.request.Request(base + path, method=method, headers=headers,
-                                 data=None if body is None else json.dumps(body).encode())
+    data = None if body is None else json.dumps(body).encode()
+    host = urllib.parse.urlsplit(base).netloc
+
+    def once():
+        # http.client (keep-alive semantics): urllib forces `Connection: close`, which on Windows makes a Go server that
+        # rejects early (403) without reading the body reset the connection and drop the response.
+        conn = httpc.HTTPConnection(host, timeout=timeout)
+        try:
+            conn.request(method, path, body=data, headers=headers)
+            r = conn.getresponse()
+            raw = r.read()
+            try:
+                return r.status, (json.loads(raw) if raw else None)
+            except ValueError:
+                return r.status, {"raw": raw[:200].decode(errors="replace")}
+        finally:
+            conn.close()
     try:
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
-                return r.status, (json.loads(raw) if raw else None)
-        except (ConnectionResetError, urllib.error.URLError) as e:
-            if not retry or isinstance(e, urllib.error.HTTPError):
-                raise
-            # Seen on Windows: the server answers (or rejects) before reading the body and the client gets a TCP reset.
-            # Every retried call carries an idempotency key (command_id, event_id, request_key) or is a read.
-            TRANSPORT_RETRIES.append({"method": method, "path": path.split("?")[0][-60:], "error": type(e).__name__})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
-                return r.status, (json.loads(raw) if raw else None)
-    except urllib.error.HTTPError as e:
-        raw = e.read()
-        try:
-            return e.code, json.loads(raw)
-        except Exception:
-            return e.code, {"raw": raw[:200].decode(errors="replace")}
+        return once()
+    except (ConnectionError, httpc.RemoteDisconnected):
+        if not retry:
+            raise
+        TRANSPORT_RETRIES.append({"method": method, "path": path.split("?")[0][-60:]})
+        return once()
 
 
 async def until(fn, seconds=20, what="condition"):

@@ -31,7 +31,7 @@ func (h *AIRuntimeHandler) GetExecution(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	response.JSON(w, r, http.StatusOK, map[string]any{"state": state, "capabilities": capabilities})
+	response.JSON(w, r, http.StatusOK, map[string]any{"state": state, "capabilities": h.withOutcomesCapability(capabilities)})
 }
 
 func (h *AIRuntimeHandler) RequestExecutionCommand(w http.ResponseWriter, r *http.Request) {

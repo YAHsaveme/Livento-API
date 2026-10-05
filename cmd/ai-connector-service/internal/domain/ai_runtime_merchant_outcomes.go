@@ -12,3 +12,10 @@ import (
 type AIRuntimeExecutionCommandReader interface {
 	ReadExecutionCommand(ctx context.Context, identity executioncontract.Identity, commandID string) (*AIRuntimeExecutionCommandRecord, error)
 }
+
+// StreamStatusReader reads the stream-service business session status only: tenant-scoped, read-only and
+// independent of host-config / startup eligibility (a rotated or archived config must not hide the status).
+// An unknown session is ErrAIRuntimeSessionNotFound.
+type StreamStatusReader interface {
+	GetStreamStatus(ctx context.Context, tenantID, streamSessionID string) (string, error)
+}

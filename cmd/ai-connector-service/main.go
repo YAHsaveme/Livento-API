@@ -227,7 +227,7 @@ func main() {
 	// P0-FB-021 merchant outcomes facade: DEFAULT OFF (LIVENTO_MERCHANT_OUTCOMES_ENABLED). Unset, the handler
 	// has no reader, answers MERCHANT_OUTCOMES_DISABLED and does no store or Runtime work.
 	if getEnvBool("LIVENTO_MERCHANT_OUTCOMES_ENABLED", false) {
-		deps := usecase.MerchantOutcomesDeps{Sessions: aiRuntimeRepo, Terminals: terminalRepo, Bindings: aiRuntimeRepo}
+		deps := usecase.MerchantOutcomesDeps{Sessions: aiRuntimeRepo, Terminals: terminalRepo, Business: aiRuntimeRepo}
 		deps.Commands, _ = any(aiRuntimeRepo).(domain.AIRuntimeExecutionCommandReader)
 		deps.Execution, _ = any(aiRuntime).(usecase.RuntimeExecutionClient)
 		runtimeHandler.SetMerchantOutcomes(usecase.NewMerchantOutcomesReader(deps))

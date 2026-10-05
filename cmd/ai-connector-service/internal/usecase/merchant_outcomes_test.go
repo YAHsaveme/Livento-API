@@ -226,21 +226,19 @@ func TestMerchantCommandStatesAndNoSideEffects(t *testing.T) {
 	}
 }
 
-type moBindings struct {
-	binding *domain.AIRuntimeStreamBinding
-	err     error
+type moStatus struct {
+	status string
+	err    error
 }
 
-func (f moBindings) GetStreamBinding(context.Context, string, string) (*domain.AIRuntimeStreamBinding, error) {
-	return f.binding, f.err
+func (f moStatus) GetStreamStatus(context.Context, string, string) (string, error) {
+	return f.status, f.err
 }
 
-func moBusiness(status string) moBindings {
-	return moBindings{binding: &domain.AIRuntimeStreamBinding{TenantID: moID.TenantID, StreamSessionID: moID.BusinessSessionID, StreamStatus: status}}
-}
+func moBusiness(status string) moStatus { return moStatus{status: status} }
 
-func moWithBusiness(b merchantBindings, t *moTerminals) MerchantOutcomesReader {
-	return NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: &moSessions{session: moSession()}, Terminals: t, Bindings: b,
+func moWithBusiness(b domain.StreamStatusReader, t *moTerminals) MerchantOutcomesReader {
+	return NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: &moSessions{session: moSession()}, Terminals: t, Business: b,
 		Clock: func() time.Time { return time.Date(2026, 10, 5, 11, 0, 0, 0, time.UTC) }})
 }
 
@@ -259,9 +257,8 @@ func TestMerchantOutcomesBusinessStatusShownNextToTerminalAndConflictVisible(t *
 		t.Fatalf("conflict must be visible (terminal ENDED, business live, reconciled_at null): %+v", out)
 	}
 	// An unreadable business row is unavailable, never guessed from the terminal.
-	for name, b := range map[string]moBindings{"error": {err: errors.New("db down")}, "nil": {},
-		"other session": {binding: &domain.AIRuntimeStreamBinding{TenantID: "t1", StreamSessionID: "other", StreamStatus: "ended"}},
-		"empty status":  {binding: &domain.AIRuntimeStreamBinding{TenantID: "t1", StreamSessionID: "s1"}}} {
+	for name, b := range map[string]moStatus{"error": {err: errors.New("db down")}, "not found": {err: domain.ErrAIRuntimeSessionNotFound},
+		"empty status": {}, "hostile status": {status: "https://provider.example/?token=secret"}} {
 		got, err := moWithBusiness(b, &moTerminals{stored: ended}).ReadOutcomes(ctx, "t1", "s1", "g1")
 		if err != nil || got.BusinessStatus.Availability != AvailUnavailable || got.BusinessStatus.Data != nil || got.Terminal.Availability != AvailAvailable {
 			t.Fatalf("%s: %+v %v", name, got, err)
@@ -269,5 +266,53 @@ func TestMerchantOutcomesBusinessStatusShownNextToTerminalAndConflictVisible(t *
 	}
 	if got, _ := moWithBusiness(nil, &moTerminals{stored: ended}).ReadOutcomes(ctx, "t1", "s1", "g1"); got.BusinessStatus.Availability != AvailUnsupported {
 		t.Fatalf("no business reader is unsupported: %+v", got.BusinessStatus)
+	}
+}
+
+// Every string reaching a workspace member is an explicit enum: stored/Runtime-supplied values are only
+// length-validated, so hostile text (a URL with a token) must be replaced by a neutral value, never echoed.
+func TestMerchantOutcomesNeverEchoesUnrecognizedStrings(t *testing.T) {
+	hostile := "https://provider.example/?token=secret"
+	cls := executioncontract.FailureClass(hostile)
+	stored := moStored()
+	stored.TerminalPhase, stored.ReasonCode, stored.FailureClass = executioncontract.Phase(hostile), executioncontract.ReasonCode(hostile), &cls
+	stored.BusinessOutcome, stored.Source = executioncontract.BusinessOutcome(hostile), executioncontract.TerminalSource(hostile)
+	stored.Cleanup.Status, stored.Cleanup.LastErrorClass = executioncontract.CleanupStatus(hostile), &hostile
+	rt := &moRuntime{state: executioncontract.State{Identity: moID, Phase: executioncontract.Phase(hostile), TerminalReason: executioncontract.ReasonCode(hostile)}}
+	out, err := NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: &moSessions{session: moSession()}, Terminals: &moTerminals{stored: stored},
+		Business: moBusiness(hostile), Execution: rt}).ReadOutcomes(context.Background(), "t1", "s1", "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(out)
+	for _, leak := range []string{"provider.example", "token=secret", "secret"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("%q leaked: %s", leak, raw)
+		}
+	}
+	term := out.Terminal.Data.(MerchantTerminal)
+	if *term.Cleanup.LastErrorClass != "unknown" || term.ReasonCode != "unknown" || *term.FailureClass != "unknown" || term.Cleanup.Status != "unknown" {
+		t.Fatalf("neutral fallback expected: %+v", term)
+	}
+	if out.BusinessStatus.Availability != AvailUnavailable {
+		t.Fatalf("an unrecognized business status is unavailable: %+v", out.BusinessStatus)
+	}
+	// The classes the API itself records pass through.
+	known := "cleanup_failed"
+	stored.Cleanup.Status, stored.Cleanup.LastErrorClass = executioncontract.CleanupFailed, &known
+	out, _ = NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: &moSessions{session: moSession()}, Terminals: &moTerminals{stored: stored}}).ReadOutcomes(context.Background(), "t1", "s1", "g1")
+	if got := out.Terminal.Data.(MerchantTerminal).Cleanup; *got.LastErrorClass != "cleanup_failed" || got.Status != executioncontract.CleanupFailed {
+		t.Fatalf("known values must survive: %+v", got)
+	}
+
+	req := executioncontract.CommandRequest{Identity: moID, CommandID: "c1", Command: executioncontract.Command(hostile), ActorID: "a", RequestedAt: time.Now()}
+	rec := &domain.AIRuntimeExecutionCommandRecord{Request: req, Outcome: &executioncontract.CommandOutcome{CommandRequest: req, Status: hostile,
+		ReasonCode: executioncontract.ReasonCode(hostile), Effect: hostile, ResultAt: time.Now()}}
+	cmd, err := newMO(&moSessions{session: moSession()}, nil, &moCommands{record: rec}, nil).ReadCommand(context.Background(), "t1", "s1", "c1", "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ = json.Marshal(cmd); strings.Contains(string(raw), "secret") || strings.Contains(string(raw), "provider.example") {
+		t.Fatalf("command projection leaked: %s", raw)
 	}
 }

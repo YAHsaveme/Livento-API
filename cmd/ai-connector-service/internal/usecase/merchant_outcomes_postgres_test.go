@@ -23,7 +23,7 @@ func TestTerminalMerchantOutcomesPostgres(t *testing.T) {
 	ctx := context.Background()
 	sessions := repository.NewPostgresAIRuntimeControlRepository(admin)
 	terminals := repository.NewPostgresTerminalOutcomeRepository(app)
-	reader := NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: sessions, Terminals: terminals, Commands: sessions, Bindings: sessions})
+	reader := NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: sessions, Terminals: terminals, Commands: sessions, Business: sessions})
 	id := seedSupSession(t, admin)
 	other := seedSupSession(t, admin) // another tenant
 
@@ -34,6 +34,17 @@ func TestTerminalMerchantOutcomesPostgres(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if biz, _ := out.BusinessStatus.Data.(MerchantBusinessStatus); out.BusinessStatus.Availability != AvailAvailable || biz.Status != "live" {
 		t.Fatalf("business status comes from the stream row: %+v", out.BusinessStatus)
+	}
+	// Host-config rotation: an archived config makes GetStreamBinding refuse the session, but the business
+	// status must stay readable (it does not depend on startup eligibility).
+	if _, err := admin.Exec(ctx, `UPDATE ai_host_configs SET status = 'archived' WHERE id = (SELECT ai_host_config_id FROM stream_sessions WHERE id = $1)`, id.BusinessSessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.GetStreamBinding(ctx, id.TenantID, id.BusinessSessionID); err == nil {
+		t.Fatal("precondition: the binding read must reject an archived config, otherwise this test proves nothing")
+	}
+	if rotated, err := reader.ReadOutcomes(ctx, id.TenantID, id.BusinessSessionID, id.Generation); err != nil || rotated.BusinessStatus.Availability != AvailAvailable {
+		t.Fatalf("archived config must not hide the business status: %+v %v", rotated, err)
 	}
 	rec := executioncontract.TerminalRecord{Identity: id, TerminalPhase: executioncontract.Ended, ReasonCode: executioncontract.ReasonNormalEnd,
 		BusinessOutcome: executioncontract.OutcomeEnded, Source: executioncontract.SourceMerchantCommand,

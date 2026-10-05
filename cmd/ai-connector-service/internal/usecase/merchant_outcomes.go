@@ -128,10 +128,6 @@ type merchantSessions interface {
 	GetRuntimeSession(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error)
 }
 
-type merchantBindings interface {
-	GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeStreamBinding, error)
-}
-
 // MerchantBusinessStatus is the stream business session status as the stream-service row holds it.
 type MerchantBusinessStatus struct {
 	Status string `json:"status"`
@@ -139,8 +135,8 @@ type MerchantBusinessStatus struct {
 
 type MerchantOutcomesDeps struct {
 	Sessions merchantSessions
-	// Bindings is the existing tenant-scoped stream-session read (same path the failure supervisor uses).
-	Bindings  merchantBindings
+	// Business is the tenant-scoped, read-only stream status read (no startup-eligibility joins).
+	Business  domain.StreamStatusReader
 	Terminals domain.TerminalOutcomeRepository
 	Commands  domain.AIRuntimeExecutionCommandReader
 	// Execution is optional live enrichment through a pure read (never the reconciling GetExecution).
@@ -197,17 +193,17 @@ func (m *merchantOutcomes) ReadOutcomes(ctx context.Context, tenantID, sessionID
 }
 
 func (m *merchantOutcomes) business(ctx context.Context, id executioncontract.Identity) OutcomeSection {
-	if m.Bindings == nil {
+	if m.Business == nil {
 		return OutcomeSection{Availability: AvailUnsupported}
 	}
-	b, err := m.Bindings.GetStreamBinding(ctx, id.TenantID, id.BusinessSessionID)
+	status, err := m.Business.GetStreamStatus(ctx, id.TenantID, id.BusinessSessionID)
 	switch {
-	case err != nil || b == nil:
+	case err != nil:
 		return OutcomeSection{Availability: AvailUnavailable, Reason: "business_store_unavailable"}
-	case b.TenantID != id.TenantID || b.StreamSessionID != id.BusinessSessionID || b.StreamStatus == "":
-		return OutcomeSection{Availability: AvailUnavailable, Reason: "identity_mismatch"}
+	case !businessStatuses[status]:
+		return OutcomeSection{Availability: AvailUnavailable, Reason: "unrecognized_status"}
 	}
-	return OutcomeSection{Availability: AvailAvailable, Data: MerchantBusinessStatus{Status: b.StreamStatus}}
+	return OutcomeSection{Availability: AvailAvailable, Data: MerchantBusinessStatus{Status: status}}
 }
 
 func (m *merchantOutcomes) terminal(ctx context.Context, id executioncontract.Identity) OutcomeSection {
@@ -225,12 +221,12 @@ func (m *merchantOutcomes) terminal(ctx context.Context, id executioncontract.Id
 	}
 	r := stored.TerminalRecord
 	return OutcomeSection{Availability: AvailAvailable, Data: MerchantTerminal{
-		TerminalRecordID: r.TerminalRecordID, TerminalPhase: r.TerminalPhase, ReasonCode: r.ReasonCode,
-		FailureClass: r.FailureClass, BusinessOutcome: r.BusinessOutcome, Source: r.Source,
+		TerminalRecordID: executioncontract.TerminalRecordID(id), TerminalPhase: safe(r.TerminalPhase, phases, "unknown"), ReasonCode: safeReason(r.ReasonCode),
+		FailureClass: safeFailureClass(r.FailureClass), BusinessOutcome: safe(r.BusinessOutcome, outcomes, "unknown"), Source: safe(r.Source, sources, "unknown"),
 		TerminalSequence: r.TerminalSequence, FirstAIBroadcast: r.FirstAIBroadcast,
 		StopRequestedAt: r.StopRequestedAt, ClosingStartedAt: r.ClosingStartedAt, EndingStartedAt: r.EndingStartedAt,
 		TerminalAt: r.TerminalAt, RecordedAt: r.RecordedAt, ReceivedAt: stored.ReceivedAt, ReconciledAt: stored.ReconciledAt,
-		Cleanup: MerchantCleanup{Status: r.Cleanup.Status, Attempts: r.Cleanup.Attempts, LastErrorClass: r.Cleanup.LastErrorClass},
+		Cleanup: MerchantCleanup{Status: safe(r.Cleanup.Status, cleanupStatuses, "unknown"), Attempts: r.Cleanup.Attempts, LastErrorClass: safeCleanupErrorClass(r.Cleanup.LastErrorClass)},
 	}}
 }
 
@@ -247,8 +243,8 @@ func (m *merchantOutcomes) execution(ctx context.Context, id executioncontract.I
 	case state.Identity != id:
 		return OutcomeSection{Availability: AvailUnavailable, Reason: "identity_mismatch"}
 	}
-	e := MerchantExecution{Phase: state.Phase, Sequence: state.Sequence, RuntimeReady: state.RuntimeReady,
-		FirstBroadcast: state.FirstBroadcast, Healthy: state.Healthy, TerminalReason: state.TerminalReason}
+	e := MerchantExecution{Phase: safe(state.Phase, phases, "unknown"), Sequence: state.Sequence, RuntimeReady: state.RuntimeReady,
+		FirstBroadcast: state.FirstBroadcast, Healthy: state.Healthy, TerminalReason: safeReasonOpt(state.TerminalReason)}
 	if h := state.Hold; h != nil {
 		e.Hold = &MerchantHold{Held: h.Held, HeldAt: h.HeldAt, ResumedAt: h.ResumedAt}
 	}
@@ -276,12 +272,95 @@ func (m *merchantOutcomes) ReadCommand(ctx context.Context, tenantID, sessionID,
 	case record == nil:
 		out.State = AvailNotRecorded
 	case record.Outcome == nil:
-		out.State, out.Command = "pending", record.Request.Command
+		out.State, out.Command = "pending", safe(record.Request.Command, commands, "unknown")
 	default:
 		o := record.Outcome
-		out.State, out.Command = "recorded", record.Request.Command
-		out.Outcome = &MerchantCommandOutcome{CommandID: o.CommandID, Command: o.Command, RequestedAt: o.RequestedAt.UTC(),
-			Status: o.Status, ReasonCode: o.ReasonCode, ResultAt: o.ResultAt.UTC(), Sequence: o.Sequence, Effect: o.Effect, Held: o.Held}
+		out.State, out.Command = "recorded", safe(record.Request.Command, commands, "unknown")
+		out.Outcome = &MerchantCommandOutcome{CommandID: commandID, Command: out.Command, RequestedAt: o.RequestedAt.UTC(),
+			Status: safe(o.Status, commandStatuses, "unknown"), ReasonCode: safeReasonOpt(o.ReasonCode), ResultAt: o.ResultAt.UTC(), Sequence: o.Sequence, Effect: safeEffect(o.Effect), Held: o.Held}
 	}
 	return out, nil
+}
+
+// Projection boundary: every string that reaches a workspace member is an explicit enum. Stored and
+// Runtime-supplied values are only length-validated (or not validated at all), so an unrecognized value could
+// carry provider text or a token; it is replaced by a neutral "unknown" and never echoed.
+
+func set[T comparable](values ...T) map[T]bool {
+	m := make(map[T]bool, len(values))
+	for _, v := range values {
+		m[v] = true
+	}
+	return m
+}
+
+func safe[T ~string](v T, allowed map[T]bool, fallback T) T {
+	if allowed[v] {
+		return v
+	}
+	return fallback
+}
+
+var (
+	phases = set(executioncontract.Preparing, executioncontract.Ready, executioncontract.Warming, executioncontract.Selling,
+		executioncontract.Closing, executioncontract.Ending, executioncontract.Ended, executioncontract.Failed)
+	reasons = set(executioncontract.ReasonNormalEnd, executioncontract.ReasonMerchantEmergencyEnd, executioncontract.ReasonExecutionFailed,
+		executioncontract.ReasonUnsupportedCapability, executioncontract.ReasonInvalidLifecycleState, executioncontract.ReasonStaleGeneration,
+		executioncontract.ReasonStaleSequence, executioncontract.ReasonAlreadyTerminal, executioncontract.ReasonRejectedCommand,
+		executioncontract.ReasonAppliedCommand, executioncontract.ReasonRuntimeNotReady, executioncontract.ReasonDuplicateCommandConflict,
+		executioncontract.ReasonUseExecutionCommand, executioncontract.ReasonPreLiveCancel, executioncontract.ReasonEntitlementExhausted)
+	failureClasses = set(executioncontract.FailureRuntimeLost, executioncontract.FailureRuntimeError, executioncontract.FailurePlatformFailed,
+		executioncontract.FailureMediaFailed, executioncontract.FailureCleanupFailed, executioncontract.FailureSafetyFailed, executioncontract.FailureControlLost)
+	outcomes        = set(executioncontract.OutcomeEnded, executioncontract.OutcomeFailed, executioncontract.OutcomeCanceled)
+	sources         = set(executioncontract.SourceRuntime, executioncontract.SourceAPISupervisor, executioncontract.SourceMerchantCommand)
+	cleanupStatuses = set(executioncontract.CleanupPending, executioncontract.CleanupSucceeded, executioncontract.CleanupRetrying, executioncontract.CleanupFailed)
+	// The only cleanup error classes the API itself records (stream-service sanitized outcomes).
+	cleanupErrorClasses = set("cleanup_retry", "cleanup_failed")
+	commands            = set(executioncontract.Hold, executioncontract.Resume, executioncontract.Interrupt, executioncontract.End, executioncontract.EmergencyEnd, executioncontract.Start)
+	commandStatuses     = set("accepted", "applied", "rejected")
+	businessStatuses    = set("draft", "scheduled", "preparing", "ready", "live", "paused", "ending", "ended", "canceled", "failed")
+	effects             = func() map[string]bool {
+		m := map[string]bool{}
+		for _, e := range executioncontract.RescueEffects {
+			m[e] = true
+		}
+		return m
+	}()
+)
+
+func safeReason(v executioncontract.ReasonCode) executioncontract.ReasonCode {
+	return safe(v, reasons, "unknown")
+}
+
+func safeReasonOpt(v executioncontract.ReasonCode) executioncontract.ReasonCode {
+	if v == "" {
+		return ""
+	}
+	return safeReason(v)
+}
+
+func safeFailureClass(v *executioncontract.FailureClass) *executioncontract.FailureClass {
+	if v == nil {
+		return nil
+	}
+	c := safe(*v, failureClasses, "unknown")
+	return &c
+}
+
+func safeCleanupErrorClass(v *string) *string {
+	if v == nil {
+		return nil
+	}
+	c := "unknown"
+	if cleanupErrorClasses[*v] {
+		c = *v
+	}
+	return &c
+}
+
+func safeEffect(v string) string {
+	if v == "" || effects[v] {
+		return v
+	}
+	return "unknown"
 }

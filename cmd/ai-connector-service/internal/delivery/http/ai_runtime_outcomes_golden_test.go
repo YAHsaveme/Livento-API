@@ -40,11 +40,8 @@ type goldenBindings struct {
 	err    error
 }
 
-func (g goldenBindings) GetStreamBinding(context.Context, string, string) (*domain.AIRuntimeStreamBinding, error) {
-	if g.err != nil {
-		return nil, g.err
-	}
-	return &domain.AIRuntimeStreamBinding{TenantID: goldenID.TenantID, StreamSessionID: goldenID.BusinessSessionID, StreamStatus: g.status}, nil
+func (g goldenBindings) GetStreamStatus(context.Context, string, string) (string, error) {
+	return g.status, g.err
 }
 
 type goldenTerminals struct {
@@ -156,7 +153,7 @@ func TestMerchantOutcomesFixturesAreRealHandlerOutput(t *testing.T) {
 	clock := func() time.Time { return goldenTime("2026-10-05T10:01:00Z") }
 	business := goldenBindings{status: "live"} // terminal ENDED while the business row is still live: reconciliation lag
 	readerB := func(biz goldenBindings, status string, term domain.TerminalOutcomeRepository, cmds domain.AIRuntimeExecutionCommandReader, rt usecase.RuntimeExecutionClient) usecase.MerchantOutcomesReader {
-		return usecase.NewMerchantOutcomesReader(usecase.MerchantOutcomesDeps{Sessions: goldenSessions{status}, Bindings: biz, Terminals: term, Commands: cmds, Execution: rt, Clock: clock})
+		return usecase.NewMerchantOutcomesReader(usecase.MerchantOutcomesDeps{Sessions: goldenSessions{status}, Business: biz, Terminals: term, Commands: cmds, Execution: rt, Clock: clock})
 	}
 	reader := func(status string, term domain.TerminalOutcomeRepository, cmds domain.AIRuntimeExecutionCommandReader, rt usecase.RuntimeExecutionClient) usecase.MerchantOutcomesReader {
 		return readerB(business, status, term, cmds, rt)

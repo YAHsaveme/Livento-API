@@ -116,7 +116,9 @@ func TestConvergeTerminalFences(t *testing.T) {
 	t.Run("stale generation", func(t *testing.T) {
 		repo, _, uc, session := convergenceUC(t, domain.StatusEnding)
 		req := convergenceReq(session, "ENDED", "normal_end")
+		// A self-consistent record of an older generation: only the generation fence rejects it.
 		req.Generation = "gen-0"
+		req.TerminalRecordID = executioncontract.TerminalRecordID(executioncontract.Identity{TenantID: session.TenantID, BusinessSessionID: session.ID, RuntimeSessionID: "rt-1", Generation: "gen-0"})
 		if _, err := uc.ConvergeTerminal(context.Background(), session.TenantID, session.ID, req); !errors.Is(err, domain.ErrStaleRuntimeGeneration) || repo.sessions[session.ID].Status != domain.StatusEnding {
 			t.Fatalf("%v", err)
 		}

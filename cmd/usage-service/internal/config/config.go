@@ -25,6 +25,7 @@ type Config struct {
 
 	// P0-FB-018 Live Credit (S1-S4). Disabled by default: nothing is read, written or routed.
 	LiveCreditEnabled             bool
+	MerchantOutcomesEnabled       bool // LIVENTO_MERCHANT_OUTCOMES_ENABLED (P0-FB-021): only makes a disabled Live Credit summary answer with an explicit code
 	FailureSupervisorEnabled      bool // LIVENTO_FAILURE_SUPERVISOR_ENABLED (P0-FB-020); every supervisor behaviour here is inert without it
 	LiveCreditInternalSecret      string
 	LiveCreditBillingStartEnabled bool          // stays false until 010 media evidence is wired
@@ -53,6 +54,7 @@ func Load() Config {
 		BudgetInternalSecret:   pkgconfig.GetEnv("BUDGET_INTERNAL_SECRET", ""),
 
 		LiveCreditEnabled:             getBool("LIVE_CREDIT_ENABLED", false),
+		MerchantOutcomesEnabled:       getBool("LIVENTO_MERCHANT_OUTCOMES_ENABLED", false),
 		FailureSupervisorEnabled:      getBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false),
 		LiveCreditInternalSecret:      pkgconfig.GetEnv("LIVE_CREDIT_INTERNAL_SECRET", ""),
 		LiveCreditBillingStartEnabled: getBool("LIVE_CREDIT_BILLING_START_ENABLED", false),

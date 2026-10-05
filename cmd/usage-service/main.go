@@ -227,6 +227,15 @@ func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.B
 		r.Post("/internal/v1/budget/reservations/{requestID}/release", budgetHandler.Release)
 	}
 
+	if liveCreditHandler == nil && cfg.MerchantOutcomesEnabled {
+		// P0-FB-021 A3: Live Credit is off; say so explicitly instead of a bare 404 (indistinguishable from an outage).
+		r.Route("/api/v1/workspaces/{tenantID}/live-credits", func(r chi.Router) {
+			r.Use(pkgmiddleware.Auth(pkgconfig.LoadJWTConfig()))
+			r.Use(pkgmiddleware.WorkspaceContext)
+			r.Get("/summary", usagehttp.LiveCreditsDisabledSummary)
+		})
+	}
+
 	if liveCreditHandler != nil {
 		r.Route("/api/v1/workspaces/{tenantID}/live-credits", func(r chi.Router) {
 			r.Use(pkgmiddleware.Auth(pkgconfig.LoadJWTConfig()))

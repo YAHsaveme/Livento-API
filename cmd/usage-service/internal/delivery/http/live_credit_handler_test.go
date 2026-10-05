@@ -2,8 +2,13 @@ package httpdelivery
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -131,5 +136,42 @@ func TestLiveCreditSummaryIsTenantScoped(t *testing.T) {
 	rec := call([]string{"11111111-1111-4111-8111-111111111111"})
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"unit":"ms"`) || !strings.Contains(rec.Body.String(), `"stop_reason":"entitlement_exhausted"`) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestLiveCreditsDisabledSummaryIsExplicitAndTenantScoped(t *testing.T) {
+	call := func(allowed []string) *httptest.ResponseRecorder {
+		router := chi.NewRouter()
+		router.Get("/api/v1/workspaces/{tenantID}/live-credits/summary", LiveCreditsDisabledSummary)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/11111111-1111-4111-8111-111111111111/live-credits/summary", nil)
+		req = req.WithContext(context.WithValue(req.Context(), middleware.TenantIDsKey, allowed))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call([]string{"someone-else"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("a foreign tenant is refused before the disabled answer: %d", rec.Code)
+	}
+	rec := call([]string{"11111111-1111-4111-8111-111111111111"})
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "LIVE_CREDITS_DISABLED") || rec.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("%d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "testdata", "merchant_outcomes_v1", "error_live_credits_disabled.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, got any
+	if json.Unmarshal(fixture, &want) != nil || json.Unmarshal(rec.Body.Bytes(), &got) != nil || !reflect.DeepEqual(want, got) {
+		t.Fatalf("fixture differs from the real response: %s vs %s", fixture, rec.Body)
+	}
+	// An outage never carries the disabled code.
+	outage := httptest.NewRecorder()
+	router := chi.NewRouter()
+	router.Get("/api/v1/workspaces/{tenantID}/live-credits/summary", NewLiveCreditHandler(&liveCreditStub{err: errors.New("db down")}, "s").GetSummary)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/workspaces/11111111-1111-4111-8111-111111111111/live-credits/summary", nil)
+	req = req.WithContext(context.WithValue(req.Context(), middleware.TenantIDsKey, []string{"11111111-1111-4111-8111-111111111111"}))
+	router.ServeHTTP(outage, req)
+	if outage.Code < 500 || strings.Contains(outage.Body.String(), "LIVE_CREDITS_DISABLED") {
+		t.Fatalf("outage must be distinguishable from disabled: %d %s", outage.Code, outage.Body)
 	}
 }

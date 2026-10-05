@@ -1,24 +1,26 @@
 {
-  "schema": "p0.merchant_command_outcome.v1",
-  "identity": {
-    "tenant_id": "11111111-1111-4111-8111-111111111111",
-    "business_session_id": "22222222-2222-4222-8222-222222222222",
-    "runtime_session_id": "rt-0001",
-    "generation": "3"
-  },
-  "command_id": "cmd-0001",
-  "command": "end",
-  "state": "recorded",
-  "read_at": "2026-10-05T10:01:00Z",
-  "outcome": {
+  "success": true,
+  "data": {
+    "schema": "p0.merchant_command_outcome.v1",
+    "identity": {
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "business_session_id": "22222222-2222-4222-8222-222222222222",
+      "runtime_session_id": "rt-0001",
+      "generation": "3"
+    },
     "command_id": "cmd-0001",
     "command": "end",
-    "actor_id": "actor-1",
-    "requested_at": "2026-10-05T10:00:00Z",
-    "status": "applied",
-    "result_at": "2026-10-05T10:00:01Z",
-    "sequence": 40,
-    "effect": "closing_started",
-    "held": false
+    "state": "recorded",
+    "read_at": "2026-10-05T10:01:00Z",
+    "outcome": {
+      "command_id": "cmd-0001",
+      "command": "end",
+      "requested_at": "2026-10-05T10:00:00Z",
+      "status": "applied",
+      "result_at": "2026-10-05T10:00:01Z",
+      "sequence": 40,
+      "effect": "closing_started",
+      "held": false
+    }
   }
 }

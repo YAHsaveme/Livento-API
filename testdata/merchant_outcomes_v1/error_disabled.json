@@ -1,4 +1,5 @@
 {
+  "success": false,
   "error": {
     "code": "MERCHANT_OUTCOMES_DISABLED",
     "message": "merchant outcomes are not enabled"

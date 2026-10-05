@@ -1,6 +1,7 @@
 {
+  "success": false,
   "error": {
     "code": "MERCHANT_OUTCOMES_UNAVAILABLE",
-    "message": "merchant outcomes are temporarily unavailable"
+    "message": "merchant outcomes could not be read"
   }
 }

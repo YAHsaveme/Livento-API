@@ -124,3 +124,23 @@ func TestLiveCreditRoutesEndToEnd(t *testing.T) {
 		t.Fatalf("stale: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// P0-FB-021 A3: the explicit disabled summary route exists only with LIVENTO_MERCHANT_OUTCOMES_ENABLED, and only
+// behind authentication. Without the flag the pre-021 behaviour (no route, 404) is unchanged.
+func TestLiveCreditSummaryDisabledRouteOnlyWithMerchantOutcomesFlag(t *testing.T) {
+	t.Setenv("LIVE_CREDIT_ENABLED", "")
+	t.Setenv("JWT_SECRET", "unit-test-secret")
+	path := "/api/v1/workspaces/11111111-1111-4111-8111-111111111111/live-credits/summary"
+	t.Setenv("LIVENTO_MERCHANT_OUTCOMES_ENABLED", "")
+	rec := httptest.NewRecorder()
+	buildRouter(usageconfig.Load(), nil, nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("flag off must keep the old 404: %d", rec.Code)
+	}
+	t.Setenv("LIVENTO_MERCHANT_OUTCOMES_ENABLED", "true")
+	rec = httptest.NewRecorder()
+	buildRouter(usageconfig.Load(), nil, nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("flag on: the route is mounted behind authentication: %d", rec.Code)
+	}
+}

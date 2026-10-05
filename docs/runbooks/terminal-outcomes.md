@@ -88,7 +88,55 @@ owner/superuser in an audited maintenance step), and only then delete the tenant
 
 * Identity limits: every identity part and command field is at most 255 bytes; tenant and business session must be
   UUIDs; the body is capped at 64 KiB; evidence refs at 512 bytes.
-* `reconciled_at` stays `NULL` in this slice: the business state is not applied until step 3.
+* `reconciled_at` stays `NULL` unless business convergence is enabled (below); it is then set only after the business row is read back and matches.
 * Rollback: `migrate down 1` drops both tables and the two trigger functions. No other object depends on them.
 * Redelivery of a record whose generation was superseded is still accepted as an idempotent replay if it is
   already stored; a new record for a superseded generation is rejected `stale_generation`.
+
+## Business-state convergence (P0-FB-019 step 3, DEFAULT OFF)
+
+Flag: `LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED` (default `false`), read by `ai-connector-service` and `stream-service`.
+ai-connector refuses to start with it on unless `AI_EXECUTION_TERMINAL_ENABLED`, `AI_EXECUTION_TERMINAL_SECRET`,
+`STREAM_SERVICE_URL` and `STREAM_SERVICE_WEBHOOK_SECRET` are set. Off, stream-service answers
+`503 BUSINESS_CONVERGENCE_DISABLED` on the new route and nothing below runs. Legacy streams are never touched.
+
+| Terminal record | Business row (`stream_sessions`) |
+|---|---|
+| ENDED `normal_end`, `merchant_emergency_end`, `entitlement_exhausted` | `ENDED` from `ending`, `live` or `paused`; termination reason in the status event and metadata. An emergency end is never `FAILED` |
+| CANCELED `pre_live_cancel` (`first_ai_broadcast=false`) | `CANCELED` from `preparing`, `ready` or `ending`, only while `actual_start_at` is null |
+| FAILED `execution_failed` + failure class | `FAILED` from any non-terminal status; `failure_reason = execution_failed:<class>` |
+| any record against an already terminal row | never rewritten. Same outcome: idempotent success. Different outcome: `409`, counted, logged `diverged`, `reconciled_at` stays null |
+
+Mechanics: ai-connector `POST /internal/ai/execution-terminal` on stream-service (secret-authenticated). The usecase
+locks the stream row with the runtime binding, fences the generation, re-derives `terminal_record_id` from the locked
+runtime session (a record of another runtime session or generation is `409`), and uses the existing status events and
+`stream.session.ended|canceled|failed` events. ai-connector then READS the business status and sets `reconciled_at`
+only when it equals the record's outcome. Convergence runs (1) right after a terminal record is stored or replayed
+(a failure never fails the callback: the Runtime redelivery replays it), (2) in the 020 supervisor notify step (so
+`reconciled_at` is no longer stamped for a stream that is not `FAILED`), (3) in the convergence scanner over retired P0
+mappings (`ListCleanupRuntimeSessionsAfter`, own cursor, own deadline, `TERMINAL_CONVERGENCE_INTERVAL` / `_PAGE_SIZE` /
+`_CONCURRENCY` / `_READ_TIMEOUT`), which finishes a crash or a stream-service outage after the terminal persist. The scanner
+starts whenever convergence is enabled and does NOT depend on `LIVENTO_FAILURE_SUPERVISOR_ENABLED`. Diverged rows are
+rechecked once a day or after a restart. `reconciled_at` is stamped only if the record identity (runtime session and
+generation) is still the stream's current mapping, checked before the callback and again before stamping; a record of an
+older generation is `stale` and never stamped. The stamp itself (`MarkTerminalReconciled`) re-verifies the mapping in its
+own transaction through `ai_runtime_terminal_bind` (FOR SHARE until commit), so the mapping cannot advance between the
+check and the update; a non-current generation is refused with `stale_generation` for every caller. A row already at the target status through another path (runtime-failed
+callback, CompleteSession) still receives this record's failure class, durable terminal time and identity once (a status
+event carrying `terminal_record_id` is the idempotency key; no second lifecycle event).
+`stream.session.emergency_stopped` now stops the Runtime of a P0 execution (the legacy emergency path, including a
+P0 stream whose execution is dead); legacy sessions ignore it. The lifecycle `Stop` never writes business state:
+business convergence always comes from the durable record.
+
+No migration, no billing or ledger change. `usage-service` is untouched.
+
+Operator surfacing (decision, no auto repair): a `diverged` row (terminal outcome differs from the terminal business
+row) is only logged at ERROR (`audit=terminal_convergence outcome=diverged`), counted, and visible in the 021 facade as
+`terminal` vs `business_status` with `reconciled_at: null`.
+
+Scanner latency (known follow-up): the scanner pages retained mappings in id order and reads each execution's record, so
+one full sweep grows with mapping history (about 83 minutes for 100k mappings at the defaults of 200 per 10 s). Live
+crashes are mostly covered by the receipt/replay and notify-step triggers; the sweep is the backstop. Prioritizing
+unreconciled records needs an indexed work query (a partial index on `reconciled_at IS NULL`, hence a migration) because
+the terminal table is tenant-RLS and cannot be joined to the mapping pager without one; it was deliberately not added.
+Raise `TERMINAL_CONVERGENCE_PAGE_SIZE` / `_CONCURRENCY` or lower the interval if history is large.

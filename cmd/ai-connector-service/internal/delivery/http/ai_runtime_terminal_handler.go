@@ -1,16 +1,20 @@
 package http
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/usecase"
 	"github.com/livento/livento/pkg/executioncontract"
 	"github.com/livento/livento/pkg/response"
 )
@@ -21,10 +25,22 @@ const terminalCallbackMaxBytes = 64 << 10
 // It is DISABLED by default: until enabled with a secret every call, including
 // an authenticated one, is rejected 503 before anything is read or written.
 type AIRuntimeTerminalHandler struct {
-	repo    domain.TerminalOutcomeRepository
-	enabled bool
-	secret  string
+	repo      domain.TerminalOutcomeRepository
+	enabled   bool
+	secret    string
+	converger TerminalConverger
 }
+
+// TerminalConverger converges the business row onto a stored record (P0-FB-019 step 3). Nil keeps the
+// receiver exactly as before: store and reply only.
+type TerminalConverger interface {
+	Converge(ctx context.Context, rec domain.StoredTerminal) (usecase.ConvergenceResult, error)
+}
+
+// SetConverger enables business convergence on receipt. The record is already durable when it runs, so
+// a failure here never fails the callback: the redelivery of the same record and the supervisor scan
+// converge it later.
+func (h *AIRuntimeTerminalHandler) SetConverger(c TerminalConverger) { h.converger = c }
 
 func NewAIRuntimeTerminalHandler(repo domain.TerminalOutcomeRepository, enabled bool, secret string) *AIRuntimeTerminalHandler {
 	return &AIRuntimeTerminalHandler{repo: repo, enabled: enabled, secret: strings.TrimSpace(secret)}
@@ -86,6 +102,7 @@ func (h *AIRuntimeTerminalHandler) Record(w http.ResponseWriter, r *http.Request
 		if result.Status == "created" {
 			status = http.StatusCreated
 		}
+		h.converge(r.Context(), &result)
 		response.JSON(w, r, status, result)
 	case errors.As(err, &rejection):
 		response.JSON(w, r, http.StatusConflict, map[string]any{
@@ -143,5 +160,25 @@ func (h *AIRuntimeTerminalHandler) read(w http.ResponseWriter, r *http.Request, 
 		response.Error(w, r, http.StatusNotFound, "TERMINAL_NOT_FOUND", "no durable terminal outcome is recorded")
 	default:
 		response.Error(w, r, http.StatusServiceUnavailable, "TERMINAL_STORE_UNAVAILABLE", "terminal outcome could not be read")
+	}
+}
+
+// converge runs after the record is durable (created or replayed). The reply carries reconciled_at only
+// when the business row was actually verified to match.
+func (h *AIRuntimeTerminalHandler) converge(ctx context.Context, result *domain.TerminalRecordResult) {
+	if h.converger == nil || result.Record.ReconciledAt != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	defer cancel()
+	outcome, err := h.converger.Converge(ctx, result.Record)
+	if err != nil {
+		slog.Warn("terminal business convergence deferred", "audit", "terminal_convergence", "outcome", "deferred", "error_class", "retry")
+		return
+	}
+	if outcome == usecase.ConvergenceDone {
+		if fresh, err := h.repo.GetTerminal(ctx, result.Record.Identity.TenantID, result.Record.Identity.BusinessSessionID, result.Record.Identity.Generation); err == nil {
+			result.Record = *fresh
+		}
 	}
 }

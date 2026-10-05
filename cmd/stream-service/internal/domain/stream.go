@@ -273,6 +273,9 @@ type StreamUsecase interface {
 	ConfirmRuntimeReady(ctx context.Context, tenantID, sessionID string, callback RuntimeCallback) (*StreamSession, error)
 	FailFromRuntime(ctx context.Context, tenantID, sessionID string, callback RuntimeCallback) (*StreamSession, error)
 	EndFromExecution(ctx context.Context, tenantID, sessionID string, callback RuntimeCallback) (*StreamSession, error)
+	// ConvergeTerminal maps a durable P0 terminal record onto the business row (P0-FB-019 step 3,
+	// default off: ErrBusinessConvergenceDisabled).
+	ConvergeTerminal(ctx context.Context, tenantID, sessionID string, req TerminalConvergence) (*StreamSession, error)
 	PauseSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	ResumeSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
 	RequestStopSession(ctx context.Context, tenantID, sessionID, actorID string, req TransitionRequest) (*StreamSession, error)
@@ -371,6 +374,7 @@ func CanTransition(from, to StreamStatus) bool {
 		},
 		StatusEnding: {
 			StatusEnded,
+			StatusCanceled, // P0-FB-019 step 3 only: a pre-live cancel that went through ending
 			StatusFailed,
 		},
 	}

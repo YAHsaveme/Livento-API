@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -37,6 +38,7 @@ type RuntimeReadiness struct {
 	RuntimeStatus            string
 	RuntimeSessionID         string
 	RuntimeMetadata          map[string]any
+	ActualStartAt            *time.Time // locked stream row: nil means the stream never went live
 }
 
 // FacebookBindingError verifies the full server-owned binding, including the
@@ -184,4 +186,33 @@ type RuntimeCallback struct {
 	AISessionID string
 	LiveKitURL  string
 	Reason      string
+}
+
+// ErrBusinessConvergenceDisabled: LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED is off.
+var ErrBusinessConvergenceDisabled = errors.New("p0 business convergence is disabled")
+
+// TerminalConvergence is the authenticated ai-connector report of one durable terminal record. It is
+// never evidence by itself: the usecase re-derives the record id from the locked runtime binding and
+// fences the generation.
+type TerminalConvergence struct {
+	Generation       string
+	TerminalRecordID string
+	Outcome          string // ENDED | FAILED | CANCELED
+	ReasonCode       string
+	FailureClass     string
+	FirstAIBroadcast bool
+	TerminalAt       time.Time
+}
+
+// ErrTerminalAlreadyConverged is returned by a convergence readiness check when the row is already at the
+// target status. It is not a failure: the caller decides between replay and applying missing evidence.
+var ErrTerminalAlreadyConverged = errors.New("terminal already converged")
+
+// TerminalEvidenceApplier is implemented by repositories that can record a terminal record's details on a
+// row already at the target status. Under the row lock it re-runs check (which must report
+// ErrTerminalAlreadyConverged), returns applied=false when a status event carrying
+// patch.Metadata["terminal_record_id"] already exists (an exact replay), and otherwise updates the
+// failure/cancellation reason and actual_end_at from patch and appends one status event (from = to).
+type TerminalEvidenceApplier interface {
+	ApplyTerminalEvidence(ctx context.Context, tenantID, sessionID string, to StreamStatus, patch StatusPatch, check ReadinessCheck) (*StreamSession, bool, error)
 }

@@ -145,8 +145,11 @@ type FailureSupervisorDeps struct {
 	Media            SupervisorMedia
 	CleanupSessions  SupervisorCleanupSessions
 	CleanupTerminals SupervisorCleanupTerminals
-	Logger           *slog.Logger
-	Clock            func() time.Time
+	// Converger (P0-FB-019 step 3, optional) makes reconciled_at truthful: it is stamped only after the
+	// business row is read back and matches. Nil keeps the 020 behavior.
+	Converger *TerminalConverger
+	Logger    *slog.Logger
+	Clock     func() time.Time
 }
 
 // FailureSupervisor scans active P0 runtime sessions and fails safely.
@@ -955,8 +958,12 @@ func (s *FailureSupervisor) runStep(ctx context.Context, session *domain.AIRunti
 				return err // a 409 is final: the stream is already terminal or stale
 			}
 		}
-		if err := s.deps.Terminals.MarkTerminalReconciled(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation, now); err != nil {
-			return err
+		if s.deps.Converger != nil {
+			if err := s.convergeRecorded(ctx, identity); err != nil {
+				return err
+			}
+		} else if err := s.deps.Terminals.MarkTerminalReconciled(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation, now); err != nil && !errors.Is(err, domain.ErrTerminalStaleGeneration) {
+			return err // a stale generation is final: that execution is no longer current, nothing to stamp
 		}
 		_, err := s.deps.Sessions.MergeRuntimeSessionMetadata(context.WithoutCancel(ctx), session.TenantID, session.StreamSessionID,
 			map[string]any{executioncontract.MetaFailedNotified: identity.Generation})

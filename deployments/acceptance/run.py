@@ -25,6 +25,12 @@ import scenarios as SC
 import stack as S
 
 
+def put(path: Path, text: str) -> None:
+    """Evidence is written byte-stable (LF, UTF-8) so SHA256SUMS verifies on any OS."""
+    with open(path, "wb") as fh:
+        fh.write(text.encode("utf-8"))
+
+
 def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True).stdout.strip()
 
@@ -86,7 +92,7 @@ async def run(selected: list[str], mutate: str, evidence: Path) -> tuple[dict, S
         stack.up()
         ctx = H.Ctx(stack)
         await ctx.connect()
-        (evidence / "manifest.json").write_text(json.dumps(manifest(stack, mutate, selected), indent=2))
+        put(evidence / "manifest.json", json.dumps(manifest(stack, mutate, selected), indent=2))
         for name in selected:
             rec = H.Rec(name, SC.COVERS[name])
             try:
@@ -98,7 +104,7 @@ async def run(selected: list[str], mutate: str, evidence: Path) -> tuple[dict, S
                               if Path(f.filename).parent == Path(__file__).parent])
             body = {"label": H.LABEL, "scenario": name, "covers": rec.covers, "passed": rec.passed,
                     "duration_s": round(time.time() - rec.t0, 1), "checks": rec.checks, "evidence": rec.data}
-            (evidence / "scenarios" / f"{name}.json").write_text(json.dumps(body, indent=2, default=str))
+            put(evidence / "scenarios" / f"{name}.json", json.dumps(body, indent=2, default=str))
             summary["scenarios"][name] = {"passed": rec.passed, "checks": len(rec.checks), "failed": [c["check"] for c in rec.checks if not c["ok"]]}
             print(("PASS " if rec.passed else "FAIL ") + name, flush=True)
             for c in rec.checks:
@@ -112,9 +118,9 @@ async def run(selected: list[str], mutate: str, evidence: Path) -> tuple[dict, S
     summary["passed"] = all(s["passed"] for s in summary["scenarios"].values()) and not summary["secret_scan"]["secret_values_found"]
     summary["not_run"] = SC.NOT_RUN
     summary["transport_retries"] = H.TRANSPORT_RETRIES
-    (evidence / "summary.json").write_text(json.dumps(summary, indent=2))
+    put(evidence / "summary.json", json.dumps(summary, indent=2))
     sums = [f"{H.sha256(f)}  {f.relative_to(evidence).as_posix()}" for f in sorted(evidence.rglob("*")) if f.is_file() and f.name != "SHA256SUMS"]
-    (evidence / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    put(evidence / "SHA256SUMS", "\n".join(sums) + "\n")
     return summary, stack
 
 
@@ -153,7 +159,7 @@ def main(argv: list[str]) -> int:
             results[m] = {"scenario": scen, "scenario_failed_as_required": not summary["scenarios"][scen]["passed"],
                           "failed_checks": summary["scenarios"][scen]["failed"]}
             print(f"mutation {m}: harness {'FAILED (good)' if results[m]['scenario_failed_as_required'] else 'PASSED (assertions too weak)'}")
-        (base / "mutation-check.json").write_text(json.dumps({"label": H.LABEL, "results": results}, indent=2))
+        put(base / "mutation-check.json", json.dumps({"label": H.LABEL, "results": results}, indent=2))
         return 0 if all(r["scenario_failed_as_required"] for r in results.values()) else 1
     print(__doc__)
     return 2

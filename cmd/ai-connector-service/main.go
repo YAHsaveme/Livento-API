@@ -225,9 +225,11 @@ func main() {
 		os.Getenv("AI_EXECUTION_TERMINAL_SECRET"),
 	)
 	// P0-FB-019 step 3 business convergence: DEFAULT OFF (LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED).
-	terminalConverger := buildTerminalConverger(terminalRepo, aiRuntimeRepo, streamServiceURL, logger)
+	// Its retry scan runs by itself: it needs neither the failure supervisor nor its flag.
+	terminalConverger, convergenceScanner := buildTerminalConvergence(terminalRepo, aiRuntimeRepo, streamServiceURL, logger)
 	if terminalConverger != nil {
 		terminalHandler.SetConverger(terminalConverger)
+		go convergenceScanner.Run(ctx)
 	}
 	// P0-FB-021 merchant outcomes facade: DEFAULT OFF (LIVENTO_MERCHANT_OUTCOMES_ENABLED). Unset, the handler
 	// has no reader, answers MERCHANT_OUTCOMES_DISABLED and does no store or Runtime work.
@@ -564,24 +566,37 @@ func buildFailureSupervisor(ctx context.Context, sessions any, control any, term
 // buildTerminalConverger returns nil unless LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED is on. On, it fails
 // closed at startup: convergence reads the terminal store and the business status and calls
 // stream-service, so it needs the enabled terminal receiver, the stream-service URL and its secret.
-func buildTerminalConverger(terminals any, sessions any, streamServiceURL string, logger *slog.Logger) *usecase.TerminalConverger {
+func buildTerminalConvergence(terminals any, sessions any, streamServiceURL string, logger *slog.Logger) (*usecase.TerminalConverger, *usecase.ConvergenceScanner) {
 	if !getEnvBool("LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED", false) {
-		return nil
+		return nil, nil
 	}
 	reconciler, reconcilerOK := terminals.(domain.TerminalReconciler)
 	business, businessOK := sessions.(domain.StreamStatusReader)
+	mappings, mappingsOK := sessions.(usecase.ConvergenceMappings)
+	pager, pagerOK := sessions.(usecase.SupervisorCleanupSessions)
+	reader, readerOK := terminals.(usecase.TerminalConvergenceReader)
 	notifier := newStreamRuntimeNotifier(streamServiceURL)
-	if !reconcilerOK || !businessOK || notifier == nil || !getEnvBool("AI_EXECUTION_TERMINAL_ENABLED", false) || strings.TrimSpace(os.Getenv("AI_EXECUTION_TERMINAL_SECRET")) == "" {
+	if !reconcilerOK || !businessOK || !mappingsOK || !pagerOK || !readerOK || notifier == nil || !getEnvBool("AI_EXECUTION_TERMINAL_ENABLED", false) || strings.TrimSpace(os.Getenv("AI_EXECUTION_TERMINAL_SECRET")) == "" {
 		logger.Error("LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED requires AI_EXECUTION_TERMINAL_ENABLED, AI_EXECUTION_TERMINAL_SECRET, STREAM_SERVICE_URL and STREAM_SERVICE_WEBHOOK_SECRET")
 		os.Exit(1)
 	}
-	converger, err := usecase.NewTerminalConverger(notifier, business, reconciler, logger)
+	converger, err := usecase.NewTerminalConverger(notifier, business, mappings, reconciler, logger)
+	var scanner *usecase.ConvergenceScanner
+	if err == nil {
+		scanner, err = usecase.NewConvergenceScanner(usecase.ConvergenceScannerConfig{
+			Interval:    config.GetEnvDuration("TERMINAL_CONVERGENCE_INTERVAL", 10*time.Second),
+			PageSize:    config.GetEnvInt("TERMINAL_CONVERGENCE_PAGE_SIZE", 200),
+			Concurrency: config.GetEnvInt("TERMINAL_CONVERGENCE_CONCURRENCY", 8),
+			ReadTimeout: config.GetEnvDuration("TERMINAL_CONVERGENCE_READ_TIMEOUT", usecase.DefaultExecutionProbeTimeout),
+			Logger:      logger,
+		}, pager, reader, converger)
+	}
 	if err != nil {
-		logger.Error("terminal converger could not be built", "error", err)
+		logger.Error("terminal convergence could not be built", "error", err)
 		os.Exit(1)
 	}
 	logger.Info("P0 business convergence enabled")
-	return converger
+	return converger, scanner
 }
 
 func aiRuntimeViewerToken() string {

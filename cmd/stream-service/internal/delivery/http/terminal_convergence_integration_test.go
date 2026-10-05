@@ -131,3 +131,56 @@ func (e *readinessEnv) rawPost(path string, body any) (string, int) {
 	raw, _ := io.ReadAll(resp.Body)
 	return string(raw), resp.StatusCode
 }
+
+// The supervisor sends runtime-failed first (FAILED, failure_reason=execution_failed, callback time);
+// the convergence then records the class, the durable terminal time and the record identity, once.
+func TestTerminalConvergenceAppliesDetailsAfterRuntimeFailedCallback(t *testing.T) {
+	e := newReadinessEnvWith(t, usecase.Options{BusinessConvergenceEnabled: true})
+	session := e.preparingSession()
+	generation := e.runtimeRow(session, "failed", true)
+	e.exec(`UPDATE stream_sessions SET status = 'failed', failure_reason = 'execution_failed', actual_end_at = now() - interval '1 hour' WHERE id = $1`, session)
+	body := e.terminalBody(session, generation, "FAILED", "execution_failed")
+	for i := 0; i < 2; i++ {
+		if got := e.do("/internal/ai/execution-terminal", true, body); got.status != http.StatusOK || got.state != "failed" {
+			t.Fatalf("call %d = %+v", i, got)
+		}
+	}
+	var reason string
+	var ended time.Time
+	var events int
+	if err := e.db.QueryRow(t.Context(), `SELECT failure_reason, actual_end_at FROM stream_sessions WHERE id = $1`, session).Scan(&reason, &ended); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.QueryRow(t.Context(), `SELECT count(*) FROM stream_session_status_events WHERE session_id = $1 AND metadata->>'terminal_record_id' = $2`, session, body["terminal_record_id"]).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "execution_failed:runtime_lost" || events != 1 || time.Since(ended) > time.Minute {
+		t.Fatalf("reason=%q events=%d actual_end_at=%v", reason, events, ended)
+	}
+}
+
+// Composed supervisor path through the real routes: the supervisor first sends the existing
+// runtime-failed callback, then the convergence callback for the durable record.
+func TestTerminalConvergenceComposedWithTheSupervisorRuntimeFailedCallback(t *testing.T) {
+	e := newReadinessEnvWith(t, usecase.Options{BusinessConvergenceEnabled: true})
+	session := e.preparingSession()
+	generation := e.runtimeRow(session, "failed", true)
+	if got := e.do("/internal/ai/runtime-failed", true, map[string]any{"tenant_id": e.tenant, "stream_session_id": session, "generation": generation, "reason": "execution_failed"}); got.status != http.StatusOK || got.state != "failed" {
+		t.Fatalf("runtime-failed = %+v", got)
+	}
+	body := e.terminalBody(session, generation, "FAILED", "execution_failed")
+	if got := e.do("/internal/ai/execution-terminal", true, body); got.status != http.StatusOK || got.state != "failed" {
+		t.Fatalf("convergence = %+v", got)
+	}
+	var reason string
+	var events int
+	if err := e.db.QueryRow(t.Context(), `SELECT failure_reason FROM stream_sessions WHERE id = $1`, session).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.QueryRow(t.Context(), `SELECT count(*) FROM stream_session_status_events WHERE session_id = $1 AND to_status = 'failed'`, session).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "execution_failed:runtime_lost" || events != 2 {
+		t.Fatalf("failure_reason=%q failed events=%d (callback + recorded record identity)", reason, events)
+	}
+}

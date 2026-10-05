@@ -160,3 +160,71 @@ func TestConvergeTerminalRejectsInconsistentOutcomeReason(t *testing.T) {
 		t.Fatalf("failed without class: %v", err)
 	}
 }
+
+// ApplyTerminalEvidence for the in-memory gated repository: same contract as the Postgres one.
+func (r *gatedRepo) ApplyTerminalEvidence(_ context.Context, tenantID, sessionID string, to domain.StreamStatus, patch domain.StatusPatch, check domain.ReadinessCheck) (*domain.StreamSession, bool, error) {
+	session, ok := r.sessions[sessionID]
+	if !ok || session.TenantID != tenantID {
+		return nil, false, domain.ErrSessionNotFound
+	}
+	if _, err := check(session.Status, r.readiness); !errors.Is(err, domain.ErrTerminalAlreadyConverged) {
+		return nil, false, err
+	}
+	for _, e := range r.events {
+		if e.SessionID == sessionID && e.ToStatus == to && e.Metadata["terminal_record_id"] == patch.Metadata["terminal_record_id"] {
+			return cloneSession(session), false, nil
+		}
+	}
+	if patch.ActualEndAt != nil && to != domain.StatusCanceled {
+		end := patch.ActualEndAt.UTC()
+		session.ActualEndAt = &end
+	}
+	if to == domain.StatusFailed && patch.FailureReason != "" {
+		session.FailureReason = patch.FailureReason
+	}
+	r.events = append(r.events, &domain.StatusEvent{SessionID: sessionID, TenantID: tenantID, FromStatus: to, ToStatus: to, Reason: patch.Reason, Metadata: patch.Metadata, OccurredAt: patch.OccurredAt})
+	return cloneSession(session), true, nil
+}
+
+// A row that reached the same status through another path (runtime-failed callback, CompleteSession)
+// still gets this record's failure class, durable terminal time and identity, exactly once.
+func TestConvergeTerminalAppliesDetailsToARowThatAlreadyReachedTheStatus(t *testing.T) {
+	early := time.Date(2026, 10, 5, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name         string
+		status       domain.StreamStatus
+		outcome, why string
+		failure      string
+	}{
+		{"FAILED by the runtime-failed callback", domain.StatusFailed, "FAILED", "execution_failed", "execution_failed"},
+		{"ENDED by another path", domain.StatusEnded, "ENDED", "normal_end", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, publisher, uc, session := convergenceUC(t, tc.status)
+			repo.sessions[session.ID].FailureReason, repo.sessions[session.ID].ActualEndAt = tc.failure, &early
+			req := convergenceReq(session, tc.outcome, tc.why)
+			got, err := uc.ConvergeTerminal(context.Background(), session.TenantID, session.ID, req)
+			if err != nil || got.Status != tc.status || got.ActualEndAt == nil || !got.ActualEndAt.Equal(req.TerminalAt) {
+				t.Fatalf("details not applied: %+v err=%v", got, err)
+			}
+			if tc.outcome == "FAILED" && got.FailureReason != "execution_failed:runtime_lost" {
+				t.Fatalf("failure reason %q", got.FailureReason)
+			}
+			recorded := func() int {
+				n := 0
+				for _, e := range repo.events {
+					if e.Metadata["terminal_record_id"] == req.TerminalRecordID {
+						n++
+					}
+				}
+				return n
+			}
+			if recorded() != 1 || len(publisher.events) != 0 {
+				t.Fatalf("record identity events=%d lifecycle events=%d", recorded(), len(publisher.events))
+			}
+			if _, err := uc.ConvergeTerminal(context.Background(), session.TenantID, session.ID, req); err != nil || recorded() != 1 {
+				t.Fatalf("replay must not record twice: %v events=%d", err, recorded())
+			}
+		})
+	}
+}

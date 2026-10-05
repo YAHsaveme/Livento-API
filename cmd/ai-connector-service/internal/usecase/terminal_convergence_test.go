@@ -104,9 +104,23 @@ func convRecord(id executioncontract.Identity, outcome executioncontract.Busines
 	return domain.StoredTerminal{TerminalRecord: rec.Seal(), ReceivedAt: at}
 }
 
+// convMapping is the stream's current runtime mapping.
+type convMapping struct{ id executioncontract.Identity }
+
+func (m convMapping) GetRuntimeSession(context.Context, string, string) (*domain.AIRuntimeSession, error) {
+	return &domain.AIRuntimeSession{ID: "00000000-0000-0000-0000-000000000001", TenantID: m.id.TenantID, StreamSessionID: m.id.BusinessSessionID,
+		RuntimeSessionID: m.id.RuntimeSessionID, Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_generation": m.id.Generation}}, nil
+}
+
+var supIdentity = executioncontract.Identity{TenantID: supTenant, BusinessSessionID: supStream, RuntimeSessionID: supRuntime, Generation: supGen}
+
 func newConverger(t *testing.T, business *convBusiness, notifier StreamTerminalNotifier, store domain.TerminalReconciler) *TerminalConverger {
+	return newConvergerAt(t, business, notifier, store, supIdentity)
+}
+
+func newConvergerAt(t *testing.T, business *convBusiness, notifier StreamTerminalNotifier, store domain.TerminalReconciler, current executioncontract.Identity) *TerminalConverger {
 	t.Helper()
-	c, err := NewTerminalConverger(notifier, business, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	c, err := NewTerminalConverger(notifier, business, convMapping{current}, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,13 +220,16 @@ func TestConvergenceScanFinishesACrashedTerminalExactlyOnce(t *testing.T) {
 	rec := convRecord(r.id, executioncontract.OutcomeEnded, executioncontract.ReasonMerchantEmergencyEnd)
 	r.terminals.records[tkey(supTenant, supStream, supGen)] = &rec
 	r.deps.Terminals = store
-	r.deps.CleanupSessions, r.deps.CleanupTerminals, r.deps.Media = &cleanupPage{session: session}, &cleanupWrites{}, &countingCleanupMedia{}
-	r.deps.Converger = newConverger(t, business, notifier, store)
-	r.build()
+	// No supervisor at all: the scanner stands alone (LIVENTO_FAILURE_SUPERVISOR_ENABLED may be off).
+	scanner, err := NewConvergenceScanner(ConvergenceScannerConfig{ReadTimeout: time.Second, BackoffBase: 5 * time.Second, BackoffCap: time.Minute, Clock: r.clock.now},
+		&cleanupPage{session: session}, store, newConverger(t, business, notifier, store))
+	if err != nil {
+		t.Fatal(err)
+	}
 	scan := func() {
 		t.Helper()
 		for i := 0; i < 2; i++ { // the page fake yields the row on every second call
-			if err := r.sup.scanConvergence(context.Background()); err != nil {
+			if err := scanner.Scan(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -277,4 +294,47 @@ func TestSupervisorNotifyStepReconcilesOnlyAMatchingBusinessRow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// G1 stored unreconciled, the mapping advanced to G2 which then ended: a replay of G1 must not be stamped
+// from G2 business status (stale generation), and stream-service is not even asked.
+func TestConvergeNeverStampsAStaleGenerationFromTheNewerExecutionStatus(t *testing.T) {
+	g1 := supIdentity
+	g2 := supIdentity
+	g2.Generation, g2.RuntimeSessionID = "gen-2", "rt-2"
+	business := &convBusiness{status: map[string]string{}}
+	business.set(supTenant, supStream, "ended") // G2 ended
+	notifier := &convNotifier{business: business, err: fmt.Errorf("%w: HTTP 409", ErrStreamCallbackRejected)}
+	terminals := newSupTerminals()
+	store := convStore{terminals}
+	rec := convRecord(g1, executioncontract.OutcomeEnded, executioncontract.ReasonNormalEnd)
+	terminals.records[tkey(supTenant, supStream, supGen)] = &rec
+	got, err := newConvergerAt(t, business, notifier, store, g2).Converge(context.Background(), rec)
+	if err != nil || got != ConvergenceStale || store.reconciledAt(g1) != nil || notifier.count() != 0 {
+		t.Fatalf("got %s err=%v reconciled=%v callbacks=%d", got, err, store.reconciledAt(g1), notifier.count())
+	}
+	// The mapping moving on between the callback and the stamp is caught by the second identity check.
+	racing := &movingMapping{first: g1, then: g2}
+	c, _ := NewTerminalConverger(&convNotifier{business: business}, business, racing, store, nil)
+	if got, err := c.Converge(context.Background(), rec); err != nil || got != ConvergenceStale || store.reconciledAt(g1) != nil {
+		t.Fatalf("race: got %s err=%v reconciled=%v", got, err, store.reconciledAt(g1))
+	}
+}
+
+// movingMapping answers the first read with one execution and every later read with another.
+type movingMapping struct {
+	mu          sync.Mutex
+	first, then executioncontract.Identity
+	reads       int
+}
+
+func (m *movingMapping) GetRuntimeSession(ctx context.Context, tenant, session string) (*domain.AIRuntimeSession, error) {
+	m.mu.Lock()
+	m.reads++
+	id := m.then
+	if m.reads == 1 {
+		id = m.first
+	}
+	m.mu.Unlock()
+	return convMapping{id}.GetRuntimeSession(ctx, tenant, session)
 }

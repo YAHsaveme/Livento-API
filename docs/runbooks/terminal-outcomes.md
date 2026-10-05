@@ -113,9 +113,15 @@ runtime session (a record of another runtime session or generation is `409`), an
 `stream.session.ended|canceled|failed` events. ai-connector then READS the business status and sets `reconciled_at`
 only when it equals the record's outcome. Convergence runs (1) right after a terminal record is stored or replayed
 (a failure never fails the callback: the Runtime redelivery replays it), (2) in the 020 supervisor notify step (so
-`reconciled_at` is no longer stamped for a stream that is not `FAILED`), (3) in a supervisor scan over retired P0
-mappings (`ListCleanupRuntimeSessionsAfter`, own cursor, own deadline), which finishes a crash between the terminal
-persist and the business update. Diverged rows are rechecked once a day or after a restart.
+`reconciled_at` is no longer stamped for a stream that is not `FAILED`), (3) in the convergence scanner over retired P0
+mappings (`ListCleanupRuntimeSessionsAfter`, own cursor, own deadline, `TERMINAL_CONVERGENCE_INTERVAL` / `_PAGE_SIZE` /
+`_CONCURRENCY` / `_READ_TIMEOUT`), which finishes a crash or a stream-service outage after the terminal persist. The scanner
+starts whenever convergence is enabled and does NOT depend on `LIVENTO_FAILURE_SUPERVISOR_ENABLED`. Diverged rows are
+rechecked once a day or after a restart. `reconciled_at` is stamped only if the record identity (runtime session and
+generation) is still the stream's current mapping, checked before the callback and again before stamping; a record of an
+older generation is `stale` and never stamped. A row already at the target status through another path (runtime-failed
+callback, CompleteSession) still receives this record's failure class, durable terminal time and identity once (a status
+event carrying `terminal_record_id` is the idempotency key; no second lifecycle event).
 `stream.session.emergency_stopped` now stops the Runtime of a P0 execution (the legacy emergency path, including a
 P0 stream whose execution is dead); legacy sessions ignore it. The lifecycle `Stop` never writes business state:
 business convergence always comes from the durable record.

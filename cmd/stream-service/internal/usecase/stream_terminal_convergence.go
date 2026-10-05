@@ -18,8 +18,6 @@ import (
 // (late success after FAILED, late failure after ENDED) is a conflict and nothing is rewritten.
 // Legacy streams are never touched.
 
-var errTerminalAlreadyConverged = errors.New("terminal already converged")
-
 func (u *streamUsecase) ConvergeTerminal(ctx context.Context, tenantID, sessionID string, req domain.TerminalConvergence) (*domain.StreamSession, error) {
 	if !u.options.BusinessConvergenceEnabled {
 		return nil, domain.ErrBusinessConvergenceDisabled
@@ -42,35 +40,45 @@ func (u *streamUsecase) ConvergeTerminal(ctx context.Context, tenantID, sessionI
 	}
 	event := map[domain.StreamStatus]string{domain.StatusEnded: domain.EventSessionEnded,
 		domain.StatusCanceled: domain.EventSessionCanceled, domain.StatusFailed: domain.EventSessionFailed}[to]
-	session, err := u.readinessTransition(ctx, tenantID, sessionID, to, runtimeCallbackActor, reason, event, patch,
-		func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
-			if readiness.Legacy() || readiness.RuntimeID == "" {
-				return nil, fmt.Errorf("%w: not a P0 execution", domain.ErrInvalidStatusTransition)
+	check := func(from domain.StreamStatus, readiness domain.RuntimeReadiness) (map[string]any, error) {
+		if readiness.Legacy() || readiness.RuntimeID == "" {
+			return nil, fmt.Errorf("%w: not a P0 execution", domain.ErrInvalidStatusTransition)
+		}
+		if generation != readiness.RuntimeID {
+			return nil, domain.ErrStaleRuntimeGeneration
+		}
+		id := executioncontract.Identity{TenantID: tenantID, BusinessSessionID: sessionID, RuntimeSessionID: readiness.RuntimeSessionID, Generation: generation}
+		if req.TerminalRecordID != executioncontract.TerminalRecordID(id) {
+			return nil, domain.ErrStaleRuntimeGeneration
+		}
+		if from == to {
+			return nil, domain.ErrTerminalAlreadyConverged
+		}
+		switch to {
+		case domain.StatusEnded:
+			return nil, requireFrom(from, domain.StatusEnding, domain.StatusLive, domain.StatusPaused)
+		case domain.StatusCanceled:
+			if readiness.ActualStartAt != nil || req.FirstAIBroadcast {
+				return nil, fmt.Errorf("%w: pre-live cancel after the stream went live", domain.ErrInvalidStatusTransition)
 			}
-			if generation != readiness.RuntimeID {
-				return nil, domain.ErrStaleRuntimeGeneration
-			}
-			id := executioncontract.Identity{TenantID: tenantID, BusinessSessionID: sessionID, RuntimeSessionID: readiness.RuntimeSessionID, Generation: generation}
-			if req.TerminalRecordID != executioncontract.TerminalRecordID(id) {
-				return nil, domain.ErrStaleRuntimeGeneration
-			}
-			if from == to {
-				return nil, errTerminalAlreadyConverged
-			}
-			switch to {
-			case domain.StatusEnded:
-				return nil, requireFrom(from, domain.StatusEnding, domain.StatusLive, domain.StatusPaused)
-			case domain.StatusCanceled:
-				if readiness.ActualStartAt != nil || req.FirstAIBroadcast {
-					return nil, fmt.Errorf("%w: pre-live cancel after the stream went live", domain.ErrInvalidStatusTransition)
-				}
-				return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusEnding)
-			}
-			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding)
-		})
-	if errors.Is(err, errTerminalAlreadyConverged) {
-		return u.repo.GetSession(ctx, tenantID, sessionID)
+			return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusEnding)
+		}
+		return nil, requireFrom(from, domain.StatusPreparing, domain.StatusReady, domain.StatusLive, domain.StatusPaused, domain.StatusEnding)
 	}
+	session, err := u.readinessTransition(ctx, tenantID, sessionID, to, runtimeCallbackActor, reason, event, patch, check)
+	if !errors.Is(err, domain.ErrTerminalAlreadyConverged) {
+		return session, err
+	}
+	// The row is already at the target status, but possibly from an independent path (the runtime-failed
+	// callback, CompleteSession) that knew nothing of this record. Replay only when this record's
+	// evidence is already recorded; otherwise apply its details (failure class, durable terminal time,
+	// record identity) idempotently, without a second lifecycle event.
+	applier, ok := u.repo.(domain.TerminalEvidenceApplier)
+	if !ok {
+		return nil, fmt.Errorf("terminal evidence cannot be recorded by this repository")
+	}
+	patch.ActorID, patch.Reason, patch.OccurredAt = runtimeCallbackActor, reason, u.clock.Now()
+	session, _, err = applier.ApplyTerminalEvidence(ctx, tenantID, sessionID, to, patch, check)
 	return session, err
 }
 

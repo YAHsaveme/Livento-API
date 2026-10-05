@@ -40,6 +40,12 @@ type StreamTerminalNotifier interface {
 	ConvergeTerminal(ctx context.Context, req StreamTerminalNotification) error
 }
 
+// ConvergenceMappings reads the authoritative runtime mapping, so a record is only ever reconciled while
+// its exact identity (runtime session and generation) is still the stream's current execution.
+type ConvergenceMappings interface {
+	GetRuntimeSession(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error)
+}
+
 type ConvergenceResult string
 
 const (
@@ -48,6 +54,7 @@ const (
 	ConvergenceDone     ConvergenceResult = "reconciled"         // business row matches; reconciled_at set
 	ConvergenceAlready  ConvergenceResult = "already_reconciled" // reconciled_at was already set
 	ConvergencePending  ConvergenceResult = "pending"            // business row not terminal yet; retried by the scan
+	ConvergenceStale    ConvergenceResult = "stale"              // the mapping moved on to another generation; never stamped
 	ConvergenceDiverged ConvergenceResult = "diverged"           // business row is terminal with another outcome; never rewritten
 )
 
@@ -56,6 +63,7 @@ const convergenceBusinessE = "business_store_unavailable"
 type TerminalConverger struct {
 	notifier StreamTerminalNotifier
 	business domain.StreamStatusReader
+	mappings ConvergenceMappings
 	store    domain.TerminalReconciler
 	clock    func() time.Time
 	logger   *slog.Logger
@@ -63,14 +71,14 @@ type TerminalConverger struct {
 	reconciled, diverged, pending, failed atomic.Int64
 }
 
-func NewTerminalConverger(notifier StreamTerminalNotifier, business domain.StreamStatusReader, store domain.TerminalReconciler, logger *slog.Logger) (*TerminalConverger, error) {
-	if notifier == nil || business == nil || store == nil {
-		return nil, errors.New("terminal convergence needs the stream notifier, the business status reader and the terminal store")
+func NewTerminalConverger(notifier StreamTerminalNotifier, business domain.StreamStatusReader, mappings ConvergenceMappings, store domain.TerminalReconciler, logger *slog.Logger) (*TerminalConverger, error) {
+	if notifier == nil || business == nil || mappings == nil || store == nil {
+		return nil, errors.New("terminal convergence needs the stream notifier, the business status reader, the runtime mapping and the terminal store")
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &TerminalConverger{notifier: notifier, business: business, store: store, logger: logger,
+	return &TerminalConverger{notifier: notifier, business: business, mappings: mappings, store: store, logger: logger,
 		clock: func() time.Time { return time.Now().UTC() }}, nil
 }
 
@@ -92,6 +100,12 @@ func (c *TerminalConverger) Converge(ctx context.Context, rec domain.StoredTermi
 		return ConvergenceAlready, nil
 	}
 	id := rec.Identity
+	if current, err := c.current(ctx, id); err != nil || !current {
+		if err != nil {
+			return ConvergencePending, err
+		}
+		return ConvergenceStale, nil
+	}
 	err := c.notifier.ConvergeTerminal(ctx, StreamTerminalNotification{
 		TenantID: id.TenantID, StreamSessionID: id.BusinessSessionID, Generation: id.Generation,
 		TerminalRecordID: rec.TerminalRecordID, BusinessOutcome: rec.BusinessOutcome, ReasonCode: rec.ReasonCode,
@@ -108,6 +122,14 @@ func (c *TerminalConverger) Converge(ctx context.Context, rec domain.StoredTermi
 	}
 	switch status = strings.ToLower(strings.TrimSpace(status)); status {
 	case strings.ToLower(string(rec.BusinessOutcome)):
+		// The callback's 409 is not told apart (stale generation vs terminal row), and the status read is
+		// the stream's current execution's. Re-verify the identity right before stamping.
+		if current, err := c.current(ctx, id); err != nil || !current {
+			if err != nil {
+				return ConvergencePending, err
+			}
+			return ConvergenceStale, nil
+		}
 		if err := c.store.MarkTerminalReconciled(ctx, id.TenantID, id.BusinessSessionID, id.Generation, c.clock()); err != nil {
 			c.failed.Add(1)
 			return ConvergencePending, err
@@ -122,6 +144,19 @@ func (c *TerminalConverger) Converge(ctx context.Context, rec domain.StoredTermi
 	}
 	c.pending.Add(1)
 	return ConvergencePending, nil
+}
+
+// current reports whether id is still the stream's current execution (runtime session and generation).
+func (c *TerminalConverger) current(ctx context.Context, id executioncontract.Identity) (bool, error) {
+	session, err := c.mappings.GetRuntimeSession(ctx, id.TenantID, id.BusinessSessionID)
+	if err != nil {
+		return false, err
+	}
+	live, err := executionIdentity(session)
+	if err != nil {
+		return false, err
+	}
+	return live == id, nil
 }
 
 func failureClassOf(rec domain.StoredTerminal) string {

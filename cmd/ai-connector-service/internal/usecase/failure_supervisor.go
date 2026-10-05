@@ -160,19 +160,17 @@ type FailureSupervisor struct {
 	clock    func() time.Time
 	logger   *slog.Logger
 
-	stuckMu        sync.Mutex
-	stuckLast      map[string]time.Time // session id -> last ERROR line
-	stuckNow       map[string]bool      // this scan
-	cleanupCursor  string               // owned only by the cleanup worker
-	convergeCursor string               // owned only by the convergence worker
-	convergeRetry  sync.Map             // exact execution identity -> cleanupMirrorRetry
-	cacheMu        sync.Mutex
-	cleanupRetry   sync.Map             // exact execution identity -> cleanupMirrorRetry
-	liveAt         map[string]time.Time // last successful liveness write per session (in memory: not persisted)
-	obsCache       map[string]obsSnapshot
-	startMu        sync.Mutex
-	startRetry     map[string]*startRetryState // stale starting rows whose callback is still failing
-	faultsNow      map[string]int64            // this scan
+	stuckMu       sync.Mutex
+	stuckLast     map[string]time.Time // session id -> last ERROR line
+	stuckNow      map[string]bool      // this scan
+	cleanupCursor string               // owned only by the cleanup worker
+	cacheMu       sync.Mutex
+	cleanupRetry  sync.Map             // exact execution identity -> cleanupMirrorRetry
+	liveAt        map[string]time.Time // last successful liveness write per session (in memory: not persisted)
+	obsCache      map[string]obsSnapshot
+	startMu       sync.Mutex
+	startRetry    map[string]*startRetryState // stale starting rows whose callback is still failing
+	faultsNow     map[string]int64            // this scan
 }
 
 // NewFailureSupervisor validates the required ports. Missing ones fail closed at startup.
@@ -202,12 +200,6 @@ func (s *FailureSupervisor) Health() SupervisorHealth { return s.counters.snapsh
 
 // Run scans until ctx ends.
 func (s *FailureSupervisor) Run(ctx context.Context) {
-	if s.deps.Converger != nil && s.deps.CleanupSessions != nil {
-		convergeCtx, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() { defer close(done); s.runConvergence(convergeCtx) }()
-		defer func() { cancel(); <-done }()
-	}
 	if s.deps.CleanupSessions != nil {
 		cleanupCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})

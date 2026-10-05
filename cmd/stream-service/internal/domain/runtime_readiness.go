@@ -203,3 +203,16 @@ type TerminalConvergence struct {
 	FirstAIBroadcast bool
 	TerminalAt       time.Time
 }
+
+// ErrTerminalAlreadyConverged is returned by a convergence readiness check when the row is already at the
+// target status. It is not a failure: the caller decides between replay and applying missing evidence.
+var ErrTerminalAlreadyConverged = errors.New("terminal already converged")
+
+// TerminalEvidenceApplier is implemented by repositories that can record a terminal record's details on a
+// row already at the target status. Under the row lock it re-runs check (which must report
+// ErrTerminalAlreadyConverged), returns applied=false when a status event carrying
+// patch.Metadata["terminal_record_id"] already exists (an exact replay), and otherwise updates the
+// failure/cancellation reason and actual_end_at from patch and appends one status event (from = to).
+type TerminalEvidenceApplier interface {
+	ApplyTerminalEvidence(ctx context.Context, tenantID, sessionID string, to StreamStatus, patch StatusPatch, check ReadinessCheck) (*StreamSession, bool, error)
+}

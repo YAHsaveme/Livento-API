@@ -55,7 +55,7 @@ func TestTerminalBusinessConvergencePostgres(t *testing.T) {
 	terminals := repository.NewPostgresTerminalOutcomeRepository(app).(SupervisorTerminals)
 	reader := NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: sessions, Terminals: terminals, Business: sessions})
 	stream := &pgStreamService{admin: admin}
-	converger, err := NewTerminalConverger(stream, sessions, terminals, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	converger, err := NewTerminalConverger(stream, sessions, sessions, terminals, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestTerminalBusinessConvergencePostgres(t *testing.T) {
 	t.Run("a success callback that changed nothing is not reconciliation", func(t *testing.T) {
 		id := seed("live", executioncontract.OutcomeEnded, executioncontract.ReasonNormalEnd)
 		silent := &noopStreamService{}
-		c, _ := NewTerminalConverger(silent, sessions, terminals, nil)
+		c, _ := NewTerminalConverger(silent, sessions, sessions, terminals, nil)
 		if got, err := c.ConvergeIfRecorded(ctx, terminals, id); err != nil || got != ConvergencePending {
 			t.Fatalf("%s %v", got, err)
 		}
@@ -168,6 +168,44 @@ func TestTerminalBusinessConvergencePostgres(t *testing.T) {
 			t.Fatalf("%s %v", status, reconciled)
 		}
 	})
+}
+
+func TestTerminalConvergenceStaleGenerationPostgres(t *testing.T) {
+	admin := supPGPool(t, "LIVENTO_019_TEST_DATABASE_URL")
+	app := supPGPool(t, "LIVENTO_019_TEST_APP_DATABASE_URL")
+	ctx := context.Background()
+	sessions := repository.NewPostgresAIRuntimeControlRepository(admin)
+	terminals := repository.NewPostgresTerminalOutcomeRepository(app).(SupervisorTerminals)
+	stream := &pgStreamService{admin: admin}
+	converger, err := NewTerminalConverger(stream, sessions, sessions, terminals, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := seedSupSession(t, admin)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	rec := executioncontract.TerminalRecord{Identity: id, TerminalPhase: executioncontract.Ended, ReasonCode: executioncontract.ReasonNormalEnd,
+		BusinessOutcome: executioncontract.OutcomeEnded, Source: executioncontract.SourceRuntime, TerminalAt: at, RecordedAt: at,
+		Cleanup: executioncontract.Cleanup{Status: executioncontract.CleanupPending}}.Seal()
+	if _, err := terminals.RecordTerminal(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	// G1 is stored unreconciled; the mapping advances to G2 and the business row ends.
+	if _, err := admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata = jsonb_set(metadata, '{execution_generation}', '"gen-2"') WHERE stream_session_id = $1`, id.BusinessSessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `UPDATE stream_sessions SET status = 'ended' WHERE id = $1`, id.BusinessSessionID); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := terminals.GetTerminal(ctx, id.TenantID, id.BusinessSessionID, id.Generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := converger.Converge(ctx, *stored); err != nil || got != ConvergenceStale || stream.calls != 0 {
+		t.Fatalf("%s %v callbacks=%d", got, err, stream.calls)
+	}
+	if again, _ := terminals.GetTerminal(ctx, id.TenantID, id.BusinessSessionID, id.Generation); again.ReconciledAt != nil {
+		t.Fatal("a stale generation must not be stamped from the newer execution status")
+	}
 }
 
 type noopStreamService struct{}

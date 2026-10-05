@@ -22,6 +22,8 @@ const (
 	TopicStreamEnded            = "stream.session.ended"
 	TopicStreamCanceled         = "stream.session.canceled"
 	TopicStreamFailed           = "stream.session.failed"
+	// TopicStreamEmergencyStopped is consumed only with P0 business convergence on (see handleStop).
+	TopicStreamEmergencyStopped = "stream.session.emergency_stopped"
 )
 
 type StreamRuntimeNotifier interface {
@@ -61,6 +63,11 @@ type RuntimeLifecycleOptions struct {
 	// runtime started for a stream that ended meanwhile is not orphaned.
 	Sessions domain.AIRuntimeSessionRepository
 	Logger   *slog.Logger
+	// ConsumeEmergencyStopped (LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED, P0-FB-019 step 3) makes
+	// stream.session.emergency_stopped stop the Runtime of a P0 execution. That event is the legacy
+	// emergency path (including a P0 stream whose execution is dead); before this flag nothing stopped
+	// its Runtime. Legacy sessions are never affected. Off, the event is ignored exactly as before.
+	ConsumeEmergencyStopped bool
 }
 
 type RuntimeCatalogPreparer interface {
@@ -94,6 +101,11 @@ func (c *RuntimeLifecycleConsumer) Handle(ctx context.Context, event eventbus.Ev
 	case TopicStreamPrepareRequested:
 		return c.handlePrepare(ctx, event)
 	case TopicStreamStopRequested, TopicStreamEnded, TopicStreamCanceled, TopicStreamFailed:
+		return c.handleStop(ctx, event)
+	case TopicStreamEmergencyStopped:
+		if !c.opts.ConsumeEmergencyStopped {
+			return nil
+		}
 		return c.handleStop(ctx, event)
 	default:
 		return nil
@@ -260,6 +272,12 @@ func (c *RuntimeLifecycleConsumer) handleStop(ctx context.Context, event eventbu
 	if err != nil {
 		return err
 	}
+	// Ordering (P0-FB-019): Stop only tears the Runtime down; it never derives or writes business state.
+	// The Runtime persists its terminal record before deleting hot state, and the business row converges
+	// from that durable record (terminal callback, redelivery or the supervisor scan), never from this stop.
+	if event.EventType == TopicStreamEmergencyStopped && session.Metadata["execution_contract"] != executioncontract.Version {
+		return nil // legacy session: unchanged
+	}
 	switch session.Status {
 	case domain.AIRuntimeSessionStatusStopped, domain.AIRuntimeSessionStatusFailed:
 		return nil
@@ -299,6 +317,13 @@ func (n *HTTPStreamRuntimeNotifier) MarkRuntimeReady(ctx context.Context, req St
 
 func (n *HTTPStreamRuntimeNotifier) MarkRuntimeFailed(ctx context.Context, req StreamRuntimeFailedNotification) error {
 	return n.post(ctx, "/internal/ai/runtime-failed", req)
+}
+
+// ConvergeTerminal asks stream-service to converge the business row onto a durable terminal record
+// (P0-FB-019 step 3). 409 is a final rejection (ErrStreamCallbackRejected); transport and 5xx errors,
+// including the disabled 503, are retried by the caller's scan.
+func (n *HTTPStreamRuntimeNotifier) ConvergeTerminal(ctx context.Context, req StreamTerminalNotification) error {
+	return n.post(ctx, "/internal/ai/execution-terminal", req)
 }
 
 // StreamExecutionEndingNotification reports Runtime ENDING after an applied

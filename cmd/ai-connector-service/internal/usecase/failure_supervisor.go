@@ -145,8 +145,11 @@ type FailureSupervisorDeps struct {
 	Media            SupervisorMedia
 	CleanupSessions  SupervisorCleanupSessions
 	CleanupTerminals SupervisorCleanupTerminals
-	Logger           *slog.Logger
-	Clock            func() time.Time
+	// Converger (P0-FB-019 step 3, optional) makes reconciled_at truthful: it is stamped only after the
+	// business row is read back and matches. Nil keeps the 020 behavior.
+	Converger *TerminalConverger
+	Logger    *slog.Logger
+	Clock     func() time.Time
 }
 
 // FailureSupervisor scans active P0 runtime sessions and fails safely.
@@ -157,17 +160,19 @@ type FailureSupervisor struct {
 	clock    func() time.Time
 	logger   *slog.Logger
 
-	stuckMu       sync.Mutex
-	stuckLast     map[string]time.Time // session id -> last ERROR line
-	stuckNow      map[string]bool      // this scan
-	cleanupCursor string               // owned only by the cleanup worker
-	cacheMu       sync.Mutex
-	cleanupRetry  sync.Map             // exact execution identity -> cleanupMirrorRetry
-	liveAt        map[string]time.Time // last successful liveness write per session (in memory: not persisted)
-	obsCache      map[string]obsSnapshot
-	startMu       sync.Mutex
-	startRetry    map[string]*startRetryState // stale starting rows whose callback is still failing
-	faultsNow     map[string]int64            // this scan
+	stuckMu        sync.Mutex
+	stuckLast      map[string]time.Time // session id -> last ERROR line
+	stuckNow       map[string]bool      // this scan
+	cleanupCursor  string               // owned only by the cleanup worker
+	convergeCursor string               // owned only by the convergence worker
+	convergeRetry  sync.Map             // exact execution identity -> cleanupMirrorRetry
+	cacheMu        sync.Mutex
+	cleanupRetry   sync.Map             // exact execution identity -> cleanupMirrorRetry
+	liveAt         map[string]time.Time // last successful liveness write per session (in memory: not persisted)
+	obsCache       map[string]obsSnapshot
+	startMu        sync.Mutex
+	startRetry     map[string]*startRetryState // stale starting rows whose callback is still failing
+	faultsNow      map[string]int64            // this scan
 }
 
 // NewFailureSupervisor validates the required ports. Missing ones fail closed at startup.
@@ -197,6 +202,12 @@ func (s *FailureSupervisor) Health() SupervisorHealth { return s.counters.snapsh
 
 // Run scans until ctx ends.
 func (s *FailureSupervisor) Run(ctx context.Context) {
+	if s.deps.Converger != nil && s.deps.CleanupSessions != nil {
+		convergeCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); s.runConvergence(convergeCtx) }()
+		defer func() { cancel(); <-done }()
+	}
 	if s.deps.CleanupSessions != nil {
 		cleanupCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -955,7 +966,11 @@ func (s *FailureSupervisor) runStep(ctx context.Context, session *domain.AIRunti
 				return err // a 409 is final: the stream is already terminal or stale
 			}
 		}
-		if err := s.deps.Terminals.MarkTerminalReconciled(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation, now); err != nil {
+		if s.deps.Converger != nil {
+			if err := s.convergeRecorded(ctx, identity); err != nil {
+				return err
+			}
+		} else if err := s.deps.Terminals.MarkTerminalReconciled(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation, now); err != nil {
 			return err
 		}
 		_, err := s.deps.Sessions.MergeRuntimeSessionMetadata(context.WithoutCancel(ctx), session.TenantID, session.StreamSessionID,

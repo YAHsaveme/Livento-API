@@ -454,3 +454,34 @@ func TestGatewayRoutesLiveCreditSummaryButNeverInternalRoutes(t *testing.T) {
 		t.Fatal("no gateway config found")
 	}
 }
+
+// P0-FB-021: the merchant outcomes and command-audit GETs ride the existing workspace ai-runtime location to
+// ai-connector-service (no new location, no /internal exposure).
+func TestGatewayRoutesMerchantOutcomesThroughAIRuntimeLocationOnly(t *testing.T) {
+	repositoryRoot := filepath.Join("..", "..")
+	paths := []string{
+		"/api/v1/workspaces/11111111-1111-4111-8111-111111111111/ai-runtime/sessions/s1/outcomes",
+		"/api/v1/workspaces/11111111-1111-4111-8111-111111111111/ai-runtime/sessions/s1/execution/commands/c1",
+	}
+	locationBlock := regexp.MustCompile(`location ~ (\^/api/v1/workspaces/\[\^/\]\+/ai-runtime\(\?:/\|\$\)) \{\s+limit_req zone=api_general burst=40 nodelay;\s+proxy_pass http://ai_connector_service;\s+\}`)
+	for _, relativePath := range []string{
+		filepath.Join("deployments", "free-preview", "gateway.conf"),
+		filepath.Join("deployments", "nginx", "nginx.conf"),
+	} {
+		conf := regexp.MustCompile(`(?m)^\s*#.*\n`).ReplaceAllString(strings.ReplaceAll(readContractFile(t, filepath.Join(repositoryRoot, relativePath)), "\r\n", "\n"), "")
+		block := locationBlock.FindStringSubmatch(conf)
+		if block == nil {
+			t.Errorf("%s must route the workspace ai-runtime facade to ai_connector_service", relativePath)
+			continue
+		}
+		location := regexp.MustCompile(block[1])
+		for _, path := range paths {
+			if !location.MatchString(path) {
+				t.Errorf("%s does not route %s", relativePath, path)
+			}
+		}
+		if strings.Contains(conf, "/outcomes") || strings.Contains(conf, "execution-terminal") {
+			t.Errorf("%s must not add a dedicated outcomes location or expose the internal terminal reader", relativePath)
+		}
+	}
+}

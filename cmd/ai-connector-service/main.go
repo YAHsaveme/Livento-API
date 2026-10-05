@@ -224,6 +224,14 @@ func main() {
 		getEnvBool("AI_EXECUTION_TERMINAL_ENABLED", false),
 		os.Getenv("AI_EXECUTION_TERMINAL_SECRET"),
 	)
+	// P0-FB-021 merchant outcomes facade: DEFAULT OFF (LIVENTO_MERCHANT_OUTCOMES_ENABLED). Unset, the handler
+	// has no reader, answers MERCHANT_OUTCOMES_DISABLED and does no store or Runtime work.
+	if getEnvBool("LIVENTO_MERCHANT_OUTCOMES_ENABLED", false) {
+		deps := usecase.MerchantOutcomesDeps{Sessions: aiRuntimeRepo, Terminals: terminalRepo, Business: aiRuntimeRepo}
+		deps.Commands, _ = any(aiRuntimeRepo).(domain.AIRuntimeExecutionCommandReader)
+		deps.Execution, _ = any(aiRuntime).(usecase.RuntimeExecutionClient)
+		runtimeHandler.SetMerchantOutcomes(usecase.NewMerchantOutcomesReader(deps))
+	}
 	// P0-FB-020 failure supervisor: DEFAULT OFF (LIVENTO_FAILURE_SUPERVISOR_ENABLED). When off
 	// nothing is built, no goroutine runs and the health route answers 503.
 	failureSupervisor := buildFailureSupervisor(ctx, aiRuntimeRepo, runtimeControlUsecase, terminalRepo, runtimeObserver, leaseLoop, streamServiceURL, logger)

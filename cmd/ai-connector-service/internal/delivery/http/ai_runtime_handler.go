@@ -20,6 +20,7 @@ type AIRuntimeHandler struct {
 	avatars             domain.AIRuntimeAvatarUsecase
 	catalog             usecase.RuntimeCatalogManager
 	merchantPreparation usecase.MerchantPreparationManager
+	outcomes            usecase.MerchantOutcomesReader
 }
 
 // SetMerchantPreparation wires the bounded merchant authoring facade without
@@ -51,6 +52,8 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)
 		r.Get("/execution", h.GetExecution)
+		r.Get("/execution/commands/{commandID}", h.GetMerchantCommand)
+		r.Get("/outcomes", h.GetMerchantOutcomes)
 		r.With(requireAIRuntimeOperator).Post("/execution/commands", h.RequestExecutionCommand)
 		r.With(requireAIRuntimeOperator).Post("/start", h.StartSession)
 		r.With(requireAIRuntimeOperator).Post("/say", h.Say)

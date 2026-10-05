@@ -1,0 +1,7 @@
+{
+  "success": false,
+  "error": {
+    "code": "LIVE_CREDITS_DISABLED",
+    "message": "Live Credit is not enabled."
+  }
+}

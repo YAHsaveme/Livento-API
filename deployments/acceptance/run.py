@@ -124,6 +124,31 @@ async def run(selected: list[str], mutate: str, evidence: Path) -> tuple[dict, S
     return summary, stack
 
 
+def selftest_ownership(base: Path) -> int:
+    """A second harness on an occupied port must refuse and leave the first harness's cluster intact."""
+    a, b = S.Stack(base / "owner-a"), S.Stack(base / "intruder-b")
+    res: dict = {"label": H.LABEL}
+    a.pg_up()
+    try:
+        try:
+            b.pg_up()
+            res["second_refused"] = False
+        except AssertionError as exc:
+            res["second_refused"] = True
+            res["refusal"] = str(exc)
+        b.down()  # must be a no-op: it never owned anything
+        ready = subprocess.run(["pg_isready", "-h", "127.0.0.1", "-p", str(S.PG_PORT)], capture_output=True).returncode == 0
+        res["first_intact"] = a.pgdata.exists() and ready and a._postmaster_ok(a.pg_pid)
+    finally:
+        a.down()
+    res["first_cleaned_up"] = not a.pgdata.exists() and S.free(S.PG_PORT)
+    res["passed"] = all(res[k] for k in ("second_refused", "first_intact", "first_cleaned_up"))
+    base.mkdir(parents=True, exist_ok=True)
+    put(base / "ownership-selftest.json", json.dumps(res, indent=2))
+    print("ownership selftest:", "PASS" if res["passed"] else "FAIL", res)
+    return 0 if res["passed"] else 1
+
+
 # Each mutation injects wrong behaviour; the named scenario MUST then fail, or the assertions are too weak.
 MUTATIONS = [("skip_kill", "s09_runtime_kill"), ("claim_success", "s09_runtime_kill"),
              ("supervisor_off", "s09_runtime_kill"), ("convergence_off", "s06_end_normal_and_emergency")]
@@ -152,6 +177,8 @@ def main(argv: list[str]) -> int:
         summary, _ = asyncio.run(run(names, mutate, base))
         print("evidence:", base, "(LOCAL-ONLY)")
         return 0 if summary["passed"] else 1
+    if cmd == "selftest-ownership":
+        return selftest_ownership(base)
     if cmd == "mutation-check":
         results = {}
         for m, scen in MUTATIONS:

@@ -67,6 +67,9 @@ class Stack:
         self.mutate = mutate
         self.pgdata = CACHE / f"pgdata-{PG_PORT}"
         self.children: dict[str, subprocess.Popen] = {}
+        self.owns_pg = False
+        self.pg_pid = 0
+        self.wrote_state = False
         self.secrets = {n: secrets.token_hex(24) for n in SECRET_NAMES}
         # The API calls the Runtime with these tokens, so both sides must hold the same values.
         self.secrets["BACKEND_API_TOKEN"] = self.secrets["AI_RUNTIME_VIEWER_TOKEN"]
@@ -113,25 +116,53 @@ class Stack:
         return env
 
     # ---- postgres ----------------------------------------------------------------------------
+    def _norm(self, text: str) -> str:
+        return text.replace("\\", "/").replace('"', "").lower()
+
+    def _postmaster_ok(self, pid: int) -> bool:
+        """True only if `pid` is a postgres started with OUR data directory and OUR port."""
+        c = self._norm(cmdline(pid))
+        return "postgres" in c and self._norm(str(self.pgdata)) in c and f"-p {PG_PORT}" in c
+
     def pg_up(self) -> None:
-        assert PG_PORT != 5432 and free(PG_PORT), f"port {PG_PORT} not free (never 5432)"
-        if self.pgdata.exists():
+        # Preflight first: a refusal here must leave whatever is on the port, or in the data dir, untouched.
+        assert PG_PORT != 5432, "never 5432"
+        assert free(PG_PORT), f"port {PG_PORT} is in use: refusing (another harness or Postgres owns it)"
+        pidfile = self.pgdata / "postmaster.pid"
+        if pidfile.exists():
+            try:
+                live = bool(cmdline(int(pidfile.read_text().splitlines()[0])))
+            except (ValueError, IndexError, OSError):
+                live = False
+            assert not live, f"{self.pgdata} belongs to a live postmaster: refusing"
+        if self.pgdata.exists():  # stale directory of a dead run (no live postmaster, port free)
             shutil.rmtree(self.pgdata)
         subprocess.run(["initdb", "-D", str(self.pgdata), "-U", "livento", "--auth=trust", "-E", "UTF8"],
                        check=True, capture_output=True)
+        self.owns_pg = True  # from here on this process created the cluster and may stop/delete it
         subprocess.run(["pg_ctl", "-D", str(self.pgdata), "-o", f"-p {PG_PORT} -c listen_addresses=127.0.0.1 -c fsync=off",
                         "-l", str(self.logs / "postgres.log"), "-w", "start"], check=True,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # no inherited pipes
+        self.pg_pid = int((self.pgdata / "postmaster.pid").read_text().splitlines()[0])
         for db in ("acc_api", "acc_runtime"):
             subprocess.run(["createdb", "-h", "127.0.0.1", "-p", str(PG_PORT), "-U", "livento", db], check=True)
         subprocess.run([os.environ.get("MIGRATE", "migrate"), "-path", "migrations",
                         "-database", dsn("acc_api"), "up"], check=True, stdout=subprocess.DEVNULL, cwd=str(API_ROOT))
 
     def pg_down(self) -> None:
-        # Verified by data directory: pg_ctl only acts on our own PGDATA.
-        if self.pgdata.exists():
-            subprocess.run(["pg_ctl", "-D", str(self.pgdata), "stop", "-m", "immediate"], capture_output=True)
-            shutil.rmtree(self.pgdata, ignore_errors=True)
+        """Stop and delete the cluster only if this Stack created it AND the postmaster is verifiably ours."""
+        if not self.owns_pg:
+            return
+        pidfile = self.pgdata / "postmaster.pid"
+        if pidfile.exists():
+            pid = int(pidfile.read_text().splitlines()[0])
+            if self._postmaster_ok(pid):
+                subprocess.run(["pg_ctl", "-D", str(self.pgdata), "stop", "-m", "immediate"], capture_output=True)
+            else:
+                print(f"teardown postgres: pid {pid} is not our postmaster; leaving data dir in place", file=sys.stderr)
+                return
+        shutil.rmtree(self.pgdata, ignore_errors=True)
+        self.owns_pg = False
 
     # ---- processes ---------------------------------------------------------------------------
     def spawn(self, name: str, argv: list[str], env: dict[str, str]) -> subprocess.Popen:
@@ -144,6 +175,7 @@ class Stack:
         return p
 
     def record(self) -> None:
+        self.wrote_state = True
         self.state.parent.mkdir(parents=True, exist_ok=True)
         self.state.write_text(json.dumps({"pg_data": str(self.pgdata), "children": {
             n: {"pid": p.pid, "cmd": cmdline(p.pid)} for n, p in self.children.items()}}, indent=1))
@@ -203,4 +235,5 @@ class Stack:
                 print(f"teardown {name}: {exc}", file=sys.stderr)
         self.children.clear()
         self.pg_down()
-        self.state.unlink(missing_ok=True)
+        if self.wrote_state:
+            self.state.unlink(missing_ok=True)

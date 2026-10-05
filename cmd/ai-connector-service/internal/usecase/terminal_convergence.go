@@ -131,6 +131,9 @@ func (c *TerminalConverger) Converge(ctx context.Context, rec domain.StoredTermi
 			return ConvergenceStale, nil
 		}
 		if err := c.store.MarkTerminalReconciled(ctx, id.TenantID, id.BusinessSessionID, id.Generation, c.clock()); err != nil {
+			if errors.Is(err, domain.ErrTerminalStaleGeneration) {
+				return ConvergenceStale, nil // the mapping advanced after the last read: the store refused the stamp
+			}
 			c.failed.Add(1)
 			return ConvergencePending, err
 		}

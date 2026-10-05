@@ -228,3 +228,17 @@ func TestConvergeTerminalAppliesDetailsToARowThatAlreadyReachedTheStatus(t *test
 		})
 	}
 }
+
+// Adding ending -> canceled to CanTransition is for the convergence route only: the legacy owner
+// CancelSession keeps its explicit from-list and still refuses an ending stream (legacy and P0 alike).
+func TestLegacyCancelSessionStillRejectsAnEndingStream(t *testing.T) {
+	for name, readiness := range map[string]domain.RuntimeReadiness{"legacy": {CatalogPreparationMode: "legacy"}, "p0": rescueReadiness()} {
+		t.Run(name, func(t *testing.T) {
+			repo, publisher, _, uc, session := newRescueUsecaseOpts(t, readiness, domain.StatusEnding, Options{BusinessConvergenceEnabled: true})
+			if _, err := uc.CancelSession(context.Background(), session.TenantID, session.ID, "owner-1", domain.TransitionRequest{}); !errors.Is(err, domain.ErrInvalidStatusTransition) ||
+				repo.sessions[session.ID].Status != domain.StatusEnding || len(publisher.events) != 0 {
+				t.Fatalf("err=%v status=%s", err, repo.sessions[session.ID].Status)
+			}
+		})
+	}
+}

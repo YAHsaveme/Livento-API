@@ -367,13 +367,32 @@ func (r *postgresTerminalOutcomeRepository) RecordTerminal(ctx context.Context, 
 }
 
 // MarkTerminalReconciled implements domain.TerminalReconciler (P0-FB-020): reconciled_at is
-// set once, the first call wins, and a repeat is a no-op. The terminal core is untouched.
+// set once, the first call wins, and a repeat is a no-op. The terminal core is untouched. It is refused with
+// ErrTerminalStaleGeneration unless the record is the stream's current execution, verified under a lock held
+// through the update.
 func (r *postgresTerminalOutcomeRepository) MarkTerminalReconciled(ctx context.Context, tenantID, streamSessionID, generation string, at time.Time) error {
 	if _, err := uuid.Parse(streamSessionID); err != nil {
 		return fmt.Errorf("%w: business_session_id must be a UUID", executioncontract.ErrInvalidTerminalRecord)
 	}
 	return r.inTenantTx(ctx, tenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+		// P0-FB-019 step 3: the stamp is fenced by the CURRENT mapping in the same transaction. The bind
+		// lookup FOR SHARE-locks the mapping row until commit, so the mapping cannot advance to another
+		// generation between this check and the update, and a record of an older execution is never stamped.
+		stored, err := selectTerminal(ctx, tx, tenantID, streamSessionID, &generation, true)
+		if errors.Is(err, domain.ErrTerminalNotFound) {
+			return nil // unknown or another tenant's record: nothing to stamp (unchanged contract)
+		}
+		if err != nil {
+			return err
+		}
+		bound, err := bindRuntimeSession(ctx, tx, stored.Identity.RuntimeSessionID, generation)
+		if err != nil {
+			return err
+		}
+		if bound == nil || !bound.generationMatch || !sameUUID(bound.tenantID, tenantID) || !sameUUID(bound.sessionID, streamSessionID) {
+			return domain.ErrTerminalStaleGeneration
+		}
+		_, err = tx.Exec(ctx, `
 			UPDATE ai_runtime_terminal_outcomes SET reconciled_at = $4
 			 WHERE tenant_id = $1 AND stream_session_id = $2 AND generation = $3 AND reconciled_at IS NULL`,
 			tenantID, streamSessionID, generation, at.UTC().Truncate(time.Microsecond))

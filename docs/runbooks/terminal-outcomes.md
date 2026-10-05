@@ -119,7 +119,9 @@ mappings (`ListCleanupRuntimeSessionsAfter`, own cursor, own deadline, `TERMINAL
 starts whenever convergence is enabled and does NOT depend on `LIVENTO_FAILURE_SUPERVISOR_ENABLED`. Diverged rows are
 rechecked once a day or after a restart. `reconciled_at` is stamped only if the record identity (runtime session and
 generation) is still the stream's current mapping, checked before the callback and again before stamping; a record of an
-older generation is `stale` and never stamped. A row already at the target status through another path (runtime-failed
+older generation is `stale` and never stamped. The stamp itself (`MarkTerminalReconciled`) re-verifies the mapping in its
+own transaction through `ai_runtime_terminal_bind` (FOR SHARE until commit), so the mapping cannot advance between the
+check and the update; a non-current generation is refused with `stale_generation` for every caller. A row already at the target status through another path (runtime-failed
 callback, CompleteSession) still receives this record's failure class, durable terminal time and identity once (a status
 event carrying `terminal_record_id` is the idempotency key; no second lifecycle event).
 `stream.session.emergency_stopped` now stops the Runtime of a P0 execution (the legacy emergency path, including a
@@ -127,3 +129,14 @@ P0 stream whose execution is dead); legacy sessions ignore it. The lifecycle `St
 business convergence always comes from the durable record.
 
 No migration, no billing or ledger change. `usage-service` is untouched.
+
+Operator surfacing (decision, no auto repair): a `diverged` row (terminal outcome differs from the terminal business
+row) is only logged at ERROR (`audit=terminal_convergence outcome=diverged`), counted, and visible in the 021 facade as
+`terminal` vs `business_status` with `reconciled_at: null`.
+
+Scanner latency (known follow-up): the scanner pages retained mappings in id order and reads each execution's record, so
+one full sweep grows with mapping history (about 83 minutes for 100k mappings at the defaults of 200 per 10 s). Live
+crashes are mostly covered by the receipt/replay and notify-step triggers; the sweep is the backstop. Prioritizing
+unreconciled records needs an indexed work query (a partial index on `reconciled_at IS NULL`, hence a migration) because
+the terminal table is tenant-RLS and cannot be joined to the mapping pager without one; it was deliberately not added.
+Raise `TERMINAL_CONVERGENCE_PAGE_SIZE` / `_CONCURRENCY` or lower the interval if history is large.

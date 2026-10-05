@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/repository"
 	"github.com/livento/livento/pkg/executioncontract"
 )
@@ -212,4 +213,52 @@ type noopStreamService struct{}
 
 func (noopStreamService) ConvergeTerminal(context.Context, StreamTerminalNotification) error {
 	return nil
+}
+
+// advancingStore moves the mapping to another generation exactly between the converger's last read and the
+// stamp (deterministic barrier on the real store).
+type advancingStore struct {
+	SupervisorTerminals
+	admin *pgxpool.Pool
+}
+
+func (s advancingStore) MarkTerminalReconciled(ctx context.Context, tenantID, sessionID, generation string, at time.Time) error {
+	if _, err := s.admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata = jsonb_set(metadata, '{execution_generation}', '"gen-2"') WHERE stream_session_id = $1`, sessionID); err != nil {
+		return err
+	}
+	return s.SupervisorTerminals.MarkTerminalReconciled(ctx, tenantID, sessionID, generation, at)
+}
+
+func TestTerminalStampIsFencedByTheMappingInItsOwnTransactionPostgres(t *testing.T) {
+	admin := supPGPool(t, "LIVENTO_019_TEST_DATABASE_URL")
+	app := supPGPool(t, "LIVENTO_019_TEST_APP_DATABASE_URL")
+	ctx := context.Background()
+	sessions := repository.NewPostgresAIRuntimeControlRepository(admin)
+	terminals := repository.NewPostgresTerminalOutcomeRepository(app).(SupervisorTerminals)
+	id := seedSupSession(t, admin)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	rec := executioncontract.TerminalRecord{Identity: id, TerminalPhase: executioncontract.Ended, ReasonCode: executioncontract.ReasonNormalEnd,
+		BusinessOutcome: executioncontract.OutcomeEnded, Source: executioncontract.SourceRuntime, TerminalAt: at, RecordedAt: at,
+		Cleanup: executioncontract.Cleanup{Status: executioncontract.CleanupPending}}.Seal()
+	if _, err := terminals.RecordTerminal(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `UPDATE stream_sessions SET status = 'ending' WHERE id = $1`, id.BusinessSessionID); err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewTerminalConverger(&pgStreamService{admin: admin}, sessions, sessions, advancingStore{terminals, admin}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := terminals.GetTerminal(ctx, id.TenantID, id.BusinessSessionID, id.Generation)
+	if got, err := c.Converge(ctx, *stored); err != nil || got != ConvergenceStale {
+		t.Fatalf("%s %v", got, err)
+	}
+	if after, _ := terminals.GetTerminal(ctx, id.TenantID, id.BusinessSessionID, id.Generation); after.ReconciledAt != nil {
+		t.Fatal("G1 was stamped although the mapping had advanced to G2 before the update")
+	}
+	// The store itself refuses directly, for any caller.
+	if err := terminals.MarkTerminalReconciled(ctx, id.TenantID, id.BusinessSessionID, id.Generation, at); !errors.Is(err, domain.ErrTerminalStaleGeneration) {
+		t.Fatalf("direct stamp of a non-current generation: %v", err)
+	}
 }

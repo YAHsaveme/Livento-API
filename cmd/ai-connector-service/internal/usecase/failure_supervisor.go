@@ -962,8 +962,8 @@ func (s *FailureSupervisor) runStep(ctx context.Context, session *domain.AIRunti
 			if err := s.convergeRecorded(ctx, identity); err != nil {
 				return err
 			}
-		} else if err := s.deps.Terminals.MarkTerminalReconciled(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation, now); err != nil {
-			return err
+		} else if err := s.deps.Terminals.MarkTerminalReconciled(ctx, identity.TenantID, identity.BusinessSessionID, identity.Generation, now); err != nil && !errors.Is(err, domain.ErrTerminalStaleGeneration) {
+			return err // a stale generation is final: that execution is no longer current, nothing to stamp
 		}
 		_, err := s.deps.Sessions.MergeRuntimeSessionMetadata(context.WithoutCancel(ctx), session.TenantID, session.StreamSessionID,
 			map[string]any{executioncontract.MetaFailedNotified: identity.Generation})

@@ -10,6 +10,12 @@
     },
     "read_at": "2026-10-05T10:01:00Z",
     "runtime_session_status": "stopped",
+    "business_status": {
+      "availability": "available",
+      "data": {
+        "status": "canceled"
+      }
+    },
     "execution": {
       "availability": "unavailable",
       "reason": "runtime_unreachable"
@@ -26,8 +32,8 @@
         "terminal_sequence": 42,
         "first_ai_broadcast": false,
         "stop_requested_at": "2026-10-05T10:00:00Z",
-        "closing_started_at": "2026-10-05T10:00:02Z",
-        "ending_started_at": "2026-10-05T10:00:05Z",
+        "closing_started_at": null,
+        "ending_started_at": null,
         "terminal_at": "2026-10-05T10:00:09Z",
         "recorded_at": "2026-10-05T10:00:10Z",
         "received_at": "2026-10-05T10:00:11Z",

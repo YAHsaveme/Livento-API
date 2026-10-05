@@ -10,6 +10,12 @@
     },
     "read_at": "2026-10-05T10:01:00Z",
     "runtime_session_status": "failed",
+    "business_status": {
+      "availability": "available",
+      "data": {
+        "status": "failed"
+      }
+    },
     "execution": {
       "availability": "unavailable",
       "reason": "runtime_unreachable"

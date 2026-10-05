@@ -30,11 +30,11 @@ func (h *AIRuntimeHandler) withOutcomesCapability(c executioncontract.Capabiliti
 }
 
 func (h *AIRuntimeHandler) outcomesGate(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if h.outcomes == nil {
 		response.Error(w, r, http.StatusServiceUnavailable, "MERCHANT_OUTCOMES_DISABLED", "merchant outcomes are not enabled")
 		return false
 	}
-	w.Header().Set("Cache-Control", "private, no-store")
 	return true
 }
 

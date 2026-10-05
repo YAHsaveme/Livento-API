@@ -225,3 +225,49 @@ func TestMerchantCommandStatesAndNoSideEffects(t *testing.T) {
 		t.Fatalf("empty command id: %v", err)
 	}
 }
+
+type moBindings struct {
+	binding *domain.AIRuntimeStreamBinding
+	err     error
+}
+
+func (f moBindings) GetStreamBinding(context.Context, string, string) (*domain.AIRuntimeStreamBinding, error) {
+	return f.binding, f.err
+}
+
+func moBusiness(status string) moBindings {
+	return moBindings{binding: &domain.AIRuntimeStreamBinding{TenantID: moID.TenantID, StreamSessionID: moID.BusinessSessionID, StreamStatus: status}}
+}
+
+func moWithBusiness(b merchantBindings, t *moTerminals) MerchantOutcomesReader {
+	return NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: &moSessions{session: moSession()}, Terminals: t, Bindings: b,
+		Clock: func() time.Time { return time.Date(2026, 10, 5, 11, 0, 0, 0, time.UTC) }})
+}
+
+// Reconciliation lag/conflict: the durable terminal says ENDED while the business row is still live.
+func TestMerchantOutcomesBusinessStatusShownNextToTerminalAndConflictVisible(t *testing.T) {
+	ctx := context.Background()
+	ended := moStored()
+	ended.TerminalPhase, ended.ReasonCode, ended.BusinessOutcome, ended.FailureClass = executioncontract.Ended, executioncontract.ReasonNormalEnd, executioncontract.OutcomeEnded, nil
+	out, err := moWithBusiness(moBusiness("live"), &moTerminals{stored: ended}).ReadOutcomes(ctx, "t1", "s1", "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	biz, _ := out.BusinessStatus.Data.(MerchantBusinessStatus)
+	term, _ := out.Terminal.Data.(MerchantTerminal)
+	if out.BusinessStatus.Availability != AvailAvailable || biz.Status != "live" || term.BusinessOutcome != executioncontract.OutcomeEnded || term.ReconciledAt != nil {
+		t.Fatalf("conflict must be visible (terminal ENDED, business live, reconciled_at null): %+v", out)
+	}
+	// An unreadable business row is unavailable, never guessed from the terminal.
+	for name, b := range map[string]moBindings{"error": {err: errors.New("db down")}, "nil": {},
+		"other session": {binding: &domain.AIRuntimeStreamBinding{TenantID: "t1", StreamSessionID: "other", StreamStatus: "ended"}},
+		"empty status":  {binding: &domain.AIRuntimeStreamBinding{TenantID: "t1", StreamSessionID: "s1"}}} {
+		got, err := moWithBusiness(b, &moTerminals{stored: ended}).ReadOutcomes(ctx, "t1", "s1", "g1")
+		if err != nil || got.BusinessStatus.Availability != AvailUnavailable || got.BusinessStatus.Data != nil || got.Terminal.Availability != AvailAvailable {
+			t.Fatalf("%s: %+v %v", name, got, err)
+		}
+	}
+	if got, _ := moWithBusiness(nil, &moTerminals{stored: ended}).ReadOutcomes(ctx, "t1", "s1", "g1"); got.BusinessStatus.Availability != AvailUnsupported {
+		t.Fatalf("no business reader is unsupported: %+v", got.BusinessStatus)
+	}
+}

@@ -59,7 +59,7 @@ func serveOutcomes(reader usecase.MerchantOutcomesReader, role, user, path strin
 func TestMerchantOutcomesRoutesDisabledByDefault(t *testing.T) {
 	for _, path := range []string{"/outcomes?expected_generation=g1", "/execution/commands/c1?expected_generation=g1"} {
 		rec := serveOutcomes(nil, "member", "u1", path)
-		if rec.Code != 503 || !strings.Contains(rec.Body.String(), "MERCHANT_OUTCOMES_DISABLED") || strings.Contains(rec.Body.String(), "UNAVAILABLE") {
+		if rec.Code != 503 || rec.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(rec.Body.String(), "MERCHANT_OUTCOMES_DISABLED") || strings.Contains(rec.Body.String(), "UNAVAILABLE") {
 			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
 		}
 	}

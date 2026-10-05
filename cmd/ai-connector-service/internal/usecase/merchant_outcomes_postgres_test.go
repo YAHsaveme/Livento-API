@@ -23,7 +23,7 @@ func TestTerminalMerchantOutcomesPostgres(t *testing.T) {
 	ctx := context.Background()
 	sessions := repository.NewPostgresAIRuntimeControlRepository(admin)
 	terminals := repository.NewPostgresTerminalOutcomeRepository(app)
-	reader := NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: sessions, Terminals: terminals, Commands: sessions})
+	reader := NewMerchantOutcomesReader(MerchantOutcomesDeps{Sessions: sessions, Terminals: terminals, Commands: sessions, Bindings: sessions})
 	id := seedSupSession(t, admin)
 	other := seedSupSession(t, admin) // another tenant
 
@@ -32,6 +32,9 @@ func TestTerminalMerchantOutcomesPostgres(t *testing.T) {
 		t.Fatalf("before any record: %+v %v", out, err)
 	}
 	at := time.Now().UTC().Truncate(time.Microsecond)
+	if biz, _ := out.BusinessStatus.Data.(MerchantBusinessStatus); out.BusinessStatus.Availability != AvailAvailable || biz.Status != "live" {
+		t.Fatalf("business status comes from the stream row: %+v", out.BusinessStatus)
+	}
 	rec := executioncontract.TerminalRecord{Identity: id, TerminalPhase: executioncontract.Ended, ReasonCode: executioncontract.ReasonNormalEnd,
 		BusinessOutcome: executioncontract.OutcomeEnded, Source: executioncontract.SourceMerchantCommand,
 		CommandRef: &executioncontract.CommandRef{CommandID: "end-1", ActorID: "owner-1"}, TerminalSequence: 5, FirstAIBroadcast: true,

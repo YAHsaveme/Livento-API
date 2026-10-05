@@ -10,6 +10,12 @@
     },
     "read_at": "2026-10-05T10:01:00Z",
     "runtime_session_status": "active",
+    "business_status": {
+      "availability": "available",
+      "data": {
+        "status": "live"
+      }
+    },
     "execution": {
       "availability": "available",
       "data": {

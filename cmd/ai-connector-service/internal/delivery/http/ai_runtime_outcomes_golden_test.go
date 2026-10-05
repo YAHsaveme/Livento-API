@@ -35,6 +35,18 @@ func (g goldenSessions) GetRuntimeSession(context.Context, string, string) (*dom
 		Metadata: map[string]any{"execution_contract": executioncontract.Version, "execution_generation": goldenID.Generation}}, nil
 }
 
+type goldenBindings struct {
+	status string
+	err    error
+}
+
+func (g goldenBindings) GetStreamBinding(context.Context, string, string) (*domain.AIRuntimeStreamBinding, error) {
+	if g.err != nil {
+		return nil, g.err
+	}
+	return &domain.AIRuntimeStreamBinding{TenantID: goldenID.TenantID, StreamSessionID: goldenID.BusinessSessionID, StreamStatus: g.status}, nil
+}
+
 type goldenTerminals struct {
 	stored *domain.StoredTerminal
 	err    error
@@ -96,7 +108,11 @@ func goldenStored(mutate func(*executioncontract.TerminalRecord)) *domain.Stored
 	if mutate != nil {
 		mutate(&r)
 	}
-	return &domain.StoredTerminal{TerminalRecord: r.Seal(), ReceivedAt: goldenTime("2026-10-05T10:00:11Z"), ReconciledAt: tp("2026-10-05T10:00:12Z")}
+	sealed := r.Seal()
+	if err := executioncontract.ValidateTerminalRecord(sealed); err != nil {
+		panic("golden terminal record must be a valid C-TERMINAL record: " + err.Error())
+	}
+	return &domain.StoredTerminal{TerminalRecord: sealed, ReceivedAt: goldenTime("2026-10-05T10:00:11Z"), ReconciledAt: tp("2026-10-05T10:00:12Z")}
 }
 
 func goldenServe(t *testing.T, reader usecase.MerchantOutcomesReader, path string) (int, []byte) {
@@ -138,22 +154,30 @@ func goldenCompare(t *testing.T, name string, body []byte) {
 
 func TestMerchantOutcomesFixturesAreRealHandlerOutput(t *testing.T) {
 	clock := func() time.Time { return goldenTime("2026-10-05T10:01:00Z") }
-	reader := func(status string, term domain.TerminalOutcomeRepository, cmds domain.AIRuntimeExecutionCommandReader, rt usecase.RuntimeExecutionClient) usecase.MerchantOutcomesReader {
-		return usecase.NewMerchantOutcomesReader(usecase.MerchantOutcomesDeps{Sessions: goldenSessions{status}, Terminals: term, Commands: cmds, Execution: rt, Clock: clock})
+	business := goldenBindings{status: "live"} // terminal ENDED while the business row is still live: reconciliation lag
+	readerB := func(biz goldenBindings, status string, term domain.TerminalOutcomeRepository, cmds domain.AIRuntimeExecutionCommandReader, rt usecase.RuntimeExecutionClient) usecase.MerchantOutcomesReader {
+		return usecase.NewMerchantOutcomesReader(usecase.MerchantOutcomesDeps{Sessions: goldenSessions{status}, Bindings: biz, Terminals: term, Commands: cmds, Execution: rt, Clock: clock})
 	}
+	reader := func(status string, term domain.TerminalOutcomeRepository, cmds domain.AIRuntimeExecutionCommandReader, rt usecase.RuntimeExecutionClient) usecase.MerchantOutcomesReader {
+		return readerB(business, status, term, cmds, rt)
+	}
+	notReconciled := goldenStored(nil)
+	notReconciled.ReconciledAt = nil
 	down := goldenRuntime{err: &usecase.AIRuntimeHTTPError{StatusCode: 502}}
 	live := goldenRuntime{state: executioncontract.State{Identity: goldenID, Phase: executioncontract.Selling, Sequence: 30, RuntimeReady: true, FirstBroadcast: true,
 		Hold: &executioncontract.HoldState{Held: true, HeldAt: tp("2026-10-05T09:59:00Z")}}}
 	failedClass := executioncontract.FailureRuntimeLost
 	outcomes := map[string]usecase.MerchantOutcomesReader{
-		"terminal_ended": reader("stopped", goldenTerminals{stored: goldenStored(nil)}, nil, down),
-		"terminal_failed": reader("failed", goldenTerminals{stored: goldenStored(func(r *executioncontract.TerminalRecord) {
+		"terminal_ended": readerB(business, "stopped", goldenTerminals{stored: notReconciled}, nil, down),
+		"terminal_failed": readerB(goldenBindings{status: "failed"}, "failed", goldenTerminals{stored: goldenStored(func(r *executioncontract.TerminalRecord) {
 			r.TerminalPhase, r.ReasonCode, r.BusinessOutcome, r.FailureClass, r.Source, r.CommandRef = executioncontract.Failed, executioncontract.ReasonExecutionFailed,
 				executioncontract.OutcomeFailed, &failedClass, executioncontract.SourceRuntime, nil
 			r.Cleanup.Status, r.Cleanup.Attempts = executioncontract.CleanupRetrying, 3
 		})}, nil, down),
-		"terminal_canceled": reader("stopped", goldenTerminals{stored: goldenStored(func(r *executioncontract.TerminalRecord) {
+		"terminal_canceled": readerB(goldenBindings{status: "canceled"}, "stopped", goldenTerminals{stored: goldenStored(func(r *executioncontract.TerminalRecord) {
+			// A valid pre-live cancellation: stop requested, no closing/ending phase, no first broadcast or playable evidence.
 			r.TerminalPhase, r.ReasonCode, r.BusinessOutcome, r.FirstAIBroadcast = executioncontract.Ended, executioncontract.ReasonPreLiveCancel, executioncontract.OutcomeCanceled, false
+			r.FirstPlayableEvidenceID, r.ClosingStartedAt, r.EndingStartedAt = nil, nil, nil
 		})}, nil, down),
 		"terminal_not_recorded": reader("active", goldenTerminals{err: domain.ErrTerminalNotFound}, nil, live),
 		"terminal_unavailable":  reader("active", goldenTerminals{err: errors.New("db down")}, nil, live),
@@ -186,8 +210,17 @@ func TestMerchantOutcomesFixturesAreRealHandlerOutput(t *testing.T) {
 		goldenCompare(t, name, body)
 	}
 
+	// Business read failure is an availability-tagged unavailable section, never a guess.
+	business = goldenBindings{err: errors.New("db down")}
+	status, body := goldenServe(t, reader("active", goldenTerminals{stored: goldenStored(nil)}, nil, down), "/outcomes?expected_generation=3")
+	if status != 200 {
+		t.Fatal(status)
+	}
+	goldenCompare(t, "business_unavailable", body)
+	business = goldenBindings{status: "live"}
+
 	// execution section shapes: available Runtime read with Hold.
-	status, body := goldenServe(t, reader("active", goldenTerminals{err: domain.ErrTerminalNotFound}, nil, live), "/outcomes?expected_generation=3")
+	status, body = goldenServe(t, reader("active", goldenTerminals{err: domain.ErrTerminalNotFound}, nil, live), "/outcomes?expected_generation=3")
 	if status != 200 {
 		t.Fatal(status)
 	}

@@ -43,12 +43,15 @@ type OutcomeSection struct {
 }
 
 type MerchantOutcomes struct {
-	Schema               string                     `json:"schema"`
-	Identity             executioncontract.Identity `json:"identity"`
-	ReadAt               time.Time                  `json:"read_at"`
-	RuntimeSessionStatus string                     `json:"runtime_session_status"`
-	Execution            OutcomeSection             `json:"execution"`
-	Terminal             OutcomeSection             `json:"terminal"`
+	Schema   string                     `json:"schema"`
+	Identity executioncontract.Identity `json:"identity"`
+	ReadAt   time.Time                  `json:"read_at"`
+	// RuntimeSessionStatus is the AI-runtime session row status (NOT the business status).
+	RuntimeSessionStatus string `json:"runtime_session_status"`
+	// BusinessStatus is the stream-service session status (stream_sessions.status), independently read.
+	BusinessStatus OutcomeSection `json:"business_status"`
+	Execution      OutcomeSection `json:"execution"`
+	Terminal       OutcomeSection `json:"terminal"`
 }
 
 type MerchantCleanup struct {
@@ -125,8 +128,19 @@ type merchantSessions interface {
 	GetRuntimeSession(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error)
 }
 
+type merchantBindings interface {
+	GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeStreamBinding, error)
+}
+
+// MerchantBusinessStatus is the stream business session status as the stream-service row holds it.
+type MerchantBusinessStatus struct {
+	Status string `json:"status"`
+}
+
 type MerchantOutcomesDeps struct {
-	Sessions  merchantSessions
+	Sessions merchantSessions
+	// Bindings is the existing tenant-scoped stream-session read (same path the failure supervisor uses).
+	Bindings  merchantBindings
 	Terminals domain.TerminalOutcomeRepository
 	Commands  domain.AIRuntimeExecutionCommandReader
 	// Execution is optional live enrichment through a pure read (never the reconciling GetExecution).
@@ -173,12 +187,27 @@ func (m *merchantOutcomes) ReadOutcomes(ctx context.Context, tenantID, sessionID
 		return nil, err
 	}
 	out := &MerchantOutcomes{Schema: MerchantOutcomesSchema, Identity: identity, ReadAt: m.Clock().UTC(), RuntimeSessionStatus: session.Status}
+	out.BusinessStatus = m.business(ctx, identity)
 	out.Terminal = m.terminal(ctx, identity)
 	out.Execution = m.execution(ctx, identity)
 	if out.Terminal.Availability == AvailUnavailable && out.Execution.Availability != AvailAvailable {
 		return nil, ErrMerchantOutcomesUnavailable // nothing readable: an outage, not a fact
 	}
 	return out, nil
+}
+
+func (m *merchantOutcomes) business(ctx context.Context, id executioncontract.Identity) OutcomeSection {
+	if m.Bindings == nil {
+		return OutcomeSection{Availability: AvailUnsupported}
+	}
+	b, err := m.Bindings.GetStreamBinding(ctx, id.TenantID, id.BusinessSessionID)
+	switch {
+	case err != nil || b == nil:
+		return OutcomeSection{Availability: AvailUnavailable, Reason: "business_store_unavailable"}
+	case b.TenantID != id.TenantID || b.StreamSessionID != id.BusinessSessionID || b.StreamStatus == "":
+		return OutcomeSection{Availability: AvailUnavailable, Reason: "identity_mismatch"}
+	}
+	return OutcomeSection{Availability: AvailAvailable, Data: MerchantBusinessStatus{Status: b.StreamStatus}}
 }
 
 func (m *merchantOutcomes) terminal(ctx context.Context, id executioncontract.Identity) OutcomeSection {

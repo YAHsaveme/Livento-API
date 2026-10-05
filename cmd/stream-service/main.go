@@ -128,12 +128,13 @@ func main() {
 	}
 	executionProbeTimeout := config.GetEnvDuration("STREAM_EXECUTION_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout)
 	streamUsecase := usecase.NewStreamUsecase(streamRepo, publisher, streamEngine, usecase.Options{
-		DefaultMaxDuration:        streamCfg.MaxDuration,
-		StartGracePeriod:          streamCfg.StartGracePeriod,
-		ExecutionUnreachableGrace: config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),
-		ExecutionProbeTimeout:     executionProbeTimeout,
-		MediaGate:                 mediaGate,
-		SupervisorEnabled:         config.GetEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false),
+		DefaultMaxDuration:         streamCfg.MaxDuration,
+		StartGracePeriod:           streamCfg.StartGracePeriod,
+		ExecutionUnreachableGrace:  config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),
+		ExecutionProbeTimeout:      executionProbeTimeout,
+		MediaGate:                  mediaGate,
+		SupervisorEnabled:          config.GetEnvBool("LIVENTO_FAILURE_SUPERVISOR_ENABLED", false),
+		BusinessConvergenceEnabled: config.GetEnvBool("LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED", false),
 		ExecutionProber: usecase.NewAIRuntimeProbeClient(
 			config.GetEnv("AI_CONNECTOR_INTERNAL_URL", "http://ai-connector-service:8006"),
 			resolveAIConnectorInternalSecret(),

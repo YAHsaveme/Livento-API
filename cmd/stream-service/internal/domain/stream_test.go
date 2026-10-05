@@ -17,6 +17,7 @@ func TestCanTransition(t *testing.T) {
 		{name: "paused to live", from: StatusPaused, to: StatusLive, want: true},
 		{name: "ended is terminal", from: StatusEnded, to: StatusLive, want: false},
 		{name: "cannot skip draft to live", from: StatusDraft, to: StatusLive, want: false},
+		{name: "ending to canceled (P0 pre-live cancel)", from: StatusEnding, to: StatusCanceled, want: true},
 		{name: "same status is not transition", from: StatusLive, to: StatusLive, want: false},
 	}
 

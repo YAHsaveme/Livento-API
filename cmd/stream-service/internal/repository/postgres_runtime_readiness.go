@@ -102,6 +102,7 @@ func bindingGated(to domain.StreamStatus) bool {
 func loadFacebookReadiness(ctx context.Context, tx pgx.Tx, session *domain.StreamSession, readiness *domain.RuntimeReadiness, locked bool) error {
 	readiness.Platform = session.Platform
 	readiness.ExternalSessionID = session.ExternalSessionID
+	readiness.ActualStartAt = session.ActualStartAt
 	readiness.PlatformConnectionID = session.PlatformConnectionID
 	readiness.PlatformAccountID = session.PlatformAccountID
 	if session.Platform != domain.PlatformFacebook {

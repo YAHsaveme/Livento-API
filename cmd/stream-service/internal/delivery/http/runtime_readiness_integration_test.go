@@ -43,6 +43,11 @@ type readinessEnv struct {
 
 func newReadinessEnv(t *testing.T) *readinessEnv {
 	t.Helper()
+	return newReadinessEnvWith(t, usecase.Options{})
+}
+
+func newReadinessEnvWith(t *testing.T, opts usecase.Options) *readinessEnv {
+	t.Helper()
 	raw := os.Getenv("LIVENTO_FIND1_TEST_DATABASE_URL")
 	if raw == "" {
 		t.Skip("set LIVENTO_FIND1_TEST_DATABASE_URL for isolated PostgreSQL FIND-1 integration tests")
@@ -66,7 +71,7 @@ func newReadinessEnv(t *testing.T) *readinessEnv {
 	e.exec(`INSERT INTO ai_host_configs (id, ai_host_id, tenant_id, version, status) VALUES ($1, $2, $3, 1, 'active')`, e.config, e.host, e.tenant)
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	streams := usecase.NewStreamUsecase(repository.NewPostgresStreamRepository(db), usecase.NewLoggingPublisher(logger), nil, usecase.Options{})
+	streams := usecase.NewStreamUsecase(repository.NewPostgresStreamRepository(db), usecase.NewLoggingPublisher(logger), nil, opts)
 	router := chi.NewRouter()
 	router.Use(middleware.RequestID)
 	httpdelivery.NewStreamHandler(streams, config.JWTConfig{Secret: e.jwt}).RegisterRoutes(router)

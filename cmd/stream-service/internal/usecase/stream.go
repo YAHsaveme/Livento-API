@@ -63,6 +63,10 @@ type Options struct {
 	// SupervisorEnabled (LIVENTO_FAILURE_SUPERVISOR_ENABLED, P0-FB-020) lets the runtime-failed
 	// callback fail a READY P0 stream on dead evidence. Off, behavior is exactly as before.
 	SupervisorEnabled bool
+	// BusinessConvergenceEnabled (LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED, P0-FB-019 step 3) lets
+	// ai-connector converge a P0 stream's business row onto its durable terminal record. Off, the
+	// execution-terminal callback answers 503 and nothing else changes.
+	BusinessConvergenceEnabled bool
 }
 
 type realClock struct{}

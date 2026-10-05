@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
@@ -49,6 +50,7 @@ func (h *InternalAIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/runtime-ready", h.MarkReady)
 	r.Post("/runtime-failed", h.MarkFailed)
 	r.Post("/execution-ending", h.MarkExecutionEnding)
+	r.Post("/execution-terminal", h.ConvergeTerminal)
 	r.Get("/sessions/{tenantID}/{sessionID}/media-health", h.MediaHealth)
 }
 
@@ -186,6 +188,50 @@ func (h *InternalAIRuntimeHandler) MarkExecutionEnding(w http.ResponseWriter, r 
 			}
 		}
 		h.writeTransitionError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, session)
+}
+
+type executionTerminalRequest struct {
+	TenantID         string    `json:"tenant_id"`
+	StreamSessionID  string    `json:"stream_session_id"`
+	Generation       string    `json:"generation"`
+	TerminalRecordID string    `json:"terminal_record_id"`
+	BusinessOutcome  string    `json:"business_outcome"`
+	ReasonCode       string    `json:"reason_code"`
+	FailureClass     string    `json:"failure_class,omitempty"`
+	FirstAIBroadcast bool      `json:"first_ai_broadcast"`
+	TerminalAt       time.Time `json:"terminal_at"`
+}
+
+// ConvergeTerminal maps a durable P0 terminal record onto the business row (P0-FB-019 step 3). Default
+// off: 503 BUSINESS_CONVERGENCE_DISABLED. ai-connector retries a 503 and treats a 409 as final.
+func (h *InternalAIRuntimeHandler) ConvergeTerminal(w http.ResponseWriter, r *http.Request) {
+	if !h.authorized(w, r) {
+		return
+	}
+	var req executionTerminalRequest
+	if err := decodeJSON(r, &req); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_JSON", "invalid execution-terminal payload")
+		return
+	}
+	if strings.TrimSpace(req.TenantID) == "" || strings.TrimSpace(req.StreamSessionID) == "" {
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id and stream_session_id are required")
+		return
+	}
+	session, err := h.streams.ConvergeTerminal(r.Context(), req.TenantID, req.StreamSessionID, domain.TerminalConvergence{
+		Generation: req.Generation, TerminalRecordID: req.TerminalRecordID, Outcome: req.BusinessOutcome, ReasonCode: req.ReasonCode,
+		FailureClass: req.FailureClass, FirstAIBroadcast: req.FirstAIBroadcast, TerminalAt: req.TerminalAt,
+	})
+	if errors.Is(err, domain.ErrBusinessConvergenceDisabled) {
+		response.Error(w, r, http.StatusServiceUnavailable, "BUSINESS_CONVERGENCE_DISABLED", "P0 business convergence is not enabled")
+		return
+	}
+	if err != nil {
+		if !h.writeReadinessError(w, r, err) {
+			h.writeTransitionError(w, r, err)
+		}
 		return
 	}
 	response.JSON(w, r, http.StatusOK, session)

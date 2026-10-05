@@ -1,0 +1,163 @@
+"""P0-FB-022 LOCAL-ONLY acceptance harness runner. See docs/runbooks/local-acceptance-harness.md.
+
+  run.py prepare                  build the API binaries and extract the Runtime source (read-only git archive)
+  run.py run [scenario ...]       disposable stack -> scenarios -> retained evidence -> teardown
+  run.py list                     scenarios, what each covers, and what is NOT run
+  run.py mutation-check           prove the assertions FAIL when behaviour is wrong (injected faults)
+
+Run it with the Runtime's Python (it needs asyncpg, fastapi, uvicorn): ACC_PYTHON in the runbook.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import harness as H
+import scenarios as SC
+import stack as S
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True).stdout.strip()
+
+
+def prepare() -> None:
+    S.CACHE.mkdir(parents=True, exist_ok=True)
+    (S.CACHE / "bin").mkdir(exist_ok=True)
+    cmds = [f"./cmd/{n}" for n in S.SERVICES.values()]
+    subprocess.run(["go", "build", "-o", str(S.CACHE / "bin") + os.sep, *cmds], cwd=S.API_ROOT, check=True)
+    root = Path(os.environ.get("LIVENTO_RUNTIME_ROOT", S.API_ROOT.parent / "ai-livestream-commerce-vn"))
+    ref = os.environ.get("LIVENTO_RUNTIME_REF", "origin/main")
+    sha = git(root, "rev-parse", ref)
+    src = S.CACHE / "runtime-src"
+    if (src / ".sha").exists() and (src / ".sha").read_text() == sha:
+        print("runtime source already at", sha)
+        return
+    shutil.rmtree(src, ignore_errors=True)
+    src.mkdir(parents=True)
+    arc = subprocess.run(["git", "-C", str(root), "archive", sha, "services/product"], capture_output=True, check=True).stdout
+    subprocess.run(["tar", "-x", "-C", str(src)], input=arc, check=True)
+    (src / ".sha").write_text(sha)
+    print("runtime source extracted at", sha)
+
+
+def manifest(stack: S.Stack, mutate: str, selected: list[str]) -> dict:
+    exes = {n: H.sha256(S.CACHE / "bin" / (n + S.EXE)) for n in S.SERVICES.values() if (S.CACHE / "bin" / (n + S.EXE)).exists()}
+    flags = {k: v for k, v in stack.env("acc_api", 0).items()
+             if k not in stack.secrets and any(w in k for w in ("ENABLED", "ENFORCEMENT", "EMBEDDER", "BACKEND", "BACKEND_", "RENDER", "ENGINE", "GRACE", "INTERVAL"))}
+    return {
+        "label": H.LABEL, "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "api": {"sha": git(S.API_ROOT, "rev-parse", "HEAD"), "branch": git(S.API_ROOT, "rev-parse", "--abbrev-ref", "HEAD"),
+                "dirty_files": len(git(S.API_ROOT, "status", "--porcelain", "--", "deployments", "cmd", "pkg", "migrations").splitlines()),
+                "binaries_sha256": exes},
+        "runtime": {"sha": (S.CACHE / "runtime-src" / ".sha").read_text() if (S.CACHE / "runtime-src" / ".sha").exists() else "unknown",
+                    "used_as": "read-only git archive of services/product; helper test modules are imported for the controlled doubles"},
+        "tools": {"python": sys.version.split()[0], "os": platform.platform(),
+                  "go": subprocess.run(["go", "version"], capture_output=True, text=True).stdout.strip(),
+                  "postgres": subprocess.run(["postgres", "--version"], capture_output=True, text=True).stdout.strip()},
+        "ports": {"postgres": S.PG_PORT, **S.PORTS},
+        "config_non_secret": flags, "secret_names_generated_per_run": sorted(stack.secrets),
+        "doubles": SC.DOUBLES, "scenarios_selected": selected, "mutation": mutate or None, "not_run": SC.NOT_RUN,
+    }
+
+
+def scan_secrets(run: Path, stack: S.Stack) -> dict:
+    hits = []
+    for f in run.rglob("*"):
+        if f.is_file():
+            data = f.read_bytes()
+            hits += [{"file": str(f.relative_to(run)), "secret_name": n} for n, v in stack.secrets.items() if v.encode() in data]
+    return {"files_scanned": sum(1 for f in run.rglob("*") if f.is_file()), "secret_values_found": hits}
+
+
+async def run(selected: list[str], mutate: str, evidence: Path) -> tuple[dict, S.Stack]:
+    stack = S.Stack(evidence, mutate)
+    (evidence / "scenarios").mkdir(parents=True, exist_ok=True)
+    summary: dict = {"label": H.LABEL, "mutation": mutate or None, "scenarios": {}}
+    try:
+        stack.up()
+        ctx = H.Ctx(stack)
+        await ctx.connect()
+        (evidence / "manifest.json").write_text(json.dumps(manifest(stack, mutate, selected), indent=2))
+        for name in selected:
+            rec = H.Rec(name, SC.COVERS[name])
+            try:
+                await SC.SCENARIOS[name](ctx, rec, mutate)
+            except Exception as exc:  # a crash is a failure, never a skip
+                import traceback
+                rec.ok("scenario completed without error", False, error=f"{type(exc).__name__}: {exc}",
+                       where=[f"{Path(f.filename).name}:{f.lineno} {f.name}: {f.line}" for f in traceback.extract_tb(exc.__traceback__)
+                              if Path(f.filename).parent == Path(__file__).parent])
+            body = {"label": H.LABEL, "scenario": name, "covers": rec.covers, "passed": rec.passed,
+                    "duration_s": round(time.time() - rec.t0, 1), "checks": rec.checks, "evidence": rec.data}
+            (evidence / "scenarios" / f"{name}.json").write_text(json.dumps(body, indent=2, default=str))
+            summary["scenarios"][name] = {"passed": rec.passed, "checks": len(rec.checks), "failed": [c["check"] for c in rec.checks if not c["ok"]]}
+            print(("PASS " if rec.passed else "FAIL ") + name, flush=True)
+            for c in rec.checks:
+                if not c["ok"]:
+                    print("   x", c["check"], json.dumps(c["detail"])[:300], flush=True)
+        if ctx.db:
+            await ctx.db.close()
+    finally:
+        stack.down()
+    summary["secret_scan"] = scan_secrets(evidence, stack)
+    summary["passed"] = all(s["passed"] for s in summary["scenarios"].values()) and not summary["secret_scan"]["secret_values_found"]
+    summary["not_run"] = SC.NOT_RUN
+    summary["transport_retries"] = H.TRANSPORT_RETRIES
+    (evidence / "summary.json").write_text(json.dumps(summary, indent=2))
+    sums = [f"{H.sha256(f)}  {f.relative_to(evidence).as_posix()}" for f in sorted(evidence.rglob("*")) if f.is_file() and f.name != "SHA256SUMS"]
+    (evidence / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    return summary, stack
+
+
+# Each mutation injects wrong behaviour; the named scenario MUST then fail, or the assertions are too weak.
+MUTATIONS = [("skip_kill", "s09_runtime_kill"), ("claim_success", "s09_runtime_kill"),
+             ("supervisor_off", "s09_runtime_kill"), ("convergence_off", "s06_end_normal_and_emergency")]
+
+
+def main(argv: list[str]) -> int:
+    cmd = argv[1] if len(argv) > 1 else "run"
+    if cmd == "list":
+        for n, why in SC.COVERS.items():
+            print(f"{n:34s} {why}")
+        print("\nNOT RUN:")
+        for k, v in SC.NOT_RUN.items():
+            print(f"  {k}: {v}")
+        return 0
+    if cmd == "prepare":
+        prepare()
+        return 0
+    base = Path(os.environ.get("ACC_EVIDENCE_DIR", S.API_ROOT / ".acceptance-runs" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")))
+    if cmd == "run":
+        names = argv[2:] or list(SC.SCENARIOS)
+        bad = [n for n in names if n not in SC.SCENARIOS]
+        if bad:
+            print("unknown scenario:", bad)
+            return 2
+        mutate = os.environ.get("ACC_MUTATE", "")
+        summary, _ = asyncio.run(run(names, mutate, base))
+        print("evidence:", base, "(LOCAL-ONLY)")
+        return 0 if summary["passed"] else 1
+    if cmd == "mutation-check":
+        results = {}
+        for m, scen in MUTATIONS:
+            summary, _ = asyncio.run(run([scen], m, base / f"mutation-{m}"))
+            results[m] = {"scenario": scen, "scenario_failed_as_required": not summary["scenarios"][scen]["passed"],
+                          "failed_checks": summary["scenarios"][scen]["failed"]}
+            print(f"mutation {m}: harness {'FAILED (good)' if results[m]['scenario_failed_as_required'] else 'PASSED (assertions too weak)'}")
+        (base / "mutation-check.json").write_text(json.dumps({"label": H.LABEL, "results": results}, indent=2))
+        return 0 if all(r["scenario_failed_as_required"] for r in results.values()) else 1
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

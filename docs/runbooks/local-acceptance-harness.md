@@ -44,23 +44,25 @@ retained file. `s09_runtime_kill` kills the Runtime and must run last (the defau
 | Scenario | Proves locally |
 |---|---|
 | `s01_startup_no_comment` | approved autonomous opening and the full multi-product program run with **zero viewer input**; every voiced turn passed approved-speech validation; only approved script text reached TTS |
-| `s02_grounded_comment` | after the opening, a burst of viewer questions goes through the Runtime canonical ingress, safety gate, reducer and Director to one grounded answer about an approved product; only allowed claims are voiced |
+| `s02_grounded_comment` | after the opening, a burst of price questions goes through the Runtime canonical ingress, safety gate, reducer and Director to one answer; the **answer turn's own chunks** (not the whole session) must carry the price claim of the answered product and no other claim |
 | `s03_unsafe_duplicate_ungrounded` | profanity and prompt injection rejected at intake; oversize 413; missing `moderation_ref` 422; cross-tenant scope rejected; duplicate event id not routed twice; direct `say` disabled; **ungrounded model output is rejected and never voiced** |
 | `s04_controls` | Hold/Resume/Interrupt through the real API facade: truthful rejection before start, applied outcomes, replay idempotency, changed-content conflict, another tenant's JWT refused, forged cross-tenant End refused |
 | `s05_zero_entitlement` | zero entitlement lease is denied (`entitlement_exhausted`) and writes nothing; funded lease granted; replay returns the same lease without a debit |
 | `s06_end_normal_and_emergency` | End and Emergency End via the merchant API path: applied, business `ending`, then durable `ENDED` record (`merchant_command`), business `ended`, one record per session, no spoken closing (recorded P0 gap) |
 | `s07_provider_fault` | an injected TTS fault stops the session and the API records `FAILED`; the failed turn is never reported finished |
-| `s08_two_tenants_products` | two tenants (1 and 3 products) side by side: no cross-product speech, no cross-tenant comment/command, separate grants, ending A leaves B live with no record |
+| `s08_two_tenants_products` | two tenants (1 and 3 products) side by side, each with its own marker, product ids, facts, claims and script texts: each tenant voices its own marker and never the other's, no cross-tenant comment/command, separate grants, ending A leaves B live with no record |
 | `s09_runtime_kill` | Runtime process killed mid-session: API supervisor records `FAILED/runtime_lost` once per tenant, business `failed`, record stable |
 
 ### Not run (declared, not faked)
 
-`run.py list` prints these and every `summary.json` repeats them:
+`run.py list` prints these and every `summary.json` and `manifest.json` repeats them:
 Kafka-driven start flow (sessions are SQL-seeded), platform-connector/Facebook comment intake, API
 moderation-service (only the Runtime's own safety gate screens comments), media join/egress (first-broadcast
 and media-teardown evidence are harness literals), usage debits and lease-expiry stop (need media join), Web
 browser, load beyond two tenants, API crash windows and hot-store recovery (covered by the earlier local X
-evidence, reports 78-80), spoken closing (recorded product gap).
+evidence, reports 78-80), spoken closing (recorded product gap), unknown-product / unknown-fact question
+semantics, LLM fault, avatar/render fault, media and platform faults, network partition and latency, dependency
+(Postgres/Redis/Kafka) outage, Runtime kills at phases other than live, and real provider semantics (023).
 
 ### Controlled doubles (all LOCAL-ONLY)
 
@@ -89,16 +91,27 @@ run if any generated value appears in any retained file.
 
 ## Mutation check: the harness must fail when behaviour is wrong
 
-`mutation-check` reruns a scenario with one fault injected and requires the harness to **fail**:
+`mutation-check` first runs each involved scenario **unmutated** (baseline must pass, in the same run), then reruns it
+with one wrong behaviour injected. A mutation counts as detected only if the scenario fails, with **no harness error**
+(a crash or timeout is not a detection), and a **named assertion** for that behaviour is among the failures.
 
-| Mutation | Wrong behaviour injected | Scenario that must fail |
-|---|---|---|
-| `skip_kill` | the fault is never injected, yet FAILED is expected | `s09_runtime_kill` |
-| `claim_success` | after the fault the business session is forced to `ended` | `s09_runtime_kill` |
-| `supervisor_off` | the API failure supervisor is disabled | `s09_runtime_kill` |
-| `convergence_off` | business convergence is disabled | `s06_end_normal_and_emergency` |
+| Mutation | Wrong behaviour injected | Scenario | Assertion that must fail |
+|---|---|---|---|
+| `skip_kill` | the fault is never injected, yet FAILED is expected | `s09_runtime_kill` | business session FAILED after Runtime loss |
+| `claim_success` | after the fault the business session is forced to `ended` | `s09_runtime_kill` | business session FAILED after Runtime loss |
+| `supervisor_off` | the API failure supervisor is disabled | `s09_runtime_kill` | durable FAILED/runtime_lost record |
+| `convergence_off` | business convergence is disabled | `s06_end_normal_and_emergency` | business session converged to ended |
+| `tenant_leak` | the TTS double voices the other tenant's text | `s08_two_tenants_products` | voiced its own content and never the other's marker |
+| `wrong_answer` | the LLM double answers every question with the delivery claim | `s02_grounded_comment` | answer turn voiced the price claim |
 
-A mutation that does not fail its scenario means an assertion is too weak and is reported as a failure.
+`tenant_leak` and `wrong_answer` inject the wrong behaviour into the doubles, so they prove the assertions can see
+leakage and wrong answers; they are not claims about the Runtime.
+
+## Postgres ownership self-test
+
+`run.py selftest-ownership` starts one harness cluster, starts a second harness on the same port (it must refuse), and
+checks that the first cluster is still running and intact and is then cleaned up. Teardown only stops and deletes a
+cluster this process created and whose postmaster command line (our data directory, our port) it has verified.
 
 ## Known limits and observations
 

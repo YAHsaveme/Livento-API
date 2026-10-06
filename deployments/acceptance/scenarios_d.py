@@ -217,6 +217,21 @@ async def s18_web_merchant_journey(c: Ctx, rec: Rec, mutate: str):
                     "ENDED/FAILED record is not shown and the hero falls back to the pre-021 viewer count."}
         rec.ok("returning to A2 never shows A1's failure (no cross-session leakage even when the slice is off)",
                "Mất kết nối với bộ điều khiển AI" not in t and "Thất bại" not in t)
+        # ---- 9. Live Credit block: an operator grant is reflected exactly (milliseconds), nothing invented -----------------------
+        await goto_session(br, A, a1["business_session_id"])
+        br.call("click", text="Chi phí & hạn mức", role="button")
+        await shown(br, r"Đã cấp\s*0:10:00", 30000)
+        t0 = body(br)
+        st, g = http("POST", S.url("usage"), "/internal/v1/live-credits/grants", {"tenant_id": A, "amount_ms": 600_000, "actor_id": "local022-harness",
+                                                                                   "reason": "support_credit", "grant_key": "web-adjust-" + A},
+                     internal=c.sec["LIVE_CREDIT_INTERNAL_SECRET"])
+        rec.ok("operator grant accepted by the real usage-service", st in (200, 201), status=st, body=g)
+        br.call("click", text="Làm mới", role="button")
+        ok = await shown(br, r"Đã cấp\s*0:20:00", 30000)
+        t1 = body(br)
+        shot("9-live-credit")
+        rec.data["live_credit_block"] = {"before": t0[t0.find("Thời gian Live Credit"):][:400], "after": t1[t1.find("Thời gian Live Credit"):][:700]}
+        rec.ok("Live Credit block shows the grant exactly (0:10:00 -> 0:20:00 granted)", ok and re.search(r"Đã cấp\s*0:10:00", t0) is not None)
         logs = br.call("logs")
         rec.data["browser_pageerrors"] = logs["pageerrors"]
         rec.ok("no uncaught page errors during the whole journey", not logs["pageerrors"], errors=logs["pageerrors"][:3])

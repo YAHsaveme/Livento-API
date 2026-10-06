@@ -27,11 +27,11 @@ import (
 )
 
 type acceptanceOutcome struct {
-	EventID       string         `json:"event_id"`
-	MessageID     string         `json:"platform_message_id"`
-	Status        string         `json:"status"`
-	Published     bool           `json:"published"`
-	QueueItemID   string         `json:"queue_item_id"`
+	EventID       string          `json:"event_id"`
+	MessageID     string          `json:"platform_message_id"`
+	Status        string          `json:"status"`
+	Published     bool            `json:"published"`
+	QueueItemID   string          `json:"queue_item_id"`
 	ApprovedEvent *eventbus.Event `json:"approved_event,omitempty"`
 }
 

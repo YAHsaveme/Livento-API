@@ -12,26 +12,35 @@ from harness import Ctx, Rec, http, until
 DOUBLES = ["Runtime render backend: mock", "Runtime LLM: controlled double (emits an allowed claim)",
            "Runtime TTS: controlled double (no audio produced)", "Director embedder: explicit hash embedder",
            "Approved script authoring: in-memory source", "Media readiness/first-broadcast evidence: harness literal (media join OFF)",
-           "API rows: SQL seeded (no Kafka, no stream-service start flow)", "moderation_ref on comments: harness label"]
+           "API rows: SQL seeded (no Kafka, no stream-service start flow)", "moderation_ref on comments: harness label (s17: the real gate's queue item id)",
+           "Runtime LLM 'invent' mode and avatar fault flag (s11, s12)", "API->Runtime network: in-process latency forwarder (s15)",
+           "s17: Kafka hop replaced by an in-process publisher capture and a harness hand-off to the Runtime ingress",
+           "s18: local gateway stubs the shell reads (auth refresh, workspaces, members, AI hosts, moderation queue, analytics, platform catalog, realtime)"]
 
 NOT_RUN = {
-    "kafka_start_flow": "Kafka lifecycle consumers are off; sessions are SQL-seeded, not started through stream-service start events",
+    "kafka_start_flow": "no Kafka broker exists locally (nothing listens, no Kafka/Redpanda binary, Docker Desktop engine stopped with no cached image) and "
+                        "pkg/eventbus is kafka-go only with no in-memory transport, so the start flow through the real topic is NOT run and NOT faked; "
+                        "sessions are SQL-seeded and started on the Runtime directly",
     "platform_connector_comment_intake": "no platform-connector/Facebook comment path; comments are posted to the Runtime canonical ingress",
-    "api_moderation_service": "API moderation-service is not in the loop; only the Runtime's own safety gate screened comments",
+    "api_moderation_service_binary_and_kafka_wiring": "s17 runs the real moderation GATE use case + real rule engine + real Postgres repository (go test -tags acceptance), but not the "
+                                                      "moderation-service binary, its Kafka consumer/producer, or the ai-connector LiveChatInputUsecase: the harness hands approved comments to the Runtime ingress itself",
     "media_join_egress": "P0 media join is OFF: no LiveKit room, egress or avatar media; first-broadcast evidence is a harness literal",
     "usage_debit_ledger": "billing start needs media join: only grant and lease rows exist, no usage debits (VAL-BILLING-001 partly open)",
     "lease_expiry_stop_with_real_media": "lease expiry is covered by s10 with harness-literal media only (media join OFF); not proved with real media/egress",
-    "web_browser": "Livento-Web (021 UI) is not driven",
+    "web_scope_limits": "s18 drives ONE Chromium at one viewport against the Vite DEV server (not a production build/PWA), with a local gateway that stubs the shell reads "
+                        "(auth refresh, workspace/member/AI-host lists, moderation queue, analytics, platform catalog, realtime) listed in the evidence; no accessibility or visual-regression "
+                        "assertions, no real login, no second browser tab/device",
+    "web_new_tab_during_outage_and_switch_back": "recorded limitation, not fixed: the stored binding follows the session on screen, so after leaving an ended session and "
+                                                 "returning once the Runtime forgot it, the durable terminal is not shown (see OBSERVATION in s18 evidence; 021-2 family)",
     "load": "only two concurrent tenants; no burst/SLA claim",
     "api_crash_windows_hot_store": "API crash/restart windows and hot-store recovery were covered by the local X evidence (reports 78-80), not here",
     "spoken_closing": "recorded product gap: End performs no spoken closing at P0",
-    "unknown_input_semantics": "unknown-product / unknown-fact questions (no unsupported claim) are not exercised; only unsafe, malformed, duplicate and ungrounded-model-output cases are",
-    "fault_llm": "LLM fault: the double supports it (llm_fault) but no scenario asserts the outcome yet",
-    "fault_avatar_render": "avatar/render backend fault: not injected",
+    "unknown_input_real_model": "s11 uses a model double that invents facts; real LLM behaviour on unknown products/facts is not run (023)",
     "fault_media_platform": "media (LiveKit/egress) and platform (Facebook) faults: no media or platform exists locally",
-    "fault_network_partition_latency": "network partition, packet loss and latency between services: not injected",
-    "fault_dependency_outage": "Postgres/Redis/Kafka outage mid-session: not injected here (X evidence covered an actual PG outage, reports 78-80)",
-    "fault_matrix_phases": "the Runtime kill is injected once, at live; kills at prepare/speech/Q&A/closing are not repeated here (X evidence, reports 78-80)",
+    "fault_network_partition_and_packet_loss": "only latency is injected (s15, API to Runtime through an in-process forwarder); partition and packet loss are not run",
+    "fault_redis_outage": "no Redis exists in this stack (Runtime session store is memory; the three API services use none): not applicable, not run",
+    "fault_kafka_outage": "no Kafka broker (see kafka_start_flow): not run",
+    "fault_runtime_kill_hot_state_recovery": "s14 kills the Runtime with sessions in prepare/speech/Q&A/closing; the Runtime session store is memory, so no hot-state recovery is claimed",
     "repetition_count": "repetition is three consecutive full runs plus mutation runs, not a statistical or fixed-count claim",
     "real_provider_semantics": "Facebook, LemonSlice, LiveKit, real LLM and real TTS behaviour: belongs to 023",
 }

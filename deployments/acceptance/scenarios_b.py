@@ -127,9 +127,8 @@ def register() -> None:
     if sc4.available():
         SCENARIOS.update(sc4.SCENARIOS)
         COVERS.update(sc4.COVERS)
-        SC.NOT_RUN.pop("web_browser", None)
     else:
-        SC.NOT_RUN["web_browser"] = "Livento-Web checkout with `npm ci --prefix apps/studio` not found (set ACC_STUDIO_DIR or LIVENTO_WEB_ROOT): the browser journey was not run"
+        SC.NOT_RUN["web_browser_journey_not_run"] = "Livento-Web checkout with `npm ci --prefix apps/studio` not found (set ACC_STUDIO_DIR or LIVENTO_WEB_ROOT): the browser journey was not run"
     SC.SCENARIOS.update(SCENARIOS)
     SC.SCENARIOS["s09_runtime_kill"] = last
     SC.COVERS.update(COVERS)

@@ -226,7 +226,9 @@ async def s18_web_merchant_journey(c: Ctx, rec: Rec, mutate: str):
                                                                                    "reason": "support_credit", "grant_key": "web-adjust-" + A},
                      internal=c.sec["LIVE_CREDIT_INTERNAL_SECRET"])
         rec.ok("operator grant accepted by the real usage-service", st in (200, 201), status=st, body=g)
-        br.call("click", text="Làm mới", role="button")
+        br.call("click", text="Trung tâm điều phối", role="button")  # the summary is re-read on entering the usage module
+        await asyncio.sleep(1)
+        br.call("click", text="Chi phí & hạn mức", role="button")
         ok = await shown(br, r"Đã cấp\s*0:20:00", 30000)
         t1 = body(br)
         shot("9-live-credit")

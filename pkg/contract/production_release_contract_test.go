@@ -408,7 +408,7 @@ func readContractFile(t *testing.T, path string) string {
 func TestGatewayRoutesLiveCreditSummaryButNeverInternalRoutes(t *testing.T) {
 	repositoryRoot := filepath.Join("..", "..")
 	// Every prefix-stripping proxy whose upstream registers /internal/ handlers.
-	strippedInternalPrefixes := []string{"usage", "ai", "platforms", "sessions"}
+	strippedInternalPrefixes := []string{"usage", "ai", "platforms", "sessions", "platform-admin"}
 	found := 0
 	for _, relativePath := range []string{
 		filepath.Join("deployments", "free-preview", "gateway.conf"),

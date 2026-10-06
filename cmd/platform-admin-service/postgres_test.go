@@ -117,6 +117,10 @@ func TestPlatformAdminPostgres(t *testing.T) {
 	c := testConfig()
 	c.CostInputs = map[string]string{"lemonslice_over_cap": "0", "llm": "0.0125"} // zero=available, unset=unknown
 	h := newHandler(c, repo, func() time.Time { return fixtureNow })
+	var auditedBefore int // other tests (gateway) share this database and audit the same query
+	if e := admin.QueryRow(ctx, `SELECT count(*) FROM platform_admin_audit WHERE subject_id=$1 AND route='dashboard' AND outcome='allowed' AND window_from=$2 AND window_to=$3 AND page_limit=1 AND page_offset=0`, operatorSubject, q.From, q.To).Scan(&auditedBefore); e != nil {
+		t.Fatal(e)
+	}
 	w := request(h, "GET", adminPrefix+"dashboard"+fixtureQuery, adminToken(t, c))
 	if w.Code != 200 {
 		t.Fatalf("real HTTP: %d %s", w.Code, w.Body.String())
@@ -147,7 +151,7 @@ func TestPlatformAdminPostgres(t *testing.T) {
 		}
 	}
 	var audited int
-	if e := admin.QueryRow(ctx, `SELECT count(*) FROM platform_admin_audit WHERE subject_id=$1 AND route='dashboard' AND outcome='allowed' AND window_from=$2 AND window_to=$3 AND page_limit=1 AND page_offset=0`, operatorSubject, q.From, q.To).Scan(&audited); e != nil || audited != 1 {
+	if e := admin.QueryRow(ctx, `SELECT count(*) FROM platform_admin_audit WHERE subject_id=$1 AND route='dashboard' AND outcome='allowed' AND window_from=$2 AND window_to=$3 AND page_limit=1 AND page_offset=0`, operatorSubject, q.From, q.To).Scan(&audited); e != nil || audited != auditedBefore+1 {
 		t.Fatal("normalized read audit missing")
 	}
 	// Generate/verify this exact handler response, never a manually built mock.

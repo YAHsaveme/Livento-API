@@ -10,6 +10,7 @@ use (
 	./cmd/customer-service
 	./cmd/moderation-service
 	./cmd/platform-connector-service
+	./cmd/platform-admin-service
 	./cmd/realtime-gateway
 	./cmd/stream-service
 	./cmd/tenant-service

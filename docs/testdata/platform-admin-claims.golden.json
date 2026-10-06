@@ -1,0 +1,14 @@
+{
+  "iss": "livento-platform-admin",
+  "sub": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "aud": [
+    "livento-platform-admin-api"
+  ],
+  "exp": 1791245100,
+  "nbf": 1791244800,
+  "iat": 1791244800,
+  "token_type": "platform_admin",
+  "user_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "email": "",
+  "role": "platform_admin"
+}

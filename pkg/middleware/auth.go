@@ -74,6 +74,12 @@ func Auth(jwtCfg config.JWTConfig) func(http.Handler) http.Handler {
 				http.Error(w, "Unauthorized: invalid token type", http.StatusUnauthorized)
 				return
 			}
+			// A platform operator token can never enter merchant route context,
+			// even when legacy merchant token-type enforcement is disabled.
+			if claims.TokenType == "platform_admin" || claims.Role == "platform_admin" {
+				http.Error(w, "Forbidden: platform administrator identity is isolated", http.StatusForbidden)
+				return
+			}
 
 			ctx := context.WithValue(r.Context(), UserIDKey, claims.UserID)
 			ctx = context.WithValue(ctx, UserEmailKey, claims.Email)

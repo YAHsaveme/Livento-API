@@ -211,13 +211,17 @@ func TestPlatformAdminPostgres(t *testing.T) {
 		}
 	})
 	t.Run("denials_and_audit_failure", func(t *testing.T) {
+		deniedBefore, e := requestCount(admin, `SELECT count(*) FROM platform_admin_audit WHERE subject_id=$1 AND outcome='denied'`, merchantSubject)
+		if e != nil {
+			t.Fatal(e)
+		}
 		for _, role := range []string{"owner", "admin", "content", "operator", "moderator", "viewer", "member"} {
 			if w := request(h, "GET", adminPrefix+"dashboard", merchantToken(t, c, role)); w.Code != 403 {
 				t.Fatal("merchant access allowed")
 			}
 		}
 		denied, e := requestCount(admin, `SELECT count(*) FROM platform_admin_audit WHERE subject_id=$1 AND outcome='denied'`, merchantSubject)
-		if e != nil || denied != 7 {
+		if e != nil || denied-deniedBefore != 7 {
 			t.Fatal("verified merchant denials not audited")
 		}
 		forged := request(h, "GET", adminPrefix+"dashboard", "unsigned.identity.token")

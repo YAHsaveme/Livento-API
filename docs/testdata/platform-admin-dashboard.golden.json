@@ -1,0 +1,396 @@
+{
+  "generated_at": "2026-10-06T00:00:00Z",
+  "measurement_scope": "local",
+  "window": {
+    "from": "2026-10-05T00:00:00Z",
+    "to": "2026-10-06T00:00:00Z"
+  },
+  "metrics": [
+    {
+      "id": "live_sessions_now",
+      "category": "operations",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "business_status_snapshot_not_provider_health"
+    },
+    {
+      "id": "terminal_ended",
+      "category": "operations",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "recorded_execution_outcomes_not_distinct_business_sessions",
+      "breakdown": [
+        {
+          "reason": "normal_end",
+          "value": 1
+        },
+        {
+          "reason": "merchant_emergency_end",
+          "value": 0
+        },
+        {
+          "reason": "entitlement_exhausted",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "id": "terminal_failed",
+      "category": "operations",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "recorded_execution_outcomes_not_distinct_business_sessions",
+      "breakdown": [
+        {
+          "reason": "runtime_lost",
+          "value": 0
+        },
+        {
+          "reason": "runtime_error",
+          "value": 0
+        },
+        {
+          "reason": "platform_failed",
+          "value": 0
+        },
+        {
+          "reason": "media_failed",
+          "value": 0
+        },
+        {
+          "reason": "cleanup_failed",
+          "value": 0
+        },
+        {
+          "reason": "safety_failed",
+          "value": 0
+        },
+        {
+          "reason": "control_lost",
+          "value": 1
+        }
+      ]
+    },
+    {
+      "id": "control_lost",
+      "category": "operations",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "recorded_execution_outcomes_not_distinct_business_sessions"
+    },
+    {
+      "id": "runtime_lost",
+      "category": "operations",
+      "availability": "available",
+      "value": 0,
+      "unit": "count",
+      "reason": "recorded_execution_outcomes_not_distinct_business_sessions"
+    },
+    {
+      "id": "supervisor_interventions",
+      "category": "operations",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "recorded_supervisor_terminal_decisions"
+    },
+    {
+      "id": "business_terminal_divergence",
+      "category": "operations",
+      "availability": "available",
+      "value": 0,
+      "unit": "count",
+      "reason": "current_generation_only"
+    },
+    {
+      "id": "orphan_egress_count",
+      "category": "operations",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "non_stopped_ledger_records_for_terminal_sessions_not_provider_proof"
+    },
+    {
+      "id": "stuck_session_count",
+      "category": "operations",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "count",
+      "reason": "no_agreed_stuck_deadline_or_producer"
+    },
+    {
+      "id": "fault_to_safe_stop_ms",
+      "category": "operations",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "ms",
+      "reason": "no_correlated_fault_and_confirmed_safe_stop_producer"
+    },
+    {
+      "id": "ingest_health",
+      "category": "live_quality",
+      "availability": "unknown",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_complete_ingest_health_coverage"
+    },
+    {
+      "id": "egress_health",
+      "category": "live_quality",
+      "availability": "unknown",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_complete_egress_health_coverage"
+    },
+    {
+      "id": "prepare_to_on_air_ms",
+      "category": "live_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "ms",
+      "reason": "preparation_events_lack_execution_generation_correlation"
+    },
+    {
+      "id": "facebook_externally_ended",
+      "category": "live_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "count",
+      "reason": "platform_failure_does_not_prove_external_end"
+    },
+    {
+      "id": "comment_to_speech_ms",
+      "category": "ai_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "ms",
+      "reason": "no_correlated_delivered_speech_latency_producer"
+    },
+    {
+      "id": "moderation_blocked",
+      "category": "ai_quality",
+      "availability": "available",
+      "value": 0,
+      "unit": "count",
+      "reason": "recorded_moderation_decisions_only"
+    },
+    {
+      "id": "moderation_approved",
+      "category": "ai_quality",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "recorded_moderation_decisions_only"
+    },
+    {
+      "id": "moderation_rejected",
+      "category": "ai_quality",
+      "availability": "available",
+      "value": 0,
+      "unit": "count",
+      "reason": "recorded_moderation_decisions_only"
+    },
+    {
+      "id": "fallbacks",
+      "category": "ai_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "count",
+      "reason": "no_durable_fallback_producer"
+    },
+    {
+      "id": "llm_error_rate",
+      "category": "ai_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_complete_provider_attempt_denominator"
+    },
+    {
+      "id": "tts_error_rate",
+      "category": "ai_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_complete_provider_attempt_denominator"
+    },
+    {
+      "id": "lemonslice_error_rate",
+      "category": "ai_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_complete_provider_attempt_denominator"
+    },
+    {
+      "id": "live_credit_minutes_sold",
+      "category": "money",
+      "availability": "unknown",
+      "value": null,
+      "unit": "minutes",
+      "reason": "credit_grants_do_not_prove_paid_sales"
+    },
+    {
+      "id": "live_credit_minutes_used",
+      "category": "money",
+      "availability": "available",
+      "value": 3,
+      "unit": "minutes",
+      "reason": "net_ledger_debits_minus_adjustment_credits_booked_in_window"
+    },
+    {
+      "id": "live_credit_minutes_refunded",
+      "category": "money",
+      "availability": "unknown",
+      "value": null,
+      "unit": "minutes",
+      "reason": "ledger_corrections_do_not_prove_customer_refunds"
+    },
+    {
+      "id": "live_credit_adjustments",
+      "category": "money",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "recorded_ledger_adjustments_including_zero_amount_audits",
+      "breakdown": [
+        {
+          "reason": "late_evidence_correction",
+          "value": 1
+        },
+        {
+          "reason": "media_evidence_mismatch",
+          "value": 0
+        },
+        {
+          "reason": "missing_corroboration",
+          "value": 0
+        },
+        {
+          "reason": "end_not_after_start",
+          "value": 0
+        },
+        {
+          "reason": "unbilled_missing_evidence",
+          "value": 0
+        },
+        {
+          "reason": "redacted_other",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "id": "provider_cost_per_live_minute",
+      "category": "money",
+      "availability": "unknown",
+      "value": null,
+      "unit": "USD/minute",
+      "reason": "all_actual_cost_inputs_and_billable_units_required"
+    },
+    {
+      "id": "margin",
+      "category": "money",
+      "availability": "unknown",
+      "value": null,
+      "unit": "USD",
+      "reason": "paid_revenue_and_all_actual_cost_inputs_required"
+    },
+    {
+      "id": "active_merchants",
+      "category": "merchants",
+      "availability": "available",
+      "value": 2,
+      "unit": "count",
+      "reason": "merchants_with_sessions_created_in_window"
+    },
+    {
+      "id": "onboarding_completion",
+      "category": "merchants",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_canonical_onboarding_completion_producer"
+    },
+    {
+      "id": "viewers",
+      "category": "merchants",
+      "availability": "unknown",
+      "value": null,
+      "unit": "count",
+      "reason": "no_complete_viewer_measurement"
+    },
+    {
+      "id": "comments",
+      "category": "merchants",
+      "availability": "unknown",
+      "value": null,
+      "unit": "count",
+      "reason": "inbox_intake_is_not_complete_platform_comment_measurement"
+    }
+  ],
+  "merchants": {
+    "items": [
+      {
+        "merchant_id": "10000000-0000-4000-8000-000000000001",
+        "sessions": {
+          "id": "sessions",
+          "category": "merchants",
+          "availability": "available",
+          "value": 1,
+          "unit": "count",
+          "reason": "sessions_created_in_window"
+        },
+        "margin": {
+          "id": "margin",
+          "category": "money",
+          "availability": "unknown",
+          "value": null,
+          "unit": "USD",
+          "reason": "paid_revenue_and_all_actual_cost_inputs_required"
+        }
+      }
+    ],
+    "limit": 1,
+    "offset": 0,
+    "has_more": true
+  },
+  "cost_inputs": [
+    {
+      "provider": "lemonslice_over_cap",
+      "availability": "available",
+      "value": 0,
+      "unit": "USD/minute",
+      "provenance": "configured_estimate",
+      "reason": "operator_configured_estimate_not_observed_spend"
+    },
+    {
+      "provider": "llm",
+      "availability": "available",
+      "value": 0.0125,
+      "unit": "USD/minute",
+      "provenance": "configured_estimate",
+      "reason": "operator_configured_estimate_not_observed_spend"
+    },
+    {
+      "provider": "gpu",
+      "availability": "unknown",
+      "value": null,
+      "unit": "USD/minute",
+      "provenance": "configured_estimate",
+      "reason": "cost_input_not_configured"
+    },
+    {
+      "provider": "livekit",
+      "availability": "unknown",
+      "value": null,
+      "unit": "USD/minute",
+      "provenance": "configured_estimate",
+      "reason": "cost_input_not_configured"
+    }
+  ]
+}

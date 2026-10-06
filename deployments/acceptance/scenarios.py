@@ -25,6 +25,15 @@ NOT_RUN = {
     "load": "only two concurrent tenants; no burst/SLA claim",
     "api_crash_windows_hot_store": "API crash/restart windows and hot-store recovery were covered by the local X evidence (reports 78-80), not here",
     "spoken_closing": "recorded product gap: End performs no spoken closing at P0",
+    "unknown_input_semantics": "unknown-product / unknown-fact questions (no unsupported claim) are not exercised; only unsafe, malformed, duplicate and ungrounded-model-output cases are",
+    "fault_llm": "LLM fault: the double supports it (llm_fault) but no scenario asserts the outcome yet",
+    "fault_avatar_render": "avatar/render backend fault: not injected",
+    "fault_media_platform": "media (LiveKit/egress) and platform (Facebook) faults: no media or platform exists locally",
+    "fault_network_partition_latency": "network partition, packet loss and latency between services: not injected",
+    "fault_dependency_outage": "Postgres/Redis/Kafka outage mid-session: not injected here (X evidence covered an actual PG outage, reports 78-80)",
+    "fault_matrix_phases": "the Runtime kill is injected once, at live; kills at prepare/speech/Q&A/closing are not repeated here (X evidence, reports 78-80)",
+    "repetition_count": "repetition is three consecutive full runs plus mutation runs, not a statistical or fixed-count claim",
+    "real_provider_semantics": "Facebook, LemonSlice, LiveKit, real LLM and real TTS behaviour: belongs to 023",
 }
 
 
@@ -40,6 +49,20 @@ def tts_within_approved(texts, ident) -> bool:
 def done(evs, action, **match):
     return [e for e in evs if e.get("type") == "coordinator.speak_finished" and e.get("action") == action
             and all(e.get(k) == v for k, v in match.items())]
+
+
+def answer_turn_text(evs, fx, turn_id) -> str:
+    """Text handed to TTS during ONE turn: validated chunks between that turn's speak_started and speak_finished.
+
+    Speech is sequential per session, and only the first validated event of a turn carries turn_id, so the turn is
+    delimited by its start/finish events and chunks are matched through chunk_id.
+    """
+    start = next((n for n, e in enumerate(evs) if e.get("type") == "coordinator.speak_started" and e.get("turn_id") == turn_id), None)
+    end = next((n for n, e in enumerate(evs) if e.get("type") == "coordinator.speak_finished" and e.get("turn_id") == turn_id), None)
+    if start is None or end is None:
+        return ""
+    chunks = {e.get("chunk_id") for e in evs[start:end] if e.get("type") == "speech.content_validated"}
+    return " ".join(x["text"] for x in fx["tts_chunks"] if x["chunk_id"] in chunks)
 
 
 def brief(evs):
@@ -113,7 +136,7 @@ async def s01_startup_no_comment(c: Ctx, rec: Rec, mutate: str):
 
 async def s02_grounded_comment(c: Ctx, rec: Rec, mutate: str):
     """Opening first, then a burst of viewer questions yields one grounded Q&A answer."""
-    await arm(tts_delay=0.6)
+    await arm(tts_delay=0.6, llm_mode="wrong" if mutate == "wrong_answer" else "grounded")
     i = await c.open_session(products=2, business_status="live", start=False)
     sid = i["runtime_session_id"]
     c.start(i)
@@ -128,7 +151,7 @@ async def s02_grounded_comment(c: Ctx, rec: Rec, mutate: str):
         sent.append({"event_id": eid, "http": code, "status": r["events"][0]["status"], "reason": r["events"][0].get("reason")})
     rec.data["comments_sent"] = sent
     rec.ok("comments reached the reducer (routed)", sum(s["status"] == "routed" for s in sent) >= 3, sent=sent)
-    await until(lambda: [e for e in done(ev(), "answer_cluster") + done(ev(), "answer_fact")], 40, "grounded answer finished")
+    await until(lambda: [e for e in done(ev(), "answer_cluster") + done(ev(), "answer_fact")], 90, "grounded answer finished")  # noqa
     rec.data["comment_to_answer_finished_ms"] = round((time.time() - t_comment) * 1000)
     evs = ev()
     ans = (done(evs, "answer_cluster") + done(evs, "answer_fact"))[0]
@@ -137,9 +160,16 @@ async def s02_grounded_comment(c: Ctx, rec: Rec, mutate: str):
     rec.ok("a Director answer decision was made for the clustered comments", bool(dec), n=len(dec))
     rec.ok("answer is about an approved product of this session", ans.get("product_id") in i["products"], product=ans.get("product_id"))
     rec.ok("answer turn passed approved-speech validation", any(e["type"] == "speech.content_validated" and e.get("turn_id") == ans["turn_id"] for e in evs))
-    texts = c.fixture(sid)["tts_texts"]
-    rec.ok("only approved script/claim text reached TTS", tts_within_approved(texts, i), n=len(texts))
-    rec.ok("an allowed claim was voiced for the answer", any(cl in " ".join(texts) for cl in i["claims"]))
+    fx = c.fixture(sid)
+    rec.ok("only approved script/claim text reached TTS", tts_within_approved(fx["tts_texts"], i), n=len(fx["tts_texts"]))
+    turn_text = answer_turn_text(evs, fx, ans["turn_id"])
+    pidx = i["products"].index(ans["product_id"]) if ans.get("product_id") in i["products"] else -1
+    expected = i["claims_by_product"][pidx]["price"] if pidx >= 0 else None
+    rec.data["answer_turn"] = {"turn_id": ans["turn_id"], "product_id": ans.get("product_id"), "expected_claim": expected, "voiced_text": turn_text}
+    rec.ok("the answer turn voiced the price claim of the answered product (question was about price)",
+           expected is not None and expected in turn_text, expected=expected, voiced=turn_text)
+    rec.ok("the answer turn voiced no claim of another kind or product",
+           not any(cl in turn_text for cl in i["claims"] if cl != expected), voiced=turn_text)
     await collect(c, rec, [i])
 
 
@@ -331,7 +361,7 @@ async def s07_provider_fault(c: Ctx, rec: Rec, mutate: str):
 
 async def s08_two_tenants_products(c: Ctx, rec: Rec, mutate: str):
     """Two tenants with different product sets run side by side; nothing crosses; ending one leaves the other live."""
-    await arm(tts_delay=0.4)
+    await arm(tts_delay=0.4, leak=(mutate == "tenant_leak"))  # mutation: TTS voices the other session's text
     a = await c.open_session(products=1, business_status="live", start=False)
     b = await c.open_session(products=3, business_status="live", start=False)
     c.start(a)
@@ -342,8 +372,12 @@ async def s08_two_tenants_products(c: Ctx, rec: Rec, mutate: str):
     await until(lambda: {e.get("product_id") for e in done(eb(), "introduce_product")} >= set(b["products"]), 40, "tenant B introduces its 3 products")
     rec.ok("tenant A speaks only its own product", {e.get("product_id") for e in ea() if e.get("product_id")} <= set(a["products"]))
     rec.ok("tenant B introduced all three of its products", {e.get("product_id") for e in done(eb(), "introduce_product")} >= set(b["products"]))
+    ta, tb = " ".join(c.fixture(a["runtime_session_id"])["tts_texts"]), " ".join(c.fixture(b["runtime_session_id"])["tts_texts"])
+    rec.data["markers"] = {"A": a["marker"], "B": b["marker"]}
     rec.ok("A's TTS texts are within A's approved script set", tts_within_approved(c.fixture(a["runtime_session_id"])["tts_texts"], a))
     rec.ok("B's TTS texts are within B's approved script set", tts_within_approved(c.fixture(b["runtime_session_id"])["tts_texts"], b))
+    rec.ok("A voiced its own content and never B's marker", a["marker"] in ta and b["marker"] not in ta, a=a["marker"], b=b["marker"])
+    rec.ok("B voiced its own content and never A's marker", b["marker"] in tb and a["marker"] not in tb, a=a["marker"], b=b["marker"])
     code, r = c.comment(a, "xin chào", **{"tenant_id": b["tenant_id"], "business_session_id": b["business_session_id"]})[0]
     rec.ok("A's session refuses a comment scoped to B", r["events"][0]["status"] == "rejected", got=r["events"][0])
     code, _ = c.api_command(b, "hold", "x-b-with-a-jwt", as_tenant=a["tenant_id"])

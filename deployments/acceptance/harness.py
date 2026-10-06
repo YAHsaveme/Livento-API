@@ -126,7 +126,8 @@ class Ctx:
         check(st == 200, "runtime create session", status=st, body=r)
         ident["runtime_session_id"] = sid = r["session_id"]
         ident.update(script_set_id=reg["script_set_id"], products=reg["products"], claims=reg["claims"],
-                     approved_texts=reg["approved_texts"])
+                     approved_texts=reg["approved_texts"], marker=reg["marker"],
+                     claims_by_product=reg["claims_by_product"])
         db = self.db
         await db.execute("INSERT INTO users (id,email,password_hash) VALUES ($1,$2,'test')", uuid.UUID(owner), owner + "@022.local")
         await db.execute("INSERT INTO tenants (id,name,slug,created_by) VALUES ($1,'022 local-only',$2,$3)",

@@ -37,29 +37,44 @@ from backend.config import AppConfig  # noqa: E402
 from unit.test_approved_speech_active import LLM, TTS  # noqa: E402
 
 UNGROUNDED = "Sản phẩm này chữa khỏi mọi bệnh."
-CLAIMS = ["Giao hàng trong ba ngày.", "Bảo hành mười hai tháng.", "Đổi trả trong bảy ngày."]
+# Question phrases (never present in any claim text, so the request blob only matches the asked question).
+KINDS = {"giá bao nhiêu": "price", "bảo hành bao lâu": "warranty", "đổi trả được không": "returns", "bao lâu giao": "delivery"}
+
+
+def claim_for(kind: str, marker: str, n: int) -> str:
+    base = {"delivery": "Giao hàng trong ba ngày", "warranty": "Bảo hành mười hai tháng", "returns": "Đổi trả trong bảy ngày", "price": "Giá niêm yết một trăm nghìn đồng"}[kind]
+    return f"{base} {marker}-P{n}."
 
 
 class MultiSource:
-    """Approved script sets keyed by id: one per (tenant, business session), 1..3 products each."""
+    """Approved script sets keyed by id: one per (tenant, business session), 1..3 products each.
+
+    Every tenant gets its own marker, product ids, names, facts, claims and script texts so that any cross-tenant
+    speech is visible by content, not only by id.
+    """
 
     def __init__(self):
         self.sets: dict[str, Source] = {}
         self.items: dict[tuple[str, str], tuple] = {}
+        self.claims: dict[str, list[str]] = {k: [] for k in ("delivery", "warranty", "returns", "price")}
 
     def register(self, tenant_id: str, business_session_id: str, products: int) -> dict:
         base = Source()
         s = base.set
+        marker = "M" + tenant_id.replace("-", "")[:5].upper()
         s.brief.tenant_id, s.brief.business_session_id = tenant_id, business_session_id
-        s.product_ids, s.brief.product_facts, texts = [], {}, []
-        for n in range(products):
-            pid = f"product-{n + 1}"
-            claim = CLAIMS[n]
-            text = f"Thông tin sản phẩm {n + 1} đã được duyệt.\n{claim}"
+        s.product_ids, s.brief.product_facts, texts, per_product = [], {}, [], []
+        for n in range(1, products + 1):
+            pid = f"{marker.lower()}-p{n}"
+            claims = {k: claim_for(k, marker, n) for k in self.claims}
+            for k, v in claims.items():
+                self.claims[k].append(v)
+            text = f"Thông tin sản phẩm {n} {marker} đã được duyệt.\n" + "\n".join(claims.values())
             texts.append(text)
+            per_product.append(claims)
             s.product_ids.append(pid)
-            s.brief.product_facts[pid] = {"product_name": f"Sản phẩm {n + 1}", "prices": [f"{(n + 1) * 100000} VND"],
-                                          "allowed_claims": [claim]}
+            s.brief.product_facts[pid] = {"product_name": f"Sản phẩm {n} {marker}", "prices": [f"{n * 100000 + len(marker)} VND"],
+                                          "allowed_claims": list(claims.values())}
             item = ScriptItem(id=new_id("script_item"), script_set_id=s.id, product_id=pid, state=ScriptState.APPROVED)
             ver = ScriptVersion(id=new_id("script_version"), script_item_id=item.id, version=1, spoken_text=text)
             item.approved_version_id = item.current_version_id = ver.id
@@ -69,7 +84,8 @@ class MultiSource:
                                spoken_text=text, product_facts_version="facts-v1", rule_set="rules-v1")))
             self.items[(s.id, pid)] = (item, ver, app)
         self.sets[s.id] = base
-        return {"script_set_id": s.id, "products": s.product_ids, "claims": CLAIMS[:products], "approved_texts": texts}
+        return {"script_set_id": s.id, "products": s.product_ids, "marker": marker, "claims_by_product": per_product,
+                "claims": [v for c in per_product for v in c.values()], "approved_texts": texts}
 
     async def get_binding_script_set(self, set_id, **_):
         return self.sets[set_id].set
@@ -106,7 +122,13 @@ class FLLM(LLM):
         if self.fault:
             raise RuntimeError("local LLM failure (injected)")
         blob = repr(request)
-        self.output = next((c for c in reversed(CLAIMS) if c in blob), CLAIMS[0])
+        llm_log.append({"blob_head": blob[:1500]})
+        asked = next((v for k, v in KINDS.items() if k in blob.lower()), "delivery")
+        # the claim of the asked kind that the request itself carries (so the answer is for the asked product/tenant)
+        self.output = next((c for c in source.claims[asked] if c in blob), None) or next(
+            (c for k in source.claims for c in source.claims[k] if c in blob), "Giao hàng trong ba ngày.")
+        if self.mode == "wrong":  # mutation: always answers with the delivery claim whatever was asked
+            self.output = next((c for c in source.claims["delivery"] if c in blob), self.output)
         if self.mode == "ungrounded":
             self.output = UNGROUNDED
         yield from super().stream_chunks(request, **kwargs)
@@ -114,10 +136,16 @@ class FLLM(LLM):
 
 class FTTS(TTS):
     fault = False
+    leak = False
     delay = 0.0  # seconds per utterance: stretches the program so a comment can arrive mid-stage
 
     def stream_audio(self, chunk, **kwargs):
-        spoken.append({"session_id": chunk.session_id, "text": chunk.text})
+        spoken.append({"session_id": chunk.session_id, "text": chunk.text, "chunk_id": chunk.id,
+                       "utterance_id": kwargs.get("utterance_id")})
+        if self.leak:  # mutation: voice another session's text here (assertion-strength check, not a Runtime behaviour)
+            other = next((x for x in reversed(spoken) if x["session_id"] != chunk.session_id), None)
+            if other:
+                spoken.append({"session_id": chunk.session_id, "text": other["text"], "chunk_id": "leaked", "utterance_id": None})
         if self.delay:
             time.sleep(self.delay)
         if self.fault:
@@ -126,6 +154,7 @@ class FTTS(TTS):
 
 
 source = MultiSource()
+llm_log: list = []
 events: dict[str, list] = {}
 spoken: list = []  # every text handed to the TTS double (what would have been voiced)
 suppressed: dict[str, int] = {}
@@ -171,7 +200,7 @@ d.coordinator._hub = d.hub
 @app.get("/fixture")
 async def state(sid: str = ""):
     return {"local_only": True, "events": events.get(sid, [])[-4000:] if sid else [],
-            "tts_texts": [x["text"] for x in spoken if x["session_id"] == sid], "tts_total": len(spoken),
+            "tts_texts": [x["text"] for x in spoken if x["session_id"] == sid], "tts_chunks": [x for x in spoken if x["session_id"] == sid], "tts_total": len(spoken), "llm_log": llm_log[-3:],
             "tts_sids": sorted({x["session_id"] for x in spoken})[:5], "suppressed": {
                 k: v for k, v in suppressed.items() if k.startswith(sid)} if sid else {}, "terminal_enabled": d.terminal_outcomes is not None,
             "usage_enabled": d.usage_evidence is not None, "r1_enabled": d.runtime_failures is not None}
@@ -186,6 +215,7 @@ async def register(data: dict):
 async def arm(data: dict):
     llm.fault, tts.fault, tts.delay = bool(data.get("llm_fault")), bool(data.get("tts_fault")), float(data.get("tts_delay", 0))
     llm.mode = data.get("llm_mode", "grounded")
+    tts.leak = bool(data.get("leak"))
     return {"local_only": True, "llm_fault": llm.fault, "tts_fault": tts.fault, "tts_delay": tts.delay, "llm_mode": llm.mode}
 
 

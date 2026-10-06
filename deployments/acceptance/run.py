@@ -4,6 +4,7 @@
   run.py run [scenario ...]       disposable stack -> scenarios -> retained evidence -> teardown
   run.py list                     scenarios, what each covers, and what is NOT run
   run.py mutation-check           prove the assertions FAIL when behaviour is wrong (injected faults)
+  run.py selftest-ownership       a second harness on an occupied port must leave the first one intact
 
 Run it with the Runtime's Python (it needs asyncpg, fastapi, uvicorn): ACC_PYTHON in the runbook.
 """
@@ -149,9 +150,17 @@ def selftest_ownership(base: Path) -> int:
     return 0 if res["passed"] else 1
 
 
-# Each mutation injects wrong behaviour; the named scenario MUST then fail, or the assertions are too weak.
-MUTATIONS = [("skip_kill", "s09_runtime_kill"), ("claim_success", "s09_runtime_kill"),
-             ("supervisor_off", "s09_runtime_kill"), ("convergence_off", "s06_end_normal_and_emergency")]
+# Each mutation injects wrong behaviour. It only counts as detected when (1) the same scenario PASSES unmutated in the same
+# run, (2) it fails with NO harness error (crash/timeout), and (3) a named assertion for that behaviour is among the failures.
+MUTATIONS = [
+    ("skip_kill", "s09_runtime_kill", "business session FAILED after Runtime loss"),
+    ("claim_success", "s09_runtime_kill", "business session FAILED after Runtime loss"),
+    ("supervisor_off", "s09_runtime_kill", "durable FAILED/runtime_lost record"),
+    ("convergence_off", "s06_end_normal_and_emergency", "business session converged to ended"),
+    ("tenant_leak", "s08_two_tenants_products", "never"),
+    ("wrong_answer", "s02_grounded_comment", "voiced the price claim"),
+]
+HARNESS_ERROR = "scenario completed without error"
 
 
 def main(argv: list[str]) -> int:
@@ -180,14 +189,23 @@ def main(argv: list[str]) -> int:
     if cmd == "selftest-ownership":
         return selftest_ownership(base)
     if cmd == "mutation-check":
-        results = {}
-        for m, scen in MUTATIONS:
+        results, baselines = {}, {}
+        for scen in sorted({m[1] for m in MUTATIONS}):  # unmutated baseline for every scenario, same run
+            summary, _ = asyncio.run(run([scen], "", base / f"baseline-{scen}"))
+            baselines[scen] = summary["scenarios"][scen]["passed"]
+            print(f"baseline {scen}: {'PASS' if baselines[scen] else 'FAIL (mutation check invalid)'}")
+        for m, scen, expect in MUTATIONS:
             summary, _ = asyncio.run(run([scen], m, base / f"mutation-{m}"))
-            results[m] = {"scenario": scen, "scenario_failed_as_required": not summary["scenarios"][scen]["passed"],
-                          "failed_checks": summary["scenarios"][scen]["failed"]}
-            print(f"mutation {m}: harness {'FAILED (good)' if results[m]['scenario_failed_as_required'] else 'PASSED (assertions too weak)'}")
-        put(base / "mutation-check.json", json.dumps({"label": H.LABEL, "results": results}, indent=2))
-        return 0 if all(r["scenario_failed_as_required"] for r in results.values()) else 1
+            sc = summary["scenarios"][scen]
+            err = [c for c in sc["failed"] if HARNESS_ERROR in c]
+            hit = [c for c in sc["failed"] if expect in c]
+            ok = baselines[scen] and not sc["passed"] and not err and bool(hit)
+            results[m] = {"scenario": scen, "baseline_passed": baselines[scen], "scenario_failed": not sc["passed"],
+                          "harness_error": bool(err), "expected_assertion": expect, "expected_assertion_failed": hit,
+                          "failed_checks": sc["failed"], "detected": ok}
+            print(f"mutation {m}: {'DETECTED' if ok else 'NOT DETECTED'} (baseline={baselines[scen]}, harness_error={bool(err)}, expected={bool(hit)})")
+        put(base / "mutation-check.json", json.dumps({"label": H.LABEL, "baselines": baselines, "results": results}, indent=2))
+        return 0 if all(r["detected"] for r in results.values()) else 1
     print(__doc__)
     return 2
 

@@ -308,10 +308,10 @@ services:
         condition: service_healthy
       audit-service:
         condition: service_healthy
-        customer-service:
-          condition: service_healthy
-        platform-admin-service:
-          condition: service_healthy
+      customer-service:
+        condition: service_healthy
+      platform-admin-service:
+        condition: service_healthy
       swagger-ui:
         condition: service_started
     profiles:

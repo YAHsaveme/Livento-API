@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: d58910f2a7c3854e8d247b8c1a46709630f93db4
+  CANDIDATE_SHA: 5fd9b548ad7864d372b9a27bc27c309445883300
 
 jobs:
 
@@ -449,7 +449,7 @@ jobs:
 
 
   postgres-suites:
-    name: PostgreSQL Suites (stream, ai-connector, moderation) with migration chain 50
+    name: PostgreSQL Suites (stream, ai-connector, moderation) with migration chain 51
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
@@ -546,11 +546,11 @@ jobs:
           check() {
             url="$1"
             "$m" -path ./migrations -database "$url" up
-            test "$(ver "$url")" = "50"
+            test "$(ver "$url")" = "51"
             "$m" -path ./migrations -database "$url" down 1
-            test "$(ver "$url")" = "49"
-            "$m" -path ./migrations -database "$url" up 1
             test "$(ver "$url")" = "50"
+            "$m" -path ./migrations -database "$url" up 1
+            test "$(ver "$url")" = "51"
           }
           check "${P0_FB_019_BASE_URL}/livento_016_test?sslmode=disable"
           check "${P0_FB_019_BASE_URL}/livento_find1_test?sslmode=disable"
@@ -735,7 +735,7 @@ jobs:
           tags: livento/usage-service:${{ env.CANDIDATE_SHA }}
 
   postgres-usage-suite:
-    name: PostgreSQL Suite (usage-service Live Credit) with migration chain 50
+    name: PostgreSQL Suite (usage-service Live Credit) with migration chain 51
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
@@ -806,7 +806,7 @@ jobs:
             printf 'LIVENTO_018_TEST_APP_DATABASE_URL=postgres://l018_app:%s@127.0.0.1:%s/livento_018_test?sslmode=disable\n' "$a18pw" "$port"
           } >> "$GITHUB_ENV"
 
-      - name: Apply the full migration chain to version 49 (up, down 1 -> 48, up 1 -> 49) and the runbook grants
+      - name: Apply the full migration chain to version 51 (up, down 1 -> 50, up 1 -> 51) and the runbook grants
         shell: bash
         run: |
           set -euo pipefail
@@ -816,11 +816,11 @@ jobs:
           check() {
             url="$1"
             "$m" -path ./migrations -database "$url" up
-            test "$(ver "$url")" = "50"
+            test "$(ver "$url")" = "51"
             "$m" -path ./migrations -database "$url" down 1
-            test "$(ver "$url")" = "49"
-            "$m" -path ./migrations -database "$url" up 1
             test "$(ver "$url")" = "50"
+            "$m" -path ./migrations -database "$url" up 1
+            test "$(ver "$url")" = "51"
           }
           check "${P0_FB_018_BASE_URL}/livento_018_chain?sslmode=disable"
           check "postgres://l018_owner:${P0_FB_018_OWNER_PW}@127.0.0.1:${P0_FB_018_PORT}/livento_018_test?sslmode=disable"

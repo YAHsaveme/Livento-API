@@ -227,3 +227,40 @@ func TestPlatformAdminOperatorCLIAndConfiguration(t *testing.T) {
 		t.Fatal("shared key accepted")
 	}
 }
+
+func TestPlatformAdminCostInputs(t *testing.T) {
+	c := testConfig()
+	c.CostInputs = map[string]string{"lemonslice_over_cap": "0", "llm": "0.0125", "gpu": ""}
+	if e := c.validate(); e != nil {
+		t.Fatal(e)
+	}
+	got := c.costInputs()
+	want := []struct {
+		p, a, r string
+		v       *float64
+	}{{"lemonslice_over_cap", "available", "operator_configured_estimate_not_observed_spend", new(float64)}, {"llm", "available", "operator_configured_estimate_not_observed_spend", nil}, {"gpu", "unknown", "cost_input_not_configured", nil}, {"livekit", "unknown", "cost_input_not_configured", nil}}
+	if len(got) != 4 {
+		t.Fatal("exactly four entries required")
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.Provider != w.p || g.Availability != w.a || g.Reason != w.r || g.Unit != "USD/minute" || g.Provenance != "configured_estimate" || (g.Availability == "unknown") != (g.Value == nil) {
+			t.Fatalf("entry %d: %+v", i, g)
+		}
+	}
+	if *got[0].Value != 0 || *got[1].Value != 0.0125 {
+		t.Fatal("supplied values wrong")
+	}
+	for _, bad := range []string{"-1", "NaN", "Inf", "+Inf", "abc", "1e999"} {
+		c.CostInputs = map[string]string{"gpu": bad}
+		if c.validate() == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	c = testConfig()
+	c.CostInputs = map[string]string{"llm": "0.5"}
+	w := request(newHandler(c, &stubRepository{}, time.Now), "GET", adminPrefix+"dashboard", adminToken(t, c))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"cost_inputs":[{"provider":"lemonslice_over_cap","availability":"unknown","value":null`) {
+		t.Fatalf("handler cost_inputs: %s", w.Body.String())
+	}
+}

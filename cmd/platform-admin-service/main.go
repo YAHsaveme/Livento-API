@@ -27,6 +27,7 @@ type adminConfig struct {
 	Enabled                                            bool
 	Secret, Issuer, Audience, Scope, ReadDSN, AuditDSN string
 	Subjects                                           map[string]bool
+	CostInputs                                         map[string]string // raw operator-configured USD/minute by provider; absent or empty = unknown
 	MerchantJWT                                        config.JWTConfig
 }
 
@@ -39,7 +40,10 @@ func loadConfig() adminConfig {
 		Scope:    os.Getenv("LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE"),
 		ReadDSN:  os.Getenv("LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL"),
 		AuditDSN: os.Getenv("LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL"),
-		Subjects: map[string]bool{}, MerchantJWT: config.LoadJWTConfig(),
+		Subjects: map[string]bool{}, MerchantJWT: config.LoadJWTConfig(), CostInputs: map[string]string{},
+	}
+	for _, p := range costProviders {
+		c.CostInputs[p] = strings.TrimSpace(os.Getenv(costEnv(p)))
 	}
 	for _, s := range strings.Split(os.Getenv("LIVENTO_PLATFORM_ADMIN_SUBJECTS"), ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -66,6 +70,11 @@ func (c adminConfig) validate() error {
 	for s := range c.Subjects {
 		if !safeSubject(s) {
 			return errors.New("operator subjects must be opaque UUIDs")
+		}
+	}
+	for _, p := range costProviders {
+		if _, _, err := parseCost(c.CostInputs[p]); err != nil {
+			return errors.New("cost input " + costEnv(p) + " must be a finite nonnegative USD/minute number")
 		}
 	}
 	if c.ReadDSN == "" || c.AuditDSN == "" || c.ReadDSN == c.AuditDSN {

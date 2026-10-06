@@ -218,5 +218,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "PLATFORM_ADMIN_DATA_UNAVAILABLE")
 		return
 	}
+	result.CostInputs = h.cfg.costInputs()
 	writeJSON(w, 200, result)
 }

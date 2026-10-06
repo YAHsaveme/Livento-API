@@ -1,6 +1,11 @@
 package main
 
-import "time"
+import (
+	"errors"
+	"math"
+	"strconv"
+	"time"
+)
 
 type breakdown struct {
 	Reason string  `json:"reason"`
@@ -32,7 +37,49 @@ type dashboard struct {
 	Window      window       `json:"window"`
 	Metrics     []metric     `json:"metrics"`
 	Merchants   merchantPage `json:"merchants"`
+	CostInputs  []costInput  `json:"cost_inputs"`
 }
+
+// costInput is an operator-configured estimate, never observed spend or margin.
+type costInput struct {
+	Provider     string   `json:"provider"`
+	Availability string   `json:"availability"`
+	Value        *float64 `json:"value"`
+	Unit         string   `json:"unit"`
+	Provenance   string   `json:"provenance"`
+	Reason       string   `json:"reason"`
+}
+
+var costProviders = []string{"lemonslice_over_cap", "llm", "gpu", "livekit"}
+
+func costEnv(p string) string {
+	return "LIVENTO_PLATFORM_ADMIN_COST_" + map[string]string{"lemonslice_over_cap": "LEMONSLICE_OVER_CAP", "llm": "LLM", "gpu": "GPU", "livekit": "LIVEKIT"}[p] + "_USD_PER_MINUTE"
+}
+
+// parseCost: empty = unset (unknown); otherwise a finite nonnegative number (0 is a supplied value).
+func parseCost(raw string) (*float64, bool, error) {
+	if raw == "" {
+		return nil, false, nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return nil, false, errors.New("invalid cost input")
+	}
+	return &v, true, nil
+}
+
+func (c adminConfig) costInputs() []costInput {
+	out := make([]costInput, 0, len(costProviders))
+	for _, p := range costProviders {
+		ci := costInput{Provider: p, Availability: "unknown", Unit: "USD/minute", Provenance: "configured_estimate", Reason: "cost_input_not_configured"}
+		if v, ok, err := parseCost(c.CostInputs[p]); ok && err == nil {
+			ci.Availability, ci.Value, ci.Reason = "available", v, "operator_configured_estimate_not_observed_spend"
+		}
+		out = append(out, ci)
+	}
+	return out
+}
+
 type metricSpec struct{ id, category, unit, availability, reason string }
 
 var catalog = []metricSpec{

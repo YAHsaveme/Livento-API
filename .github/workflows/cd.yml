@@ -42,6 +42,7 @@ jobs:
           - customer-service
           - moderation-service
           - platform-connector-service
+          - platform-admin-service
           - realtime-gateway
           - stream-service
           - tenant-service

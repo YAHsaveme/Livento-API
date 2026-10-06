@@ -538,6 +538,23 @@ services:
       <<: *base-environment
       PORT: "8011"
 
+  platform-admin-service:
+    <<: *app-service
+    depends_on: {}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/platform-admin-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    environment:
+      PORT: 8013
+      LIVENTO_PLATFORM_ADMIN_ENABLED: ${LIVENTO_PLATFORM_ADMIN_ENABLED:-false}
+      LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE: ${LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE:-}
+      LIVENTO_PLATFORM_ADMIN_SUBJECTS: ${LIVENTO_PLATFORM_ADMIN_SUBJECTS:-}
+      LIVENTO_PLATFORM_ADMIN_JWT_SECRET: ${LIVENTO_PLATFORM_ADMIN_JWT_SECRET:-}
+      LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL: ${LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL:-}
+      LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL: ${LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL:-}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      JWT_ISSUER: livento-auth
+      JWT_AUDIENCE: livento-api
+    expose: ["8013"]
+
   customer-service:
     <<: *app-service
     image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/customer-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
@@ -596,6 +613,8 @@ services:
       audit-service:
         condition: service_healthy
       customer-service:
+        condition: service_healthy
+      platform-admin-service:
         condition: service_healthy
     healthcheck:
       interval: 10s

@@ -97,6 +97,8 @@ jobs:
             path: cmd/moderation-service
           - name: platform-connector-service
             path: cmd/platform-connector-service
+          - name: platform-admin-service
+            path: cmd/platform-admin-service
           - name: realtime-gateway
             path: cmd/realtime-gateway
           - name: stream-service

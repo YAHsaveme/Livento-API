@@ -308,8 +308,10 @@ services:
         condition: service_healthy
       audit-service:
         condition: service_healthy
-      customer-service:
-        condition: service_healthy
+        customer-service:
+          condition: service_healthy
+        platform-admin-service:
+          condition: service_healthy
       swagger-ui:
         condition: service_started
     profiles:
@@ -881,6 +883,31 @@ services:
       CUSTOMER_INTERNAL_SECRET: ${CUSTOMER_INTERNAL_SECRET:-change-me-internal-customer-secret}
     ports:
       - "${CUSTOMER_SERVICE_PORT:-8012}:8012"
+
+  platform-admin-service:
+    <<: *common
+    profiles: [app]
+    container_name: livento-platform-admin-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        SERVICE_NAME: platform-admin-service
+    environment:
+      PORT: 8013
+      LIVENTO_PLATFORM_ADMIN_ENABLED: ${LIVENTO_PLATFORM_ADMIN_ENABLED:-false}
+      LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE: ${LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE:-}
+      LIVENTO_PLATFORM_ADMIN_SUBJECTS: ${LIVENTO_PLATFORM_ADMIN_SUBJECTS:-}
+      LIVENTO_PLATFORM_ADMIN_JWT_SECRET: ${LIVENTO_PLATFORM_ADMIN_JWT_SECRET:-}
+      LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL: ${LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL:-}
+      LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL: ${LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL:-}
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_ISSUER: ${JWT_ISSUER:-livento-auth}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-livento-api}
+    expose: ["8013"]
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8013/healthz"]
 
 # =============================================================================
 # Volumes

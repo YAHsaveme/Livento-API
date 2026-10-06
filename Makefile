@@ -3,7 +3,7 @@
 
 SERVICES := auth-service tenant-service ai-host-service ai-publisher-agent stream-service \
             platform-connector-service ai-connector-service realtime-gateway \
-            usage-service analytics-service moderation-service audit-service customer-service
+            usage-service analytics-service moderation-service audit-service customer-service platform-admin-service
 
 BUILD_DIR := ./build
 DOCKER_COMPOSE := docker compose

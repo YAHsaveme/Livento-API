@@ -17,6 +17,7 @@
 | `cmd/analytics-service` | Thu thập và truy vấn phân tích nghiệp vụ/lưu lượng |
 | `cmd/moderation-service` | Kiểm duyệt và điều kiện chuyển sự kiện sang AI |
 | `cmd/audit-service` | Ghi nhận dấu vết sự kiện phục vụ kiểm tra |
+| `cmd/platform-admin-service` | Dashboard nội bộ chỉ đọc xuyên tenant; danh tính operator, read role và audit role riêng; mặc định tắt |
 | `pkg` | Hạ tầng Go dùng chung: config, middleware, database, eventbus, metrics, storage và hợp đồng |
 
 `main.go` ghép dependency; package `internal` giữ implementation thuộc service. Một số tiến trình nhỏ đang đặt các file cùng package `main`, phù hợp phạm vi của chúng; không ép thêm package tầng rỗng. Module dùng chung không được phụ thuộc vào `cmd/*`.

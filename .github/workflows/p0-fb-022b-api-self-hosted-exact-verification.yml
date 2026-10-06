@@ -1,21 +1,21 @@
-name: P0-FB-028 Platform Admin API Self-Hosted Exact-Head Verification
+name: P0-FB-022-B Local Completion API Self-Hosted Exact-Head Verification
 
 on:
   push:
     branches:
-      - ci/p0-fb-028-api-self-hosted-exact-verification
+      - ci/p0-fb-022b-self-hosted-exact-verification
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: p0-fb-028-api-self-hosted-exact-verification-${{ github.ref }}
+  group: p0-fb-022b-self-hosted-exact-verification-${{ github.ref }}
   cancel-in-progress: false
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 5fd9b548ad7864d372b9a27bc27c309445883300
+  CANDIDATE_SHA: bab8ab222a4660d0f14183806137fcd430c2127d
 
 jobs:
 
@@ -45,7 +45,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: runner-preflight
     steps:
-      - name: Checkout exact P0-FB-028 candidate with history
+      - name: Checkout exact P0-FB-022-B candidate with history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -110,7 +110,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: runner-preflight
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -139,7 +139,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: runner-preflight
     steps:
-      - name: Checkout exact P0-FB-028 candidate with history
+      - name: Checkout exact P0-FB-022-B candidate with history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -166,7 +166,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -210,7 +210,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -254,7 +254,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: ai-connector-service-test
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -302,7 +302,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: stream-service-test
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -350,7 +350,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: ai-connector-service-test
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -385,7 +385,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: stream-service-test
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -420,7 +420,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -453,7 +453,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -612,7 +612,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -656,7 +656,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: usage-service-test
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -704,7 +704,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: usage-service-test
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
@@ -739,7 +739,7 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
-      - name: Checkout exact P0-FB-028 candidate
+      - name: Checkout exact P0-FB-022-B candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}

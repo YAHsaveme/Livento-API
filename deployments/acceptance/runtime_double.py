@@ -141,6 +141,7 @@ class FLLM(LLM):
 class FTTS(TTS):
     fault = False
     leak = False
+    inject = ""  # mutation: voice this extra text (assertion-strength check for "never voices unknown input")
     delay = 0.0  # seconds per utterance: stretches the program so a comment can arrive mid-stage
 
     def stream_audio(self, chunk, **kwargs):
@@ -150,6 +151,8 @@ class FTTS(TTS):
             other = next((x for x in reversed(spoken) if x["session_id"] != chunk.session_id), None)
             if other:
                 spoken.append({"session_id": chunk.session_id, "text": other["text"], "chunk_id": "leaked", "utterance_id": None})
+        if self.inject:
+            spoken.append({"session_id": chunk.session_id, "text": self.inject, "chunk_id": "injected", "utterance_id": None})
         if self.delay:
             time.sleep(self.delay)
         if self.fault:
@@ -233,6 +236,7 @@ async def arm(data: dict):
     llm.mode = data.get("llm_mode", "grounded")
     backend.fault = bool(data.get("avatar_fault"))
     tts.leak = bool(data.get("leak"))
+    tts.inject = str(data.get("inject", ""))
     return {"local_only": True, "llm_fault": llm.fault, "tts_fault": tts.fault, "tts_delay": tts.delay, "llm_mode": llm.mode, "avatar_fault": backend.fault}
 
 

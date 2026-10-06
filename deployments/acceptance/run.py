@@ -251,6 +251,12 @@ MUTATIONS = [
     ("wrong_answer", "s02_grounded_comment", "voiced the price claim"),
     ("lease_no_expiry", "s10_lease_expiry_stop", "Runtime stopped after lease expiry"),
     ("renewal_ignored", "s10_lease_expiry_stop", "renewed lease kept the session live"),
+    ("unknown_leak", "s11_unknown_input", "unknown product was never voiced"),
+    ("fault_skipped", "s12_llm_avatar_fault", "business session became FAILED"),
+    ("latency_ignored", "s15_network_latency", "severe latency"),
+    ("outage_skipped", "s16_postgres_outage", "Postgres was actually down"),
+    ("claim_success_phases", "s14_runtime_kill_phases", "Runtime loss ended as a durable FAILED record"),
+    ("moderation_allow_all", "s17_api_moderation", "gate decision for"),
 ]
 HARNESS_ERROR = "scenario completed without error"
 
@@ -284,11 +290,12 @@ def main(argv: list[str]) -> int:
         return selftest_ownership(base)
     if cmd == "mutation-check":
         results, baselines = {}, {}
-        for scen in sorted({m[1] for m in MUTATIONS}):  # unmutated baseline for every scenario, same run
+        chosen = [m for m in MUTATIONS if not argv[2:] or m[0] in argv[2:]]  # optional: only the named mutations
+        for scen in sorted({m[1] for m in chosen}):  # unmutated baseline for every scenario, same run
             summary, _ = asyncio.run(run([scen], "", base / f"baseline-{scen}"))
             baselines[scen] = summary["scenarios"][scen]["passed"]
             print(f"baseline {scen}: {'PASS' if baselines[scen] else 'FAIL (mutation check invalid)'}")
-        for m, scen, expect in MUTATIONS:
+        for m, scen, expect in chosen:
             summary, _ = asyncio.run(run([scen], m, base / f"mutation-{m}"))
             sc = summary["scenarios"][scen]
             err = [c for c in sc["failed"] if HARNESS_ERROR in c]

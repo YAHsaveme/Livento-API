@@ -117,8 +117,10 @@ class Ctx:
 
     # ---- session bring-up (real 007 flow over HTTP; API rows seeded by SQL like FIND-1/X) -----
     async def open_session(self, *, products=1, grant_ms: int | None = 600_000, start=True, ready=True,
-                           business_status="preparing") -> dict:
+                           business_status="preparing", same_workspace_as: dict | None = None, title: str = "022 local-only") -> dict:
         tenant, owner, host, config, stream, gen, conn = (str(uuid.uuid4()) for _ in range(7))
+        if same_workspace_as:  # a second session of an existing workspace (same tenant, owner, host, config and connection)
+            tenant, owner, host, config, conn = (same_workspace_as[k] for k in ("tenant_id", "owner", "host", "config", "conn"))
         ident = {"tenant_id": tenant, "business_session_id": stream, "generation": gen}
         _, reg = http("POST", S.url("runtime"), "/fixture/register", dict(ident, products=products))
         st, r = http("POST", S.url("runtime"), "/api/v1/sessions", dict(ident, execution_contract="p0.execution.v1", rescue_commands=True),
@@ -129,22 +131,24 @@ class Ctx:
                      approved_texts=reg["approved_texts"], marker=reg["marker"],
                      claims_by_product=reg["claims_by_product"])
         db = self.db
-        await db.execute("INSERT INTO users (id,email,password_hash) VALUES ($1,$2,'test')", uuid.UUID(owner), owner + "@022.local")
-        await db.execute("INSERT INTO tenants (id,name,slug,created_by) VALUES ($1,'022 local-only',$2,$3)",
-                         uuid.UUID(tenant), "t-" + tenant, uuid.UUID(owner))
-        await db.execute("INSERT INTO ai_hosts (id,tenant_id,name) VALUES ($1,$2,'local double host')", uuid.UUID(host), uuid.UUID(tenant))
-        await db.execute("INSERT INTO ai_host_configs (id,ai_host_id,tenant_id,version,status) VALUES ($1,$2,$3,1,'active')",
-                         uuid.UUID(config), uuid.UUID(host), uuid.UUID(tenant))
-        await db.execute("INSERT INTO platform_connections (id,tenant_id,platform,external_account_id,status,token_expires_at) "
-                         "VALUES ($1,$2,'facebook','local-platform','active',now()+interval '1 hour')",
-                         uuid.UUID(conn), uuid.UUID(tenant))
+        if not same_workspace_as:
+            await db.execute("INSERT INTO users (id,email,password_hash) VALUES ($1,$2,'test')", uuid.UUID(owner), owner + "@022.local")
+            await db.execute("INSERT INTO tenants (id,name,slug,created_by) VALUES ($1,'022 local-only',$2,$3)",
+                             uuid.UUID(tenant), "t-" + tenant, uuid.UUID(owner))
+            await db.execute("INSERT INTO ai_hosts (id,tenant_id,name) VALUES ($1,$2,'local double host')", uuid.UUID(host), uuid.UUID(tenant))
+            await db.execute("INSERT INTO ai_host_configs (id,ai_host_id,tenant_id,version,status) VALUES ($1,$2,$3,1,'active')",
+                             uuid.UUID(config), uuid.UUID(host), uuid.UUID(tenant))
+            await db.execute("INSERT INTO platform_connections (id,tenant_id,platform,external_account_id,status,token_expires_at) "
+                             "VALUES ($1,$2,'facebook','local-platform','active',now()+interval '1 hour')",
+                             uuid.UUID(conn), uuid.UUID(tenant))
         await db.execute(
             "INSERT INTO stream_sessions (id,tenant_id,ai_host_id,ai_host_config_id,title,platform_account_id,platform_connection_id,"
-            "platform,status,scheduled_start_at,scheduled_end_at,catalog_preparation_mode) VALUES ($1,$2,$3,$4,'022 local-only',"
+            "platform,status,scheduled_start_at,scheduled_end_at,catalog_preparation_mode) VALUES ($1,$2,$3,$4,$7,"
             "'local-platform',$5,'facebook',$6,now(),now()+interval '2 hours','merchant_preparation_required')",
-            uuid.UUID(stream), uuid.UUID(tenant), uuid.UUID(host), uuid.UUID(config), uuid.UUID(conn), business_status)
+            uuid.UUID(stream), uuid.UUID(tenant), uuid.UUID(host), uuid.UUID(config), uuid.UUID(conn), business_status, title)
         ident["owner"] = owner
-        if grant_ms:
+        ident["host"], ident["config"], ident["conn"] = host, config, conn
+        if grant_ms and not same_workspace_as:
             st, _ = http("POST", S.url("usage"), "/internal/v1/live-credits/grants",
                          {"tenant_id": tenant, "amount_ms": grant_ms, "actor_id": "local022-harness",
                           "reason": "local-only test entitlement", "grant_key": "g-" + tenant},
@@ -253,6 +257,15 @@ class Ctx:
             runtime_session_id=ident["runtime_session_id"], generation=ident["generation"], request_key=key, final=final),
             internal=self.sec["LIVE_CREDIT_INTERNAL_SECRET"])
 
+    def web_jwt(self, user_id: str, tenants: list[str]) -> str:
+        """Browser access token: one owner across several workspaces (same claims as jwt(); per-run secret)."""
+        enc = lambda v: base64.urlsafe_b64encode(json.dumps(v).encode()).rstrip(b"=").decode()
+        unsigned = enc({"alg": "HS256", "typ": "JWT"}) + "." + enc({
+            "iss": "livento-auth", "aud": "livento-api", "token_type": "access", "user_id": user_id,
+            "tenant_ids": tenants, "tenant_roles": {t: "owner" for t in tenants}, "exp": int(time.time()) + 3600})
+        sig = hmac.new(self.sec["JWT_SECRET"].encode(), unsigned.encode(), hashlib.sha256).digest()
+        return unsigned + "." + base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
+
     def jwt(self, ident) -> str:
         """HS256 owner access token (same claims the FIND-1 suite mints); secret is generated per run."""
         enc = lambda v: base64.urlsafe_b64encode(json.dumps(v).encode()).rstrip(b"=").decode()
@@ -291,6 +304,37 @@ class Ctx:
             if st == 200:
                 return r
         return None
+
+
+class Browser:
+    """Python side of browser_driver.cjs (Playwright over a JSON-lines pipe). LOCAL-ONLY: only the local Studio dev server is visited."""
+
+    def __init__(self, stack: S.Stack, studio_dir: Path):
+        import subprocess
+        env = {k: v for k, v in __import__("os").environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOME")}
+        env["ACC_STUDIO_DIR"] = str(studio_dir)
+        flags = subprocess.CREATE_NO_WINDOW if __import__("os").name == "nt" else 0
+        self.stack = stack
+        self.p = subprocess.Popen(["node", str(Path(__file__).parent / "browser_driver.cjs")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=(stack.logs / "browser.stderr.log").open("ab"), env=env, text=True, encoding="utf-8", creationflags=flags)
+        stack.children["browser"] = self.p
+        stack.record()
+        self.n = 0
+
+    def call(self, op: str, **kw):
+        self.n += 1
+        self.p.stdin.write(json.dumps(dict(kw, id=self.n, op=op)) + "\n")
+        self.p.stdin.flush()
+        reply = json.loads(self.p.stdout.readline())
+        if not reply["ok"]:
+            raise Fail(f"browser {op} {json.dumps(kw)[:200]}: {reply['error']}")
+        return reply["value"]
+
+    def close(self):
+        try:
+            self.call("quit")
+        except Exception:
+            pass
 
 
 class Rec:

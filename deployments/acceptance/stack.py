@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 API_ROOT = HERE.parent.parent
 CACHE = Path(os.environ.get("ACC_CACHE", API_ROOT / ".acceptance-cache"))
 PG_PORT = int(os.environ.get("ACC_PG_PORT", "55470"))
-PORTS = {"runtime": PG_PORT + 1, "ai": PG_PORT + 2, "stream": PG_PORT + 3, "usage": PG_PORT + 4, "rtproxy": PG_PORT + 5}
+PORTS = {"runtime": PG_PORT + 1, "ai": PG_PORT + 2, "stream": PG_PORT + 3, "usage": PG_PORT + 4, "rtproxy": PG_PORT + 5, "gateway": PG_PORT + 6, "web": PG_PORT + 7}
 EXE = ".exe" if os.name == "nt" else ""
 SERVICES = {"ai": "ai-connector-service", "stream": "stream-service", "usage": "usage-service"}
 SECRET_NAMES = [
@@ -308,11 +308,11 @@ class Stack:
             self._lock_release()
 
     # ---- processes ---------------------------------------------------------------------------
-    def spawn(self, name: str, argv: list[str], env: dict[str, str]) -> subprocess.Popen:
+    def spawn(self, name: str, argv: list[str], env: dict[str, str], cwd: Path | None = None) -> subprocess.Popen:
         out = (self.logs / f"{name}.stdout.log").open("ab")
         err = (self.logs / f"{name}.stderr.log").open("ab")
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        p = subprocess.Popen(argv, env=env, cwd=str(self.run), stdout=out, stderr=err, creationflags=flags)
+        p = subprocess.Popen(argv, env=env, cwd=str(cwd or self.run), stdout=out, stderr=err, creationflags=flags)
         self.children[name] = p
         self.record()
         return p
@@ -336,13 +336,30 @@ class Stack:
         for key in SERVICES:
             self.wait_http(url(key) + "/health", 60, any_status=True)
 
+    def restart_service(self, key: str) -> None:
+        """Start ONE API service again after the harness killed it (the same binary, port and environment)."""
+        assert free(PORTS[key]), f"{key} port busy"
+        self.spawn(key, [str(CACHE / "bin" / (SERVICES[key] + EXE))], self.env("acc_api", PORTS[key]))
+        self.wait_http(url(key) + "/health", 60, any_status=True)
+
+    def start_web(self, studio_dir: Path) -> None:
+        """Livento-Web Studio dev server (Vite) with the merchant-outcomes flag ON, talking to the local gateway only."""
+        assert free(PORTS["web"]), "web port busy"
+        env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "HOME")}
+        env.update(VITE_LIVENTO_API_BASE_URL=f"http://127.0.0.1:{PORTS['gateway']}/api/v1", VITE_P0_MERCHANT_OUTCOMES_ENABLED="true",
+                   VITE_LIVENTO_ENABLE_DEMO_AUTH="false", VITE_LIVENTO_ENABLE_DEMO_DATA="false", BROWSER="none")
+        vite = studio_dir / "node_modules" / "vite" / "bin" / "vite.js"
+        self.spawn("web", ["node", str(vite), "--port", str(PORTS["web"]), "--host", "127.0.0.1", "--strictPort"], env, cwd=studio_dir)
+        self.wait_http(f"http://127.0.0.1:{PORTS['web']}/", 90)
+
     def kill_child(self, name: str) -> dict:
         """Kill one owned child (and its process tree), after verifying its command line."""
         p = self.children[name]
         if p.poll() is not None:
             return {"name": name, "pid": p.pid, "already_exited": p.returncode}
         before = cmdline(p.pid)
-        if not before or (str(CACHE) not in before and "runtime_double.py" not in before):
+        ours = str(CACHE) in before or "runtime_double.py" in before or (name == "web" and "vite.js" in before and str(PORTS["web"]) in before)             or (name == "browser" and "browser_driver.cjs" in before)
+        if not before or not ours:
             raise RuntimeError(f"refusing to kill pid {p.pid}: command line not ours: {before!r}")
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)

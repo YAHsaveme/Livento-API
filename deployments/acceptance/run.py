@@ -246,6 +246,8 @@ MUTATIONS = [
     ("convergence_off", "s06_end_normal_and_emergency", "business session converged to ended"),
     ("tenant_leak", "s08_two_tenants_products", "never"),
     ("wrong_answer", "s02_grounded_comment", "voiced the price claim"),
+    ("lease_no_expiry", "s10_lease_expiry_stop", "Runtime stopped after lease expiry"),
+    ("renewal_ignored", "s10_lease_expiry_stop", "renewed lease kept the session live"),
 ]
 HARNESS_ERROR = "scenario completed without error"
 

@@ -20,7 +20,7 @@ NOT_RUN = {
     "api_moderation_service": "API moderation-service is not in the loop; only the Runtime's own safety gate screened comments",
     "media_join_egress": "P0 media join is OFF: no LiveKit room, egress or avatar media; first-broadcast evidence is a harness literal",
     "usage_debit_ledger": "billing start needs media join: only grant and lease rows exist, no usage debits (VAL-BILLING-001 partly open)",
-    "lease_expiry_stop": "a pushed Runtime budget lease did not stop the session within 10 s in a probe; not asserted",
+    "lease_expiry_stop_with_real_media": "lease expiry is covered by s10 with harness-literal media only (media join OFF); not proved with real media/egress",
     "web_browser": "Livento-Web (021 UI) is not driven",
     "load": "only two concurrent tenants; no burst/SLA claim",
     "api_crash_windows_hot_store": "API crash/restart windows and hot-store recovery were covered by the local X evidence (reports 78-80), not here",
@@ -423,9 +423,71 @@ async def s09_runtime_kill(c: Ctx, rec: Rec, mutate: str):
     await collect(c, rec, [a, b], "after_kill", runtime=False)
 
 
+def push_lease(c, i, seq, seconds, lease_id):
+    from datetime import datetime, timedelta, timezone
+    ident = {k: i[k] for k in ("tenant_id", "business_session_id", "runtime_session_id", "generation")}
+    exp = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+    return c.rt("POST", f"/api/v1/sessions/{i['runtime_session_id']}/execution/budget-lease",
+                {"identity": ident, "lease_id": lease_id, "sequence": seq, "expires_at": exp}, admin=True)
+
+
+async def s10_lease_expiry_stop(c: Ctx, rec: Rec, mutate: str):
+    """022-6: a lease that expires without renewal stops the Runtime, and a renewed lease keeps it live.
+
+    Root cause of the earlier "did not stop within 10 s" probe (a SETUP issue, not a product bug): the harness starts the
+    Runtime directly, and the API lease recovery loop then claims the active session and pushes its own lease (sequence 1, about
+    60 s) and keeps renewing it. A probe lease with sequence <= the API's is an idempotent replay (`applied: false`, ignored), and
+    the renewing API lease keeps the session alive. A probe must push a HIGHER sequence than the API's. Enforcement itself fires
+    about 1 s after expiry (Runtime poll 1 s).
+    """
+    await arm(tts_delay=0.2)
+    a = await c.open_session(products=2, business_status="live")
+    b = await c.open_session(products=2, business_status="live")
+    await c.go_live(a)
+    await c.go_live(b)
+    for i in (a, b):  # the API recovery loop issues a lease row, then pushes it to the Runtime
+        await until(lambda i=i: c.db.fetchval("SELECT count(*) FROM live_credit_leases WHERE tenant_id=$1::uuid", i["tenant_id"]), 30, "API lease issued")
+    await asyncio.sleep(2)
+    code, replay = push_lease(c, a, 1, 600, "probe-replay")
+    stored = replay["lease"]
+    rec.ok("API already pushed a lease at start; pushing sequence 1 again is a no-op replay", code == 200 and replay["applied"] is False
+           and stored["sequence"] >= 1, got=replay)
+    rec.data["api_lease_at_start"] = stored
+    top = stored["sequence"] + 1000
+    # A: expires in 2 s without renewal (mutation lease_no_expiry: pushes a 10 minute lease instead)
+    code, r = push_lease(c, a, top, 600 if mutate == "lease_no_expiry" else 2, "probe-expire")
+    rec.ok("short lease accepted (higher sequence)", code == 200 and r["applied"] is True, code=code, got=r)
+    # B: short lease then renewed before expiry (mutation renewal_ignored: the renewal is never sent)
+    code, r = push_lease(c, b, top, 4, "probe-b-short")
+    rec.ok("B short lease accepted", code == 200 and r["applied"] is True, got=r)
+    t0 = time.time()
+    if mutate != "renewal_ignored":
+        await asyncio.sleep(1)
+        code, r = push_lease(c, b, top + 1, 600, "probe-b-renewed")
+        rec.ok("B renewal accepted before expiry", code == 200 and r["applied"] is True, got=r)
+    t = await until(lambda: c.terminal(a), 15, "A lease-expiry terminal record") if mutate != "lease_no_expiry" else None
+    if mutate == "lease_no_expiry":
+        await asyncio.sleep(8)
+        t = await c.terminal(a)
+    rec.data["lease_expiry_to_terminal_ms"] = round((time.time() - t0) * 1000)
+    rec.ok("A: Runtime stopped after lease expiry (within 15 s of a 2 s lease)", t is not None, terminal=t)
+    ex = c.execution(a["runtime_session_id"])
+    rec.ok("A: Runtime no longer runs the execution", "state" not in (ex or {}) or ex["state"]["phase"] in ("failed", "ended"), ex=ex)
+    rec.ok("A: durable FAILED with control_lost (never entitlement_exhausted, never ended)",
+           bool(t) and t["business_outcome"] == "FAILED" and t["failure_class"] == "control_lost" and t["reason_code"] == "execution_failed", terminal=t)
+    st = await until_status(c, a, {"failed"}, 25)
+    rec.ok("A: business session FAILED", st == "failed", status=st)
+    rec.ok("A: exactly one terminal record", await c.count("ai_runtime_terminal_outcomes", a) == 1)
+    await asyncio.sleep(max(0, 8 - (time.time() - t0)))  # B's original 4 s lease is long past; only the renewal can keep it live
+    exb = c.execution(b["runtime_session_id"])
+    rec.ok("B: renewed lease kept the session live past its original expiry", "state" in (exb or {}) and exb["state"]["phase"] == "warming"
+           and await c.terminal(b) is None, ex=exb)
+    await collect(c, rec, [a, b], "lease")
+
+
 SCENARIOS = {f.__name__: f for f in (
     s01_startup_no_comment, s02_grounded_comment, s03_unsafe_duplicate_ungrounded, s04_controls, s05_zero_entitlement,
-    s06_end_normal_and_emergency, s07_provider_fault, s08_two_tenants_products, s09_runtime_kill)}
+    s06_end_normal_and_emergency, s07_provider_fault, s08_two_tenants_products, s10_lease_expiry_stop, s09_runtime_kill)}
 COVERS = {
     "s01_startup_no_comment": "no-comment startup, multiple products, no human in the loop",
     "s02_grounded_comment": "grounded comment after opening",
@@ -435,5 +497,6 @@ COVERS = {
     "s06_end_normal_and_emergency": "normal End and Emergency End to durable terminal outcome",
     "s07_provider_fault": "provider fault matrix: TTS failure",
     "s08_two_tenants_products": "two tenants, multiple products, isolation",
+    "s10_lease_expiry_stop": "lease expiry without renewal stops the Runtime (FAILED/control_lost); renewal keeps it live",
     "s09_runtime_kill": "fault matrix: Runtime process loss (must be last: kills the Runtime)",
 }

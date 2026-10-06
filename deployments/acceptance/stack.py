@@ -115,6 +115,10 @@ class Stack:
             "DIRECTOR_EMBEDDER": "hash",  # explicit offline hash embedder (a double: not the semantic model)
             "PORT": str(port), "DATABASE_URL": dsn(db),
         })
+        for kv in filter(None, os.environ.get("ACC_EXTRA_ENV", "").split(",")):  # scenario-level test configuration (K=V,K=V)
+            k, _, v = kv.partition("=")
+            assert k not in self.secrets, "extra env must not override a generated secret"
+            env[k] = v
         return env
 
     # ---- postgres ----------------------------------------------------------------------------

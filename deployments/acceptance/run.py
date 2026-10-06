@@ -23,7 +23,10 @@ from pathlib import Path
 
 import harness as H
 import scenarios as SC
+import scenarios_b as SB
 import stack as S
+
+SB.register()
 
 
 def put(path: Path, text: str) -> None:

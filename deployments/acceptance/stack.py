@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -21,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 API_ROOT = HERE.parent.parent
 CACHE = Path(os.environ.get("ACC_CACHE", API_ROOT / ".acceptance-cache"))
 PG_PORT = int(os.environ.get("ACC_PG_PORT", "55470"))
-PORTS = {"runtime": PG_PORT + 1, "ai": PG_PORT + 2, "stream": PG_PORT + 3, "usage": PG_PORT + 4}
+PORTS = {"runtime": PG_PORT + 1, "ai": PG_PORT + 2, "stream": PG_PORT + 3, "usage": PG_PORT + 4, "rtproxy": PG_PORT + 5}
 EXE = ".exe" if os.name == "nt" else ""
 SERVICES = {"ai": "ai-connector-service", "stream": "stream-service", "usage": "usage-service"}
 SECRET_NAMES = [
@@ -58,6 +59,60 @@ def cmdline(pid: int) -> str:
         return ""
 
 
+class LatencyProxy:
+    """In-process TCP forwarder between the API services and the Runtime that can add one-way latency (a network double).
+
+    Only the API's calls to the Runtime pass through it; the harness talks to the Runtime directly. delay=0 forwards unchanged.
+    """
+
+    def __init__(self, listen: int, target: int):
+        self.listen, self.target, self.delay = listen, target, 0.0
+        self.sock = socket.socket()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", listen))
+        self.sock.listen(64)
+        self.closed = False
+        self.forwarded = 0
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while not self.closed:
+            try:
+                client, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(client,), daemon=True).start()
+
+    def _serve(self, client: socket.socket) -> None:
+        try:
+            up = socket.create_connection(("127.0.0.1", self.target), timeout=5)
+        except OSError:
+            client.close()
+            return
+        for a, b in ((client, up), (up, client)):
+            threading.Thread(target=self._pump, args=(a, b), daemon=True).start()
+
+    def _pump(self, src: socket.socket, dst: socket.socket) -> None:
+        try:
+            while data := src.recv(65536):
+                if self.delay:
+                    time.sleep(self.delay)
+                self.forwarded += len(data)
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for x in (src, dst):
+                try:
+                    x.close()
+                except OSError:
+                    pass
+
+    def close(self) -> None:
+        self.closed = True
+        self.sock.close()
+
+
 class Stack:
     def __init__(self, run_dir: Path, mutate: str = ""):
         self.run = run_dir
@@ -71,6 +126,7 @@ class Stack:
         self._lock_fh = None
         self.token = secrets.token_hex(16)
         self.pg_pid = 0
+        self.proxy: LatencyProxy | None = None
         self.wrote_state = False
         self.secrets = {n: secrets.token_hex(24) for n in SECRET_NAMES}
         # The API calls the Runtime with these tokens, so both sides must hold the same values.
@@ -96,7 +152,7 @@ class Stack:
             "LIVENTO_FAILURE_SUPERVISOR_ENABLED": "0" if self.mutate == "supervisor_off" else "1",
             "LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED": "0" if self.mutate == "convergence_off" else "1",
             "TERMINAL_CONVERGENCE_INTERVAL": "1s", "LIVENTO_MERCHANT_OUTCOMES_ENABLED": "1",
-            "AI_RUNTIME_BASE_URL": url("runtime"), "STREAM_SERVICE_URL": url("stream"), "USAGE_SERVICE_URL": url("usage"),
+            "AI_RUNTIME_BASE_URL": url("rtproxy"), "STREAM_SERVICE_URL": url("stream"), "USAGE_SERVICE_URL": url("usage"),
             "AI_CONNECTOR_INTERNAL_URL": url("ai"), "AI_CONNECTOR_PUBLIC_URL": url("ai"),
             "AI_RUNTIME_MEDIA_SECRET": s["AI_CONNECTOR_INTERNAL_SECRET"],
             "PLATFORM_CONNECTOR_INTERNAL_URL": f"http://127.0.0.1:{PG_PORT + 9}", "LIVEKIT_HOST": f"http://127.0.0.1:{PG_PORT + 9}",
@@ -193,6 +249,18 @@ class Stack:
             subprocess.run(["createdb", "-h", "127.0.0.1", "-p", str(PG_PORT), "-U", "livento", db], check=True)
         subprocess.run([os.environ.get("MIGRATE", "migrate"), "-path", "migrations",
                         "-database", dsn("acc_api"), "up"], check=True, stdout=subprocess.DEVNULL, cwd=str(API_ROOT))
+
+    def pg_outage_start(self) -> None:
+        """Stop OUR postgres (verified token/pid/command line) to simulate a Postgres outage; pg_outage_end() brings it back."""
+        assert self.owns_pg and self._token_ours() and self._postmaster_ok(self.pg_pid), "refusing: postgres is not ours"
+        subprocess.run(["pg_ctl", "-D", str(self.pgdata), "stop", "-m", "fast"], check=True, capture_output=True)
+
+    def pg_outage_end(self) -> None:
+        assert self.owns_pg and self._token_ours() and free(PG_PORT), "refusing: port is not free or data dir is not ours"
+        subprocess.run(["pg_ctl", "-D", str(self.pgdata), "-o", f"-p {PG_PORT} -c listen_addresses=127.0.0.1 -c fsync=off",
+                        "-l", str(self.logs / "postgres.log"), "-w", "start"], check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.pg_pid = int((self.pgdata / "postmaster.pid").read_text().splitlines()[0])
 
     def reap_orphan(self) -> bool:
         """Stop and delete the cluster left behind by a dead harness, only while holding the lock and only if its postmaster
@@ -299,10 +367,14 @@ class Stack:
 
     def up(self) -> None:
         self.pg_up()
+        self.proxy = LatencyProxy(PORTS["rtproxy"], PORTS["runtime"])
         self.start_api()
         self.start_runtime()
 
     def down(self) -> None:
+        if self.proxy:
+            self.proxy.close()
+            self.proxy = None
         for name, p in list(self.children.items()):
             try:
                 self.kill_child(name)

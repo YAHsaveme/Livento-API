@@ -191,7 +191,7 @@ def selftest_ownership(base: Path) -> int:
         subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True) if os.name == "nt" else child.kill()
         child.wait(10)
         # A's postmaster outlives A (pg_ctl detaches it); stop exactly that data dir, which this test created.
-        subprocess.run(["pg_ctl", "-D", str(S.CACHE / f"pgdata-{S.PG_PORT}"), "stop", "-m", "immediate"], capture_output=True)
+        res["c2_orphan_reaped_under_lock"] = S.Stack(base / "c2-reaper").reap_orphan()
         b.pg_up()
         res["c2_b_acquired_after_a_died"] = isready() and b._token_ours()
     finally:
@@ -200,10 +200,7 @@ def selftest_ownership(base: Path) -> int:
             if "_ownership_child" in S.cmdline(child.pid):
                 subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True) if os.name == "nt" else child.kill()
             child.wait(10)
-        leftover = S.CACHE / f"pgdata-{S.PG_PORT}"
-        if (leftover / "postmaster.pid").exists():
-            subprocess.run(["pg_ctl", "-D", str(leftover), "stop", "-m", "immediate"], capture_output=True)
-            shutil.rmtree(leftover, ignore_errors=True)
+        S.Stack(base / "c2-reaper").reap_orphan()  # no-op if already reaped or if a live harness holds the lock
     res["c2_cleaned_up"] = not b.pgdata.exists() and S.free(S.PG_PORT)
 
     # (3) failure after pg_up (migrate cannot run) must not leave Postgres running

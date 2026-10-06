@@ -190,6 +190,26 @@ class Stack:
         subprocess.run([os.environ.get("MIGRATE", "migrate"), "-path", "migrations",
                         "-database", dsn("acc_api"), "up"], check=True, stdout=subprocess.DEVNULL, cwd=str(API_ROOT))
 
+    def reap_orphan(self) -> bool:
+        """Stop and delete the cluster left behind by a dead harness, only while holding the lock and only if its postmaster
+        command line is verifiably this port's data directory. Returns False (touching nothing) if the lock is held."""
+        try:
+            self._lock_acquire()
+        except AssertionError:
+            return False
+        try:
+            pidfile = self.pgdata / "postmaster.pid"
+            if pidfile.exists():
+                pid = int(pidfile.read_text().splitlines()[0])
+                if cmdline(pid):
+                    if not self._postmaster_ok(pid):
+                        return False
+                    subprocess.run(["pg_ctl", "-D", str(self.pgdata), "stop", "-m", "immediate"], capture_output=True)
+            shutil.rmtree(self.pgdata, ignore_errors=True)
+            return True
+        finally:
+            self._lock_release()
+
     def pg_down(self) -> None:
         """Stop and delete the cluster only if it is verifiably the one THIS Stack created (token + pid + command line)."""
         try:

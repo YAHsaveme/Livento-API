@@ -74,7 +74,11 @@ func (p *pgRepository) Audit(ctx context.Context, a auditRecord) error {
 	if safeSubject(a.Subject) {
 		subject = a.Subject
 	}
-	_, err := p.audit.Exec(ctx, `INSERT INTO public.platform_admin_audit (subject_id,route,outcome,window_from,window_to,page_limit,page_offset) VALUES ($1,$2,$3,$4,$5,$6,$7)`, subject, a.Route, a.Outcome, from, to, limit, offset)
+	count := a.Count
+	if count < 1 {
+		count = 1
+	}
+	_, err := p.audit.Exec(ctx, `INSERT INTO public.platform_admin_audit (subject_id,route,outcome,window_from,window_to,page_limit,page_offset,event_count) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, subject, a.Route, a.Outcome, from, to, limit, offset, count)
 	return err
 }
 func (p *pgRepository) Dashboard(ctx context.Context, q query, scope string, now time.Time) (dashboard, error) {

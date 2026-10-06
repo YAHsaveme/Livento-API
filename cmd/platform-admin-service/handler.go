@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -31,6 +32,7 @@ type window struct {
 type auditRecord struct {
 	Subject, Route, Outcome string
 	Query                   *query
+	Count                   int // events summarized by a denied_summary row; 0 means a single event
 }
 type repository interface {
 	Dashboard(context.Context, query, string, time.Time) (dashboard, error)
@@ -43,10 +45,94 @@ type handler struct {
 	mu        sync.Mutex
 	rateStart time.Time
 	rates     map[string]int
+	adm       admission
+	denySem   chan struct{} // reserves audit connections for authenticated reads
+}
+
+// Bounded evidence for denied/unauthenticated/rate-limited traffic. These rows are
+// written only within a global and a per-source per-second budget; everything above
+// is counted and later summarized in one denied_summary row per window.
+const (
+	denyGlobalPerSecond = 50
+	denyPerSource       = 20
+	denySummaryWindow   = time.Minute
+	denyConcurrentDB    = 2
+)
+
+type admission struct {
+	mu         sync.Mutex
+	second     time.Time
+	global     int
+	perSource  map[string]int // only admitted sources: at most denyGlobalPerSecond entries
+	suppressed int
+	sumStart   time.Time
+}
+
+// admit reports whether this denied event may be written now, and how many
+// previously suppressed events should be flushed as a summary row.
+func (a *admission) admit(source string, now time.Time) (ok bool, flush int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if sec := now.Truncate(time.Second); !sec.Equal(a.second) {
+		a.second, a.global, a.perSource = sec, 0, map[string]int{}
+	}
+	if a.sumStart.IsZero() {
+		a.sumStart = now
+	}
+	if a.suppressed > 0 && now.Sub(a.sumStart) >= denySummaryWindow {
+		flush, a.suppressed, a.sumStart = a.suppressed, 0, now
+	}
+	if a.global >= denyGlobalPerSecond || a.perSource[source] >= denyPerSource {
+		a.suppressed++
+		return false, flush
+	}
+	a.global++
+	a.perSource[source]++
+	return true, flush
+}
+func (a *admission) addSuppressed(n int) {
+	a.mu.Lock()
+	a.suppressed += n
+	a.mu.Unlock()
+}
+
+// auditBounded never lets unauthenticated, denied or rate-limited traffic exhaust the
+// audit pool or table: over-budget events are counted, not written.
+func (h *handler) auditBounded(ctx context.Context, r *http.Request, a auditRecord) error {
+	source, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		source = r.RemoteAddr
+	}
+	ok, flush := h.adm.admit(source, h.now())
+	if !ok && flush == 0 {
+		return nil
+	}
+	select {
+	case h.denySem <- struct{}{}:
+		defer func() { <-h.denySem }()
+	default:
+		h.adm.addSuppressed(flush + b2i(ok))
+		return nil
+	}
+	if flush > 0 {
+		if err := h.audit(ctx, auditRecord{Route: "unknown", Outcome: "denied_summary", Count: flush}); err != nil {
+			h.adm.addSuppressed(flush)
+		}
+	}
+	if !ok {
+		return nil
+	}
+	return h.audit(ctx, a)
+}
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func newHandler(c adminConfig, r repository, now func() time.Time) *handler {
-	return &handler{cfg: c, repo: r, now: now, rates: map[string]int{}}
+	return &handler{cfg: c, repo: r, now: now, rates: map[string]int{}, denySem: make(chan struct{}, denyConcurrentDB)}
 }
 func safeSubject(s string) bool {
 	id, err := uuid.Parse(s)
@@ -170,7 +256,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	subject, status := h.authenticate(r)
 	if status != 0 {
-		if err := h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "denied"}); err != nil {
+		if err := h.auditBounded(r.Context(), r, auditRecord{Subject: subject, Route: route, Outcome: "denied"}); err != nil {
 			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
 			return
 		}
@@ -179,7 +265,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	now := h.now().UTC()
 	if !h.allowed(subject, now) {
-		if err := h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "rate_limited"}); err != nil {
+		if err := h.auditBounded(r.Context(), r, auditRecord{Subject: subject, Route: route, Outcome: "rate_limited"}); err != nil {
 			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
 			return
 		}

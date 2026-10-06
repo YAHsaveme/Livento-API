@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,16 @@ func seedPG(t *testing.T, p *pgxpool.Pool) {
 	execSQL(t, p, `INSERT INTO live_credit_ledger_entries (tenant_id,business_session_id,runtime_session_id,generation,entry_kind,direction,amount_ms,reason_code,idempotency_key,created_at) VALUES ('10000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000002','runtime-2','current','adjustment','credit',60000,'late_evidence_correction','correction','2026-10-05T03:00:00Z')`)
 	execSQL(t, p, `INSERT INTO moderation_queue_items (id,tenant_id,source_type,subject_type,content_hash,content_text) VALUES ('50000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','chat_message','comment',repeat('a',64),'PRIVATE_VIEWER_COMMENT')`)
 	execSQL(t, p, `INSERT INTO moderation_queue_events (tenant_id,item_id,event_type,to_status,occurred_at) VALUES ('10000000-0000-4000-8000-000000000001','50000000-0000-4000-8000-000000000001','decision','approved','2026-10-05T01:30:00Z')`)
+	// Moderation: manual approval (pending creation + decision, item ...01), automatic block (B), automatic
+	// approval (C) persisted as automated 'created' events, plus an automatic approval later manually rejected (D).
+	for _, it := range []string{"50000000-0000-4000-8000-000000000002", "50000000-0000-4000-8000-000000000003", "50000000-0000-4000-8000-000000000004"} {
+		execSQL(t, p, `INSERT INTO moderation_queue_items (id,tenant_id,source_type,subject_type,content_hash,content_text) VALUES ($1,'10000000-0000-4000-8000-000000000001','chat_message','comment',repeat('b',64),'PRIVATE_VIEWER_COMMENT')`, it)
+	}
+	execSQL(t, p, `INSERT INTO moderation_queue_events (tenant_id,item_id,event_type,to_status,occurred_at) VALUES ('10000000-0000-4000-8000-000000000001','50000000-0000-4000-8000-000000000001','created','pending','2026-10-05T01:29:00Z')`)
+	for _, ev := range [][2]string{{"50000000-0000-4000-8000-000000000002", "blocked"}, {"50000000-0000-4000-8000-000000000003", "approved"}, {"50000000-0000-4000-8000-000000000004", "approved"}} {
+		execSQL(t, p, `INSERT INTO moderation_queue_events (tenant_id,item_id,event_type,to_status,metadata,occurred_at) VALUES ('10000000-0000-4000-8000-000000000001',$1,'created',$2,'{"automated":true}','2026-10-05T01:31:00Z')`, ev[0], ev[1])
+	}
+	execSQL(t, p, `INSERT INTO moderation_queue_events (tenant_id,item_id,event_type,to_status,occurred_at) VALUES ('10000000-0000-4000-8000-000000000001','50000000-0000-4000-8000-000000000004','decision','rejected','2026-10-05T01:32:00Z')`)
 	// Historical outcome cannot make the restarted live session divergent.
 	execSQL(t, p, `UPDATE ai_runtime_sessions SET metadata='{"execution_generation":"restarted"}' WHERE tenant_id='10000000-0000-4000-8000-000000000001'`)
 	execSQL(t, p, `UPDATE stream_sessions SET status='failed' WHERE id='40000000-0000-4000-8000-000000000002'`)
@@ -129,7 +140,7 @@ func TestPlatformAdminPostgres(t *testing.T) {
 	if e := json.Unmarshal(w.Body.Bytes(), &out); e != nil {
 		t.Fatal(e)
 	}
-	for id, value := range map[string]float64{"live_sessions_now": 1, "terminal_ended": 1, "terminal_failed": 1, "control_lost": 1, "runtime_lost": 0, "supervisor_interventions": 1, "business_terminal_divergence": 0, "orphan_egress_count": 1, "active_merchants": 2, "live_credit_minutes_used": 3, "live_credit_adjustments": 1, "moderation_approved": 1, "moderation_blocked": 0, "moderation_rejected": 0} {
+	for id, value := range map[string]float64{"live_sessions_now": 1, "terminal_ended": 1, "terminal_failed": 1, "control_lost": 1, "runtime_lost": 0, "supervisor_interventions": 1, "business_terminal_divergence": 0, "orphan_egress_count": 1, "active_merchants": 2, "live_credit_minutes_used": 3, "live_credit_adjustments": 1, "moderation_approved": 2, "moderation_blocked": 1, "moderation_rejected": 1} {
 		wantValue(t, out, id, value)
 	}
 	if len(out.Merchants.Items) != 1 || out.Merchants.Items[0].ID != "10000000-0000-4000-8000-000000000001" || !out.Merchants.HasMore {
@@ -208,6 +219,33 @@ func TestPlatformAdminPostgres(t *testing.T) {
 		execSQL(t, admin, `REVOKE SELECT ON users FROM platform_admin_test_auditor`)
 		if e := repo.validateRoles(ctx); e != nil {
 			t.Fatal(e)
+		}
+	})
+	t.Run("anonymous_flood_bounded", func(t *testing.T) {
+		clock := fixtureNow
+		fh := newHandler(c, repo, func() time.Time { return clock })
+		sum := func() (rows, events int) {
+			if e := admin.QueryRow(ctx, `SELECT count(*), coalesce(sum(event_count),0) FROM platform_admin_audit WHERE subject_id IS NULL AND outcome IN ('denied','denied_summary')`).Scan(&rows, &events); e != nil {
+				t.Fatal(e)
+			}
+			return
+		}
+		rowsBefore, eventsBefore := sum()
+		for i := 0; i < 600; i++ {
+			if code := floodRequest(fh, "198.51.100."+strconv.Itoa(i%200)+":"+strconv.Itoa(2000+i), ""); code != 401 {
+				t.Fatalf("anonymous: %d", code)
+			}
+		}
+		if rows, _ := sum(); rows-rowsBefore > 100 {
+			t.Fatalf("flood grew audit by %d rows", rows-rowsBefore)
+		}
+		if w := request(fh, "GET", adminPrefix+"dashboard"+fixtureQuery, adminToken(t, c)); w.Code != 200 {
+			t.Fatalf("admin read failed after flood: %d", w.Code)
+		}
+		clock = fixtureNow.Add(2 * denySummaryWindow)
+		floodRequest(fh, "203.0.113.200:1", "")
+		if _, events := sum(); events-eventsBefore != 601 {
+			t.Fatalf("flood not fully evidenced by rows plus summaries: %d", events-eventsBefore)
 		}
 	})
 	t.Run("denials_and_audit_failure", func(t *testing.T) {

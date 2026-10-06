@@ -23,6 +23,8 @@ non-login role, and set `LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL` / `..._AUDIT_
 (different DSNs). Startup is rejected if the reader has excessive privileges.
 Every request is audited (allowed, denied, rate_limited, invalid_request) before data is read;
 if the audit write fails the request returns 503.
+Denied/anonymous/rate-limited events are admission-bounded (at most 50 rows/s globally, 20/s per source address, at most 2 concurrent writers) so a flood cannot exhaust the audit pool or table; excess events are counted in memory and recorded as one `denied_summary` row (`event_count`) per minute. Authenticated allowlisted reads keep their own 30/minute limiter and are never blocked by that bound. A final partial window is summarized on the next request after it elapses (lost if the process stops first).
+Moderation counts include manual decisions and the chat gate's automatic terminal outcomes (`created` events with `automated=true`), never pending creations and never twice for one item.
 
 ## Query
 `from`/`to` RFC3339 (default last 24h, max 31 days), `limit` 1..100 (default 25), `offset` 0..10000.

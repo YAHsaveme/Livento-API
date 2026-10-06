@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -262,5 +263,89 @@ func TestPlatformAdminCostInputs(t *testing.T) {
 	w := request(newHandler(c, &stubRepository{}, time.Now), "GET", adminPrefix+"dashboard", adminToken(t, c))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"cost_inputs":[{"provider":"lemonslice_over_cap","availability":"unknown","value":null`) {
 		t.Fatalf("handler cost_inputs: %s", w.Body.String())
+	}
+}
+
+func auditedEvents(s *stubRepository, outcome string) (rows, events int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.audits {
+		if outcome == "" || a.Outcome == outcome {
+			rows++
+			if a.Count > 0 {
+				events += a.Count
+			} else {
+				events++
+			}
+		}
+	}
+	return
+}
+func floodRequest(h http.Handler, remote, token string) int {
+	r := httptest.NewRequest("GET", adminPrefix+"dashboard", nil)
+	r.RemoteAddr = remote
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Code
+}
+func TestPlatformAdminAnonymousFloodIsBoundedAndAdminStillReads(t *testing.T) {
+	c := testConfig()
+	now := time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)
+	clock := now
+	store := &stubRepository{}
+	h := newHandler(c, store, func() time.Time { return clock })
+	for i := 0; i < 1000; i++ { // 1000 distinct sources, one second
+		if code := floodRequest(h, "198.51.100."+strconv.Itoa(i%250)+":"+strconv.Itoa(1000+i), ""); code != 401 {
+			t.Fatalf("anonymous: %d", code)
+		}
+	}
+	if rows, _ := auditedEvents(store, "denied"); rows > 100 { // must stay far below the 1000 requests (and below pool/table growth)
+		t.Fatalf("anonymous flood wrote %d rows", rows)
+	}
+	if code := floodRequest(h, "203.0.113.9:1", adminToken(t, c)); code != 200 || store.reads != 1 {
+		t.Fatalf("admin read failed during flood: %d", code)
+	}
+	// One source cannot consume the whole global budget.
+	clock = now.Add(2 * time.Second)
+	before, _ := auditedEvents(store, "denied")
+	for i := 0; i < 500; i++ {
+		floodRequest(h, "192.0.2.77:"+strconv.Itoa(i), "")
+	}
+	if after, _ := auditedEvents(store, "denied"); after-before > 30 {
+		t.Fatalf("one source wrote %d rows", after-before)
+	}
+	// Suppressed events are evidenced by one summary row per window; nothing is lost.
+	if rows, _ := auditedEvents(store, "denied_summary"); rows != 0 {
+		t.Fatal("summary before window elapsed")
+	}
+	clock = now.Add(2*time.Second + denySummaryWindow)
+	floodRequest(h, "192.0.2.78:1", "")
+	rows, summarized := auditedEvents(store, "denied_summary")
+	denied, _ := auditedEvents(store, "denied")
+	if rows != 1 || denied+summarized != 1501 {
+		t.Fatalf("expected one summary and 1501 evidenced events, rows=%d denied=%d summarized=%d", rows, denied, summarized)
+	}
+}
+func TestPlatformAdminDeniedAuditSharesNoConnectionsWithAdminReads(t *testing.T) {
+	c := testConfig()
+	store := &stubRepository{}
+	h := newHandler(c, store, time.Now)
+	if cap(h.denySem) < 1 || cap(h.denySem) > 3 { // audit pool has 4 connections; at least one stays reserved
+		t.Fatalf("denied-audit concurrency %d", cap(h.denySem))
+	}
+	for i := 0; i < cap(h.denySem); i++ {
+		h.denySem <- struct{}{} // denied-audit writers are saturated
+	}
+	if code := floodRequest(h, "198.51.100.1:1", ""); code != 401 {
+		t.Fatalf("anonymous: %d", code)
+	}
+	if rows, _ := auditedEvents(store, ""); rows != 0 {
+		t.Fatal("denied audit bypassed the concurrency bound")
+	}
+	if code := floodRequest(h, "203.0.113.9:1", adminToken(t, c)); code != 200 {
+		t.Fatalf("admin read blocked by denied-audit saturation: %d", code)
 	}
 }

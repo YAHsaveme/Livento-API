@@ -174,7 +174,7 @@
       "id": "moderation_blocked",
       "category": "ai_quality",
       "availability": "available",
-      "value": 0,
+      "value": 1,
       "unit": "count",
       "reason": "recorded_moderation_decisions_only"
     },
@@ -182,7 +182,7 @@
       "id": "moderation_approved",
       "category": "ai_quality",
       "availability": "available",
-      "value": 1,
+      "value": 2,
       "unit": "count",
       "reason": "recorded_moderation_decisions_only"
     },
@@ -190,7 +190,7 @@
       "id": "moderation_rejected",
       "category": "ai_quality",
       "availability": "available",
-      "value": 0,
+      "value": 1,
       "unit": "count",
       "reason": "recorded_moderation_decisions_only"
     },

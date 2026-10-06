@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS platform_admin_audit (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     subject_id VARCHAR(128),
     route VARCHAR(64) NOT NULL CHECK (route IN ('dashboard', 'unknown')),
-    outcome VARCHAR(24) NOT NULL CHECK (outcome IN ('allowed', 'denied', 'invalid_request', 'rate_limited', 'unavailable')),
+    outcome VARCHAR(24) NOT NULL CHECK (outcome IN ('allowed', 'denied', 'invalid_request', 'rate_limited', 'unavailable', 'denied_summary')),
+    event_count INTEGER NOT NULL DEFAULT 1 CHECK (event_count BETWEEN 1 AND 1000000000),
     window_from TIMESTAMPTZ,
     window_to TIMESTAMPTZ,
     page_limit INTEGER,
@@ -55,7 +56,7 @@ BEGIN
     EXECUTE format('GRANT SELECT (tenant_id, stream_session_id, state) ON public.session_egress_ledger TO %I', owner_role);
     EXECUTE format('GRANT SELECT (tenant_id, stream_session_id, first_broadcast_at) ON public.p0_media_sessions TO %I', owner_role);
     EXECUTE format('GRANT SELECT (tenant_id, session_id, to_status, occurred_at) ON public.stream_session_status_events TO %I', owner_role);
-    EXECUTE format('GRANT SELECT (event_type, to_status, occurred_at) ON public.moderation_queue_events TO %I', owner_role);
+    EXECUTE format('GRANT SELECT (item_id, event_type, to_status, metadata, occurred_at) ON public.moderation_queue_events TO %I', owner_role);
     EXECUTE format('GRANT SELECT (entry_kind, direction, amount_ms, reason_code, created_at) ON public.live_credit_ledger_entries TO %I', owner_role);
     FOREACH tbl IN ARRAY ARRAY['stream_sessions', 'ai_runtime_sessions', 'ai_runtime_terminal_outcomes', 'session_egress_ledger', 'p0_media_sessions', 'stream_session_status_events', 'moderation_queue_events', 'live_credit_ledger_entries'] LOOP
         EXECUTE format('CREATE POLICY platform_admin_aggregate_select ON public.%I FOR SELECT TO %I USING (true)', tbl, owner_role);
@@ -86,8 +87,17 @@ BEGIN
     FROM public.live_credit_ledger_entries WHERE entry_kind = 'adjustment'
     GROUP BY created_at, CASE WHEN reason_code IN ('late_evidence_correction', 'media_evidence_mismatch', 'missing_corroboration', 'end_not_after_start', 'unbilled_missing_evidence') THEN reason_code ELSE 'redacted_other' END
     UNION ALL
+    -- Manual decisions, plus automatic terminal outcomes the chat gate persists as
+    -- 'created' events (automated=true). Pending creations are never counted, and an
+    -- automatic outcome is skipped when the same item later has a decision event.
     SELECT occurred_at, 'moderation_' || to_status, count(*)::double precision, count(*)
-    FROM public.moderation_queue_events WHERE event_type = 'decision' AND to_status IN ('blocked', 'approved', 'rejected')
+    FROM public.moderation_queue_events e
+    WHERE to_status IN ('blocked', 'approved', 'rejected') AND (
+        event_type = 'decision' OR (
+            event_type = 'created' AND metadata->>'automated' = 'true' AND NOT EXISTS (
+                SELECT 1 FROM public.moderation_queue_events d
+                WHERE d.item_id = e.item_id AND d.event_type = 'decision' AND d.to_status IN ('blocked', 'approved', 'rejected')))
+    )
     GROUP BY occurred_at, to_status;
 
     CREATE VIEW public.platform_admin_snapshot_v1 WITH (security_barrier = true) AS

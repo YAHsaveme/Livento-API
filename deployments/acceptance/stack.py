@@ -68,6 +68,8 @@ class Stack:
         self.pgdata = CACHE / f"pgdata-{PG_PORT}"
         self.children: dict[str, subprocess.Popen] = {}
         self.owns_pg = False
+        self.has_lock = False
+        self.token = secrets.token_hex(16)
         self.pg_pid = 0
         self.wrote_state = False
         self.secrets = {n: secrets.token_hex(24) for n in SECRET_NAMES}
@@ -124,45 +126,105 @@ class Stack:
         c = self._norm(cmdline(pid))
         return "postgres" in c and self._norm(str(self.pgdata)) in c and f"-p {PG_PORT}" in c
 
+    # Identity of the cluster this Stack created: a unique token file inside the data dir (written right after initdb, so a
+    # recreated directory has a different token), the postmaster pid, and an exclusive per-port lock file that is held
+    # through teardown. Teardown acts only on a cluster whose token, pid and command line all match.
+    @property
+    def lock(self) -> Path:
+        return CACHE / f"pgdata-{PG_PORT}.lock"
+
+    def _lock_acquire(self) -> None:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)  # atomic: exactly one winner
+            except FileExistsError:
+                try:
+                    held = json.loads(self.lock.read_text())
+                except (ValueError, OSError):
+                    held = {}
+                live = bool(cmdline(held.get("pg_pid", 0))) if held.get("pg_pid") else bool(cmdline(held.get("harness_pid", 0)))
+                assert not live, f"{self.lock.name} is held by a live harness cluster (pid {held.get('pg_pid') or held.get('harness_pid')}): refusing"
+                self.lock.unlink(missing_ok=True)  # holder's cluster is gone: stale lock
+                continue
+            with os.fdopen(fd, "w") as fh:
+                json.dump({"token": self.token, "harness_pid": os.getpid(), "pg_pid": 0}, fh)
+            self.has_lock = True
+            return
+        raise AssertionError("could not take the postgres lock")
+
+    def _lock_update(self) -> None:
+        self.lock.write_text(json.dumps({"token": self.token, "harness_pid": os.getpid(), "pg_pid": self.pg_pid}))
+
+    def _lock_release(self) -> None:
+        if self.has_lock:
+            try:
+                if json.loads(self.lock.read_text()).get("token") == self.token:  # never remove someone else's lock
+                    self.lock.unlink(missing_ok=True)
+            except (ValueError, OSError):
+                pass
+            self.has_lock = False
+
+    def _token_ours(self) -> bool:
+        try:
+            return (self.pgdata / ".acc-token").read_text() == self.token
+        except OSError:
+            return False
+
     def pg_up(self) -> None:
         # Preflight first: a refusal here must leave whatever is on the port, or in the data dir, untouched.
         assert PG_PORT != 5432, "never 5432"
         assert free(PG_PORT), f"port {PG_PORT} is in use: refusing (another harness or Postgres owns it)"
+        self._lock_acquire()
         pidfile = self.pgdata / "postmaster.pid"
         if pidfile.exists():
             try:
                 live = bool(cmdline(int(pidfile.read_text().splitlines()[0])))
             except (ValueError, IndexError, OSError):
                 live = False
-            assert not live, f"{self.pgdata} belongs to a live postmaster: refusing"
-        if self.pgdata.exists():  # stale directory of a dead run (no live postmaster, port free)
+            if live:
+                self._lock_release()
+                raise AssertionError(f"{self.pgdata} belongs to a live postmaster: refusing")
+        if self.pgdata.exists():  # stale directory of a dead run (no live postmaster, port free, lock was stale)
             shutil.rmtree(self.pgdata)
         subprocess.run(["initdb", "-D", str(self.pgdata), "-U", "livento", "--auth=trust", "-E", "UTF8"],
                        check=True, capture_output=True)
+        (self.pgdata / ".acc-token").write_text(self.token)
         self.owns_pg = True  # from here on this process created the cluster and may stop/delete it
         subprocess.run(["pg_ctl", "-D", str(self.pgdata), "-o", f"-p {PG_PORT} -c listen_addresses=127.0.0.1 -c fsync=off",
                         "-l", str(self.logs / "postgres.log"), "-w", "start"], check=True,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # no inherited pipes
         self.pg_pid = int((self.pgdata / "postmaster.pid").read_text().splitlines()[0])
+        self._lock_update()
         for db in ("acc_api", "acc_runtime"):
             subprocess.run(["createdb", "-h", "127.0.0.1", "-p", str(PG_PORT), "-U", "livento", db], check=True)
         subprocess.run([os.environ.get("MIGRATE", "migrate"), "-path", "migrations",
                         "-database", dsn("acc_api"), "up"], check=True, stdout=subprocess.DEVNULL, cwd=str(API_ROOT))
 
     def pg_down(self) -> None:
-        """Stop and delete the cluster only if this Stack created it AND the postmaster is verifiably ours."""
-        if not self.owns_pg:
-            return
-        pidfile = self.pgdata / "postmaster.pid"
-        if pidfile.exists():
-            pid = int(pidfile.read_text().splitlines()[0])
-            if self._postmaster_ok(pid):
-                subprocess.run(["pg_ctl", "-D", str(self.pgdata), "stop", "-m", "immediate"], capture_output=True)
-            else:
-                print(f"teardown postgres: pid {pid} is not our postmaster; leaving data dir in place", file=sys.stderr)
+        """Stop and delete the cluster only if it is verifiably the one THIS Stack created (token + pid + command line)."""
+        try:
+            if not self.owns_pg:
                 return
-        shutil.rmtree(self.pgdata, ignore_errors=True)
-        self.owns_pg = False
+            if not self.pgdata.exists() or not self._token_ours():
+                print("teardown postgres: data dir is gone or was recreated by another run; leaving it alone", file=sys.stderr)
+                self.owns_pg = False
+                return
+            pidfile = self.pgdata / "postmaster.pid"
+            if pidfile.exists():
+                pid = int(pidfile.read_text().splitlines()[0])
+                if self.pg_pid and pid != self.pg_pid:
+                    print(f"teardown postgres: postmaster pid {pid} is not ours ({self.pg_pid}); leaving it alone", file=sys.stderr)
+                    return
+                if cmdline(pid):
+                    if not self._postmaster_ok(pid):
+                        print(f"teardown postgres: pid {pid} is not our postmaster; leaving data dir in place", file=sys.stderr)
+                        return
+                    subprocess.run(["pg_ctl", "-D", str(self.pgdata), "stop", "-m", "immediate"], capture_output=True)
+            shutil.rmtree(self.pgdata, ignore_errors=True)
+            self.owns_pg = False
+        finally:
+            self._lock_release()
 
     # ---- processes ---------------------------------------------------------------------------
     def spawn(self, name: str, argv: list[str], env: dict[str, str]) -> subprocess.Popen:

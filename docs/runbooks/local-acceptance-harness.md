@@ -107,11 +107,17 @@ with one wrong behaviour injected. A mutation counts as detected only if the sce
 `tenant_leak` and `wrong_answer` inject the wrong behaviour into the doubles, so they prove the assertions can see
 leakage and wrong answers; they are not claims about the Runtime.
 
-## Postgres ownership self-test
+## Postgres ownership
 
-`run.py selftest-ownership` starts one harness cluster, starts a second harness on the same port (it must refuse), and
-checks that the first cluster is still running and intact and is then cleaned up. Teardown only stops and deletes a
-cluster this process created and whose postmaster command line (our data directory, our port) it has verified.
+The harness records the identity of the cluster it creates: a unique token file in the data directory (a recreated
+directory gets a different token), the postmaster pid, and an exclusive per-port lock file held through teardown
+(a lock whose cluster is gone is stale and may be taken over). Teardown stops and deletes a cluster only if token, pid
+and postmaster command line (our data directory, our port) all match; otherwise it leaves everything alone. All setup
+runs inside the cleanup scope, so a failure after Postgres started still stops it.
+
+`run.py selftest-ownership` proves three cases: (1) a second harness on an occupied port is refused and the first cluster
+survives; (2) after A's postmaster dies and B starts on the same directory and port, A's late teardown leaves B intact;
+(3) a forced failure after `pg_up` (missing `migrate`) leaves no Postgres, data directory or lock behind.
 
 ## Known limits and observations
 

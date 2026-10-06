@@ -109,15 +109,16 @@ leakage and wrong answers; they are not claims about the Runtime.
 
 ## Postgres ownership
 
-The harness records the identity of the cluster it creates: a unique token file in the data directory (a recreated
-directory gets a different token), the postmaster pid, and an exclusive per-port lock file held through teardown
-(a lock whose cluster is gone is stale and may be taken over). Teardown stops and deletes a cluster only if token, pid
-and postmaster command line (our data directory, our port) all match; otherwise it leaves everything alone. All setup
-runs inside the cleanup scope, so a failure after Postgres started still stops it.
+Each harness process takes a non-blocking OS-level exclusive lock (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX) on a
+per-port lock file **before anything else** and keeps it for its whole lifetime. The OS drops it when the process dies, so
+there is no stale state, no takeover and no lock-file deletion. If the lock cannot be taken, or the port is busy, the harness
+refuses and touches nothing. It also writes a unique token file into the data directory; teardown stops and deletes a cluster
+only while holding the lock and only if token, postmaster pid and command line (our data directory, our port) all match.
+All setup runs inside the cleanup scope.
 
-`run.py selftest-ownership` proves three cases: (1) a second harness on an occupied port is refused and the first cluster
-survives; (2) after A's postmaster dies and B starts on the same directory and port, A's late teardown leaves B intact;
-(3) a forced failure after `pg_up` (missing `migrate`) leaves no Postgres, data directory or lock behind.
+`run.py selftest-ownership` proves: (0) a busy port is refused and nothing is created; (1) two live harnesses: the second is
+refused and the first stays intact; (2) harness A (a separate process) is killed, its lock vanishes with it and B acquires
+(and B is refused while A is alive); (3) a forced failure after `pg_up` leaves no Postgres or data directory.
 
 ## Known limits and observations
 

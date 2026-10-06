@@ -68,7 +68,7 @@ class Stack:
         self.pgdata = CACHE / f"pgdata-{PG_PORT}"
         self.children: dict[str, subprocess.Popen] = {}
         self.owns_pg = False
-        self.has_lock = False
+        self._lock_fh = None
         self.token = secrets.token_hex(16)
         self.pg_pid = 0
         self.wrote_state = False
@@ -126,44 +126,32 @@ class Stack:
         c = self._norm(cmdline(pid))
         return "postgres" in c and self._norm(str(self.pgdata)) in c and f"-p {PG_PORT}" in c
 
-    # Identity of the cluster this Stack created: a unique token file inside the data dir (written right after initdb, so a
-    # recreated directory has a different token), the postmaster pid, and an exclusive per-port lock file that is held
-    # through teardown. Teardown acts only on a cluster whose token, pid and command line all match.
+    # Identity of the cluster this Stack created: a unique token file in the data dir (a recreated dir gets a new token), the
+    # postmaster pid, and an OS-level exclusive lock on a per-port lock file held by this process for its whole lifetime.
+    # The OS drops the lock when the process dies, so there is no stale state, no takeover and no lock-file deletion.
     @property
     def lock(self) -> Path:
         return CACHE / f"pgdata-{PG_PORT}.lock"
 
     def _lock_acquire(self) -> None:
         CACHE.mkdir(parents=True, exist_ok=True)
-        for _ in range(2):
-            try:
-                fd = os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)  # atomic: exactly one winner
-            except FileExistsError:
-                try:
-                    held = json.loads(self.lock.read_text())
-                except (ValueError, OSError):
-                    held = {}
-                live = bool(cmdline(held.get("pg_pid", 0))) if held.get("pg_pid") else bool(cmdline(held.get("harness_pid", 0)))
-                assert not live, f"{self.lock.name} is held by a live harness cluster (pid {held.get('pg_pid') or held.get('harness_pid')}): refusing"
-                self.lock.unlink(missing_ok=True)  # holder's cluster is gone: stale lock
-                continue
-            with os.fdopen(fd, "w") as fh:
-                json.dump({"token": self.token, "harness_pid": os.getpid(), "pg_pid": 0}, fh)
-            self.has_lock = True
-            return
-        raise AssertionError("could not take the postgres lock")
-
-    def _lock_update(self) -> None:
-        self.lock.write_text(json.dumps({"token": self.token, "harness_pid": os.getpid(), "pg_pid": self.pg_pid}))
+        fh = open(self.lock, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.close()
+            raise AssertionError(f"{self.lock.name} is locked by another live harness: refusing, nothing touched") from None
+        self._lock_fh = fh
 
     def _lock_release(self) -> None:
-        if self.has_lock:
-            try:
-                if json.loads(self.lock.read_text()).get("token") == self.token:  # never remove someone else's lock
-                    self.lock.unlink(missing_ok=True)
-            except (ValueError, OSError):
-                pass
-            self.has_lock = False
+        if self._lock_fh:  # closing the handle releases the OS lock; the file itself is never unlinked
+            self._lock_fh.close()
+            self._lock_fh = None
 
     def _token_ours(self) -> bool:
         try:
@@ -174,8 +162,10 @@ class Stack:
     def pg_up(self) -> None:
         # Preflight first: a refusal here must leave whatever is on the port, or in the data dir, untouched.
         assert PG_PORT != 5432, "never 5432"
-        assert free(PG_PORT), f"port {PG_PORT} is in use: refusing (another harness or Postgres owns it)"
-        self._lock_acquire()
+        self._lock_acquire()  # first: nothing is touched unless this process holds the exclusive lock
+        if not free(PG_PORT):
+            self._lock_release()
+            raise AssertionError(f"port {PG_PORT} is in use: refusing (another Postgres owns it)")
         pidfile = self.pgdata / "postmaster.pid"
         if pidfile.exists():
             try:
@@ -185,7 +175,7 @@ class Stack:
             if live:
                 self._lock_release()
                 raise AssertionError(f"{self.pgdata} belongs to a live postmaster: refusing")
-        if self.pgdata.exists():  # stale directory of a dead run (no live postmaster, port free, lock was stale)
+        if self.pgdata.exists():  # stale directory of a dead run (no live postmaster, port free, lock held by us)
             shutil.rmtree(self.pgdata)
         subprocess.run(["initdb", "-D", str(self.pgdata), "-U", "livento", "--auth=trust", "-E", "UTF8"],
                        check=True, capture_output=True)
@@ -195,7 +185,6 @@ class Stack:
                         "-l", str(self.logs / "postgres.log"), "-w", "start"], check=True,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # no inherited pipes
         self.pg_pid = int((self.pgdata / "postmaster.pid").read_text().splitlines()[0])
-        self._lock_update()
         for db in ("acc_api", "acc_runtime"):
             subprocess.run(["createdb", "-h", "127.0.0.1", "-p", str(PG_PORT), "-U", "livento", db], check=True)
         subprocess.run([os.environ.get("MIGRATE", "migrate"), "-path", "migrations",

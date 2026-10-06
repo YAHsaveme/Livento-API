@@ -125,14 +125,36 @@ async def run(selected: list[str], mutate: str, evidence: Path) -> tuple[dict, S
     return summary, stack
 
 
+def ownership_child(base: Path) -> int:
+    """Helper process for the selftest: owns a cluster (and the OS lock) until it is killed."""
+    st = S.Stack(base / "c2-a")
+    st.pg_up()
+    print("READY", flush=True)
+    time.sleep(600)
+    return 0
+
+
 def selftest_ownership(base: Path) -> int:
-    """Postgres ownership: (1) occupied port is refused and the first cluster survives, (2) a dead cluster's owner cannot
-    stop or delete a successor's cluster on the same dir/port, (3) a failure after pg_up still cleans up."""
+    """Postgres ownership via an OS-level lock held for the harness process's lifetime (no stale state, no takeover)."""
+    import socket
     res: dict = {"label": H.LABEL}
     isready = lambda: subprocess.run(["pg_isready", "-h", "127.0.0.1", "-p", str(S.PG_PORT)], capture_output=True).returncode == 0
     base.mkdir(parents=True, exist_ok=True)
 
-    # (1) second harness on an occupied port
+    # (0) something else already listens on the port: refuse and create nothing
+    probe = S.Stack(base / "c0")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", S.PG_PORT))
+        sock.listen(1)
+        try:
+            probe.pg_up()
+            res["c0_busy_port_refused"] = False
+        except AssertionError:
+            res["c0_busy_port_refused"] = True
+        probe.down()
+    res["c0_nothing_created"] = not probe.pgdata.exists()
+
+    # (1) two live harnesses: the second is refused and touches nothing
     a, b = S.Stack(base / "c1-owner"), S.Stack(base / "c1-intruder")
     try:
         a.pg_up()
@@ -142,25 +164,36 @@ def selftest_ownership(base: Path) -> int:
         except AssertionError as exc:
             res["c1_second_refused"] = True
             res["c1_refusal"] = str(exc)
-        b.down()  # no-op: it never owned anything
-        res["c1_first_intact"] = a.pgdata.exists() and isready() and a._postmaster_ok(a.pg_pid)
+        b.down()
+        res["c1_first_intact"] = a.pgdata.exists() and isready() and a._postmaster_ok(a.pg_pid) and a._token_ours()
     finally:
         a.down()
-    res["c1_first_cleaned_up"] = not a.pgdata.exists() and S.free(S.PG_PORT) and not a.lock.exists()
+    res["c1_first_cleaned_up"] = not a.pgdata.exists() and S.free(S.PG_PORT)
 
-    # (2) A's postmaster dies, B recreates the dir and starts on the same port; A's late teardown must leave B alone
-    a, b = S.Stack(base / "c2-a"), S.Stack(base / "c2-b")
+    # (2) harness A (separate process) is killed; its OS lock vanishes with it, so B acquires; A cannot tear down any more
+    child = subprocess.Popen([sys.executable, str(Path(__file__)), "_ownership_child"], stdout=subprocess.PIPE, text=True,
+                             env=dict(os.environ, ACC_EVIDENCE_DIR=str(base)))
+    b = S.Stack(base / "c2-b")
     try:
-        a.pg_up()
-        subprocess.run(["pg_ctl", "-D", str(a.pgdata), "stop", "-m", "immediate"], capture_output=True)  # A's cluster dies
-        b.pg_up()  # stale lock and dead postmaster: B legitimately takes over the same dir and port
-        res["c2_b_took_over"] = isready() and b.pg_pid != a.pg_pid
-        a.down()
-        res["c2_b_intact_after_a_teardown"] = b.pgdata.exists() and isready() and b._postmaster_ok(b.pg_pid) and b._token_ours() and b.lock.exists()
+        res["c2_child_ready"] = child.stdout.readline().strip() == "READY"
+        try:
+            b.pg_up()
+            res["c2_second_refused_while_a_alive"] = False
+        except AssertionError:
+            res["c2_second_refused_while_a_alive"] = True
+        cl = S.cmdline(child.pid)
+        assert "_ownership_child" in cl, f"refusing to kill {child.pid}: {cl!r}"  # verify it is our helper
+        subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True) if os.name == "nt" else child.kill()
+        child.wait(10)
+        # A's postmaster outlives A (pg_ctl detaches it); stop exactly that data dir, which this test created.
+        subprocess.run(["pg_ctl", "-D", str(S.CACHE / f"pgdata-{S.PG_PORT}"), "stop", "-m", "immediate"], capture_output=True)
+        b.pg_up()
+        res["c2_b_acquired_after_a_died"] = isready() and b._token_ours()
     finally:
         b.down()
-        a.down()
-    res["c2_cleaned_up"] = not b.pgdata.exists() and S.free(S.PG_PORT) and not b.lock.exists()
+        if child.poll() is None:
+            child.kill()
+    res["c2_cleaned_up"] = not b.pgdata.exists() and S.free(S.PG_PORT)
 
     # (3) failure after pg_up (migrate cannot run) must not leave Postgres running
     c = S.Stack(base / "c3-failure")
@@ -179,7 +212,7 @@ def selftest_ownership(base: Path) -> int:
             os.environ.pop("MIGRATE", None)
         else:
             os.environ["MIGRATE"] = old
-    res["c3_no_postgres_left"] = S.free(S.PG_PORT) and not c.pgdata.exists() and not c.lock.exists()
+    res["c3_no_postgres_left"] = S.free(S.PG_PORT) and not c.pgdata.exists()
 
     keys = [k for k in res if k.startswith("c") and isinstance(res[k], bool)]
     res["passed"] = all(res[k] for k in keys)
@@ -224,6 +257,8 @@ def main(argv: list[str]) -> int:
         summary, _ = asyncio.run(run(names, mutate, base))
         print("evidence:", base, "(LOCAL-ONLY)")
         return 0 if summary["passed"] else 1
+    if cmd == "_ownership_child":
+        return ownership_child(base)
     if cmd == "selftest-ownership":
         return selftest_ownership(base)
     if cmd == "mutation-check":

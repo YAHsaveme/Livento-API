@@ -115,6 +115,7 @@ func TestPlatformAdminPostgres(t *testing.T) {
 	}
 	seedPG(t, admin)
 	c := testConfig()
+	c.CostInputs = map[string]string{"lemonslice_over_cap": "0", "llm": "0.0125"} // zero=available, unset=unknown
 	h := newHandler(c, repo, func() time.Time { return fixtureNow })
 	w := request(h, "GET", adminPrefix+"dashboard"+fixtureQuery, adminToken(t, c))
 	if w.Code != 200 {

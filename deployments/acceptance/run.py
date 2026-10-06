@@ -128,9 +128,14 @@ async def run(selected: list[str], mutate: str, evidence: Path) -> tuple[dict, S
 def ownership_child(base: Path) -> int:
     """Helper process for the selftest: owns a cluster (and the OS lock) until it is killed."""
     st = S.Stack(base / "c2-a")
-    st.pg_up()
-    print("READY", flush=True)
-    time.sleep(600)
+    try:
+        if os.environ.get("ACC_SELFTEST_FAIL_CHILD_MIGRATE"):  # selftest hook: force the migrate step to fail
+            os.environ["MIGRATE"] = str(base / "no-such-migrate-binary")
+        st.pg_up()
+        print("READY", flush=True)
+        time.sleep(600)
+    finally:
+        st.down()  # a setup failure (or normal exit) must never leave Postgres running
     return 0
 
 
@@ -191,8 +196,14 @@ def selftest_ownership(base: Path) -> int:
         res["c2_b_acquired_after_a_died"] = isready() and b._token_ours()
     finally:
         b.down()
-        if child.poll() is None:
-            child.kill()
+        if child.poll() is None:  # parent failed early: stop the helper by its own pid (verified) and its cluster
+            if "_ownership_child" in S.cmdline(child.pid):
+                subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True) if os.name == "nt" else child.kill()
+            child.wait(10)
+        leftover = S.CACHE / f"pgdata-{S.PG_PORT}"
+        if (leftover / "postmaster.pid").exists():
+            subprocess.run(["pg_ctl", "-D", str(leftover), "stop", "-m", "immediate"], capture_output=True)
+            shutil.rmtree(leftover, ignore_errors=True)
     res["c2_cleaned_up"] = not b.pgdata.exists() and S.free(S.PG_PORT)
 
     # (3) failure after pg_up (migrate cannot run) must not leave Postgres running
@@ -213,6 +224,14 @@ def selftest_ownership(base: Path) -> int:
         else:
             os.environ["MIGRATE"] = old
     res["c3_no_postgres_left"] = S.free(S.PG_PORT) and not c.pgdata.exists()
+
+    # (4) the helper's own setup fails (forced migrate failure): its cleanup must stop Postgres
+    child = subprocess.Popen([sys.executable, str(Path(__file__)), "_ownership_child"], stdout=subprocess.PIPE, text=True,
+                             env=dict(os.environ, ACC_EVIDENCE_DIR=str(base), ACC_SELFTEST_FAIL_CHILD_MIGRATE="1"))
+    out = child.stdout.read()
+    child.wait(60)
+    res["c4_child_setup_failed"] = "READY" not in out and child.returncode != 0
+    res["c4_no_postgres_left"] = S.free(S.PG_PORT) and not (S.CACHE / f"pgdata-{S.PG_PORT}").exists()
 
     keys = [k for k in res if k.startswith("c") and isinstance(res[k], bool)]
     res["passed"] = all(res[k] for k in keys)

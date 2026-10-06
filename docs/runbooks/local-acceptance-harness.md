@@ -118,7 +118,7 @@ All setup runs inside the cleanup scope.
 
 `run.py selftest-ownership` proves: (0) a busy port is refused and nothing is created; (1) two live harnesses: the second is
 refused and the first stays intact; (2) harness A (a separate process) is killed, its lock vanishes with it and B acquires
-(and B is refused while A is alive); (3) a forced failure after `pg_up` leaves no Postgres or data directory.
+(and B is refused while A is alive); (3) a forced failure after `pg_up` leaves no Postgres or data directory; (4) the killed-harness helper itself has try/finally cleanup, and a forced migrate failure inside it leaves no Postgres.
 
 ## Known limits and observations
 

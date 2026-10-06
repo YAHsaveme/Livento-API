@@ -257,6 +257,8 @@ MUTATIONS = [
     ("outage_skipped", "s16_postgres_outage", "Postgres was actually down"),
     ("claim_success_phases", "s14_runtime_kill_phases", "Runtime loss ended as a durable FAILED record"),
     ("moderation_allow_all", "s17_api_moderation", "gate decision for"),
+    ("web_applied_lie", "s18_web_merchant_journey", "the UI does not claim a new 'applied'"),
+    ("web_outcomes_outage", "s18_web_merchant_journey", "the durable terminal is still shown (failed, runtime lost)"),
 ]
 HARNESS_ERROR = "scenario completed without error"
 

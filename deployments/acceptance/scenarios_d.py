@@ -147,16 +147,12 @@ async def s18_web_merchant_journey(c: Ctx, rec: Rec, mutate: str):
         rec.data["session_storage_keys_workspace_B"] = br.call("eval", js="Object.keys(sessionStorage)")
 
         # ---- 6. durable terminal, one session at a time (the stored binding follows the session on screen) --------------------
-        async def reopen():  # reload the page on the same session and open the command center again
-            br.call("reload")
-            await shown(br, "Quản lý nâng cao", 30000)
-            br.call("clickText", text="Quản lý nâng cao")
-            await asyncio.sleep(0.5)
-            br.call("click", text="Trung tâm điều phối", role="button")
+        async def reopen(ident):  # open the same session again (the Studio strips ?project= from the URL once it is handled)
+            await goto_session(br, ident["tenant_id"], ident["business_session_id"])
 
         # B: normal end while on screen, then reload
         await SC.end_flow(c, rec, b, "end", "normal_end", "closing_started", "web_b")
-        await reopen()
+        await reopen(b)
         ok = await shown(br, "Kết thúc bình thường theo yêu cầu của bạn", 30000)
         t = body(br)
         shot("6-b-ended")
@@ -165,7 +161,7 @@ async def s18_web_merchant_journey(c: Ctx, rec: Rec, mutate: str):
         # A2: same
         await goto_session(br, A, a2["business_session_id"])
         await SC.end_flow(c, rec, a2, "end", "normal_end", "closing_started", "web_a2")
-        await reopen()
+        await reopen(a2)
         ok = await shown(br, "Kết thúc bình thường theo yêu cầu của bạn", 30000)
         t = body(br)
         shot("6-a2-ended")
@@ -177,8 +173,10 @@ async def s18_web_merchant_journey(c: Ctx, rec: Rec, mutate: str):
         st = await until_status(c, a1, {"failed"}, 45)
         t1 = await c.terminal(a1)
         rec.ok("A1: API recorded durable FAILED/runtime_lost after the Runtime was killed", st == "failed" and bool(t1) and t1["failure_class"] == "runtime_lost", terminal=t1)
-        await reopen()
+        gw.outage = mutate == "web_outcomes_outage"  # MUTATION: the outcomes read is answered as unavailable
+        await reopen(a1)
         ok = await shown(br, "Mất kết nối với bộ điều khiển AI", 30000)
+        gw.outage = False
         t = body(br)
         shot("6-a1-failed")
         rec.ok("A1 after reload with the Runtime DOWN: the durable terminal is still shown (failed, runtime lost)", ok and "Thất bại" in t,
@@ -188,9 +186,7 @@ async def s18_web_merchant_journey(c: Ctx, rec: Rec, mutate: str):
 
         # ---- 7. outage and recovery on the session on screen: stop the real ai-connector, then bring it back ----------------
         c.stack.kill_child("ai")
-        if mutate == "web_outcomes_outage":
-            gw.outage = True
-        await reopen()
+        await reopen(a1)
         await asyncio.sleep(8)
         t = body(br)
         shot("7-outage")
@@ -200,8 +196,7 @@ async def s18_web_merchant_journey(c: Ctx, rec: Rec, mutate: str):
         rec.ok("API outage: no outcome of another session and unknown figures stay unknown",
                "Kết thúc bình thường" not in t and ("chưa có số liệu (không phải 0)" in t or "Chưa có số liệu người xem" in t))
         c.stack.restart_service("ai")
-        gw.outage = False
-        await reopen()
+        await reopen(a1)
         ok = await shown(br, "Mất kết nối với bộ điều khiển AI", 40000)
         rec.ok("after the API is back the durable terminal (failed, runtime lost) is shown again", ok)
 

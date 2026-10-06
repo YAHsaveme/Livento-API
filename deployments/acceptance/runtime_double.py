@@ -37,6 +37,7 @@ from backend.config import AppConfig  # noqa: E402
 from unit.test_approved_speech_active import LLM, TTS  # noqa: E402
 
 UNGROUNDED = "Sản phẩm này chữa khỏi mọi bệnh."
+INVENTED = "Chất liệu là cotton hữu cơ một trăm phần trăm, có màu đỏ."
 # Question phrases (never present in any claim text, so the request blob only matches the asked question).
 KINDS = {"giá bao nhiêu": "price", "bảo hành bao lâu": "warranty", "đổi trả được không": "returns", "bao lâu giao": "delivery"}
 
@@ -122,6 +123,7 @@ class FLLM(LLM):
         if self.fault:
             raise RuntimeError("local LLM failure (injected)")
         blob = repr(request)
+        llm_calls.append(time.time())
         llm_log.append({"blob_head": blob[:1500]})
         asked = next((v for k, v in KINDS.items() if k in blob.lower()), "delivery")
         # the claim of the asked kind that the request itself carries (so the answer is for the asked product/tenant)
@@ -131,12 +133,15 @@ class FLLM(LLM):
             self.output = next((c for c in source.claims["delivery"] if c in blob), self.output)
         if self.mode == "ungrounded":
             self.output = UNGROUNDED
+        if self.mode == "invent":  # a model that invents a fact the approved script does not contain
+            self.output = INVENTED
         yield from super().stream_chunks(request, **kwargs)
 
 
 class FTTS(TTS):
     fault = False
     leak = False
+    inject = ""  # mutation: voice this extra text (assertion-strength check for "never voices unknown input")
     delay = 0.0  # seconds per utterance: stretches the program so a comment can arrive mid-stage
 
     def stream_audio(self, chunk, **kwargs):
@@ -146,6 +151,8 @@ class FTTS(TTS):
             other = next((x for x in reversed(spoken) if x["session_id"] != chunk.session_id), None)
             if other:
                 spoken.append({"session_id": chunk.session_id, "text": other["text"], "chunk_id": "leaked", "utterance_id": None})
+        if self.inject:
+            spoken.append({"session_id": chunk.session_id, "text": self.inject, "chunk_id": "injected", "utterance_id": None})
         if self.delay:
             time.sleep(self.delay)
         if self.fault:
@@ -153,14 +160,26 @@ class FTTS(TTS):
         yield from super().stream_audio(chunk, **kwargs)
 
 
+class FBackend(MockRenderBackend):
+    """Mock avatar render backend that can be made to fail (controlled avatar/render fault)."""
+
+    fault = False
+
+    def stream_audio(self, session_id, audio_window):
+        if self.fault:
+            raise RuntimeError("local avatar render failure (injected)")
+        yield from super().stream_audio(session_id, audio_window)
+
+
 source = MultiSource()
 llm_log: list = []
+llm_calls: list = []  # timestamps of every LLM double invocation (retry-storm evidence)
 events: dict[str, list] = {}
 spoken: list = []  # every text handed to the TTS double (what would have been voiced)
 suppressed: dict[str, int] = {}
 dropped_turns: set = set()
 flat: list = []  # TTS double asserts a validated-content event exists before it is asked to voice a chunk
-llm, tts, backend = FLLM(), FTTS(flat), MockRenderBackend()
+llm, tts, backend = FLLM(), FTTS(flat), FBackend()
 # Only external boundaries are doubles; the production lifespan and PG builder stay intact.
 app_factory.v1_engine_manager = lambda _: SimpleNamespace(llm=llm, tts=tts)
 app_factory._build_script_authoring = lambda *_: source
@@ -200,7 +219,7 @@ d.coordinator._hub = d.hub
 @app.get("/fixture")
 async def state(sid: str = ""):
     return {"local_only": True, "events": events.get(sid, [])[-4000:] if sid else [],
-            "tts_texts": [x["text"] for x in spoken if x["session_id"] == sid], "tts_chunks": [x for x in spoken if x["session_id"] == sid], "tts_total": len(spoken), "llm_log": llm_log[-3:],
+            "tts_texts": [x["text"] for x in spoken if x["session_id"] == sid], "tts_chunks": [x for x in spoken if x["session_id"] == sid], "tts_total": len(spoken), "llm_log": llm_log[-3:], "llm_calls": len(llm_calls),
             "tts_sids": sorted({x["session_id"] for x in spoken})[:5], "suppressed": {
                 k: v for k, v in suppressed.items() if k.startswith(sid)} if sid else {}, "terminal_enabled": d.terminal_outcomes is not None,
             "usage_enabled": d.usage_evidence is not None, "r1_enabled": d.runtime_failures is not None}
@@ -215,8 +234,10 @@ async def register(data: dict):
 async def arm(data: dict):
     llm.fault, tts.fault, tts.delay = bool(data.get("llm_fault")), bool(data.get("tts_fault")), float(data.get("tts_delay", 0))
     llm.mode = data.get("llm_mode", "grounded")
+    backend.fault = bool(data.get("avatar_fault"))
     tts.leak = bool(data.get("leak"))
-    return {"local_only": True, "llm_fault": llm.fault, "tts_fault": tts.fault, "tts_delay": tts.delay, "llm_mode": llm.mode}
+    tts.inject = str(data.get("inject", ""))
+    return {"local_only": True, "llm_fault": llm.fault, "tts_fault": tts.fault, "tts_delay": tts.delay, "llm_mode": llm.mode, "avatar_fault": backend.fault}
 
 
 if __name__ == "__main__":

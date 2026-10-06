@@ -76,6 +76,6 @@ test-results/
 !*.tfvars.json.example
 
 # P0-FB-022 local acceptance harness (generated; never commit)
-.acceptance-cache/
+.acceptance-cache*/
 .acceptance-runs/
 __pycache__/

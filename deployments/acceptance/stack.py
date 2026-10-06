@@ -149,7 +149,7 @@ class Stack:
             "USAGE_EVIDENCE_ENABLED": "1", "USAGE_EVIDENCE_URL": url("ai") + "/webhooks/ai/events",
             "LIVE_CREDIT_LEASE_ENFORCEMENT": "1", "RUNTIME_FAILURE_DETECTION_ENABLED": "1", "LIVENTO_P0_RESCUE_COMMANDS": "1",
             "AI_EXECUTION_TERMINAL_ENABLED": "1", "LIVE_CREDIT_ENFORCEMENT": "1", "LIVE_CREDIT_ENABLED": "1",
-            "LIVENTO_FAILURE_SUPERVISOR_ENABLED": "0" if self.mutate == "supervisor_off" else "1",
+            "LIVENTO_FAILURE_SUPERVISOR_ENABLED": "0" if self.mutate.startswith("supervisor_off") else "1",
             "LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED": "0" if self.mutate == "convergence_off" else "1",
             "TERMINAL_CONVERGENCE_INTERVAL": "1s", "LIVENTO_MERCHANT_OUTCOMES_ENABLED": "1",
             "AI_RUNTIME_BASE_URL": url("rtproxy"), "STREAM_SERVICE_URL": url("stream"), "USAGE_SERVICE_URL": url("usage"),

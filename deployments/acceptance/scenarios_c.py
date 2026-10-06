@@ -131,7 +131,7 @@ MOD_CASES = [  # (message, expected gate status)
 OBSERVED_ONLY = [("mua rẻ ở http://evil.example/pay ngay", "observed")]  # plain URLs are not in the phrase rules: recorded, not asserted
 
 
-def run_gate(c: Ctx, rec: Rec, i: dict, cases, mutate: str) -> list[dict]:
+def run_gate(c: Ctx, rec: Rec, i: dict, cases, mutate: str, tag: str) -> list[dict]:
     """Real ChatModerationGate + real rule engine + real Postgres repo, Kafka publisher replaced by an in-process capture."""
     import json
     import os
@@ -149,7 +149,9 @@ def run_gate(c: Ctx, rec: Rec, i: dict, cases, mutate: str) -> list[dict]:
             "received_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
             "metadata": {"platform_account_id": i["binding"]["connected_account_id"], "external_session_id": i["binding"]["external_session_id"]},
         })
-    fin, fout = run / f"gate-in-{i['tenant_id'][:8]}.json", run / f"gate-out-{i['tenant_id'][:8]}.json"
+    # one pair of files per INVOCATION (tag), so a later call never overwrites an earlier one's evidence
+    fin, fout = run / f"gate-in-{tag}-{i['tenant_id'][:8]}.json", run / f"gate-out-{tag}-{i['tenant_id'][:8]}.json"
+    assert not fout.exists(), f"gate output {fout.name} already exists"
     fin.write_text(json.dumps(payloads), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
                                                                   "HOME", "GOTOOLCHAIN", "GOPROXY", "GOPATH", "GOCACHE", "GOFLAGS")}
@@ -172,7 +174,7 @@ async def s17_api_moderation(c: Ctx, rec: Rec, mutate: str):
     c.start(i)
     await c.go_live(i)
     await until(lambda: done(c.fixture_events(sid), "autonomous_opening"), 20, "opening finished")
-    gate = run_gate(c, rec, i, MOD_CASES, mutate)
+    gate = run_gate(c, rec, i, MOD_CASES, mutate, "cases")
     rows = []
     for g in gate:
         row = await c.db.fetchrow("SELECT status FROM moderation_queue_items WHERE id=$1::uuid", g["queue_item_id"])
@@ -190,7 +192,13 @@ async def s17_api_moderation(c: Ctx, rec: Rec, mutate: str):
             runtime_status[g["text"]] = r["events"][0]["status"]
             forwarded.append(g["text"])
     rec.data["forwarded_to_runtime"] = runtime_status
-    obs = run_gate(c, rec, i, OBSERVED_ONLY, "")
+    obs = run_gate(c, rec, i, OBSERVED_ONLY, "", "url-observation")
+    import json as _json
+    kept = sorted(f.name for f in c.stack.run.glob("gate-out-*.json"))
+    n_cases = len(_json.loads((c.stack.run / f"gate-out-cases-{i['tenant_id'][:8]}.json").read_text(encoding="utf-8")))
+    rec.data["retained_gate_outputs"] = kept
+    rec.ok("both moderation invocations are retained separately (six cases kept, URL observation kept)",
+           len(kept) >= 2 and n_cases == len(MOD_CASES) and any("url-observation" in k for k in kept), files=kept, cases=n_cases)
     rec.data["OBSERVATION_plain_url_gate_status"] = {o["text"]: o["status"] for o in obs}  # not asserted: rule coverage note for Anh
     rec.ok("approved comments reached the Runtime as routed", all(v == "routed" for v in runtime_status.values()) and len(runtime_status) == 2, got=runtime_status)
     rec.ok("threat, OTP-phishing and phone-number comments were never forwarded to the Runtime",

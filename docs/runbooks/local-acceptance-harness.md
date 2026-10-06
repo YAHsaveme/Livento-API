@@ -58,9 +58,9 @@ Runtime (or the ai-connector) and bring back only the process the harness itself
 | `s08_two_tenants_products` | two tenants (1 and 3 products) side by side, each with its own marker, product ids, facts, claims and script texts: each tenant voices its own marker and never the other's, no cross-tenant comment/command, separate grants, ending A leaves B live with no record |
 | `s09_runtime_kill` | Runtime process killed mid-session: API supervisor records `FAILED/runtime_lost` once per tenant, business `failed`, record stable |
 | `s10_lease_expiry_stop` | 022-6: a lease that expires without renewal stops the Runtime (`FAILED/control_lost`, business `failed`, one record); a renewed lease keeps the session live. See "022-6 finding" below |
-| `s11_unknown_input` | 022-4: questions about an unknown product (`ZETA-9000`) and an unknown fact (colour/material) with a model that INVENTS facts: approved-speech validation rejects the invention, nothing unsupported is voiced, the session stays live |
+| `s11_unknown_input` | 022-4: two ISOLATED cases (unknown product `ZETA-9000`, then unknown fact colour/material) with a model that INVENTS facts. Each must produce an answer decision correlated by provenance event ids to THOSE comments, that reached the model and was REJECTED by approved-speech validation (content_rejected for the same turn, never spoken). Nothing unsupported is voiced, the session stays live |
 | `s12_llm_avatar_fault` | 022-5: an LLM fault and an avatar/render fault each end the session as one durable `FAILED/runtime_error`, never a success |
-| `s14_runtime_kill_phases` | 022-5: one Runtime kill while four sessions are in prepare (ready, never started), speech, Q&A and closing: each ends `FAILED/runtime_lost` once, never `ended`; restarts the Runtime |
+| `s14_runtime_kill_phases` | 022-5: one Runtime kill issued only after the harness verified an unfinished program turn AND an unfinished Q&A answer turn (TTS in progress) plus a ready-never-started session and an End in progress. All four sessions (prepare, speech, Q&A, closing) must end as exactly one durable `FAILED/runtime_lost` record, never `ended`; a timeout fails; restarts the Runtime |
 | `s15_network_latency` | 022-5: 0.2 s RTT between API and Runtime is tolerated (hold/resume/interrupt applied, session live); 1.2 s RTT (above the 300 ms probe timeout) ends `FAILED/runtime_lost` and the Runtime is fenced, so no split brain |
 | `s16_postgres_outage` | 022-5: Postgres stopped for about 6 s: the merchant command is not reported applied while it is down, the session is neither ended nor failed afterwards, a command applies, and the full End path converges |
 | `s17_api_moderation` | 022-2: the real moderation gate (real rule engine, real Postgres queue repository, Kafka publisher replaced by an in-process capture) approves normal comments, blocks threats and OTP phishing, escalates a phone number; only approved comments are handed to the Runtime; none of the blocked texts reaches TTS. Plain URLs are NOT blocked by the phrase rules (recorded as an observation, not asserted) |
@@ -131,11 +131,14 @@ with one wrong behaviour injected. A mutation counts as detected only if the sce
 | `wrong_answer` | the LLM double answers every question with the delivery claim | `s02_grounded_comment` | answer turn voiced the price claim |
 | `lease_no_expiry` | the probe lease is 10 minutes instead of 2 s | `s10_lease_expiry_stop` | Runtime stopped after lease expiry |
 | `renewal_ignored` | the renewal is never sent | `s10_lease_expiry_stop` | renewed lease kept the session live |
-| `unknown_leak` | the TTS double voices a sentence about the unknown product | `s11_unknown_input` | unknown product was never voiced |
+| `unknown_leak` | after the opening the TTS double voices a sentence about the unknown product | `s11_unknown_input` | unknown product was never voiced |
+| `unknown_comments_dropped` | the unknown-input comments are never sent (the Director has nothing to select) | `s11_unknown_input` | answer decision correlated to THESE comments |
+| `invention_not_rejected` | the model does not invent, so the answer is grounded and spoken | `s11_unknown_input` | REJECTED that answer |
 | `fault_skipped` | LLM/avatar fault never injected, FAILED expected | `s12_llm_avatar_fault` | business session became FAILED |
 | `latency_ignored` | severe latency never applied | `s15_network_latency` | severe latency ... FAILED |
 | `outage_skipped` | Postgres never stopped | `s16_postgres_outage` | Postgres was actually down |
-| `claim_success_phases` | after the kill the speech session is forced to `ended` | `s14_runtime_kill_phases` | Runtime loss ended as a durable FAILED record |
+| `claim_success_phases` | after the kill the speech session is forced to `ended` | `s14_runtime_kill_phases` | Runtime loss ended as a durable FAILED/runtime_lost record |
+| `supervisor_off_phases` | the API failure supervisor is disabled, so even the never-started session gets no record | `s14_runtime_kill_phases` | prepare: Runtime loss ended as a durable FAILED/runtime_lost record |
 | `moderation_allow_all` | the moderation rule engine is replaced by allow-everything | `s17_api_moderation` | gate decision for ... |
 | `web_applied_lie` | the gateway answers the lookup of a never-delivered command as applied | `s18_web_merchant_journey` | the UI does not claim a new 'applied' |
 | `web_outcomes_outage` | the gateway answers the outcomes read as unavailable | `s18_web_merchant_journey` | the durable terminal is still shown (failed, runtime lost) |
@@ -152,8 +155,9 @@ after expiry (poll 1 s) and the API records `FAILED/execution_failed/control_los
 
 ## Observations that are not fixed here
 
-- A rejected `answer_*` decision is re-decided on every tick until the cluster ages out and each retry invokes the LLM (`s11` evidence:
-  `llm_calls_in_window`, `answer_decisions`). Same class as the rejected-`close` loop (022-7, Runtime draft PR); a cost/CPU risk with a real model.
+- With the Runtime at `origin/main`, a rejected `answer_*` decision is re-decided on every tick and each retry invokes the LLM (`s11` evidence: `llm_calls_total`,
+  per-case `llm_calls`; 86-88 re-decisions in 14 s in the earlier probe). Same class as the rejected-`close` loop; the per-cluster back-off for both is in
+  Runtime draft PR justHman/ai-livestream-commerce-vn#80. Run the harness with `LIVENTO_RUNTIME_REF=p0-fb/022b-director-close-backoff` to see it.
 - The moderation phrase rules block `OTP` phishing and threats and escalate phone numbers, but a plain URL is approved (`s17` observation).
 - The Studio resends an unanswered command with the same id a bounded number of times and Chromium may retry a reset connection; the Runtime applies it once
   (idempotent). `s18` asserts one command id and one applied effect.

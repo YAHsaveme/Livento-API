@@ -28,6 +28,7 @@ type adminConfig struct {
 	Secret, Issuer, Audience, Scope, ReadDSN, AuditDSN string
 	Subjects                                           map[string]bool
 	CostInputs                                         map[string]string // raw operator-configured USD/minute by provider; absent or empty = unknown
+	CreditPrice, LowBalanceThreshold                   string            // optional operator values, no default
 	MerchantJWT                                        config.JWTConfig
 }
 
@@ -41,6 +42,8 @@ func loadConfig() adminConfig {
 		ReadDSN:  os.Getenv("LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL"),
 		AuditDSN: os.Getenv("LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL"),
 		Subjects: map[string]bool{}, MerchantJWT: config.LoadJWTConfig(), CostInputs: map[string]string{},
+		CreditPrice:         strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_CREDIT_PRICE_USD_PER_MINUTE")),
+		LowBalanceThreshold: strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOW_BALANCE_THRESHOLD_MINUTES")),
 	}
 	for _, p := range costProviders {
 		c.CostInputs[p] = strings.TrimSpace(os.Getenv(costEnv(p)))
@@ -75,6 +78,11 @@ func (c adminConfig) validate() error {
 	for _, p := range costProviders {
 		if _, _, err := parseCost(c.CostInputs[p]); err != nil {
 			return errors.New("cost input " + costEnv(p) + " must be a finite nonnegative USD/minute number")
+		}
+	}
+	for _, raw := range []string{c.CreditPrice, c.LowBalanceThreshold} {
+		if _, _, err := parseCost(raw); err != nil {
+			return errors.New("business price and threshold must be finite nonnegative configured values")
 		}
 	}
 	if c.ReadDSN == "" || c.AuditDSN == "" || c.ReadDSN == c.AuditDSN {

@@ -33,8 +33,10 @@ BEGIN
 END \$roles\$;
 INSERT INTO platform_admin_audit (route,outcome) VALUES ('unknown','denied');
 SQL
+docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000052_platform_admin_business_metrics.down.sql >/dev/null
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000051_platform_admin_read_model.down.sql >/dev/null
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000051_platform_admin_read_model.up.sql >/dev/null
+docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000052_platform_admin_business_metrics.up.sql >/dev/null
 retained=$(docker exec "$container" psql -X -U postgres -d livento_028_verify -Atc 'SELECT count(*) FROM platform_admin_audit')
 test "$retained" = 1
 export LIVENTO_028_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"

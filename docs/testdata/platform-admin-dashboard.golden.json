@@ -331,6 +331,236 @@
       "value": null,
       "unit": "count",
       "reason": "inbox_intake_is_not_complete_platform_comment_measurement"
+    },
+    {
+      "id": "activation_workspaces",
+      "category": "business",
+      "availability": "available",
+      "value": 0,
+      "unit": "count",
+      "reason": "workspace_creation_cohort_recorded_stages_in_sequence"
+    },
+    {
+      "id": "activation_facebook",
+      "category": "business",
+      "availability": "available",
+      "value": 0,
+      "unit": "count",
+      "reason": "workspace_creation_cohort_recorded_stages_in_sequence"
+    },
+    {
+      "id": "activation_sessions",
+      "category": "business",
+      "availability": "available",
+      "value": 0,
+      "unit": "count",
+      "reason": "workspace_creation_cohort_recorded_stages_in_sequence"
+    },
+    {
+      "id": "activation_first_live",
+      "category": "business",
+      "availability": "available",
+      "value": 0,
+      "unit": "count",
+      "reason": "workspace_creation_cohort_recorded_stages_in_sequence"
+    },
+    {
+      "id": "activation_repeat_live_7d",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "count",
+      "reason": "no_first_live_cohort"
+    },
+    {
+      "id": "live_success_rate",
+      "category": "business",
+      "availability": "available",
+      "value": 50,
+      "unit": "percent",
+      "reason": "successful_ended_over_recorded_terminal_executions",
+      "breakdown": [
+        {
+          "reason": "successful_ended",
+          "value": 1
+        },
+        {
+          "reason": "failed",
+          "value": 1
+        },
+        {
+          "reason": "canceled",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "id": "incident_rate_per_100_lives",
+      "category": "business",
+      "availability": "available",
+      "value": 50,
+      "unit": "percent",
+      "reason": "failed_or_supervisor_terminal_executions_counted_once"
+    },
+    {
+      "id": "successful_lives",
+      "category": "business",
+      "availability": "available",
+      "value": 1,
+      "unit": "count",
+      "reason": "recorded_successful_terminal_executions"
+    },
+    {
+      "id": "credit_exhaustion_share",
+      "category": "business",
+      "availability": "available",
+      "value": 0,
+      "unit": "percent",
+      "reason": "credit_exhausted_over_terminal_executions_that_reached_live"
+    },
+    {
+      "id": "live_duration_median_ms",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "ms",
+      "reason": "on_air_terminal_timestamp_coverage_incomplete"
+    },
+    {
+      "id": "live_duration_p90_ms",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "ms",
+      "reason": "on_air_terminal_timestamp_coverage_incomplete"
+    },
+    {
+      "id": "credit_granted_minutes",
+      "category": "business",
+      "availability": "available",
+      "value": 0,
+      "unit": "minutes",
+      "reason": "recorded_grants_not_paid_sales"
+    },
+    {
+      "id": "credit_usage_minutes_gross",
+      "category": "business",
+      "availability": "available",
+      "value": 4,
+      "unit": "minutes",
+      "reason": "usage_debits_booked_in_window_before_adjustments"
+    },
+    {
+      "id": "credit_adjusted_minutes",
+      "category": "business",
+      "availability": "available",
+      "value": 1,
+      "unit": "minutes",
+      "reason": "signed_adjustment_credits_minus_debits_not_cash_refunds"
+    },
+    {
+      "id": "credit_utilization",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_grant_denominator_in_window"
+    },
+    {
+      "id": "low_balance_merchant_share",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "percent",
+      "reason": "low_balance_threshold_not_configured"
+    },
+    {
+      "id": "top_five_minutes_share",
+      "category": "business",
+      "availability": "available",
+      "value": 100,
+      "unit": "percent",
+      "reason": "top_five_merchants_share_of_booked_usage_debits"
+    },
+    {
+      "id": "orders",
+      "category": "business",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "count",
+      "reason": "no_commerce_audience_or_per_comment_attribution_producer"
+    },
+    {
+      "id": "gmv",
+      "category": "business",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "USD",
+      "reason": "no_commerce_audience_or_per_comment_attribution_producer"
+    },
+    {
+      "id": "comment_to_order_conversion",
+      "category": "business",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_commerce_audience_or_per_comment_attribution_producer"
+    },
+    {
+      "id": "viewers_per_live",
+      "category": "business",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "count",
+      "reason": "no_commerce_audience_or_per_comment_attribution_producer"
+    },
+    {
+      "id": "comment_answered_rate",
+      "category": "business",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_commerce_audience_or_per_comment_attribution_producer"
+    },
+    {
+      "id": "credit_minute_price",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "USD/minute",
+      "reason": "operator_input_not_configured"
+    },
+    {
+      "id": "low_balance_threshold",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "minutes",
+      "reason": "operator_input_not_configured"
+    },
+    {
+      "id": "estimated_cost_per_live_minute",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "USD/minute",
+      "reason": "all_four_cost_inputs_required"
+    },
+    {
+      "id": "estimated_cost_per_successful_live",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "USD",
+      "reason": "configured_costs_and_recorded_usage_and_success_denominator_required"
+    },
+    {
+      "id": "estimated_margin",
+      "category": "business",
+      "availability": "unknown",
+      "value": null,
+      "unit": "USD",
+      "reason": "configured_price_and_all_costs_and_recorded_credit_units_required"
     }
   ],
   "merchants": {
@@ -391,6 +621,16 @@
       "unit": "USD/minute",
       "provenance": "configured_estimate",
       "reason": "cost_input_not_configured"
+    }
+  ],
+  "business_top_merchants": [
+    {
+      "merchant_id": "10000000-0000-4000-8000-000000000001",
+      "minutes": 2
+    },
+    {
+      "merchant_id": "10000000-0000-4000-8000-000000000002",
+      "minutes": 2
     }
   ]
 }

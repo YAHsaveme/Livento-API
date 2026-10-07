@@ -20,10 +20,11 @@ import (
 const adminPrefix = "/api/v1/platform-admin/"
 
 type query struct {
-	From   time.Time `json:"from"`
-	To     time.Time `json:"to"`
-	Limit  int       `json:"limit"`
-	Offset int       `json:"offset"`
+	From                time.Time `json:"from"`
+	To                  time.Time `json:"to"`
+	Limit               int       `json:"limit"`
+	Offset              int       `json:"offset"`
+	LowBalanceThreshold *float64  `json:"-"`
 }
 type window struct {
 	From time.Time `json:"from"`
@@ -298,6 +299,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	q.LowBalanceThreshold, _, _ = parseCost(h.cfg.LowBalanceThreshold)
 	result, err := h.repo.Dashboard(ctx, q, h.cfg.Scope, now)
 	if err != nil {
 		_ = h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "unavailable", Query: &q})
@@ -305,5 +307,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result.CostInputs = h.cfg.costInputs()
+	result.Metrics = append(result.Metrics, configuredBusiness(h.cfg, result.Metrics)...)
 	writeJSON(w, 200, result)
 }

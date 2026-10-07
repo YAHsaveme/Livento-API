@@ -32,12 +32,18 @@ type merchantPage struct {
 	HasMore bool       `json:"has_more"`
 }
 type dashboard struct {
-	GeneratedAt time.Time    `json:"generated_at"`
-	Scope       string       `json:"measurement_scope"`
-	Window      window       `json:"window"`
-	Metrics     []metric     `json:"metrics"`
-	Merchants   merchantPage `json:"merchants"`
-	CostInputs  []costInput  `json:"cost_inputs"`
+	GeneratedAt  time.Time        `json:"generated_at"`
+	Scope        string           `json:"measurement_scope"`
+	Window       window           `json:"window"`
+	Metrics      []metric         `json:"metrics"`
+	Merchants    merchantPage     `json:"merchants"`
+	CostInputs   []costInput      `json:"cost_inputs"`
+	TopMerchants []creditMerchant `json:"business_top_merchants"`
+}
+
+type creditMerchant struct {
+	ID      string  `json:"merchant_id"`
+	Minutes float64 `json:"minutes"`
 }
 
 // costInput is an operator-configured estimate, never observed spend or margin.

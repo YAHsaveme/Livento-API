@@ -12,7 +12,7 @@ import (
 
 type pgRepository struct{ read, audit *pgxpool.Pool }
 
-var safeViews = []string{"platform_admin_events_v1", "platform_admin_snapshot_v1", "platform_admin_merchants_v1"}
+var safeViews = []string{"platform_admin_events_v1", "platform_admin_snapshot_v1", "platform_admin_merchants_v1", "platform_admin_business_cohorts_v1", "platform_admin_business_lives_v1", "platform_admin_business_credits_v1"}
 
 func validateRole(ctx context.Context, p *pgxpool.Pool, kind string) error {
 	// Verify effective privileges, including PUBLIC, column grants, membership
@@ -193,5 +193,11 @@ func (p *pgRepository) Dashboard(ctx context.Context, q query, scope string, now
 		out.Merchants.HasMore = true
 		out.Merchants.Items = out.Merchants.Items[:q.Limit]
 	}
+	business, leaders, err := readBusiness(ctx, tx, q, now)
+	if err != nil {
+		return out, err
+	}
+	out.Metrics = append(out.Metrics, business...)
+	out.TopMerchants = leaders
 	return out, tx.Commit(ctx)
 }

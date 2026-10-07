@@ -217,6 +217,10 @@ func (u *authUsecase) Revoke(ctx context.Context, refreshToken string) error {
 
 // generateTokenPair creates both access and refresh tokens for the given user.
 func (u *authUsecase) generateTokenPair(ctx context.Context, user *domain.User) (*domain.TokenResponse, error) {
+	// Every issuance path, including refresh after rotation, must honor account disablement.
+	if user == nil || !user.IsActive {
+		return nil, ErrAccountDisabled
+	}
 	if strings.TrimSpace(u.cfg.Secret) == "" {
 		return nil, ErrSigningKeyMissing
 	}

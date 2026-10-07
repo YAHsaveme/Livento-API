@@ -89,7 +89,7 @@ type LiveCreditPolicy struct {
 type BillableInput struct {
 	Evidence []LiveCreditEvidence
 	Media    *LiveCreditMedia
-	// LeaseLimit is the end of the identity's contiguous lease chain (the first lapsed gap ends it),
+	// LeaseLimit is the end of the contiguous lease chain applicable to the evidenced start,
 	// nil when none was issued.
 	// Nothing is billed or accrued after it: the Runtime stops at lease expiry.
 	LeaseLimit *time.Time
@@ -132,6 +132,22 @@ type liveCreditView struct {
 	unusable  []LiveCreditInterval
 }
 
+// LiveCreditStart uses the same start as the enforcement bound. A replacement lease can
+// supersede an unused pre-live chain, but can never extend a broadcast before a lapsed gap.
+func LiveCreditStart(evidence []LiveCreditEvidence, media *LiveCreditMedia) time.Time {
+	return liveCreditStart(summarizeLiveCredit(normalizeLiveCreditEvidence(evidence)), media)
+}
+
+func liveCreditStart(view liveCreditView, media *LiveCreditMedia) time.Time {
+	if media != nil {
+		return media.FirstBroadcastAt
+	}
+	if view.fb != nil {
+		return view.fb.OccurredAt
+	}
+	return time.Time{}
+}
+
 func Billable(in BillableInput) BillableResult {
 	ev := normalizeLiveCreditEvidence(in.Evidence)
 	k, gapOpen := gapFreePrefix(ev)
@@ -146,13 +162,7 @@ func Billable(in BillableInput) BillableResult {
 	pre := summarizeLiveCredit(prefix)
 
 	// Upper bound (enforcement): the media start when the API has one, else the Runtime's claim.
-	upperStart := time.Time{}
-	switch {
-	case in.Media != nil:
-		upperStart = in.Media.FirstBroadcastAt
-	case all.fb != nil:
-		upperStart = all.fb.OccurredAt
-	}
+	upperStart := liveCreditStart(all, in.Media)
 	res.Started = !upperStart.IsZero()
 	if !upperStart.IsZero() {
 		end, _ := boundedEnd(all, in.LeaseLimit, in.LostAt, in.Now)

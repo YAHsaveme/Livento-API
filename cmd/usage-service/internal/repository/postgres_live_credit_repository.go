@@ -398,11 +398,10 @@ func (t *liveCreditTx) Observations(ctx context.Context, id domain.LiveCreditIde
 	return media, platform, rows.Err()
 }
 
-// LeaseLimit is the end of the CONTIGUOUS lease chain of the identity: leases in sequence order,
-// stopping at the first lapsed gap (a lease that starts after the previous one's granted_until).
-// Live time inside a gap was never leased (the Runtime stopped at the earlier expiry), so a later
-// replacement lease must not extend billing over it when start evidence arrives late.
-func (t *liveCreditTx) LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error) {
+// LeaseLimit selects the contiguous chain applicable to the evidenced first broadcast.
+// Earlier unused pre-live chains may be skipped. A broadcast before or inside a gap
+// remains capped by the earlier chain; delayed evidence cannot bill an unleased gap.
+func (t *liveCreditTx) LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity, broadcastStart time.Time) (*time.Time, error) {
 	rows, err := t.tx.Query(ctx, `SELECT granted_until, granted_ms FROM live_credit_leases WHERE `+identityWhere+` ORDER BY sequence ASC`, identityArgs(id)...)
 	if err != nil {
 		return nil, err
@@ -417,7 +416,11 @@ func (t *liveCreditTx) LeaseLimit(ctx context.Context, id domain.LiveCreditIdent
 		}
 		start := until.Add(-time.Duration(grantedMS) * time.Millisecond)
 		if limit != nil && start.After(*limit) {
-			break
+			if broadcastStart.IsZero() || broadcastStart.Before(start) {
+				break
+			}
+			// The first broadcast happened under this later chain, not the unused old one.
+			limit = nil
 		}
 		if limit == nil || until.After(*limit) {
 			u := until

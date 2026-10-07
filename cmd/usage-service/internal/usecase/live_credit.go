@@ -160,7 +160,7 @@ type LiveCreditTx interface {
 	// every recorded one per source.
 	RecordObservation(ctx context.Context, id domain.LiveCreditIdentity, source string, at time.Time) error
 	Observations(ctx context.Context, id domain.LiveCreditIdentity) (media, platform []time.Time, err error)
-	LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity) (*time.Time, error)
+	LeaseLimit(ctx context.Context, id domain.LiveCreditIdentity, start time.Time) (*time.Time, error)
 	// SupervisorTerminal (P0-FB-020) reads the API supervisor's terminal record for the identity from
 	// the 019 table inside this tenant transaction. A table that cannot be read is an ERROR
 	// (ErrSupervisorTerminalUnreadable), never "no decision": billing must not silently continue.

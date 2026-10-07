@@ -195,7 +195,7 @@ func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self 
 			if err != nil {
 				return 0, err
 			}
-			limit, err := tx.LeaseLimit(ctx, m.Identity)
+			limit, err := tx.LeaseLimit(ctx, m.Identity, domain.LiveCreditStart(evidence, media))
 			if err != nil {
 				return 0, err
 			}

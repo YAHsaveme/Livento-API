@@ -86,7 +86,7 @@ func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, 
 	if err != nil {
 		return LiveCreditSettleResult{}, err
 	}
-	limit, err := tx.LeaseLimit(ctx, id)
+	limit, err := tx.LeaseLimit(ctx, id, domain.LiveCreditStart(evidence, media))
 	if err != nil {
 		return LiveCreditSettleResult{}, err
 	}

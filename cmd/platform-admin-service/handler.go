@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/middleware"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const adminPrefix = "/api/v1/platform-admin/"
@@ -48,6 +51,9 @@ type handler struct {
 	rates     map[string]int
 	adm       admission
 	denySem   chan struct{} // reserves audit connections for authenticated reads
+	loginMu   sync.Mutex
+	loginMin  time.Time
+	loginFail int
 }
 
 // Bounded evidence for denied/unauthenticated/rate-limited traffic. These rows are
@@ -255,6 +261,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == adminPrefix+"dashboard" {
 		route = "dashboard"
 	}
+	if r.URL.Path == adminPrefix+"login" {
+		h.login(w, r)
+		return
+	}
 	subject, status := h.authenticate(r)
 	if status != 0 {
 		if err := h.auditBounded(r.Context(), r, auditRecord{Subject: subject, Route: route, Outcome: "denied"}); err != nil {
@@ -309,4 +319,76 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	result.CostInputs = h.cfg.costInputs()
 	result.Metrics = append(result.Metrics, configuredBusiness(h.cfg, result.Metrics)...)
 	writeJSON(w, 200, result)
+}
+
+// dummyHash keeps the unknown-email path as slow as the known-email path.
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("livento-dummy-password"), bcrypt.DefaultCost)
+
+const loginFailuresPerMinute = 10
+
+// loginAllowed caps FAILED attempts globally per minute (one operator account, so a
+// global cap is enough; ponytail: add per-source limits if more operators are added).
+func (h *handler) loginAllowed(now time.Time) bool {
+	h.loginMu.Lock()
+	defer h.loginMu.Unlock()
+	if h.loginMin.IsZero() || now.Sub(h.loginMin) >= time.Minute {
+		h.loginMin, h.loginFail = now, 0
+	}
+	return h.loginFail < loginFailuresPerMinute
+}
+func (h *handler) loginFailed() {
+	h.loginMu.Lock()
+	h.loginFail++
+	h.loginMu.Unlock()
+}
+
+// login exchanges the configured operator email and password for the same 15-minute
+// operator token that -issue-token prints. Audit route is "unknown" so no migration is
+// needed; the outcome (allowed/denied/rate_limited) carries the result.
+func (h *handler) login(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.LoginEmail == "" || r.Method != http.MethodPost {
+		http.NotFound(w, r)
+		return
+	}
+	now := h.now().UTC()
+	if !h.loginAllowed(now) {
+		if err := h.auditBounded(r.Context(), r, auditRecord{Route: "unknown", Outcome: "rate_limited"}); err != nil {
+			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
+			return
+		}
+		w.Header().Set("Retry-After", "60")
+		writeError(w, 429, "PLATFORM_ADMIN_RATE_LIMITED")
+		return
+	}
+	var body struct{ Email, Password string }
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || len(body.Password) > 72 {
+		writeError(w, 400, "PLATFORM_ADMIN_INVALID_QUERY")
+		return
+	}
+	hash := []byte(h.cfg.LoginHash)
+	emailOK := subtle.ConstantTimeCompare([]byte(strings.ToLower(strings.TrimSpace(body.Email))), []byte(h.cfg.LoginEmail)) == 1
+	if !emailOK {
+		hash = dummyHash
+	}
+	if bcrypt.CompareHashAndPassword(hash, []byte(body.Password)) != nil || !emailOK {
+		h.loginFailed()
+		if err := h.auditBounded(r.Context(), r, auditRecord{Route: "unknown", Outcome: "denied"}); err != nil {
+			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
+			return
+		}
+		writeError(w, 401, "PLATFORM_ADMIN_LOGIN_FAILED")
+		return
+	}
+	if err := h.audit(r.Context(), auditRecord{Subject: h.cfg.LoginSubject, Route: "unknown", Outcome: "allowed"}); err != nil {
+		writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
+		return
+	}
+	token, err := issueToken(h.cfg, h.cfg.LoginSubject, 15*time.Minute, now)
+	if err != nil {
+		writeError(w, 503, "PLATFORM_ADMIN_DATA_UNAVAILABLE")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"access_token": token, "expires_at": now.Add(15 * time.Minute)})
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/httpserver"
 	"github.com/livento/livento/pkg/middleware"
+	"golang.org/x/crypto/bcrypt"
 )
 
 var version = "dev"
@@ -30,6 +31,7 @@ type adminConfig struct {
 	CostInputs                                         map[string]string // raw operator-configured USD/minute by provider; absent or empty = unknown
 	CreditPrice, LowBalanceThreshold                   string            // optional operator values, no default
 	MerchantJWT                                        config.JWTConfig
+	LoginEmail, LoginHash, LoginSubject                string // optional single operator login; empty LoginEmail = login route off
 }
 
 func loadConfig() adminConfig {
@@ -45,6 +47,9 @@ func loadConfig() adminConfig {
 		CreditPrice:         strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_CREDIT_PRICE_USD_PER_MINUTE")),
 		LowBalanceThreshold: strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOW_BALANCE_THRESHOLD_MINUTES")),
 	}
+	c.LoginEmail = strings.ToLower(strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOGIN_EMAIL")))
+	c.LoginHash = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOGIN_PASSWORD_BCRYPT"))
+	c.LoginSubject = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOGIN_SUBJECT"))
 	for _, p := range costProviders {
 		c.CostInputs[p] = strings.TrimSpace(os.Getenv(costEnv(p)))
 	}
@@ -73,6 +78,11 @@ func (c adminConfig) validate() error {
 	for s := range c.Subjects {
 		if !safeSubject(s) {
 			return errors.New("operator subjects must be opaque UUIDs")
+		}
+	}
+	if c.LoginEmail != "" {
+		if _, err := bcrypt.Cost([]byte(c.LoginHash)); err != nil || !c.Subjects[c.LoginSubject] {
+			return errors.New("operator login needs a bcrypt password hash and an allowlisted subject")
 		}
 	}
 	for _, p := range costProviders {

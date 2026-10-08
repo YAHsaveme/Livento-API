@@ -7,6 +7,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/livento/livento/pkg v0.0.0-00010101000000-000000000000
+	golang.org/x/crypto v0.55.0
 )
 
 require (

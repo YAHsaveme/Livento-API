@@ -135,12 +135,23 @@ func mapLiveKitRoom(host string, room *lkproto.Room, tags map[string]string) *do
 	}
 }
 
+// egressStreamInfos returns the per-output stream results of an egress. LiveKit Cloud fills only the
+// older `stream.info` list (stream_results stays empty), so both are read; without the fallback a
+// running stream looks like it never started.
+func egressStreamInfos(info *lkproto.EgressInfo) []*lkproto.StreamInfo {
+	if results := info.GetStreamResults(); len(results) > 0 {
+		return results
+	}
+	return info.GetStream().GetInfo()
+}
+
 func mapLiveKitEgress(info *lkproto.EgressInfo) *domain.LiveKitEgressInfo {
 	if info == nil {
 		return nil
 	}
-	streams := make([]domain.LiveKitStreamInfo, 0, len(info.GetStreamResults()))
-	for _, stream := range info.GetStreamResults() {
+	infos := egressStreamInfos(info)
+	streams := make([]domain.LiveKitStreamInfo, 0, len(infos))
+	for _, stream := range infos {
 		streams = append(streams, domain.LiveKitStreamInfo{
 			URL:       redactOutputLocation(stream.GetUrl()),
 			StartedAt: unixNanoPtr(stream.GetStartedAt()),

@@ -1,0 +1,210 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/livento/livento/cmd/ai-host-service/internal/domain"
+)
+
+// Runs against a throwaway PostgreSQL that already has migrations 1..N applied:
+//
+//	PRODUCT_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/livento go test ./internal/repository/
+//
+// It skips when the variable is not set, so a plain `go test ./...` stays offline.
+func productTestDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	url := os.Getenv("PRODUCT_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("PRODUCT_TEST_DATABASE_URL not set")
+	}
+	pool, err := pgxpool.New(context.Background(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+type seeded struct{ tenant, other, user, session string }
+
+func seed(t *testing.T, db *pgxpool.Pool) seeded {
+	t.Helper()
+	ctx := context.Background()
+	var s seeded
+	must := func(err error) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(db.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES (gen_random_uuid()::text || '@test.local', 'x') RETURNING id::text`).Scan(&s.user))
+	for _, dst := range []*string{&s.tenant, &s.other} {
+		must(db.QueryRow(ctx, `INSERT INTO tenants (name, slug, created_by) VALUES ('t', gen_random_uuid()::text, $1) RETURNING id::text`, s.user).Scan(dst))
+	}
+	var host, config string
+	must(db.QueryRow(ctx, `INSERT INTO ai_hosts (tenant_id, name) VALUES ($1, 'h') RETURNING id::text`, s.tenant).Scan(&host))
+	must(db.QueryRow(ctx, `INSERT INTO ai_host_configs (ai_host_id, tenant_id, version) VALUES ($1, $2, 1) RETURNING id::text`, host, s.tenant).Scan(&config))
+	must(db.QueryRow(ctx, `
+		INSERT INTO stream_sessions (tenant_id, ai_host_id, ai_host_config_id, title, platform_account_id, scheduled_start_at, status, auto_start)
+		VALUES ($1, $2, $3, 's', 'pending-connection', now() + interval '1 hour', 'draft', false) RETURNING id::text`,
+		s.tenant, host, config).Scan(&s.session))
+	return s
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestProductLifecycleAndTenantIsolation(t *testing.T) {
+	db := productTestDB(t)
+	repo := NewPostgresProductRepository(db)
+	ctx := context.Background()
+	s := seed(t, db)
+
+	p, err := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{
+		Name: ptr("Áo thun"), SKU: ptr("SKU-1"), ShortDescription: ptr("Áo cotton"), PriceVND: ptr(int64(189000)),
+		Stock: ptr(7), Status: ptr(domain.ProductStatusActive),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PriceVND != 189000 || p.Stock != 7 || p.Status != "active" || p.SKU != "SKU-1" {
+		t.Fatalf("created product: %+v", p)
+	}
+	if _, err := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{Name: ptr("Trùng"), SKU: ptr("SKU-1"), PriceVND: ptr(int64(1)), Stock: ptr(0), Status: ptr("active")}); !errors.Is(err, domain.ErrSKUTaken) {
+		t.Fatalf("duplicate sku in the same workspace: %v", err)
+	}
+	// The same SKU is fine in another workspace.
+	if _, err := repo.CreateProduct(ctx, s.other, s.user, domain.ProductInput{Name: ptr("Khác"), SKU: ptr("SKU-1"), PriceVND: ptr(int64(1)), Stock: ptr(0), Status: ptr("active")}); err != nil {
+		t.Fatalf("same sku in another workspace: %v", err)
+	}
+
+	// Update only the price; name and stock stay, an inventory snapshot is not added for a price change.
+	p, err = repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{PriceVND: ptr(int64(199000))})
+	if err != nil || p.PriceVND != 199000 || p.Stock != 7 || p.Name != "Áo thun" {
+		t.Fatalf("price update: %+v %v", p, err)
+	}
+	p, err = repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Stock: ptr(3), SKU: ptr("")})
+	if err != nil || p.Stock != 3 || p.SKU != "" {
+		t.Fatalf("stock update and sku clear: %+v %v", p, err)
+	}
+
+	// Tenant isolation on every read and write.
+	if _, err := repo.GetProduct(ctx, s.other, p.ID); !errors.Is(err, domain.ErrProductNotFound) {
+		t.Fatalf("other workspace must not read: %v", err)
+	}
+	if _, err := repo.UpdateProduct(ctx, s.other, p.ID, domain.ProductInput{Name: ptr("Hack")}); !errors.Is(err, domain.ErrProductNotFound) {
+		t.Fatalf("other workspace must not update: %v", err)
+	}
+	if _, err := repo.CreateClaim(ctx, s.other, p.ID, s.user, "feature", "Một sự thật từ nơi khác"); !errors.Is(err, domain.ErrProductNotFound) {
+		t.Fatalf("other workspace must not add claims: %v", err)
+	}
+	if list, _ := repo.ListProducts(ctx, s.other, true); len(list) != 1 || list[0].Name != "Khác" {
+		t.Fatalf("list is scoped: %+v", list)
+	}
+
+	// Claims: draft first, approval is explicit, editing the wording sends it back to draft.
+	c, err := repo.CreateClaim(ctx, s.tenant, p.ID, s.user, "feature", "Vải cotton, có size S, M, L.")
+	if err != nil || c.Status != "draft" {
+		t.Fatalf("new claim: %+v %v", c, err)
+	}
+	c, err = repo.UpdateClaim(ctx, s.tenant, p.ID, c.ID, domain.ClaimInput{Status: ptr("approved")})
+	if err != nil || c.Status != "approved" {
+		t.Fatalf("approve: %+v %v", c, err)
+	}
+	same, _ := repo.UpdateClaim(ctx, s.tenant, p.ID, c.ID, domain.ClaimInput{Text: ptr(c.Text)})
+	if same.Status != "approved" {
+		t.Fatalf("saving the same wording keeps the approval: %+v", same)
+	}
+	c, err = repo.UpdateClaim(ctx, s.tenant, p.ID, c.ID, domain.ClaimInput{Text: ptr("Vải cotton 100%, có size S, M, L."), Status: ptr("approved")})
+	if err != nil || c.Status != "draft" {
+		t.Fatalf("new wording must be approved again: %+v %v", c, err)
+	}
+	if _, err := repo.UpdateClaim(ctx, s.other, p.ID, c.ID, domain.ClaimInput{Status: ptr("approved")}); !errors.Is(err, domain.ErrClaimNotFound) {
+		t.Fatalf("other workspace must not approve: %v", err)
+	}
+	if got, _ := repo.GetProduct(ctx, s.tenant, p.ID); got.PendingClaims != 1 || got.ApprovedClaims != 0 || len(got.Claims) != 1 {
+		t.Fatalf("claim counts: %+v", got)
+	}
+
+	// Session product set: replace, order, featured first, ownership, lock.
+	p2, _ := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{Name: ptr("Túi vải"), PriceVND: ptr(int64(149000)), Stock: ptr(1), Status: ptr("active")})
+	set, err := repo.SetSessionProducts(ctx, s.tenant, s.session, []string{p2.ID, p.ID})
+	if err != nil || len(set.ProductIDs) != 2 || set.ProductIDs[0] != p2.ID {
+		t.Fatalf("set: %+v %v", set, err)
+	}
+	set, _ = repo.SetSessionProducts(ctx, s.tenant, s.session, []string{p.ID})
+	if len(set.ProductIDs) != 1 || set.ProductIDs[0] != p.ID {
+		t.Fatalf("replace drops the rest: %+v", set)
+	}
+	var featured int
+	_ = db.QueryRow(ctx, `SELECT count(*) FROM stream_session_products WHERE session_id = $1 AND is_featured`, s.session).Scan(&featured)
+	var variant *string
+	_ = db.QueryRow(ctx, `SELECT variant_id::text FROM stream_session_products WHERE session_id = $1`, s.session).Scan(&variant)
+	if featured != 1 || variant == nil {
+		t.Fatalf("featured=%d variant=%v", featured, variant)
+	}
+	if _, err := repo.SetSessionProducts(ctx, s.other, s.session, []string{p.ID}); !errors.Is(err, domain.ErrSessionNotFound) {
+		t.Fatalf("other workspace must not touch the session: %v", err)
+	}
+	foreign, _ := repo.ListProducts(ctx, s.other, true)
+	if _, err := repo.SetSessionProducts(ctx, s.tenant, s.session, []string{foreign[0].ID}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("a product of another workspace must be refused: %v", err)
+	}
+	archived, _ := repo.UpdateProduct(ctx, s.tenant, p2.ID, domain.ProductInput{Status: ptr("archived")})
+	if archived.Status != "archived" {
+		t.Fatal("archive")
+	}
+	if _, err := repo.SetSessionProducts(ctx, s.tenant, s.session, []string{p2.ID}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("an archived product must be refused: %v", err)
+	}
+	if active, _ := repo.ListProducts(ctx, s.tenant, false); len(active) != 1 {
+		t.Fatalf("archived products are hidden by default: %d", len(active))
+	}
+
+	if _, err := db.Exec(ctx, `UPDATE stream_sessions SET status = 'live' WHERE id = $1`, s.session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SetSessionProducts(ctx, s.tenant, s.session, []string{p.ID}); !errors.Is(err, domain.ErrSessionLocked) {
+		t.Fatalf("a live session is locked: %v", err)
+	}
+	if got, _ := repo.GetSessionProducts(ctx, s.tenant, s.session); !got.Locked {
+		t.Fatalf("locked flag: %+v", got)
+	}
+}
+
+// What ai-connector reads for a session must be exactly what this API wrote: approved claims only,
+// with the price from the default variant.
+func TestWrittenCatalogIsWhatTheAIContextReads(t *testing.T) {
+	db := productTestDB(t)
+	repo := NewPostgresProductRepository(db)
+	ctx := context.Background()
+	s := seed(t, db)
+	p, _ := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{Name: ptr("Bình"), PriceVND: ptr(int64(259000)), Stock: ptr(10), Status: ptr("active")})
+	approved, _ := repo.CreateClaim(ctx, s.tenant, p.ID, s.user, "feature", "Bình inox 500ml, nắp xoay.")
+	_, _ = repo.CreateClaim(ctx, s.tenant, p.ID, s.user, "feature", "Một câu chưa được duyệt.")
+	if _, err := repo.UpdateClaim(ctx, s.tenant, p.ID, approved.ID, domain.ClaimInput{Status: ptr("approved")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SetSessionProducts(ctx, s.tenant, s.session, []string{p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	var price string
+	err := db.QueryRow(ctx, `
+		SELECT p.name, v.price_amount::text
+		FROM stream_session_products sp
+		JOIN product_catalog_items p ON p.id = sp.product_id AND p.tenant_id = sp.tenant_id
+		JOIN product_variants v ON v.id = sp.variant_id
+		WHERE sp.tenant_id = $1 AND sp.session_id = $2 AND p.ai_visibility <> 'hidden' AND p.status IN ('active', 'out_of_stock')`,
+		s.tenant, s.session).Scan(&name, &price)
+	if err != nil || name != "Bình" || price != "259000.00" {
+		t.Fatalf("what the AI context query sees: %q %q %v", name, price, err)
+	}
+	var approvedCount int
+	_ = db.QueryRow(ctx, `SELECT count(*) FROM product_claims WHERE tenant_id = $1 AND product_id = $2 AND status = 'approved'`, s.tenant, p.ID).Scan(&approvedCount)
+	if approvedCount != 1 {
+		t.Fatalf("only the approved claim is eligible: %d", approvedCount)
+	}
+}

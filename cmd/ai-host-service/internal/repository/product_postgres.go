@@ -1,0 +1,321 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/livento/livento/cmd/ai-host-service/internal/domain"
+)
+
+// Every statement filters by tenant_id itself. The database role used in the dev environment is a
+// superuser, so row-level security is not a safety net here.
+type postgresProductRepo struct {
+	db *pgxpool.Pool
+}
+
+func NewPostgresProductRepository(db *pgxpool.Pool) domain.ProductRepository {
+	return &postgresProductRepo{db: db}
+}
+
+const productSelect = `
+	SELECT p.id::text, COALESCE(p.sku, ''), p.name, p.short_description, p.description,
+	       COALESCE(p.brand, ''), COALESCE(p.category, ''), p.status,
+	       COALESCE(v.price_amount, 0)::bigint, COALESCE(v.inventory_quantity, 0),
+	       (SELECT count(*) FROM product_claims c WHERE c.tenant_id = p.tenant_id AND c.product_id = p.id AND c.status = 'approved'),
+	       (SELECT count(*) FROM product_claims c WHERE c.tenant_id = p.tenant_id AND c.product_id = p.id AND c.status = 'draft'),
+	       p.created_at, p.updated_at
+	FROM product_catalog_items p
+	LEFT JOIN LATERAL (
+		SELECT price_amount, inventory_quantity FROM product_variants
+		WHERE tenant_id = p.tenant_id AND product_id = p.id
+		ORDER BY created_at ASC LIMIT 1
+	) v ON TRUE`
+
+func scanProduct(row pgx.Row, tenantID string) (*domain.Product, error) {
+	p := &domain.Product{TenantID: tenantID}
+	err := row.Scan(&p.ID, &p.SKU, &p.Name, &p.ShortDescription, &p.Description, &p.Brand, &p.Category,
+		&p.Status, &p.PriceVND, &p.Stock, &p.ApprovedClaims, &p.PendingClaims, &p.CreatedAt, &p.UpdatedAt)
+	return p, err
+}
+
+func isUnique(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func (r *postgresProductRepo) CreateProduct(ctx context.Context, tenantID, actorID string, in domain.ProductInput) (*domain.Product, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	var id string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO product_catalog_items
+		  (tenant_id, sku, name, short_description, ai_summary, description, brand, category, status, language, ai_visibility, created_by)
+		VALUES ($1, NULLIF($2::text, ''), $3, COALESCE($4::text, ''), COALESCE($4::text, ''), COALESCE($5::text, ''),
+		        NULLIF($6::text, ''), NULLIF($7::text, ''), $8, 'vi', 'full', NULLIF($9::text, '')::uuid)
+		RETURNING id::text`,
+		tenantID, in.SKU, *in.Name, in.ShortDescription, in.Description, in.Brand, in.Category, *in.Status, actorID).Scan(&id)
+	if err != nil {
+		if isUnique(err) {
+			return nil, domain.ErrSKUTaken
+		}
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `
+		INSERT INTO product_variants (tenant_id, product_id, name, price_amount, currency, inventory_quantity)
+		VALUES ($1, $2, 'Mặc định', $3, 'VND', $4)`, tenantID, id, *in.PriceVND, *in.Stock); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `
+		INSERT INTO product_inventory_snapshots (tenant_id, product_id, source, available_quantity)
+		VALUES ($1, $2, 'manual', $3)`, tenantID, id, *in.Stock); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.GetProduct(ctx, tenantID, id)
+}
+
+func (r *postgresProductRepo) UpdateProduct(ctx context.Context, tenantID, productID string, in domain.ProductInput) (*domain.Product, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE product_catalog_items SET
+		  name = COALESCE($3::text, name),
+		  sku = CASE WHEN $4::text IS NULL THEN sku ELSE NULLIF($4::text, '') END,
+		  short_description = COALESCE($5::text, short_description),
+		  ai_summary = COALESCE($5::text, ai_summary),
+		  description = COALESCE($6::text, description),
+		  brand = CASE WHEN $7::text IS NULL THEN brand ELSE NULLIF($7::text, '') END,
+		  category = CASE WHEN $8::text IS NULL THEN category ELSE NULLIF($8::text, '') END,
+		  status = COALESCE($9::text, status)
+		WHERE tenant_id = $1 AND id = $2`,
+		tenantID, productID, in.Name, in.SKU, in.ShortDescription, in.Description, in.Brand, in.Category, in.Status)
+	if err != nil {
+		if isUnique(err) {
+			return nil, domain.ErrSKUTaken
+		}
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, domain.ErrProductNotFound
+	}
+	if in.PriceVND != nil || in.Stock != nil {
+		tag, err = tx.Exec(ctx, `
+			UPDATE product_variants SET
+			  price_amount = COALESCE($3::numeric, price_amount),
+			  inventory_quantity = COALESCE($4::int, inventory_quantity)
+			WHERE id = (SELECT id FROM product_variants WHERE tenant_id = $1 AND product_id = $2 ORDER BY created_at ASC LIMIT 1)
+			  AND tenant_id = $1`, tenantID, productID, in.PriceVND, in.Stock)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() == 0 { // a product created outside this API has no variant yet
+			if _, err = tx.Exec(ctx, `
+				INSERT INTO product_variants (tenant_id, product_id, name, price_amount, currency, inventory_quantity)
+				VALUES ($1, $2, 'Mặc định', COALESCE($3::numeric, 0), 'VND', COALESCE($4::int, 0))`,
+				tenantID, productID, in.PriceVND, in.Stock); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if in.Stock != nil {
+		if _, err = tx.Exec(ctx, `
+			INSERT INTO product_inventory_snapshots (tenant_id, product_id, source, available_quantity)
+			VALUES ($1, $2, 'manual', $3)`, tenantID, productID, *in.Stock); err != nil {
+			return nil, err
+		}
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.GetProduct(ctx, tenantID, productID)
+}
+
+func (r *postgresProductRepo) ListProducts(ctx context.Context, tenantID string, includeArchived bool) ([]*domain.Product, error) {
+	rows, err := r.db.Query(ctx, productSelect+`
+		WHERE p.tenant_id = $1 AND ($2 OR p.status <> 'archived')
+		ORDER BY p.created_at DESC LIMIT 500`, tenantID, includeArchived)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	products := []*domain.Product{}
+	for rows.Next() {
+		p, err := scanProduct(rows, tenantID)
+		if err != nil {
+			return nil, err
+		}
+		products = append(products, p)
+	}
+	return products, rows.Err()
+}
+
+func (r *postgresProductRepo) GetProduct(ctx context.Context, tenantID, productID string) (*domain.Product, error) {
+	p, err := scanProduct(r.db.QueryRow(ctx, productSelect+` WHERE p.tenant_id = $1 AND p.id = $2`, tenantID, productID), tenantID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrProductNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT id::text, product_id::text, claim_type, claim_text, status, created_at, updated_at
+		FROM product_claims
+		WHERE tenant_id = $1 AND product_id = $2 AND status <> 'archived'
+		ORDER BY created_at ASC LIMIT 200`, tenantID, productID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	p.Claims = []domain.Claim{}
+	for rows.Next() {
+		var c domain.Claim
+		if err := rows.Scan(&c.ID, &c.ProductID, &c.Type, &c.Text, &c.Status, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		p.Claims = append(p.Claims, c)
+	}
+	return p, rows.Err()
+}
+
+const claimReturning = ` RETURNING id::text, product_id::text, claim_type, claim_text, status, created_at, updated_at`
+
+func (r *postgresProductRepo) CreateClaim(ctx context.Context, tenantID, productID, actorID, claimType, text string) (*domain.Claim, error) {
+	var c domain.Claim
+	err := r.db.QueryRow(ctx, `
+		INSERT INTO product_claims (tenant_id, product_id, claim_type, claim_text, status, locale, created_by)
+		SELECT $1, $2, $3, $4, 'draft', 'vi', NULLIF($5::text, '')::uuid
+		WHERE EXISTS (SELECT 1 FROM product_catalog_items WHERE tenant_id = $1 AND id = $2)`+claimReturning,
+		tenantID, productID, claimType, text, actorID).
+		Scan(&c.ID, &c.ProductID, &c.Type, &c.Text, &c.Status, &c.CreatedAt, &c.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrProductNotFound
+	}
+	return &c, err
+}
+
+func (r *postgresProductRepo) UpdateClaim(ctx context.Context, tenantID, productID, claimID string, in domain.ClaimInput) (*domain.Claim, error) {
+	var c domain.Claim
+	err := r.db.QueryRow(ctx, `
+		UPDATE product_claims SET
+		  claim_type = COALESCE($4::text, claim_type),
+		  status = CASE WHEN $5::text IS NOT NULL AND $5::text <> claim_text THEN 'draft' ELSE COALESCE($6::text, status) END,
+		  claim_text = COALESCE($5::text, claim_text)
+		WHERE tenant_id = $1 AND product_id = $2 AND id = $3`+claimReturning,
+		tenantID, productID, claimID, in.Type, in.Text, in.Status).
+		Scan(&c.ID, &c.ProductID, &c.Type, &c.Text, &c.Status, &c.CreatedAt, &c.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrClaimNotFound
+	}
+	return &c, err
+}
+
+// Once a session is ready or running, the facts it was prepared with must not change under it.
+var lockedSessionStatuses = map[string]bool{
+	"ready": true, "live": true, "paused": true, "ending": true, "ended": true, "canceled": true, "failed": true,
+}
+
+func (r *postgresProductRepo) GetSessionProducts(ctx context.Context, tenantID, sessionID string) (*domain.SessionProducts, error) {
+	var status string
+	err := r.db.QueryRow(ctx, `SELECT status FROM stream_sessions WHERE tenant_id = $1 AND id = $2`, tenantID, sessionID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrSessionNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return r.sessionProducts(ctx, r.db, tenantID, sessionID, lockedSessionStatuses[status])
+}
+
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func (r *postgresProductRepo) sessionProducts(ctx context.Context, q querier, tenantID, sessionID string, locked bool) (*domain.SessionProducts, error) {
+	rows, err := q.Query(ctx, `
+		SELECT product_id::text FROM stream_session_products
+		WHERE tenant_id = $1 AND session_id = $2
+		ORDER BY display_order ASC, created_at ASC`, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := &domain.SessionProducts{SessionID: sessionID, ProductIDs: []string{}, Locked: locked}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out.ProductIDs = append(out.ProductIDs, id)
+	}
+	return out, rows.Err()
+}
+
+func (r *postgresProductRepo) SetSessionProducts(ctx context.Context, tenantID, sessionID string, productIDs []string) (*domain.SessionProducts, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	var status string
+	err = tx.QueryRow(ctx, `SELECT status FROM stream_sessions WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, sessionID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrSessionNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if lockedSessionStatuses[status] {
+		return nil, domain.ErrSessionLocked
+	}
+	if len(productIDs) > 0 {
+		var found int
+		if err = tx.QueryRow(ctx, `
+			SELECT count(*) FROM product_catalog_items
+			WHERE tenant_id = $1 AND id::text = ANY($2::text[]) AND status <> 'archived'`, tenantID, productIDs).Scan(&found); err != nil {
+			return nil, err
+		}
+		if found != len(productIDs) {
+			return nil, fmt.Errorf("%w: a product does not exist or is archived", domain.ErrProductInvalid)
+		}
+	}
+	if _, err = tx.Exec(ctx, `
+		DELETE FROM stream_session_products
+		WHERE tenant_id = $1 AND session_id = $2 AND NOT (product_id::text = ANY($3::text[]))`, tenantID, sessionID, productIDs); err != nil {
+		return nil, err
+	}
+	for index, id := range productIDs {
+		if _, err = tx.Exec(ctx, `
+			INSERT INTO stream_session_products (tenant_id, session_id, product_id, variant_id, display_order, is_featured)
+			VALUES ($1, $2, $3::uuid,
+			        (SELECT id FROM product_variants WHERE tenant_id = $1 AND product_id = $3::uuid ORDER BY created_at ASC LIMIT 1),
+			        $4, $5)
+			ON CONFLICT (tenant_id, session_id, product_id)
+			DO UPDATE SET display_order = EXCLUDED.display_order, is_featured = EXCLUDED.is_featured, variant_id = EXCLUDED.variant_id`,
+			tenantID, sessionID, id, index, index == 0); err != nil {
+			return nil, err
+		}
+	}
+	result, err := r.sessionProducts(ctx, tx, tenantID, sessionID, false)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return result, nil
+}

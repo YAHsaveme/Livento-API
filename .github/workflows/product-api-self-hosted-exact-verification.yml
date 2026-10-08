@@ -1,0 +1,923 @@
+name: Product catalog API Self-Hosted Exact-Head Verification
+
+on:
+  push:
+    branches:
+      - ci/product-api-self-hosted-exact-verification
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: product-api-self-hosted-exact-verification-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOFLAGS: -mod=readonly
+  CANDIDATE_SHA: 73b0fae62ddedbb4d1b1360b7d146ae90f3f92e4
+
+jobs:
+
+  runner-preflight:
+    name: Runner Infrastructure Preflight
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - name: Record runner identity and diagnose required infrastructure
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME"
+          for tool in bash git python3 docker gcc openssl; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "Missing required self-hosted runner tool: $tool" >&2
+              exit 1
+            fi
+          done
+          gcc --version
+          docker version
+          docker info >/dev/null
+          docker compose version
+
+  format-and-contracts:
+    name: Format and Contracts
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Check gofmt
+        shell: bash
+        run: |
+          set -euo pipefail
+          files="$(gofmt -l ./pkg ./cmd)"
+          if [ -n "$files" ]; then
+            echo "Files need gofmt:"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: Check module manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for module in pkg cmd/*; do
+            if [ ! -f "${module}/go.mod" ]; then
+              continue
+            fi
+            echo "Checking ${module}"
+            (
+              cd "${module}"
+              GOFLAGS='' GOWORK=off go mod tidy -diff
+            )
+          done
+
+      - name: Verify repository boundaries and module registration
+        run: python3 scripts/verify-repository-structure.py
+
+      - name: Verify API and Runtime operation contracts without running AI
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-ai-contracts.py
+          python3 scripts/sync-runtime-operations-contract.py --check
+
+  compose:
+    name: Compose Config
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Validate Compose configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose --env-file .env.example config --quiet
+          docker compose \
+            --env-file deployments/observability/.env.example \
+            --file deployments/observability/compose.yaml \
+            config --quiet
+
+  secret-scan:
+    name: Secret Scan
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Scan Git history without network access
+        run: >-
+          docker run --rm --network none
+          --volume "$PWD:/repo:ro"
+          zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+          git --redact --no-banner /repo
+
+  ai-connector-service-test:
+    name: Test (ai-connector-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet ai-connector-service
+        working-directory: cmd/ai-connector-service
+        run: go vet ./...
+
+      - name: Scan reachable Go vulnerabilities
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.work
+          work-dir: cmd/ai-connector-service
+          go-package: ./...
+
+      - name: Linux ai-connector-service tests with race detector
+        working-directory: cmd/ai-connector-service
+        run: go test -race -count=1 -cover ./...
+
+  stream-service-test:
+    name: Test (stream-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet stream-service
+        working-directory: cmd/stream-service
+        run: go vet ./...
+
+      - name: Scan reachable Go vulnerabilities
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.work
+          work-dir: cmd/stream-service
+          go-package: ./...
+
+      - name: Linux stream-service tests with race detector
+        working-directory: cmd/stream-service
+        run: go test -race -count=1 -cover ./...
+
+  build-ai-connector-service:
+    name: Build (ai-connector-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: ai-connector-service-test
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Build Linux ai-connector-service binary
+        working-directory: cmd/ai-connector-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../../build
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -trimpath \
+            -ldflags="-s -w -X main.version=${CANDIDATE_SHA}" \
+            -o ../../build/ai-connector-service .
+          test -s ../../build/ai-connector-service
+
+      - name: Upload service binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ai-connector-service-linux-amd64-${{ env.CANDIDATE_SHA }}
+          path: build/ai-connector-service
+          if-no-files-found: error
+          retention-days: 7
+
+  build-stream-service:
+    name: Build (stream-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: stream-service-test
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Build Linux stream-service binary
+        working-directory: cmd/stream-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../../build
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -trimpath \
+            -ldflags="-s -w -X main.version=${CANDIDATE_SHA}" \
+            -o ../../build/stream-service .
+          test -s ../../build/stream-service
+
+      - name: Upload service binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: stream-service-linux-amd64-${{ env.CANDIDATE_SHA }}
+          path: build/stream-service
+          if-no-files-found: error
+          retention-days: 7
+
+  docker-ai-connector-service:
+    name: Docker Build (ai-connector-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: ai-connector-service-test
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Build Linux ai-connector-service images
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            SERVICE_NAME=ai-connector-service
+            VERSION=${{ env.CANDIDATE_SHA }}
+          push: false
+          load: false
+          platforms: linux/amd64,linux/arm64
+          tags: livento/ai-connector-service:${{ env.CANDIDATE_SHA }}
+
+  docker-stream-service:
+    name: Docker Build (stream-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: stream-service-test
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Build Linux stream-service images
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            SERVICE_NAME=stream-service
+            VERSION=${{ env.CANDIDATE_SHA }}
+          push: false
+          load: false
+          platforms: linux/amd64,linux/arm64
+          tags: livento/stream-service:${{ env.CANDIDATE_SHA }}
+
+  pkg-test:
+    name: Test (pkg incl. safeerr)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet and test pkg
+        working-directory: pkg
+        run: |
+          go vet ./...
+          go test -race -count=1 -cover ./...
+
+
+  postgres-suites:
+    name: PostgreSQL Suites (stream, ai-connector, moderation) with migration chain 52
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Provision isolated disposable PostgreSQL server with the test databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="p0-fb-019s3-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run --detach --rm \
+            --name "$container" \
+            --publish 127.0.0.1::5432 \
+            --env POSTGRES_DB=postgres \
+            --env POSTGRES_USER=postgres \
+            --env POSTGRES_PASSWORD="$password" \
+            postgres:16-alpine >/dev/null
+          port="$(docker port "$container" 5432/tcp | head -n1 | sed -E 's/.*:([0-9]+)$/\1/')"
+          test -n "$port"
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 30 ]; then docker logs "$container" >&2 || true; exit 1; fi
+            sleep 1
+          done
+          for db in livento_016_test livento_find1_test livento_p0_fb_012_test livento_ai_request_test livento_webhook_test livento_facebook_comment_test livento_moderation_test; do
+            docker exec -e PGPASSWORD="$password" "$container" createdb -U postgres "$db"
+          done
+          ownerpw="$(openssl rand -hex 24)"
+          echo "::add-mask::$ownerpw"
+          # P0-FB-010 suite: a non-superuser, non-BYPASSRLS CREATEROLE owner migrates and owns livento_p010_test.
+          docker exec -e PGPASSWORD="$password" "$container" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE l010_owner LOGIN CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '$ownerpw'" \
+            -c "CREATE DATABASE livento_p010_test OWNER l010_owner" >/dev/null
+          o19pw="$(openssl rand -hex 24)"
+          a19pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$o19pw"
+          echo "::add-mask::$a19pw"
+          # P0-FB-019 suite: non-superuser owner migrates livento_019_test; a separate least-privilege app role.
+          docker exec -e PGPASSWORD="$password" "$container" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE l019_owner LOGIN CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '$o19pw'" \
+            -c "CREATE ROLE l019_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$a19pw'" \
+            -c "CREATE DATABASE livento_019_test OWNER l019_owner" >/dev/null
+          base="postgres://postgres:${password}@127.0.0.1:${port}"
+          {
+            printf 'P0_FB_019_POSTGRES_CONTAINER=%s\n' "$container"
+            printf 'P0_FB_019_PG_PASSWORD=%s\n' "$password"
+            printf 'P0_FB_019_BASE_URL=%s\n' "$base"
+            printf 'P0_FB_019_OWNER_PW=%s\n' "$ownerpw"
+            printf 'P0_FB_019_PORT=%s\n' "$port"
+            printf 'P0_FB_019_L019_OWNER_PW=%s\n' "$o19pw"
+            printf 'LIVENTO_019_TEST_DATABASE_URL=%s/livento_019_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_019_TEST_OWNER_DATABASE_URL=postgres://l019_owner:%s@127.0.0.1:%s/livento_019_test?sslmode=disable\n' "$o19pw" "$port"
+            printf 'LIVENTO_019_TEST_APP_DATABASE_URL=postgres://l019_app:%s@127.0.0.1:%s/livento_019_test?sslmode=disable\n' "$a19pw" "$port"
+            printf 'LIVENTO_P010_TEST_DATABASE_URL=postgres://l010_owner:%s@127.0.0.1:%s/livento_p010_test?sslmode=disable\n' "$ownerpw" "$port"
+            printf 'LIVENTO_016_TEST_DATABASE_URL=%s/livento_016_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_FIND1_TEST_DATABASE_URL=%s/livento_find1_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_STREAM_TEST_DATABASE_URL=%s/livento_p0_fb_012_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_AI_REQUEST_TEST_DATABASE_URL=%s/livento_ai_request_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_WEBHOOK_TEST_DATABASE_URL=%s/livento_webhook_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_FACEBOOK_COMMENT_TEST_DATABASE_URL=%s/livento_facebook_comment_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_MODERATION_TEST_DATABASE_URL=%s/livento_moderation_test?sslmode=disable\n' "$base"
+          } >> "$GITHUB_ENV"
+
+      - name: Apply the full migration chain (up, down 1, up 1) with golang-migrate
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOWORK=off GOBIN="$RUNNER_TEMP/bin" go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1
+          m="$RUNNER_TEMP/bin/migrate"
+          ver() { "$m" -path ./migrations -database "$1" version 2>&1 | tr -d '\r'; }
+          check() {
+            url="$1"
+            "$m" -path ./migrations -database "$url" up
+            test "$(ver "$url")" = "52"
+            "$m" -path ./migrations -database "$url" down 1
+            test "$(ver "$url")" = "51"
+            "$m" -path ./migrations -database "$url" up 1
+            test "$(ver "$url")" = "52"
+          }
+          check "${P0_FB_019_BASE_URL}/livento_016_test?sslmode=disable"
+          check "${P0_FB_019_BASE_URL}/livento_find1_test?sslmode=disable"
+          check "${P0_FB_019_BASE_URL}/livento_p0_fb_012_test?sslmode=disable"
+          check "${P0_FB_019_BASE_URL}/livento_ai_request_test?sslmode=disable"
+          # The 010 database is migrated by the non-superuser CREATEROLE owner.
+          check "postgres://l010_owner:${P0_FB_019_OWNER_PW}@127.0.0.1:${P0_FB_019_PORT}/livento_p010_test?sslmode=disable"
+          # The 019 database is migrated by its non-superuser owner, then the runbook grants go to the app role.
+          check "postgres://l019_owner:${P0_FB_019_L019_OWNER_PW}@127.0.0.1:${P0_FB_019_PORT}/livento_019_test?sslmode=disable"
+          docker exec -i -e PGPASSWORD="$P0_FB_019_L019_OWNER_PW" "$P0_FB_019_POSTGRES_CONTAINER" \
+            psql -v ON_ERROR_STOP=1 -U l019_owner -d livento_019_test <<'SQL'
+          GRANT USAGE ON SCHEMA public TO l019_app;
+          GRANT SELECT, INSERT ON ai_runtime_terminal_outcomes, ai_runtime_terminal_events TO l019_app;
+          GRANT UPDATE (cleanup_status, cleanup_attempts, cleanup_last_error_class, cleanup_refs, evidence_refs, reconciled_at) ON ai_runtime_terminal_outcomes TO l019_app;
+          GRANT EXECUTE ON FUNCTION ai_runtime_terminal_bind(TEXT, TEXT) TO l019_app;
+          SQL
+
+      - name: Run the Postgres-backed suites with the race detector and fail on skipped fence tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd cmd/stream-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/stream.log")
+          (cd cmd/ai-connector-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/ai.log")
+          (cd cmd/moderation-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/moderation.log")
+          if grep -E -- '--- SKIP: (TestP0Media|TestEgress|TestCancelWithEndedRequestContext|TestWithGoLiveLock|TestWithEgress|TestPostgresAI|TestReviewStaleWorker|TestExecutionCommand|TestRealHTTP.*/postgres|TestTerminal|TestPostgres(Gate|Decide|NotDelivered|Relay|Count|Session)|TestMigration000048|TestFailureSupervisorPostgres|TestP0MediaInterval|TestP0MediaLastObserved|TestP0MediaLastObserved)' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/moderation.log"; then
+            echo "A Postgres-backed fence test was skipped" >&2
+            exit 1
+          fi
+          if grep -E -- '--- SKIP: TestFacebook012' "$RUNNER_TEMP/stream.log"; then
+            echo "A 012 fixture-driven stream suite was skipped" >&2
+            exit 1
+          fi
+          if grep -E -- 'set LIVENTO_(P010|016|019|AI_REQUEST|STREAM|WEBHOOK|FACEBOOK_COMMENT|MODERATION)_TEST(_OWNER|_APP)?_DATABASE_URL' "$RUNNER_TEMP/stream.log" "$RUNNER_TEMP/ai.log" "$RUNNER_TEMP/moderation.log"; then
+            echo "A Postgres-backed suite was skipped for a missing database URL" >&2
+            exit 1
+          fi
+          printf 'stream-service PASS lines: %s\n' "$(grep -c -- '--- PASS' "$RUNNER_TEMP/stream.log")"
+          printf 'ai-connector PASS lines: %s\n' "$(grep -c -- '--- PASS' "$RUNNER_TEMP/ai.log")"
+          printf 'moderation-service PASS lines: %s\n' "$(grep -c -- '--- PASS' "$RUNNER_TEMP/moderation.log")"
+
+      - name: Run the migration 000046 role matrix (superuser, CREATEROLE migrators, stale role, collisions)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The psql client runs in the server's network namespace, so loopback trust auth applies.
+          docker run --rm --network "container:${P0_FB_019_POSTGRES_CONTAINER}" \
+            --volume "$PWD:/repo:ro" \
+            --env PGHOST=127.0.0.1 --env PGPORT=5432 --env PGUSER=postgres --env PGPASSWORD="$P0_FB_019_PG_PASSWORD" \
+            postgres:16 bash /repo/scripts/qa/test-migration-000046-roles.sh
+
+      - name: Remove the disposable database server
+        if: always()
+        shell: bash
+        run: |
+          docker rm --force "${P0_FB_019_POSTGRES_CONTAINER:-none}" >/dev/null 2>&1 || true
+
+  usage-service-test:
+    name: Test (usage-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet usage-service
+        working-directory: cmd/usage-service
+        run: go vet ./...
+
+      - name: Scan reachable Go vulnerabilities
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.work
+          work-dir: cmd/usage-service
+          go-package: ./...
+
+      - name: Linux usage-service tests with race detector (Postgres tests run in the PostgreSQL job)
+        working-directory: cmd/usage-service
+        run: go test -race -count=1 -cover ./...
+
+  build-usage-service:
+    name: Build (usage-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: usage-service-test
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Build Linux usage-service binary
+        working-directory: cmd/usage-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../../build
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -trimpath \
+            -ldflags="-s -w -X main.version=${CANDIDATE_SHA}" \
+            -o ../../build/usage-service .
+          test -s ../../build/usage-service
+
+      - name: Upload service binary
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: usage-service-linux-amd64-${{ env.CANDIDATE_SHA }}
+          path: build/usage-service
+          if-no-files-found: error
+          retention-days: 7
+
+  docker-usage-service:
+    name: Docker Build (usage-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: usage-service-test
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+
+      - name: Build Linux usage-service images
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          build-args: |
+            SERVICE_NAME=usage-service
+            VERSION=${{ env.CANDIDATE_SHA }}
+          push: false
+          load: false
+          platforms: linux/amd64,linux/arm64
+          tags: livento/usage-service:${{ env.CANDIDATE_SHA }}
+
+  postgres-usage-suite:
+    name: PostgreSQL Suite (usage-service Live Credit) with migration chain 52
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact P0-FB-022-B candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Provision isolated disposable PostgreSQL server with the 018 databases and roles
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="p0-fb-018s5-usage-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          docker run --detach --rm \
+            --name "$container" \
+            --publish 127.0.0.1::5432 \
+            --env POSTGRES_DB=postgres \
+            --env POSTGRES_USER=postgres \
+            --env POSTGRES_PASSWORD="$password" \
+            postgres:16-alpine >/dev/null
+          port="$(docker port "$container" 5432/tcp | head -n1 | sed -E 's/.*:([0-9]+)$/\1/')"
+          test -n "$port"
+          for attempt in $(seq 1 30); do
+            if docker exec "$container" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 30 ]; then docker logs "$container" >&2 || true; exit 1; fi
+            sleep 1
+          done
+          o18pw="$(openssl rand -hex 24)"
+          a18pw="$(openssl rand -hex 24)"
+          echo "::add-mask::$o18pw"
+          echo "::add-mask::$a18pw"
+          # Superuser database used only to assert the chain; the suite database is migrated and owned by a
+          # non-superuser CREATEROLE owner (migration 000046 needs superuser or CREATEROLE), and the
+          # service role is a separate non-superuser NOBYPASSRLS role.
+          docker exec -e PGPASSWORD="$password" "$container" createdb -U postgres livento_018_chain
+          docker exec -e PGPASSWORD="$password" "$container" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE l018_owner LOGIN CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '$o18pw'" \
+            -c "CREATE ROLE l018_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$a18pw'" \
+            -c "CREATE DATABASE livento_018_test OWNER l018_owner" >/dev/null
+          base="postgres://postgres:${password}@127.0.0.1:${port}"
+          {
+            printf 'P0_FB_018_POSTGRES_CONTAINER=%s\n' "$container"
+            printf 'P0_FB_018_PG_PASSWORD=%s\n' "$password"
+            printf 'P0_FB_018_BASE_URL=%s\n' "$base"
+            printf 'P0_FB_018_PORT=%s\n' "$port"
+            printf 'P0_FB_018_OWNER_PW=%s\n' "$o18pw"
+            printf 'LIVENTO_018_TEST_DATABASE_URL=%s/livento_018_test?sslmode=disable\n' "$base"
+            printf 'LIVENTO_018_TEST_APP_DATABASE_URL=postgres://l018_app:%s@127.0.0.1:%s/livento_018_test?sslmode=disable\n' "$a18pw" "$port"
+          } >> "$GITHUB_ENV"
+
+      - name: Apply the full migration chain to version 52 (up, down 1 -> 51, up 1 -> 52) and the runbook grants
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOWORK=off GOBIN="$RUNNER_TEMP/bin" go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1
+          m="$RUNNER_TEMP/bin/migrate"
+          ver() { "$m" -path ./migrations -database "$1" version 2>&1 | tr -d '\r'; }
+          check() {
+            url="$1"
+            "$m" -path ./migrations -database "$url" up
+            test "$(ver "$url")" = "52"
+            "$m" -path ./migrations -database "$url" down 1
+            test "$(ver "$url")" = "51"
+            "$m" -path ./migrations -database "$url" up 1
+            test "$(ver "$url")" = "52"
+          }
+          check "${P0_FB_018_BASE_URL}/livento_018_chain?sslmode=disable"
+          check "postgres://l018_owner:${P0_FB_018_OWNER_PW}@127.0.0.1:${P0_FB_018_PORT}/livento_018_test?sslmode=disable"
+          # The runbook grant set (docs/runbooks/live-credit-ledger.md), issued by the owner to the service role.
+          docker exec -i -e PGPASSWORD="$P0_FB_018_OWNER_PW" "$P0_FB_018_POSTGRES_CONTAINER" \
+            psql -v ON_ERROR_STOP=1 -U l018_owner -d livento_018_test <<'SQL'
+          GRANT USAGE ON SCHEMA public TO l018_app;
+          GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries, live_credit_health_observations TO l018_app;
+          GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO l018_app;
+          GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO l018_app;
+          GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO l018_app;
+          SQL
+
+      - name: Run the usage-service suite with the race detector and fail on skipped Live Credit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd cmd/usage-service && go test -race -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/usage.log")
+          if grep -E -- '--- SKIP: (TestLivenessThatStopped|TestLivenessContinuity|TestAStaleLiveness|TestReplayOfAnEarlier|TestAnySupervisor|TestLateSupervisor|TestSupervisorAwareness|TestLostRuntime|TestLiveness|TestOnlyASupervisor|TestIntake|TestSettlement|TestLease|TestGrant|TestConcurrent|TestObservation|TestMeterStays|TestLateEvidence|TestStandalone|TestPoison|TestOneRow|TestADelayed|TestUnresolved|TestAppendOnly|TestDatabaseRefused|TestSummaryAndTenantIsolation|TestLedgerShape|TestVendorLedger|TestPostgresMediaEvidence|TestLiveCreditRoutesEndToEnd)' "$RUNNER_TEMP/usage.log"; then
+            echo "A Live Credit Postgres-backed test was skipped" >&2
+            exit 1
+          fi
+          if grep -E -- 'set LIVENTO_018_TEST(_APP)?_DATABASE_URL' "$RUNNER_TEMP/usage.log"; then
+            echo "The Live Credit suite was skipped for a missing database URL" >&2
+            exit 1
+          fi
+          for t in TestIntakeReadsSignedRowsInAnyStatusAndNothingElse TestSettlementFullLifecycleChargesOnceAndStopsAtEnding TestConcurrentSessionsOfOneTenantCannotOverspend TestObservationHistoryLeavesTheGapUnknown TestMeterStaysOpenUntilCorroborationOrTheDeadline TestLateEvidenceReopensAFinalizedMeterAndSurvivesACrash TestLeaseIsDeniedOnceTheEndingIsEvidencedEvenWhileUnfinalized TestLeaseUnusedFirstLeaseDoesNotWedgeAReadySession TestLeaseRenewalIsRefusedAfterTheLeaseExpired TestStandaloneSettlementWaitsForTheTenantLock TestLeaseRacingASettlementNeverOverspends TestPostgresMediaEvidenceSourceReadsTheProjection TestLiveCreditRoutesEndToEnd TestPoisonRowsNeverBlockOtherTenantsIntake TestOneRowFailureDoesNotAbortTheBatch TestLeaseWorksOnAOneConnectionPoolWithTwoOpenSessions TestADelayedSettlerNeverSettlesThroughAnEarlierTime TestSettlementClockIsReadAfterTheTenantLock TestUnresolvedGapIsDecidedAndStopsHoldingEntitlement TestSettlementKeyDoesNotCollideAfterCorrectionCycles TestAppendOnlyTablesRejectTruncate TestDatabaseRefusedRowIsRecordedInvalidNotRetriedForever; do
+            grep -E -- "--- PASS: ${t} " "$RUNNER_TEMP/usage.log" >/dev/null || { echo "Expected test did not pass: $t" >&2; exit 1; }
+          done
+          printf 'usage-service PASS lines: %s\n' "$(grep -c -- '--- PASS' "$RUNNER_TEMP/usage.log")"
+
+      - name: Remove the disposable database server
+        if: always()
+        shell: bash
+        run: |
+          docker rm --force "${P0_FB_018_POSTGRES_CONTAINER:-none}" >/dev/null 2>&1 || true
+
+  platform-admin-service:
+    name: Platform Admin Unit, Vet and Build
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact platform admin candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Assert exact candidate revision
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Test, vet and build platform administration
+        working-directory: cmd/platform-admin-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -count=1 -cover ./...
+          mkdir -p ../../build
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../../build/platform-admin-service .
+
+  platform-admin-postgres:
+    name: Platform Admin PostgreSQL Isolation and Audit
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact platform admin candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Assert exact candidate revision
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Prove roles, two tenants, money semantics and migration reapply on disposable PostgreSQL
+        shell: bash
+        run: bash scripts/test-platform-admin-postgres.sh
+
+  platform-admin-docker:
+    name: Docker Build (platform-admin-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: platform-admin-service
+    steps:
+      - name: Checkout exact platform admin candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Assert exact candidate revision
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Build isolated container image without pushing
+        shell: bash
+        run: docker build --build-arg SERVICE_NAME=platform-admin-service --build-arg VERSION="$CANDIDATE_SHA" --tag "livento/platform-admin-verification:$CANDIDATE_SHA" .

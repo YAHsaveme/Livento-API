@@ -3,13 +3,17 @@ package httpdelivery
 import (
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"github.com/livento/livento/pkg/safeerr"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
+	"github.com/livento/livento/cmd/platform-connector-service/internal/facebookapi"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/usecase"
 	"github.com/livento/livento/pkg/response"
 )
@@ -130,6 +134,31 @@ func (h *FacebookLiveInternalHandler) writeError(w http.ResponseWriter, r *http.
 		errors.Is(err, domain.ErrFacebookLiveDestinationMissing), errors.Is(err, domain.ErrFacebookLiveProviderStateIncompatible):
 		response.Error(w, r, http.StatusConflict, "FACEBOOK_LIVE_STATE_INCOMPATIBLE", "Facebook Live state does not allow this action")
 	default:
+		logProviderError(err)
 		response.Error(w, r, http.StatusBadGateway, "FACEBOOK_LIVE_PROVIDER_ERROR", "Facebook could not complete the request")
 	}
+}
+
+var providerErrorLog struct {
+	sync.Mutex
+	key  string
+	last time.Time
+}
+
+// logProviderError tells the operator why a Facebook Live call returned 502 without leaking
+// anything: only the numeric Graph status/code/subcode (or a fixed class) is logged, and the same
+// failure is logged at most once a minute because the media join polls every few seconds.
+func logProviderError(err error) {
+	key := "other"
+	var apiErr *facebookapi.APIError
+	if errors.As(err, &apiErr) && apiErr != nil {
+		key = fmt.Sprintf("graph http=%d code=%d subcode=%d", apiErr.StatusCode, apiErr.Code, apiErr.Subcode)
+	}
+	providerErrorLog.Lock()
+	defer providerErrorLog.Unlock()
+	if key == providerErrorLog.key && time.Since(providerErrorLog.last) < time.Minute {
+		return
+	}
+	providerErrorLog.key, providerErrorLog.last = key, time.Now()
+	slog.Warn("facebook live provider error", "cause", key)
 }

@@ -45,6 +45,10 @@ func scanProduct(row pgx.Row, tenantID string) (*domain.Product, error) {
 // ai_summary is deliberately never written: ai-connector falls back to it as an "allowed claim" when a
 // product has no approved claims, which would let unreviewed wording reach the AI.
 
+// A runtime session freezes its products while it is active, and while a start or stop is in flight.
+// A start or stop that has not moved for 15 minutes is treated as crashed so it cannot lock products forever.
+const runtimeFreezing = `(rs.status = 'active' OR (rs.status IN ('starting', 'stopping') AND rs.updated_at > now() - interval '15 minutes'))`
+
 type execer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -68,7 +72,7 @@ func productInUse(ctx context.Context, tx execer, tenantID, productID string) er
 		SELECT EXISTS (
 		  SELECT 1 FROM stream_session_products sp
 		  JOIN ai_runtime_sessions rs ON rs.tenant_id = sp.tenant_id AND rs.stream_session_id = sp.session_id
-		  WHERE sp.tenant_id = $1 AND sp.product_id = $2 AND rs.status IN ('starting', 'active', 'stopping'))`,
+		  WHERE sp.tenant_id = $1 AND sp.product_id = $2 AND `+runtimeFreezing+`)`,
 		tenantID, productID).Scan(&used)
 	if err != nil {
 		return err
@@ -365,8 +369,8 @@ func (r *postgresProductRepo) SetSessionProducts(ctx context.Context, tenantID, 
 	}
 	var preparing bool
 	if err = tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM ai_runtime_sessions
-		               WHERE tenant_id = $1 AND stream_session_id = $2 AND status IN ('starting', 'active', 'stopping'))`,
+		SELECT EXISTS (SELECT 1 FROM ai_runtime_sessions rs
+		               WHERE rs.tenant_id = $1 AND rs.stream_session_id = $2 AND `+runtimeFreezing+`)`,
 		tenantID, sessionID).Scan(&preparing); err != nil {
 		return nil, err
 	}
@@ -374,10 +378,19 @@ func (r *postgresProductRepo) SetSessionProducts(ctx context.Context, tenantID, 
 		return nil, domain.ErrSessionLocked
 	}
 	if len(productIDs) > 0 {
-		var found int
-		if err = tx.QueryRow(ctx, `
-			SELECT count(*) FROM product_catalog_items
-			WHERE tenant_id = $1 AND id::text = ANY($2::text[]) AND status <> 'archived'`, tenantID, productIDs).Scan(&found); err != nil {
+		rows, err := tx.Query(ctx, `
+			SELECT id FROM product_catalog_items
+			WHERE tenant_id = $1 AND id::text = ANY($2::text[]) AND status <> 'archived'
+			ORDER BY id FOR SHARE`, tenantID, productIDs)
+		if err != nil {
+			return nil, err
+		}
+		found := 0
+		for rows.Next() {
+			found++
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
 			return nil, err
 		}
 		if found != len(productIDs) {

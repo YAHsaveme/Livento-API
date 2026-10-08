@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-host-service/internal/domain"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -41,7 +42,7 @@ func clean(field string, value *string, max int, required bool) (*string, error)
 		}
 		return nil, nil
 	}
-	text := strings.TrimSpace(*value)
+	text := strings.TrimSpace(norm.NFC.String(*value))
 	if strings.ContainsRune(text, 0) || !utf8.ValidString(text) {
 		return nil, invalid("%s has invalid characters", field)
 	}

@@ -214,9 +214,19 @@ func TestWrittenCatalogIsWhatTheAIContextReads(t *testing.T) {
 
 func startRuntimeSession(t *testing.T, db *pgxpool.Pool, s seeded, status string) {
 	t.Helper()
-	_, err := db.Exec(context.Background(), `
-		INSERT INTO ai_runtime_sessions (tenant_id, stream_session_id, ai_host_id, ai_host_config_id, idempotency_key, request_hash, status)
-		SELECT tenant_id, id, ai_host_id, ai_host_config_id, 'k-' || id::text, repeat('a', 64), $2 FROM stream_sessions WHERE id = $1`, s.session, status)
+	insertRuntimeSession(t, db, s, status, "0 seconds")
+}
+
+// The table's updated_at trigger rewrites it on every UPDATE, so an old row is created by INSERT.
+func insertRuntimeSession(t *testing.T, db *pgxpool.Pool, s seeded, status, age string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `DELETE FROM ai_runtime_sessions WHERE stream_session_id = $1`, s.session); err != nil {
+		t.Fatal(err)
+	}
+	_, err := db.Exec(ctx, `
+		INSERT INTO ai_runtime_sessions (tenant_id, stream_session_id, ai_host_id, ai_host_config_id, idempotency_key, request_hash, status, updated_at)
+		SELECT tenant_id, id, ai_host_id, ai_host_config_id, 'k-' || id::text, repeat('a', 64), $2, now() - $3::interval FROM stream_sessions WHERE id = $1`, s.session, status, age)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,5 +314,30 @@ func TestInventorySnapshotsAreOrderedByWriteOrder(t *testing.T) {
 	var latest int
 	if err := db.QueryRow(ctx, `SELECT available_quantity FROM product_inventory_snapshots WHERE product_id = $1 ORDER BY captured_at DESC LIMIT 1`, p.ID).Scan(&latest); err != nil || latest != 7 {
 		t.Fatalf("latest snapshot must be the last write: %d %v", latest, err)
+	}
+}
+
+// A start or stop that never finished must not lock products for ever.
+func TestStaleRuntimeStartDoesNotFreezeProducts(t *testing.T) {
+	db := productTestDB(t)
+	repo := NewPostgresProductRepository(db)
+	ctx := context.Background()
+	s := seed(t, db)
+	p, _ := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{Name: ptr("Bình"), PriceVND: ptr(int64(1)), Stock: ptr(1), Status: ptr("active")})
+	if _, err := repo.SetSessionProducts(ctx, s.tenant, s.session, []string{p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	startRuntimeSession(t, db, s, "starting")
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{PriceVND: ptr(int64(2))}); !errors.Is(err, domain.ErrProductInUse) {
+		t.Fatalf("a fresh start freezes the product: %v", err)
+	}
+	insertRuntimeSession(t, db, s, "starting", "20 minutes")
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{PriceVND: ptr(int64(3))}); err != nil {
+		t.Fatalf("a start stuck for 20 minutes must release the product: %v", err)
+	}
+	// An active session still freezes it, however long it has been running.
+	insertRuntimeSession(t, db, s, "active", "5 hours")
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{PriceVND: ptr(int64(4))}); !errors.Is(err, domain.ErrProductInUse) {
+		t.Fatalf("an active session keeps the freeze: %v", err)
 	}
 }

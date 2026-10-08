@@ -155,3 +155,24 @@ func TestSessionProductsAreDeduplicatedAndBounded(t *testing.T) {
 		t.Fatalf("too many: %v", err)
 	}
 }
+
+// Vietnamese can be typed or pasted in composed (NFC) or decomposed (NFD) form. Both must be stored and
+// compared as the same wording, otherwise an approval of text that looks identical is refused.
+func TestVietnameseWordingIsNormalised(t *testing.T) {
+	composed := "Áo thun cổ tròn"
+	decomposed := "A\u0301o thun co\u0302\u0309 tro\u0300n"
+	repo := &stubProductRepo{}
+	u := NewProductUsecase(repo)
+	if _, err := u.CreateProduct(context.Background(), "t", "u", domain.ProductInput{Name: str(decomposed), PriceVND: i64(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if *repo.created.Name != composed {
+		t.Fatalf("name stored as %q, want the composed form", *repo.created.Name)
+	}
+	if _, err := u.UpdateClaim(context.Background(), "t", validUUID, validUUID, domain.ClaimInput{Status: str("approved"), ExpectedText: str(decomposed)}); err != nil {
+		t.Fatal(err)
+	}
+	if *repo.claimIn.ExpectedText != composed {
+		t.Fatalf("expected text compared as %q, want the composed form", *repo.claimIn.ExpectedText)
+	}
+}

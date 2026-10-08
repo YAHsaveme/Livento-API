@@ -22,12 +22,17 @@ func NewPlatformIntegrationHandler(service *usecase.PlatformIntegrationService, 
 	return &PlatformIntegrationHandler{service: service, jwtCfg: jwtCfg}
 }
 
+// RegisterRoutes adds plain routes, not a Route("/workspaces/{tenantID}/platforms") subtree. The OAuth
+// subtree /workspaces/{tenantID}/platforms/{platform} is matched first for "catalog" and for
+// "{platform}/integration-readiness" and answers 404, and the dedicated TikTok subtree does the same
+// for tiktok. A static or deeper route beats both.
 func (h *PlatformIntegrationHandler) RegisterRoutes(r chi.Router) {
-	r.Route("/workspaces/{tenantID}/platforms", func(r chi.Router) {
-		r.Use(middleware.Auth(h.jwtCfg))
-		r.Use(middleware.WorkspaceContext)
-		r.Get("/catalog", h.Catalog)
-		r.Get("/{platform}/integration-readiness", h.Readiness)
+	guarded := r.With(middleware.Auth(h.jwtCfg), middleware.WorkspaceContext)
+	guarded.Get("/workspaces/{tenantID}/platforms/catalog", h.Catalog)
+	guarded.Get("/workspaces/{tenantID}/platforms/{platform}/integration-readiness", h.Readiness)
+	guarded.Get("/workspaces/{tenantID}/platforms/tiktok/integration-readiness", func(w http.ResponseWriter, req *http.Request) {
+		chi.RouteContext(req.Context()).URLParams.Add("platform", "tiktok")
+		h.Readiness(w, req)
 	})
 }
 

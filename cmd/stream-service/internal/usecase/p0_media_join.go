@@ -458,7 +458,7 @@ func (j *P0MediaJoin) egressState(ctx context.Context, row *domain.P0MediaSessio
 		}
 		switch item.GetStatus() {
 		case lkproto.EgressStatus_EGRESS_ACTIVE:
-			for _, stream := range item.GetStreamResults() {
+			for _, stream := range egressStreamInfos(item) {
 				if stream.GetStatus() == lkproto.StreamInfo_ACTIVE {
 					return egressActive, nil
 				}

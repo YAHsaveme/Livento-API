@@ -101,3 +101,28 @@ func TestPlatformAdminLoginConfigValidation(t *testing.T) {
 		t.Fatal("non-allowlisted login subject accepted")
 	}
 }
+
+func TestPlatformAdminLoginHardening(t *testing.T) {
+	c := loginConfig(t)
+	store := &stubRepository{}
+	h := newHandler(c, store, time.Now)
+	if w := postLogin(h, `{"email":"admin@livento.test","password":"correct horse battery"} {}`); w.Code != 400 {
+		t.Fatalf("trailing data accepted: %d", w.Code)
+	}
+	if n := len(store.audits); n != 1 || store.audits[0].Outcome != "invalid_request" {
+		t.Fatalf("malformed login not audited: %+v", store.audits)
+	}
+	// A successful login must give its slot back: 20 good logins in a row all pass.
+	for i := 0; i < 2*loginFailuresPerMinute; i++ {
+		if w := postLogin(h, `{"email":"admin@livento.test","password":"correct horse battery"}`); w.Code != 200 {
+			t.Fatalf("login %d got %d", i, w.Code)
+		}
+	}
+	// Malformed salt passes bcrypt.Cost but must fail startup validation.
+	bad := c
+	bad.ReadDSN, bad.AuditDSN = "r", "a"
+	bad.LoginHash = c.LoginHash[:10] + "!" + c.LoginHash[11:]
+	if bad.validate() == nil {
+		t.Fatal("malformed bcrypt salt accepted")
+	}
+}

@@ -81,7 +81,9 @@ func (c adminConfig) validate() error {
 		}
 	}
 	if c.LoginEmail != "" {
-		if _, err := bcrypt.Cost([]byte(c.LoginHash)); err != nil || !c.Subjects[c.LoginSubject] {
+		// Full decode check: a probe mismatch is fine, a malformed hash/salt is not.
+		probe := bcrypt.CompareHashAndPassword([]byte(c.LoginHash), []byte("probe"))
+		if (probe != nil && !errors.Is(probe, bcrypt.ErrMismatchedHashAndPassword)) || !c.Subjects[c.LoginSubject] {
 			return errors.New("operator login needs a bcrypt password hash and an allowlisted subject")
 		}
 	}

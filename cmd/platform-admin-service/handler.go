@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"io"
 	"errors"
 	"net"
 	"net/http"
@@ -53,7 +54,8 @@ type handler struct {
 	denySem   chan struct{} // reserves audit connections for authenticated reads
 	loginMu   sync.Mutex
 	loginMin  time.Time
-	loginFail int
+	loginFail int // failed + in-flight attempts in the current minute
+	dummy     []byte
 }
 
 // Bounded evidence for denied/unauthenticated/rate-limited traffic. These rows are
@@ -139,7 +141,11 @@ func b2i(b bool) int {
 }
 
 func newHandler(c adminConfig, r repository, now func() time.Time) *handler {
-	return &handler{cfg: c, repo: r, now: now, rates: map[string]int{}, denySem: make(chan struct{}, denyConcurrentDB)}
+	h := &handler{cfg: c, repo: r, now: now, rates: map[string]int{}, denySem: make(chan struct{}, denyConcurrentDB)}
+	if c.LoginEmail != "" {
+		h.dummy = newDummyHash(c.LoginHash)
+	}
+	return h
 }
 func safeSubject(s string) bool {
 	id, err := uuid.Parse(s)
@@ -322,11 +328,19 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // dummyHash keeps the unknown-email path as slow as the known-email path.
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("livento-dummy-password"), bcrypt.DefaultCost)
+// It is generated at the configured cost so both paths do the same work.
+func newDummyHash(realHash string) []byte {
+	cost, err := bcrypt.Cost([]byte(realHash))
+	if err != nil {
+		cost = bcrypt.DefaultCost
+	}
+	h, _ := bcrypt.GenerateFromPassword([]byte("livento-dummy-password"), cost)
+	return h
+}
 
 const loginFailuresPerMinute = 10
 
-// loginAllowed caps FAILED attempts globally per minute (one operator account, so a
+// loginAllowed atomically reserves one attempt slot (counting in-flight attempts) and caps attempts globally per minute (one operator account, so a
 // global cap is enough; ponytail: add per-source limits if more operators are added).
 func (h *handler) loginAllowed(now time.Time) bool {
 	h.loginMu.Lock()
@@ -334,11 +348,17 @@ func (h *handler) loginAllowed(now time.Time) bool {
 	if h.loginMin.IsZero() || now.Sub(h.loginMin) >= time.Minute {
 		h.loginMin, h.loginFail = now, 0
 	}
-	return h.loginFail < loginFailuresPerMinute
-}
-func (h *handler) loginFailed() {
-	h.loginMu.Lock()
+	if h.loginFail >= loginFailuresPerMinute {
+		return false
+	}
 	h.loginFail++
+	return true
+}
+
+// loginSucceeded gives the reserved slot back: only failures stay counted.
+func (h *handler) loginSucceeded() {
+	h.loginMu.Lock()
+	h.loginFail--
 	h.loginMu.Unlock()
 }
 
@@ -363,17 +383,24 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	var body struct{ Email, Password string }
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&body); err != nil || len(body.Password) > 72 {
+	err := dec.Decode(&body)
+	if err == nil && dec.Decode(&struct{}{}) != io.EOF {
+		err = errors.New("trailing data")
+	}
+	if err != nil || len(body.Password) > 72 {
+		if aerr := h.auditBounded(r.Context(), r, auditRecord{Route: "unknown", Outcome: "invalid_request"}); aerr != nil {
+			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
+			return
+		}
 		writeError(w, 400, "PLATFORM_ADMIN_INVALID_QUERY")
 		return
 	}
 	hash := []byte(h.cfg.LoginHash)
 	emailOK := subtle.ConstantTimeCompare([]byte(strings.ToLower(strings.TrimSpace(body.Email))), []byte(h.cfg.LoginEmail)) == 1
 	if !emailOK {
-		hash = dummyHash
+		hash = h.dummy
 	}
 	if bcrypt.CompareHashAndPassword(hash, []byte(body.Password)) != nil || !emailOK {
-		h.loginFailed()
 		if err := h.auditBounded(r.Context(), r, auditRecord{Route: "unknown", Outcome: "denied"}); err != nil {
 			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
 			return
@@ -390,5 +417,6 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 503, "PLATFORM_ADMIN_DATA_UNAVAILABLE")
 		return
 	}
+	h.loginSucceeded()
 	writeJSON(w, 200, map[string]any{"access_token": token, "expires_at": now.Add(15 * time.Minute)})
 }

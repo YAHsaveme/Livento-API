@@ -42,6 +42,43 @@ func scanProduct(row pgx.Row, tenantID string) (*domain.Product, error) {
 	return p, err
 }
 
+// ai_summary is deliberately never written: ai-connector falls back to it as an "allowed claim" when a
+// product has no approved claims, which would let unreviewed wording reach the AI.
+
+type execer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// lockProduct serialises writers of one product and proves it belongs to the workspace.
+func lockProduct(ctx context.Context, tx execer, tenantID, productID string) error {
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM product_catalog_items WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, productID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrProductNotFound
+	}
+	return err
+}
+
+// Once a session started preparing content (a runtime session exists and is not finished), its facts
+// were snapshotted and approved, so the product behind them must not change under it.
+func productInUse(ctx context.Context, tx execer, tenantID, productID string) error {
+	var used bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		  SELECT 1 FROM stream_session_products sp
+		  JOIN ai_runtime_sessions rs ON rs.tenant_id = sp.tenant_id AND rs.stream_session_id = sp.session_id
+		  WHERE sp.tenant_id = $1 AND sp.product_id = $2 AND rs.status IN ('starting', 'active', 'stopping'))`,
+		tenantID, productID).Scan(&used)
+	if err != nil {
+		return err
+	}
+	if used {
+		return domain.ErrProductInUse
+	}
+	return nil
+}
+
 func isUnique(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
@@ -57,8 +94,8 @@ func (r *postgresProductRepo) CreateProduct(ctx context.Context, tenantID, actor
 	var id string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO product_catalog_items
-		  (tenant_id, sku, name, short_description, ai_summary, description, brand, category, status, language, ai_visibility, created_by)
-		VALUES ($1, NULLIF($2::text, ''), $3, COALESCE($4::text, ''), COALESCE($4::text, ''), COALESCE($5::text, ''),
+		  (tenant_id, sku, name, short_description, description, brand, category, status, language, ai_visibility, created_by)
+		VALUES ($1, NULLIF($2::text, ''), $3, COALESCE($4::text, ''), COALESCE($5::text, ''),
 		        NULLIF($6::text, ''), NULLIF($7::text, ''), $8, 'vi', 'full', NULLIF($9::text, '')::uuid)
 		RETURNING id::text`,
 		tenantID, in.SKU, *in.Name, in.ShortDescription, in.Description, in.Brand, in.Category, *in.Status, actorID).Scan(&id)
@@ -74,8 +111,8 @@ func (r *postgresProductRepo) CreateProduct(ctx context.Context, tenantID, actor
 		return nil, err
 	}
 	if _, err = tx.Exec(ctx, `
-		INSERT INTO product_inventory_snapshots (tenant_id, product_id, source, available_quantity)
-		VALUES ($1, $2, 'manual', $3)`, tenantID, id, *in.Stock); err != nil {
+		INSERT INTO product_inventory_snapshots (tenant_id, product_id, source, available_quantity, captured_at)
+		VALUES ($1, $2, 'manual', $3, clock_timestamp())`, tenantID, id, *in.Stock); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -91,12 +128,17 @@ func (r *postgresProductRepo) UpdateProduct(ctx context.Context, tenantID, produ
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
+	if err = lockProduct(ctx, tx, tenantID, productID); err != nil {
+		return nil, err
+	}
+	if err = productInUse(ctx, tx, tenantID, productID); err != nil {
+		return nil, err
+	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE product_catalog_items SET
 		  name = COALESCE($3::text, name),
 		  sku = CASE WHEN $4::text IS NULL THEN sku ELSE NULLIF($4::text, '') END,
 		  short_description = COALESCE($5::text, short_description),
-		  ai_summary = COALESCE($5::text, ai_summary),
 		  description = COALESCE($6::text, description),
 		  brand = CASE WHEN $7::text IS NULL THEN brand ELSE NULLIF($7::text, '') END,
 		  category = CASE WHEN $8::text IS NULL THEN category ELSE NULLIF($8::text, '') END,
@@ -133,8 +175,8 @@ func (r *postgresProductRepo) UpdateProduct(ctx context.Context, tenantID, produ
 	}
 	if in.Stock != nil {
 		if _, err = tx.Exec(ctx, `
-			INSERT INTO product_inventory_snapshots (tenant_id, product_id, source, available_quantity)
-			VALUES ($1, $2, 'manual', $3)`, tenantID, productID, *in.Stock); err != nil {
+			INSERT INTO product_inventory_snapshots (tenant_id, product_id, source, available_quantity, captured_at)
+			VALUES ($1, $2, 'manual', $3, clock_timestamp())`, tenantID, productID, *in.Stock); err != nil {
 			return nil, err
 		}
 	}
@@ -194,33 +236,72 @@ func (r *postgresProductRepo) GetProduct(ctx context.Context, tenantID, productI
 const claimReturning = ` RETURNING id::text, product_id::text, claim_type, claim_text, status, created_at, updated_at`
 
 func (r *postgresProductRepo) CreateClaim(ctx context.Context, tenantID, productID, actorID, claimType, text string) (*domain.Claim, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockProduct(ctx, tx, tenantID, productID); err != nil {
+		return nil, err
+	}
+	if err = productInUse(ctx, tx, tenantID, productID); err != nil {
+		return nil, err
+	}
 	var c domain.Claim
-	err := r.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO product_claims (tenant_id, product_id, claim_type, claim_text, status, locale, created_by)
-		SELECT $1, $2, $3, $4, 'draft', 'vi', NULLIF($5::text, '')::uuid
-		WHERE EXISTS (SELECT 1 FROM product_catalog_items WHERE tenant_id = $1 AND id = $2)`+claimReturning,
+		VALUES ($1, $2, $3, $4, 'draft', 'vi', NULLIF($5::text, '')::uuid)`+claimReturning,
 		tenantID, productID, claimType, text, actorID).
 		Scan(&c.ID, &c.ProductID, &c.Type, &c.Text, &c.Status, &c.CreatedAt, &c.UpdatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, domain.ErrProductNotFound
+	if err != nil {
+		return nil, err
 	}
-	return &c, err
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 func (r *postgresProductRepo) UpdateClaim(ctx context.Context, tenantID, productID, claimID string, in domain.ClaimInput) (*domain.Claim, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if err = lockProduct(ctx, tx, tenantID, productID); err != nil {
+		if errors.Is(err, domain.ErrProductNotFound) {
+			return nil, domain.ErrClaimNotFound
+		}
+		return nil, err
+	}
+	if err = productInUse(ctx, tx, tenantID, productID); err != nil {
+		return nil, err
+	}
 	var c domain.Claim
-	err := r.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		UPDATE product_claims SET
 		  claim_type = COALESCE($4::text, claim_type),
 		  status = CASE WHEN $5::text IS NOT NULL AND $5::text <> claim_text THEN 'draft' ELSE COALESCE($6::text, status) END,
 		  claim_text = COALESCE($5::text, claim_text)
-		WHERE tenant_id = $1 AND product_id = $2 AND id = $3`+claimReturning,
-		tenantID, productID, claimID, in.Type, in.Text, in.Status).
+		WHERE tenant_id = $1 AND product_id = $2 AND id = $3
+		  AND ($7::text IS NULL OR claim_text = $7::text)`+claimReturning,
+		tenantID, productID, claimID, in.Type, in.Text, in.Status, in.ExpectedText).
 		Scan(&c.ID, &c.ProductID, &c.Type, &c.Text, &c.Status, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
+		var exists bool
+		_ = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM product_claims WHERE tenant_id = $1 AND product_id = $2 AND id = $3)`, tenantID, productID, claimID).Scan(&exists)
+		if exists {
+			return nil, domain.ErrClaimStale
+		}
 		return nil, domain.ErrClaimNotFound
 	}
-	return &c, err
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 // Once a session is ready or running, the facts it was prepared with must not change under it.
@@ -280,6 +361,16 @@ func (r *postgresProductRepo) SetSessionProducts(ctx context.Context, tenantID, 
 		return nil, err
 	}
 	if lockedSessionStatuses[status] {
+		return nil, domain.ErrSessionLocked
+	}
+	var preparing bool
+	if err = tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM ai_runtime_sessions
+		               WHERE tenant_id = $1 AND stream_session_id = $2 AND status IN ('starting', 'active', 'stopping'))`,
+		tenantID, sessionID).Scan(&preparing); err != nil {
+		return nil, err
+	}
+	if preparing {
 		return nil, domain.ErrSessionLocked
 	}
 	if len(productIDs) > 0 {

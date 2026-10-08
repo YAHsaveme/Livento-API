@@ -31,6 +31,8 @@ var (
 	ErrSessionNotFound = errors.New("session not found")
 	ErrSKUTaken        = errors.New("sku already used in this workspace")
 	ErrSessionLocked   = errors.New("session products can only change before the session is prepared")
+	ErrProductInUse    = errors.New("product is used by a session that already started preparing content")
+	ErrClaimStale      = errors.New("claim wording changed since it was loaded")
 	ErrProductInvalid  = errors.New("invalid product")
 )
 
@@ -80,6 +82,9 @@ type ClaimInput struct {
 	Type   *string `json:"claim_type"`
 	Text   *string `json:"claim_text"`
 	Status *string `json:"status"`
+	// ExpectedText is required to approve: the wording the approver actually read. If the stored
+	// wording changed meanwhile, the approval is refused instead of covering text nobody reviewed.
+	ExpectedText *string `json:"expected_text,omitempty"`
 }
 
 // SessionProducts is the ordered set of products a session may talk about.

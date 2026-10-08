@@ -101,6 +101,7 @@ func TestProductErrorMapping(t *testing.T) {
 	cases := map[error]int{
 		domain.ErrProductNotFound: 404, domain.ErrSessionNotFound: 404, domain.ErrClaimNotFound: 404,
 		domain.ErrSKUTaken: 409, domain.ErrSessionLocked: 409, domain.ErrProductInvalid: 400,
+		domain.ErrProductInUse: 409, domain.ErrClaimStale: 409,
 	}
 	for err, want := range cases {
 		if rec := do(productRouter(&fakeProducts{err: err}, "owner"), "POST", base+"/", `{"name":"Áo","price_vnd":1}`); rec.Code != want {
@@ -112,7 +113,7 @@ func TestProductErrorMapping(t *testing.T) {
 		t.Errorf("internal errors must not leak details: %d %s", rec.Code, rec.Body.String())
 	}
 	h := productRouter(&fakeProducts{}, "owner")
-	for _, body := range []string{`{`, `{"name":"Áo","price_vnd":1,"tenant_id":"other"}`} {
+	for _, body := range []string{`{`, `{"name":"Áo","price_vnd":1,"tenant_id":"other"}`, `{"name":"Áo","price_vnd":1} {}`, `{"name":"Áo","price_vnd":1} x`} {
 		if rec := do(h, "POST", base+"/", body); rec.Code != 400 {
 			t.Errorf("body %q = %d, want 400", body, rec.Code)
 		}

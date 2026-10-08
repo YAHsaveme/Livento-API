@@ -109,7 +109,10 @@ func TestProductLifecycleAndTenantIsolation(t *testing.T) {
 	if err != nil || c.Status != "draft" {
 		t.Fatalf("new claim: %+v %v", c, err)
 	}
-	c, err = repo.UpdateClaim(ctx, s.tenant, p.ID, c.ID, domain.ClaimInput{Status: ptr("approved")})
+	if _, err = repo.UpdateClaim(ctx, s.tenant, p.ID, c.ID, domain.ClaimInput{Status: ptr("approved"), ExpectedText: ptr("Một bản khác đã được đọc")}); !errors.Is(err, domain.ErrClaimStale) {
+		t.Fatalf("approving a wording that is not the stored one must be refused: %v", err)
+	}
+	c, err = repo.UpdateClaim(ctx, s.tenant, p.ID, c.ID, domain.ClaimInput{Status: ptr("approved"), ExpectedText: ptr(c.Text)})
 	if err != nil || c.Status != "approved" {
 		t.Fatalf("approve: %+v %v", c, err)
 	}
@@ -117,11 +120,11 @@ func TestProductLifecycleAndTenantIsolation(t *testing.T) {
 	if same.Status != "approved" {
 		t.Fatalf("saving the same wording keeps the approval: %+v", same)
 	}
-	c, err = repo.UpdateClaim(ctx, s.tenant, p.ID, c.ID, domain.ClaimInput{Text: ptr("Vải cotton 100%, có size S, M, L."), Status: ptr("approved")})
+	c, err = repo.UpdateClaim(ctx, s.tenant, p.ID, c.ID, domain.ClaimInput{Text: ptr("Vải cotton 100%, có size S, M, L."), Status: ptr("approved"), ExpectedText: ptr(c.Text)})
 	if err != nil || c.Status != "draft" {
 		t.Fatalf("new wording must be approved again: %+v %v", c, err)
 	}
-	if _, err := repo.UpdateClaim(ctx, s.other, p.ID, c.ID, domain.ClaimInput{Status: ptr("approved")}); !errors.Is(err, domain.ErrClaimNotFound) {
+	if _, err := repo.UpdateClaim(ctx, s.other, p.ID, c.ID, domain.ClaimInput{Status: ptr("approved"), ExpectedText: ptr(c.Text)}); !errors.Is(err, domain.ErrClaimNotFound) {
 		t.Fatalf("other workspace must not approve: %v", err)
 	}
 	if got, _ := repo.GetProduct(ctx, s.tenant, p.ID); got.PendingClaims != 1 || got.ApprovedClaims != 0 || len(got.Claims) != 1 {
@@ -206,5 +209,100 @@ func TestWrittenCatalogIsWhatTheAIContextReads(t *testing.T) {
 	_ = db.QueryRow(ctx, `SELECT count(*) FROM product_claims WHERE tenant_id = $1 AND product_id = $2 AND status = 'approved'`, s.tenant, p.ID).Scan(&approvedCount)
 	if approvedCount != 1 {
 		t.Fatalf("only the approved claim is eligible: %d", approvedCount)
+	}
+}
+
+func startRuntimeSession(t *testing.T, db *pgxpool.Pool, s seeded, status string) {
+	t.Helper()
+	_, err := db.Exec(context.Background(), `
+		INSERT INTO ai_runtime_sessions (tenant_id, stream_session_id, ai_host_id, ai_host_config_id, idempotency_key, request_hash, status)
+		SELECT tenant_id, id, ai_host_id, ai_host_config_id, 'k-' || id::text, repeat('a', 64), $2 FROM stream_sessions WHERE id = $1`, s.session, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Once the session started preparing content, the facts it was prepared with must not move.
+func TestPreparedSessionFreezesItsProducts(t *testing.T) {
+	db := productTestDB(t)
+	repo := NewPostgresProductRepository(db)
+	ctx := context.Background()
+	s := seed(t, db)
+	p, _ := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{Name: ptr("Bình"), PriceVND: ptr(int64(259000)), Stock: ptr(10), Status: ptr("active")})
+	claim, _ := repo.CreateClaim(ctx, s.tenant, p.ID, s.user, "feature", "Bình inox 500ml, nắp xoay.")
+	if _, err := repo.SetSessionProducts(ctx, s.tenant, s.session, []string{p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// Before preparation starts everything is editable.
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{PriceVND: ptr(int64(249000))}); err != nil {
+		t.Fatalf("editable before preparation: %v", err)
+	}
+	startRuntimeSession(t, db, s, "active")
+	for name, call := range map[string]func() error{
+		"price": func() error {
+			_, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{PriceVND: ptr(int64(1))})
+			return err
+		},
+		"archive": func() error {
+			_, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Status: ptr("archived")})
+			return err
+		},
+		"new claim": func() error {
+			_, err := repo.CreateClaim(ctx, s.tenant, p.ID, s.user, "feature", "Một sự thật mới thêm vào")
+			return err
+		},
+		"approve": func() error {
+			_, err := repo.UpdateClaim(ctx, s.tenant, p.ID, claim.ID, domain.ClaimInput{Status: ptr("approved"), ExpectedText: ptr(claim.Text)})
+			return err
+		},
+	} {
+		if err := call(); !errors.Is(err, domain.ErrProductInUse) {
+			t.Errorf("%s while a session is preparing: got %v, want ErrProductInUse", name, err)
+		}
+	}
+	if _, err := repo.SetSessionProducts(ctx, s.tenant, s.session, []string{}); !errors.Is(err, domain.ErrSessionLocked) {
+		t.Fatalf("the session product set is frozen too: %v", err)
+	}
+	// A finished runtime session releases the products.
+	if _, err := db.Exec(ctx, `UPDATE ai_runtime_sessions SET status = 'stopped' WHERE stream_session_id = $1`, s.session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{PriceVND: ptr(int64(239000))}); err != nil {
+		t.Fatalf("released after the runtime session stopped: %v", err)
+	}
+}
+
+// ai-connector turns ai_summary into an "allowed claim" when a product has no approved claims, so this API
+// must never fill it from the short description.
+func TestShortDescriptionNeverBecomesAnAllowedFact(t *testing.T) {
+	db := productTestDB(t)
+	repo := NewPostgresProductRepository(db)
+	ctx := context.Background()
+	s := seed(t, db)
+	p, _ := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{Name: ptr("Áo"), ShortDescription: ptr("Cam kết bền mãi mãi"), PriceVND: ptr(int64(1)), Stock: ptr(1), Status: ptr("active")})
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{ShortDescription: ptr("Rẻ nhất thị trường")}); err != nil {
+		t.Fatal(err)
+	}
+	var summary string
+	if err := db.QueryRow(ctx, `SELECT ai_summary FROM product_catalog_items WHERE id = $1`, p.ID).Scan(&summary); err != nil || summary != "" {
+		t.Fatalf("ai_summary must stay empty, got %q (%v)", summary, err)
+	}
+}
+
+// The inventory the AI reads is the latest snapshot: successive edits must keep increasing captured_at.
+func TestInventorySnapshotsAreOrderedByWriteOrder(t *testing.T) {
+	db := productTestDB(t)
+	repo := NewPostgresProductRepository(db)
+	ctx := context.Background()
+	s := seed(t, db)
+	p, _ := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{Name: ptr("Áo"), PriceVND: ptr(int64(1)), Stock: ptr(5), Status: ptr("active")})
+	for _, stock := range []int{9, 2, 7} {
+		if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Stock: ptr(stock)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var latest int
+	if err := db.QueryRow(ctx, `SELECT available_quantity FROM product_inventory_snapshots WHERE product_id = $1 ORDER BY captured_at DESC LIMIT 1`, p.ID).Scan(&latest); err != nil || latest != 7 {
+		t.Fatalf("latest snapshot must be the last write: %d %v", latest, err)
 	}
 }

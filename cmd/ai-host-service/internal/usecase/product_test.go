@@ -117,10 +117,16 @@ func TestClaimRules(t *testing.T) {
 	if _, err := u.UpdateClaim(context.Background(), "t", validUUID, validUUID, domain.ClaimInput{Status: str("published")}); !errors.Is(err, domain.ErrProductInvalid) {
 		t.Errorf("unknown status: %v", err)
 	}
-	if _, err := u.UpdateClaim(context.Background(), "t", validUUID, validUUID, domain.ClaimInput{Status: str("approved")}); err != nil || *repo.claimIn.Status != "approved" {
-		t.Errorf("approve: %v", err)
+	if _, err := u.UpdateClaim(context.Background(), "t", validUUID, validUUID, domain.ClaimInput{Status: str("approved")}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Errorf("approving without the wording that was read must be refused: %v", err)
 	}
-	if _, err := u.UpdateClaim(context.Background(), "t", "x", validUUID, domain.ClaimInput{Status: str("approved")}); !errors.Is(err, domain.ErrClaimNotFound) {
+	if _, err := u.UpdateClaim(context.Background(), "t", validUUID, validUUID, domain.ClaimInput{Status: str("approved"), ExpectedText: str("  Bảo hành 3 tháng.  ")}); err != nil || *repo.claimIn.Status != "approved" || *repo.claimIn.ExpectedText != "Bảo hành 3 tháng." {
+		t.Errorf("approve with the expected wording: %v %+v", err, repo.claimIn)
+	}
+	if _, err := u.UpdateClaim(context.Background(), "t", validUUID, validUUID, domain.ClaimInput{Status: str("rejected")}); err != nil {
+		t.Errorf("rejecting needs no expected wording: %v", err)
+	}
+	if _, err := u.UpdateClaim(context.Background(), "t", "x", validUUID, domain.ClaimInput{Status: str("rejected")}); !errors.Is(err, domain.ErrClaimNotFound) {
 		t.Errorf("bad product id: %v", err)
 	}
 }

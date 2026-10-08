@@ -3,11 +3,13 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/livento/livento/cmd/ai-host-service/internal/domain"
 	"github.com/livento/livento/pkg/middleware"
+	"github.com/livento/livento/pkg/response"
 )
 
 type productHandler struct {
@@ -38,42 +40,52 @@ func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxProductBody)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(into); err != nil {
-		respondError(w, http.StatusBadRequest, "invalid request payload")
+	err := decoder.Decode(into)
+	if err == nil && decoder.Decode(&struct{}{}) != io.EOF {
+		err = errors.New("trailing data")
+	}
+	if err != nil {
+		response.Error(w, r, http.StatusBadRequest, "PRODUCT_INVALID", "invalid request payload")
 		return false
 	}
 	return true
 }
 
-func writeProductError(w http.ResponseWriter, err error) {
+func writeProductError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, domain.ErrProductNotFound), errors.Is(err, domain.ErrClaimNotFound), errors.Is(err, domain.ErrSessionNotFound):
-		respondError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, domain.ErrSKUTaken), errors.Is(err, domain.ErrSessionLocked):
-		respondError(w, http.StatusConflict, err.Error())
+		response.Error(w, r, http.StatusNotFound, "PRODUCT_NOT_FOUND", err.Error())
+	case errors.Is(err, domain.ErrSKUTaken):
+		response.Error(w, r, http.StatusConflict, "PRODUCT_SKU_TAKEN", err.Error())
+	case errors.Is(err, domain.ErrSessionLocked):
+		response.Error(w, r, http.StatusConflict, "PRODUCT_SESSION_LOCKED", err.Error())
+	case errors.Is(err, domain.ErrProductInUse):
+		response.Error(w, r, http.StatusConflict, "PRODUCT_IN_USE", err.Error())
+	case errors.Is(err, domain.ErrClaimStale):
+		response.Error(w, r, http.StatusConflict, "PRODUCT_CLAIM_STALE", err.Error())
 	case errors.Is(err, domain.ErrProductInvalid):
-		respondError(w, http.StatusBadRequest, err.Error())
+		response.Error(w, r, http.StatusBadRequest, "PRODUCT_INVALID", err.Error())
 	default:
-		respondError(w, http.StatusInternalServerError, "could not complete the request")
+		response.Error(w, r, http.StatusInternalServerError, "PRODUCT_FAILED", "could not complete the request")
 	}
 }
 
 func (h *productHandler) list(w http.ResponseWriter, r *http.Request) {
 	products, err := h.usecase.ListProducts(r.Context(), getTenantID(r), r.URL.Query().Get("include_archived") == "true")
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, products)
+	response.JSON(w, r, http.StatusOK, products)
 }
 
 func (h *productHandler) get(w http.ResponseWriter, r *http.Request) {
 	product, err := h.usecase.GetProduct(r.Context(), getTenantID(r), chi.URLParam(r, "productID"))
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, product)
+	response.JSON(w, r, http.StatusOK, product)
 }
 
 func (h *productHandler) create(w http.ResponseWriter, r *http.Request) {
@@ -83,10 +95,10 @@ func (h *productHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 	product, err := h.usecase.CreateProduct(r.Context(), getTenantID(r), getUserID(r), in)
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusCreated, product)
+	response.JSON(w, r, http.StatusCreated, product)
 }
 
 func (h *productHandler) update(w http.ResponseWriter, r *http.Request) {
@@ -96,19 +108,19 @@ func (h *productHandler) update(w http.ResponseWriter, r *http.Request) {
 	}
 	product, err := h.usecase.UpdateProduct(r.Context(), getTenantID(r), chi.URLParam(r, "productID"), in)
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, product)
+	response.JSON(w, r, http.StatusOK, product)
 }
 
 func (h *productHandler) archive(w http.ResponseWriter, r *http.Request) {
 	product, err := h.usecase.ArchiveProduct(r.Context(), getTenantID(r), chi.URLParam(r, "productID"))
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, product)
+	response.JSON(w, r, http.StatusOK, product)
 }
 
 func (h *productHandler) createClaim(w http.ResponseWriter, r *http.Request) {
@@ -118,10 +130,10 @@ func (h *productHandler) createClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	claim, err := h.usecase.CreateClaim(r.Context(), getTenantID(r), chi.URLParam(r, "productID"), getUserID(r), in)
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusCreated, claim)
+	response.JSON(w, r, http.StatusCreated, claim)
 }
 
 func (h *productHandler) updateClaim(w http.ResponseWriter, r *http.Request) {
@@ -131,19 +143,19 @@ func (h *productHandler) updateClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	claim, err := h.usecase.UpdateClaim(r.Context(), getTenantID(r), chi.URLParam(r, "productID"), chi.URLParam(r, "claimID"), in)
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, claim)
+	response.JSON(w, r, http.StatusOK, claim)
 }
 
 func (h *productHandler) getSession(w http.ResponseWriter, r *http.Request) {
 	result, err := h.usecase.GetSessionProducts(r.Context(), getTenantID(r), chi.URLParam(r, "sessionID"))
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, result)
+	response.JSON(w, r, http.StatusOK, result)
 }
 
 func (h *productHandler) setSession(w http.ResponseWriter, r *http.Request) {
@@ -155,8 +167,8 @@ func (h *productHandler) setSession(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := h.usecase.SetSessionProducts(r.Context(), getTenantID(r), chi.URLParam(r, "sessionID"), in.ProductIDs)
 	if err != nil {
-		writeProductError(w, err)
+		writeProductError(w, r, err)
 		return
 	}
-	respondJSON(w, http.StatusOK, result)
+	response.JSON(w, r, http.StatusOK, result)
 }

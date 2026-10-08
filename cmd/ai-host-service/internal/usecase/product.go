@@ -189,6 +189,13 @@ func (u *productUsecase) UpdateClaim(ctx context.Context, tenantID, productID, c
 		return nil, err
 	}
 	update := domain.ClaimInput{Text: text}
+	if in.ExpectedText != nil {
+		expected, err := clean("expected_text", in.ExpectedText, 500, false)
+		if err != nil {
+			return nil, err
+		}
+		update.ExpectedText = expected
+	}
 	if in.Type != nil {
 		if !claimTypes[*in.Type] {
 			return nil, invalid("claim_type is not supported")
@@ -205,6 +212,9 @@ func (u *productUsecase) UpdateClaim(ctx context.Context, tenantID, productID, c
 	}
 	if text == nil && update.Type == nil && update.Status == nil {
 		return nil, invalid("nothing to update")
+	}
+	if update.Status != nil && *update.Status == domain.ClaimStatusApproved && update.ExpectedText == nil {
+		return nil, invalid("expected_text is required to approve a claim")
 	}
 	// Changing the wording means the approval no longer covers it: back to draft for a new review.
 	// The repository compares with the stored text and applies this only when the text really changed.

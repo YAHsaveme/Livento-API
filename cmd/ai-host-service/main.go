@@ -50,6 +50,7 @@ func main() {
 	// Dependency Injection
 	repo := repository.NewPostgresAIHostRepository(dbPool)
 	aiHostUsecase := usecase.NewAIHostUsecase(repo)
+	productUsecase := usecase.NewProductUsecase(repository.NewPostgresProductRepository(dbPool))
 
 	// Router
 	r := chi.NewRouter()
@@ -73,6 +74,10 @@ func main() {
 		r.Route("/api/v1/workspaces/{tenantID}/ai-hosts", func(r chi.Router) {
 			r.Use(middleware.WorkspaceContext)
 			deliveryHttp.NewAIHostHandler(r, aiHostUsecase)
+		})
+		r.Route("/api/v1/workspaces/{tenantID}/products", func(r chi.Router) {
+			r.Use(middleware.WorkspaceContext)
+			deliveryHttp.NewProductHandler(r, productUsecase)
 		})
 	})
 

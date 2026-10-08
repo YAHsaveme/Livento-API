@@ -153,6 +153,10 @@ func logProviderError(err error) {
 	var apiErr *facebookapi.APIError
 	if errors.As(err, &apiErr) && apiErr != nil {
 		key = fmt.Sprintf("graph http=%d code=%d subcode=%d", apiErr.StatusCode, apiErr.Code, apiErr.Subcode)
+	} else {
+		// Not a Graph reply (decode, transport, token or database error): the error text is what
+		// tells them apart. It is redacted and cut short, and none of these paths embeds user input.
+		key = "other: " + safeerr.Redact(err.Error(), 160)
 	}
 	providerErrorLog.Lock()
 	defer providerErrorLog.Unlock()

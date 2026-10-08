@@ -76,7 +76,10 @@ func TestLogProviderErrorDoesNotRepeatTheSameFailureWithinAMinute(t *testing.T) 
 	providerErrorLog.key = ""
 	logProviderError(errors.New("boom https://x?access_token=SECRET"))
 	first := providerErrorLog.last
-	logProviderError(errors.New("another unrelated text"))
+	if strings.Contains(providerErrorLog.key, "SECRET") {
+		t.Fatalf("a token must never reach the log key: %q", providerErrorLog.key)
+	}
+	logProviderError(errors.New("boom https://x?access_token=SECRET"))
 	if !providerErrorLog.last.Equal(first) {
 		t.Fatal("the same failure class must not be logged again within a minute")
 	}

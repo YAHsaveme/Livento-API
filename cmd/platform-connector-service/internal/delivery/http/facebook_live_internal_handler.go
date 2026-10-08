@@ -154,9 +154,9 @@ func logProviderError(err error) {
 	if errors.As(err, &apiErr) && apiErr != nil {
 		key = fmt.Sprintf("graph http=%d code=%d subcode=%d", apiErr.StatusCode, apiErr.Code, apiErr.Subcode)
 	} else {
-		// Not a Graph reply (decode, transport, token or database error): the error text is what
-		// tells them apart. It is redacted and cut short, and none of these paths embeds user input.
-		key = "other: " + safeerr.Redact(err.Error(), 160)
+		// Not a Graph reply. Free error text can echo caller-supplied ids or key ids, so only a
+		// fixed cause from this list (or the Go error types) is ever logged, never the text itself.
+		key = "other: " + knownProviderCause(err)
 	}
 	providerErrorLog.Lock()
 	defer providerErrorLog.Unlock()
@@ -165,4 +165,35 @@ func logProviderError(err error) {
 	}
 	providerErrorLog.key, providerErrorLog.last = key, time.Now()
 	slog.Warn("facebook live provider error", "cause", key)
+}
+
+var knownProviderCauses = []string{
+	"decode Facebook live health response",
+	"decode Facebook live video response",
+	"decode Facebook live video list response",
+	"facebook live health is not supported by this client",
+	"facebook Graph API response exceeded size limit",
+	"Facebook live video response did not confirm success",
+	"facebook page access token is required",
+	"facebook Graph API endpoint is invalid",
+	"facebook live video was not found on the expected page",
+	"Facebook Graph API unavailable",
+	"verify Facebook live before health",
+	"facebook live lifecycle dependencies are incomplete",
+}
+
+// knownProviderCause returns the first fixed cause the error mentions, else the chain of Go error
+// types (type names only), which still separates transport, decode and database failures.
+func knownProviderCause(err error) string {
+	text := err.Error()
+	for _, cause := range knownProviderCauses {
+		if strings.Contains(text, cause) {
+			return cause
+		}
+	}
+	var types []string
+	for e := err; e != nil && len(types) < 4; e = errors.Unwrap(e) {
+		types = append(types, fmt.Sprintf("%T", e))
+	}
+	return strings.Join(types, ">")
 }

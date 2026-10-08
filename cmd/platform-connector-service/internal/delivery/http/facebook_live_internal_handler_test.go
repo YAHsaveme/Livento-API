@@ -2,6 +2,7 @@ package httpdelivery
 
 import (
 	"errors"
+	"fmt"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/facebookapi"
 	"github.com/livento/livento/pkg/safeerr"
@@ -86,5 +87,15 @@ func TestLogProviderErrorDoesNotRepeatTheSameFailureWithinAMinute(t *testing.T) 
 	logProviderError(&facebookapi.APIError{StatusCode: 400, Code: 190, Subcode: 460})
 	if providerErrorLog.key != "graph http=400 code=190 subcode=460" {
 		t.Fatalf("graph failure must log only numeric fields, got %q", providerErrorLog.key)
+	}
+}
+
+func TestKnownProviderCauseNeverEchoesFreeText(t *testing.T) {
+	got := knownProviderCause(fmt.Errorf("load binding for alice@example.com: %w", errors.New("invalid input syntax for type uuid: alice@example.com")))
+	if strings.Contains(got, "alice") || strings.Contains(got, "@") {
+		t.Fatalf("free text leaked into the cause: %q", got)
+	}
+	if got := knownProviderCause(fmt.Errorf("verify Facebook live before health: %w", errors.New("x"))); got != "verify Facebook live before health" {
+		t.Fatalf("known cause not recognised: %q", got)
 	}
 }

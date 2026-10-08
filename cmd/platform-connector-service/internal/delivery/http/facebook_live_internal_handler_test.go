@@ -1,7 +1,9 @@
 package httpdelivery
 
 import (
+	"errors"
 	"github.com/livento/livento/cmd/platform-connector-service/internal/domain"
+	"github.com/livento/livento/cmd/platform-connector-service/internal/facebookapi"
 	"github.com/livento/livento/pkg/safeerr"
 	"net/http"
 	"net/http/httptest"
@@ -67,5 +69,19 @@ func TestInternalViewsEmitOnlyEnumShapes(t *testing.T) {
 		if !status.MatchString(h["provider_status"]) || !health.MatchString(h["stream_health"]) || len(h) != 2 {
 			t.Errorf("health view from %q = %v", hostile, h)
 		}
+	}
+}
+
+func TestLogProviderErrorDoesNotRepeatTheSameFailureWithinAMinute(t *testing.T) {
+	providerErrorLog.key = ""
+	logProviderError(errors.New("boom https://x?access_token=SECRET"))
+	first := providerErrorLog.last
+	logProviderError(errors.New("another unrelated text"))
+	if !providerErrorLog.last.Equal(first) {
+		t.Fatal("the same failure class must not be logged again within a minute")
+	}
+	logProviderError(&facebookapi.APIError{StatusCode: 400, Code: 190, Subcode: 460})
+	if providerErrorLog.key != "graph http=400 code=190 subcode=460" {
+		t.Fatalf("graph failure must log only numeric fields, got %q", providerErrorLog.key)
 	}
 }

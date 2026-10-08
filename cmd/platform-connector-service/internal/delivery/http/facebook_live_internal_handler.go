@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"github.com/livento/livento/pkg/safeerr"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -130,6 +131,9 @@ func (h *FacebookLiveInternalHandler) writeError(w http.ResponseWriter, r *http.
 		errors.Is(err, domain.ErrFacebookLiveDestinationMissing), errors.Is(err, domain.ErrFacebookLiveProviderStateIncompatible):
 		response.Error(w, r, http.StatusConflict, "FACEBOOK_LIVE_STATE_INCOMPATIBLE", "Facebook Live state does not allow this action")
 	default:
+		// The caller only sees a generic 502; the operator needs the Graph code/subcode (never the
+		// message or token) to tell a permission problem from an outage.
+		slog.Warn("facebook live provider error", "path", r.URL.Path, "error", safeerr.Redact(err.Error(), 300))
 		response.Error(w, r, http.StatusBadGateway, "FACEBOOK_LIVE_PROVIDER_ERROR", "Facebook could not complete the request")
 	}
 }

@@ -159,7 +159,7 @@ func (r *postgresAIContextRepo) listProductsBySession(ctx context.Context, tenan
 			AND sp.session_id = $2
 			AND p.ai_visibility <> 'hidden'
 			AND p.status IN ('active', 'out_of_stock')
-		ORDER BY sp.is_featured DESC, sp.display_order ASC, sp.created_at ASC
+		ORDER BY sp.display_order ASC, sp.created_at ASC
 		LIMIT $3`
 
 	return r.scanProducts(ctx, query, tenantID, sessionID, limit)

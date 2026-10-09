@@ -352,6 +352,24 @@ func (c *HTTPAIRuntimeClient) ApproveMerchantScriptSet(ctx context.Context, scri
 	return response, err
 }
 
+func (c *HTTPAIRuntimeClient) StartMerchantGeneration(ctx context.Context, scriptSetID string, req map[string]any) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/generate-batch", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) GetMerchantGeneration(ctx context.Context, scriptSetID, batchID string) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/generation-batches/"+url.PathEscape(batchID), nil, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) CancelMerchantGeneration(ctx context.Context, scriptSetID, batchID string) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/generation-batches/"+url.PathEscape(batchID)+"/cancel", nil, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
 func (c *HTTPAIRuntimeClient) CreatePlan(ctx context.Context, runtimeSessionID string, req domain.AIRuntimePlanRequest) (domain.AIRuntimePlanResponse, error) {
 	var response domain.AIRuntimePlanResponse
 	err := c.doJSON(ctx, http.MethodPost, runtimeSessionPath(runtimeSessionID)+"/plan/create", req, &response, runtimeAuthViewer, "", "")
@@ -518,6 +536,18 @@ func (d *DummyAIRuntime) SubmitMerchantDraft(context.Context, string, string) (m
 }
 
 func (d *DummyAIRuntime) ApproveMerchantScriptSet(context.Context, string, string, map[string]any) (map[string]any, error) {
+	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
+}
+
+func (d *DummyAIRuntime) StartMerchantGeneration(context.Context, string, map[string]any) (map[string]any, error) {
+	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
+}
+
+func (d *DummyAIRuntime) GetMerchantGeneration(context.Context, string, string) (map[string]any, error) {
+	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
+}
+
+func (d *DummyAIRuntime) CancelMerchantGeneration(context.Context, string, string) (map[string]any, error) {
 	return nil, fmt.Errorf("%w: merchant script authoring requires an AI runtime", domain.ErrAIRuntimeUnavailable)
 }
 

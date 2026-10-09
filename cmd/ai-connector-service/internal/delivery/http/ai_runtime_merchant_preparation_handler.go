@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/usecase"
@@ -135,4 +136,35 @@ func (h *AIRuntimeHandler) BindMerchantPreparation(w http.ResponseWriter, r *htt
 		return
 	}
 	response.JSON(w, r, http.StatusOK, result)
+}
+
+type merchantGenerationCall func(usecase.MerchantPreparationManager, context.Context, string, string) (map[string]any, error)
+
+func (h *AIRuntimeHandler) merchantGeneration(w http.ResponseWriter, r *http.Request, status int, call merchantGenerationCall) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	if h.merchantPreparation == nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "MERCHANT_PREPARATION_DISABLED", "merchant preparation is not configured")
+		return
+	}
+	result, err := call(h.merchantPreparation, r.Context(), tenantID, sessionID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, status, result)
+}
+
+func (h *AIRuntimeHandler) GenerateMerchantPreparation(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusAccepted, usecase.MerchantPreparationManager.StartGeneration)
+}
+
+func (h *AIRuntimeHandler) GetMerchantGeneration(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusOK, usecase.MerchantPreparationManager.GetGeneration)
+}
+
+func (h *AIRuntimeHandler) CancelMerchantGeneration(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusOK, usecase.MerchantPreparationManager.CancelGeneration)
 }

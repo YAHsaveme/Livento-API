@@ -24,6 +24,9 @@ type MerchantScriptAuthoringClient interface {
 	SaveMerchantDraft(context.Context, string, string, map[string]any) (map[string]any, error)
 	SubmitMerchantDraft(context.Context, string, string) (map[string]any, error)
 	ApproveMerchantScriptSet(context.Context, string, string, map[string]any) (map[string]any, error)
+	StartMerchantGeneration(context.Context, string, map[string]any) (map[string]any, error)
+	GetMerchantGeneration(context.Context, string, string) (map[string]any, error)
+	CancelMerchantGeneration(context.Context, string, string) (map[string]any, error)
 }
 
 type MerchantPreparationManager interface {
@@ -33,6 +36,9 @@ type MerchantPreparationManager interface {
 	Submit(context.Context, string, string, []string) (map[string]any, error)
 	Approve(context.Context, string, string, string, []string, map[string]string) (map[string]any, error)
 	Bind(context.Context, string, string) (map[string]any, error)
+	StartGeneration(context.Context, string, string) (map[string]any, error)
+	GetGeneration(context.Context, string, string) (map[string]any, error)
+	CancelGeneration(context.Context, string, string) (map[string]any, error)
 }
 
 type MerchantDraft struct {
@@ -49,6 +55,9 @@ type MerchantPreparationOptions struct {
 	Clock              func() time.Time
 	// Readiness triggers stream-service READY verification after a bind.
 	Readiness StreamRuntimeNotifier
+	// GenerationTargetSeconds is the per-product script length requested from
+	// Runtime (Runtime accepts 60..7200). Default 180.
+	GenerationTargetSeconds int
 }
 
 type merchantPreparationManager struct {
@@ -74,6 +83,9 @@ func NewMerchantPreparationManager(
 	}
 	if opts.VariantsPerProduct <= 0 {
 		opts.VariantsPerProduct = 20
+	}
+	if opts.GenerationTargetSeconds < 60 || opts.GenerationTargetSeconds > 7200 {
+		opts.GenerationTargetSeconds = 180
 	}
 	if opts.Clock == nil {
 		opts.Clock = func() time.Time {
@@ -110,7 +122,7 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 	for _, product := range products {
 		productIDs = append(productIDs, product.ID)
 	}
-	sort.Strings(productIDs)
+	// Owner order (session-products display_order) is the script order; never sort.
 	created, err := m.authoring.CreateMerchantScriptSet(ctx, map[string]any{
 		"name":              "Livento merchant preparation " + sessionID,
 		"transition_policy": "ORDER_AGNOSTIC",

@@ -249,7 +249,7 @@ func (r *failingMetaRepo) GetRuntimeSession(ctx context.Context, t, s string) (*
 }
 
 func TestMerchantGenerationMetadataReadErrorsPropagate(t *testing.T) {
-	for _, failAt := range []int{2, 3} { // 2 = initial metadata read, 3 = re-read before persisting
+	for _, failAt := range []int{2} { // 2 = initial metadata read
 		m, auth, repo := newGenerationManager(t, nil)
 		m.sessions = &failingMetaRepo{memoryRuntimeControlRepo: repo, failAt: failAt}
 		if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err == nil {
@@ -275,5 +275,56 @@ func TestGenerationViewDoneCountsFailedToo(t *testing.T) {
 	}}, "running")
 	if view["done"] != 2 {
 		t.Fatalf("done = %v, want 2", view["done"])
+	}
+}
+
+// MergeMerchantGenerationIf mirrors the Postgres compare-and-set for the in-memory fake.
+func (r *memoryRuntimeControlRepo) MergeMerchantGenerationIf(_ context.Context, _, _, setID, prev, batchID string) (bool, error) {
+	meta := r.session.Metadata
+	prep, _ := meta["merchant_preparation"].(map[string]any)
+	if s, _ := prep["script_set_id"].(string); s != setID {
+		return false, nil
+	}
+	if storedBatchID(meta, setID) != prev {
+		return false, nil
+	}
+	meta[merchantGenerationKey] = map[string]any{"script_set_id": setID, "batch_id": batchID}
+	return true, nil
+}
+
+func TestMerchantGenerationStartRefusesWhenPreparationReplaced(t *testing.T) {
+	m, auth, repo := newGenerationManager(t, nil)
+	// Preparation switches to another set after Start resolved set-1 (simulated by
+	// the fake Runtime start swapping the stored preparation mid-flight).
+	m.authoring = &swapOnStart{generationAuthoring: auth, repo: repo}
+	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) {
+		t.Fatalf("err = %v, want invalid transition", err)
+	}
+	if _, ok := repo.session.Metadata[merchantGenerationKey]; ok {
+		t.Fatal("record must not be written for a replaced preparation")
+	}
+}
+
+type swapOnStart struct {
+	*generationAuthoring
+	repo *memoryRuntimeControlRepo
+}
+
+func (s *swapOnStart) StartMerchantGeneration(ctx context.Context, setID string, req map[string]any) (map[string]any, error) {
+	out, err := s.generationAuthoring.StartMerchantGeneration(ctx, setID, req)
+	s.repo.session.Metadata["merchant_preparation"] = map[string]any{"script_set_id": "set-2"}
+	return out, err
+}
+
+func TestMerchantGenerationLockMapDoesNotGrow(t *testing.T) {
+	m, _, _ := newGenerationManager(t, nil)
+	for i := 0; i < 5; i++ {
+		m.lockGeneration("t", fmt.Sprint("s", i))()
+	}
+	_, _ = m.StartGeneration(context.Background(), "t1", "s1")
+	m.genMu.Lock()
+	defer m.genMu.Unlock()
+	if len(m.genLocks) != 0 {
+		t.Fatalf("lock map has %d leftover entries", len(m.genLocks))
 	}
 }

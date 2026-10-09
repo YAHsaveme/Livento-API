@@ -41,6 +41,33 @@ func (r *postgresAIRuntimeControlRepository) MergeRuntimeSessionMetadata(
 	return session, nil
 }
 
+// MergeMerchantGenerationIf implements domain.AIRuntimeSessionGenerationMerger.
+func (r *postgresAIRuntimeControlRepository) MergeMerchantGenerationIf(
+	ctx context.Context,
+	tenantID,
+	streamSessionID,
+	scriptSetID,
+	previousBatchID,
+	batchID string,
+) (bool, error) {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE ai_runtime_sessions
+		SET metadata = metadata || jsonb_build_object(
+			'merchant_generation',
+			jsonb_build_object('script_set_id', $3::text, 'batch_id', $5::text))
+		WHERE tenant_id = $1
+		  AND stream_session_id = $2
+		  AND metadata #>> '{merchant_preparation,script_set_id}' = $3::text
+		  AND (CASE WHEN metadata #>> '{merchant_generation,script_set_id}' = $3::text
+		            THEN metadata #>> '{merchant_generation,batch_id}' END)
+		      IS NOT DISTINCT FROM NULLIF($4::text, '')`,
+		tenantID, streamSessionID, scriptSetID, previousBatchID, batchID)
+	if err != nil {
+		return false, fmt.Errorf("conditional merge merchant generation: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (r *postgresAIRuntimeControlRepository) ListActiveRuntimeSessions(ctx context.Context, limit int) ([]*domain.AIRuntimeSession, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 200

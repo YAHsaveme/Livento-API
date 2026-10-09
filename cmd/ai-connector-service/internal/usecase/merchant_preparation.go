@@ -67,7 +67,8 @@ type merchantPreparationManager struct {
 	sessions    domain.AIRuntimeSessionRepository
 	authoring   MerchantScriptAuthoringClient
 	opts        MerchantPreparationOptions
-	genLocks    sync.Map
+	genMu       sync.Mutex
+	genLocks    map[string]*generationLock
 }
 
 func NewMerchantPreparationManager(
@@ -104,6 +105,7 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 	if err := m.ready(); err != nil {
 		return nil, err
 	}
+	defer m.lockGeneration(tenantID, sessionID)()
 	products, err := m.products(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err

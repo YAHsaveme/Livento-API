@@ -73,32 +73,55 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if batchID == "" {
 		return nil, fmt.Errorf("%w: runtime returned no generation batch", domain.ErrAIRuntimeUnavailable)
 	}
-	// Never overwrite a record that changed since prev was resolved.
-	meta, err = m.sessionMetadata(ctx, tenantID, sessionID)
+	// Compare-and-set on the stored values (safe across replicas): writes only if
+	// the preparation is still this set and the generation record is still prev.
+	merger, ok := m.sessions.(domain.AIRuntimeSessionGenerationMerger)
+	if !ok {
+		return nil, fmt.Errorf("%w: conditional session metadata update unavailable", domain.ErrAIRuntimeUnavailable)
+	}
+	written, err := merger.MergeMerchantGenerationIf(ctx, tenantID, sessionID, setID, prev, batchID)
 	if err != nil {
-		return nil, err
-	}
-	if storedBatchID(meta, setID) != prev {
-		return nil, fmt.Errorf("%w: generation changed concurrently", domain.ErrAIRuntimeInvalidTransition)
-	}
-	if _, err := m.sessions.MergeRuntimeSessionMetadata(ctx, tenantID, sessionID, map[string]any{
-		merchantGenerationKey: map[string]any{"script_set_id": setID, "batch_id": batchID},
-	}); err != nil {
 		return nil, fmt.Errorf("persist merchant generation: %w", err)
+	}
+	if !written {
+		return nil, fmt.Errorf("%w: preparation or generation changed concurrently", domain.ErrAIRuntimeInvalidTransition)
 	}
 	view := generationView(set, nil, "running")
 	view["batch_id"] = batchID
 	return view, nil
 }
 
-// lockGeneration serializes start/cancel per (tenant, session); returns the unlock func.
-// ponytail: in-process mutex assumes a single ai-connector replica; upgrade path =
-// conditional (compare-and-set) metadata update. Entries are never evicted (one per session).
+// lockGeneration serializes start/cancel/create per (tenant, session) inside this
+// process and returns the unlock func. The entry is removed when nobody holds or
+// waits for it, so the map does not grow. Cross-replica safety comes from the
+// conditional metadata update (MergeMerchantGenerationIf), not from this lock.
 func (m *merchantPreparationManager) lockGeneration(tenantID, sessionID string) func() {
-	v, _ := m.genLocks.LoadOrStore(tenantID+"/"+sessionID, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	key := tenantID + "/" + sessionID
+	m.genMu.Lock()
+	if m.genLocks == nil {
+		m.genLocks = map[string]*generationLock{}
+	}
+	l := m.genLocks[key]
+	if l == nil {
+		l = &generationLock{}
+		m.genLocks[key] = l
+	}
+	l.refs++
+	m.genMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		m.genMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(m.genLocks, key)
+		}
+		m.genMu.Unlock()
+	}
+}
+
+type generationLock struct {
+	mu   sync.Mutex
+	refs int // guarded by merchantPreparationManager.genMu
 }
 
 // GetGeneration reports status and per-product progress in owner order.

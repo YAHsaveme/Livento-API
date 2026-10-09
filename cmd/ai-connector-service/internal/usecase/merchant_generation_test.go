@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -29,12 +30,16 @@ func (a *generationAuthoring) GetMerchantScriptSet(context.Context, string) (map
 
 func (a *generationAuthoring) StartMerchantGeneration(_ context.Context, _ string, req map[string]any) (map[string]any, error) {
 	a.starts = append(a.starts, req)
-	a.batchStat = "queued"
+	a.batchStat = "running"
 	return map[string]any{"batch_id": fmt.Sprintf("batch-%d", len(a.starts)), "status": "queued"}, nil
 }
 
 func (a *generationAuthoring) GetMerchantGeneration(context.Context, string, string) (map[string]any, error) {
-	return map[string]any{"status": a.batchStat}, nil
+	return map[string]any{"outcome": a.batchStat, "products": []any{
+		map[string]any{"product_id": "zeta", "status": "done"},
+		map[string]any{"product_id": "alpha", "status": "failed", "error": "raw english"},
+		map[string]any{"product_id": "mid", "status": "running"},
+	}}, nil
 }
 
 func (a *generationAuthoring) CancelMerchantGeneration(context.Context, string, string) (map[string]any, error) {
@@ -67,6 +72,9 @@ func TestMerchantCreateKeepsOwnerOrder(t *testing.T) {
 	if _, err := m.Create(context.Background(), "t1", "s1"); err != nil {
 		t.Fatal(err)
 	}
+	if auth.created["transition_policy"] != "ORDER_AWARE" {
+		t.Fatalf("transition_policy = %v", auth.created["transition_policy"])
+	}
 	if got := auth.created["product_ids"]; !reflect.DeepEqual(got, []string{"zeta", "alpha", "mid"}) {
 		t.Fatalf("product_ids = %v, want owner order", got)
 	}
@@ -77,7 +85,7 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 	m, auth, _ := newGenerationManager(t, nil)
 
 	idle, err := m.GetGeneration(ctx, "t1", "s1")
-	if err != nil || idle["status"] != "idle" || idle["total"] != 3 || idle["done"] != 1 {
+	if err != nil || idle["status"] != "idle" || idle["total"] != 3 || idle["done"] != 0 {
 		t.Fatalf("idle = %v, %v", idle, err)
 	}
 
@@ -86,7 +94,7 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 		t.Fatalf("start = %v, %v", started, err)
 	}
 	req := auth.starts[0]
-	if !reflect.DeepEqual(req["product_ids"], []string{"zeta", "alpha", "mid"}) || req["target_duration_s"] != 180 {
+	if !reflect.DeepEqual(req["product_ids"], []string{"zeta", "alpha", "mid"}) || req["target_duration_s"] != 180 || req["ordered_units"] != true {
 		t.Fatalf("runtime request = %v", req)
 	}
 
@@ -99,14 +107,14 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 		t.Fatalf("cancel err=%v cancels=%d", err, auth.cancels)
 	}
 
-	auth.batchStat = "partial_completed"
+	auth.batchStat = "partial"
 	view, _ := m.GetGeneration(ctx, "t1", "s1")
 	prods := view["products"].([]map[string]any)
-	if view["status"] != "partial" || prods[0]["state"] != "done" || prods[1]["state"] != "failed" || prods[1]["product_id"] != "alpha" {
+	if view["status"] != "partial" || prods[0]["state"] != "done" || prods[1]["state"] != "failed" || prods[2]["state"] != "running" || strings.Contains(fmt.Sprint(prods[1]["message"]), "raw") || prods[1]["product_id"] != "alpha" {
 		t.Fatalf("partial view = %v", view)
 	}
 
-	auth.batchStat = "completed"
+	auth.batchStat = "succeeded"
 	if _, err := m.StartGeneration(ctx, "t1", "s1"); err != nil || len(auth.starts) != 2 {
 		t.Fatalf("restart after finish: err=%v starts=%d", err, len(auth.starts))
 	}

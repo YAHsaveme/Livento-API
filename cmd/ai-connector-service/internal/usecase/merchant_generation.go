@@ -43,6 +43,7 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	started, err := m.authoring.StartMerchantGeneration(ctx, setID, map[string]any{
 		"product_ids":       order,
 		"target_duration_s": m.opts.GenerationTargetSeconds,
+		"ordered_units":     true,
 		"idempotency_key":   "mg-" + hex.EncodeToString(sum[:])[:40],
 	})
 	if err != nil {
@@ -137,18 +138,13 @@ func orderedProductIDs(set map[string]any) []string {
 	return out
 }
 
-// generationStatus maps Runtime batch status to idle|running|succeeded|partial|failed.
+// generationStatus maps Runtime batch outcome (not the optimistic batch
+// status) to idle|running|succeeded|partial|failed.
 func generationStatus(snap map[string]any) string {
-	status, _ := snap["status"].(string)
-	switch status {
-	case "queued", "running", "cancelling":
-		return "running"
-	case "completed":
-		return "succeeded"
-	case "partial_completed":
-		return "partial"
-	case "failed":
-		return "failed"
+	outcome, _ := snap["outcome"].(string)
+	switch outcome {
+	case "running", "succeeded", "partial", "failed":
+		return outcome
 	default: // cancelled or unknown: nothing in flight, owner may start again
 		return "idle"
 	}
@@ -156,65 +152,29 @@ func generationStatus(snap map[string]any) string {
 
 func generationView(set, snap map[string]any, status string) map[string]any {
 	order := orderedProductIDs(set)
-	items, _ := set["items"].(map[string]any)
-	perProduct := batchProductStates(snap)
+	perProduct := map[string]string{}
+	if raw, ok := snap["products"].([]any); ok {
+		for _, v := range raw {
+			p, _ := v.(map[string]any)
+			id, _ := p["product_id"].(string)
+			st, _ := p["status"].(string)
+			perProduct[id] = st
+		}
+	}
 	products := make([]map[string]any, 0, len(order))
 	done := 0
 	for _, id := range order {
-		state := "pending"
-		item, _ := items[id].(map[string]any)
-		if s, ok := perProduct[id]; ok {
-			state = s
-		} else if item != nil && item["current_version_id"] != nil {
-			state = "done"
-		} else if status == "failed" || status == "partial" {
-			state = "failed"
-		}
-		msg := "Đang chờ"
-		switch state {
+		state, msg := "pending", "Đang chờ"
+		switch perProduct[id] {
 		case "done":
+			state, msg = "done", "Đã soạn xong"
 			done++
-			msg = "Đã soạn xong"
 		case "running":
-			msg = "Đang soạn kịch bản"
+			state, msg = "running", "Đang soạn kịch bản"
 		case "failed":
-			msg = "Chưa soạn được, hãy thử lại"
+			state, msg = "failed", "Chưa soạn được một số phần, bạn sửa tay các phần có dấu < >"
 		}
 		products = append(products, map[string]any{"product_id": id, "state": state, "message": msg})
 	}
 	return map[string]any{"status": status, "total": len(order), "done": done, "products": products}
-}
-
-// batchProductStates reads optional per-product workflow status from the
-// Runtime batch snapshot (map or list form); absent today, tolerated if added.
-func batchProductStates(snap map[string]any) map[string]string {
-	out := map[string]string{}
-	put := func(id, status string) {
-		switch status {
-		case "completed", "done":
-			out[id] = "done"
-		case "running":
-			out[id] = "running"
-		case "queued", "pending":
-			out[id] = "pending"
-		case "failed", "cancelled":
-			out[id] = "failed"
-		}
-	}
-	str := func(v any) string { s, _ := v.(string); return s }
-	switch raw := snap["products"].(type) {
-	case map[string]any:
-		for id, v := range raw {
-			if p, ok := v.(map[string]any); ok {
-				put(id, str(p["status"]))
-			}
-		}
-	case []any:
-		for _, v := range raw {
-			if p, ok := v.(map[string]any); ok {
-				put(str(p["product_id"]), str(p["status"]))
-			}
-		}
-	}
-	return out
 }

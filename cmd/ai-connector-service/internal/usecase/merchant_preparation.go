@@ -125,7 +125,7 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 	// Owner order (session-products display_order) is the script order; never sort.
 	created, err := m.authoring.CreateMerchantScriptSet(ctx, map[string]any{
 		"name":              "Livento merchant preparation " + sessionID,
-		"transition_policy": "ORDER_AGNOSTIC",
+		"transition_policy": "ORDER_AWARE",
 		"product_ids":       productIDs,
 		"brief": map[string]any{
 			"title":                 "Livento merchant preparation",

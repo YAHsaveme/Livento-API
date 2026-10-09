@@ -1,9 +1,12 @@
 package usecase
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"github.com/twitchtv/twirp"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -760,5 +763,25 @@ func TestLastObservedOKAdvancesOnlyOnPositiveObservation(t *testing.T) {
 	h.tick()
 	if !lastOK("media").Equal(first) || !lastOK("platform").Equal(first) {
 		t.Fatalf("failed observation moved last_ok: media=%v platform=%v", lastOK("media"), lastOK("platform"))
+	}
+}
+
+type codedErr struct{}
+
+func (codedErr) Error() string         { return "rtmps://live-api-s.facebook.com/rtmp/SECRETKEY rejected" }
+func (codedErr) Code() twirp.ErrorCode { return twirp.ResourceExhausted }
+
+func TestLogEgressStartFailureNeverLogsErrorTextAndDedupes(t *testing.T) {
+	var buf bytes.Buffer
+	j := &P0MediaJoin{logger: slog.New(slog.NewTextHandler(&buf, nil))}
+	row := &domain.P0MediaSession{MediaIdentity: domain.MediaIdentity{StreamSessionID: "s-dedupe"}}
+	j.logEgressStartFailure(row, fmt.Errorf("start: %w", codedErr{}))
+	j.logEgressStartFailure(row, fmt.Errorf("start: %w", codedErr{}))
+	out := buf.String()
+	if strings.Contains(out, "SECRETKEY") || strings.Contains(out, "rtmps") {
+		t.Fatalf("error text leaked: %s", out)
+	}
+	if !strings.Contains(out, "resource_exhausted") || strings.Count(out, "p0 egress start failed") != 1 {
+		t.Fatalf("want one line with the provider code, got: %s", out)
 	}
 }

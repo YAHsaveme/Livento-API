@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	lkproto "github.com/livekit/protocol/livekit"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"github.com/livento/livento/pkg/executioncontract"
 	liventoLiveKit "github.com/livento/livento/pkg/livekit"
+	"github.com/twitchtv/twirp"
 )
 
 // P0MediaJoinConfig holds DR-CONFIG-001 implementation defaults. None of these
@@ -347,6 +349,7 @@ func (j *P0MediaJoin) stepEgress(ctx context.Context, row *domain.P0MediaSession
 	if row.EgressID == "" {
 		info, err := j.egress.StartMediaEgress(ctx, row.TenantID, row.StreamSessionID, row.DestinationID)
 		if err != nil {
+			j.logEgressStartFailure(row, err)
 			j.blocker(row, "egress_start_failed")
 			return
 		}
@@ -641,4 +644,31 @@ func peerCode(code string) string {
 		}
 	}
 	return code
+}
+
+var egressCauseSeen sync.Map // session id -> last logged cause
+
+// logEgressStartFailure records why StartMediaEgress failed, once per (session, cause): the media
+// join retries every few seconds and the blocker class alone cannot tell a provider limit from a
+// bad destination. Only the Go error types and an optional provider error code are logged, never
+// the error text, which can carry a destination URL.
+func (j *P0MediaJoin) logEgressStartFailure(row *domain.P0MediaSession, err error) {
+	var types []string
+	for e := err; e != nil && len(types) < 5; e = errors.Unwrap(e) {
+		types = append(types, fmt.Sprintf("%T", e))
+	}
+	cause := strings.Join(types, ">")
+	var coded interface{ Code() twirp.ErrorCode }
+	if errors.As(err, &coded) {
+		cause += " code=" + strings.Map(func(r rune) rune {
+			if r == '_' || (r >= 'a' && r <= 'z') {
+				return r
+			}
+			return -1
+		}, string(coded.Code()))
+	}
+	if prev, seen := egressCauseSeen.Swap(row.StreamSessionID, cause); seen && prev == cause {
+		return
+	}
+	j.logger.Warn("p0 egress start failed", "stream_session_id", row.StreamSessionID, "cause", cause)
 }

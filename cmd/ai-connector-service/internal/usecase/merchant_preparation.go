@@ -200,9 +200,14 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 		if _, ok := allowed[draft.ProductID]; !ok || strings.TrimSpace(draft.DisplayText) == "" {
 			return nil, fmt.Errorf("%w: draft product and text must be present in this preparation", domain.ErrValidation)
 		}
-		if _, err := m.authoring.SaveMerchantDraft(ctx, fmt.Sprint(set["id"]), draft.ProductID, map[string]any{
-			"display_text": draft.DisplayText, "spoken_text": draft.SpokenText, "revision": draft.Revision,
-		}); err != nil {
+		body := map[string]any{"display_text": draft.DisplayText}
+		if strings.TrimSpace(draft.SpokenText) != "" {
+			body["spoken_text"] = draft.SpokenText // absent: Runtime compiles it from display_text
+		}
+		if draft.Revision != nil {
+			body["revision"] = *draft.Revision
+		}
+		if _, err := m.authoring.SaveMerchantDraft(ctx, fmt.Sprint(set["id"]), draft.ProductID, body); err != nil {
 			return nil, err
 		}
 	}

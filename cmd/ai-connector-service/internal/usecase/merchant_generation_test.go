@@ -2,12 +2,14 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 type generationAuthoring struct {
@@ -17,6 +19,7 @@ type generationAuthoring struct {
 	starts    []map[string]any
 	cancels   int
 	batchStat string
+	getErr    error
 }
 
 func (a *generationAuthoring) CreateMerchantScriptSet(_ context.Context, req map[string]any) (map[string]any, error) {
@@ -35,6 +38,9 @@ func (a *generationAuthoring) StartMerchantGeneration(_ context.Context, _ strin
 }
 
 func (a *generationAuthoring) GetMerchantGeneration(context.Context, string, string) (map[string]any, error) {
+	if a.getErr != nil {
+		return nil, a.getErr
+	}
 	return map[string]any{"outcome": a.batchStat, "products": []any{
 		map[string]any{"product_id": "zeta", "status": "done"},
 		map[string]any{"product_id": "alpha", "status": "failed", "error": "raw english"},
@@ -90,7 +96,7 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 	}
 
 	started, err := m.StartGeneration(ctx, "t1", "s1")
-	if err != nil || started["status"] != "running" || started["total"] != 3 || started["batch_id"] != "batch-1" {
+	if err != nil || started["status"] != "running" || started["total"] != 3 || started["done"] != 0 || len(started["products"].([]map[string]any)) != 3 || started["batch_id"] != "batch-1" {
 		t.Fatalf("start = %v, %v", started, err)
 	}
 	req := auth.starts[0]
@@ -132,5 +138,54 @@ func TestMerchantGenerationIgnoresRecordOfOtherSet(t *testing.T) {
 	}
 	if _, err := m.CancelGeneration(context.Background(), "t1", "s1"); err == nil {
 		t.Fatal("cancel without own batch must fail")
+	}
+}
+
+func TestMerchantGenerationPriorBatchGoneStartsFresh(t *testing.T) {
+	ctx := context.Background()
+	m, auth, repo := newGenerationManager(t, nil)
+	repo.session.Metadata[merchantGenerationKey] = map[string]any{"script_set_id": "set-1", "batch_id": "gone"}
+	auth.getErr = &AIRuntimeHTTPError{StatusCode: 404}
+	view, err := m.GetGeneration(ctx, "t1", "s1")
+	if err != nil || view["status"] != "idle" {
+		t.Fatalf("get with 404 prior batch = %v, %v", view, err)
+	}
+	if _, err := m.StartGeneration(ctx, "t1", "s1"); err != nil || len(auth.starts) != 1 {
+		t.Fatalf("start with 404 prior batch: err=%v starts=%d", err, len(auth.starts))
+	}
+	auth.getErr = &AIRuntimeHTTPError{StatusCode: 500}
+	if _, err := m.GetGeneration(ctx, "t1", "s1"); err == nil {
+		t.Fatal("non-404 error must surface")
+	}
+}
+
+func TestMerchantGenerationRefusesApprovedOrBoundSet(t *testing.T) {
+	ctx := context.Background()
+	m, auth, repo := newGenerationManager(t, nil)
+	auth.set["items"].(map[string]any)["alpha"] = map[string]any{"state": "APPROVED"}
+	if _, err := m.StartGeneration(ctx, "t1", "s1"); !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) || len(auth.starts) != 0 {
+		t.Fatalf("approved set: err=%v starts=%d", err, len(auth.starts))
+	}
+	delete(auth.set["items"].(map[string]any), "alpha")
+	repo.session.Metadata[executioncontract.MerchantBindingKey] = map[string]any{"script_set_id": "set-1"}
+	if _, err := m.StartGeneration(ctx, "t1", "s1"); !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) {
+		t.Fatalf("bound set: err=%v", err)
+	}
+}
+
+func TestMerchantGenerationRejectsMissingSetID(t *testing.T) {
+	m, auth, _ := newGenerationManager(t, nil)
+	delete(auth.set, "id")
+	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGenerationViewCancelledProductIsPendingNotWaiting(t *testing.T) {
+	set := map[string]any{"product_ids": []any{"a"}}
+	view := generationView(set, map[string]any{"products": []any{map[string]any{"product_id": "a", "status": "cancelled"}}}, "idle")
+	p := view["products"].([]map[string]any)[0]
+	if p["state"] != "pending" || p["message"] == "Đang chờ" {
+		t.Fatalf("cancelled product = %v", p)
 	}
 }

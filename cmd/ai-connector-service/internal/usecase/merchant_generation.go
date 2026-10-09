@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 // merchantGenerationKey is a separate top-level session metadata key:
@@ -22,20 +25,28 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if err != nil {
 		return nil, err
 	}
-	setID := fmt.Sprint(set["id"])
+	setID, err := scriptSetID(set)
+	if err != nil {
+		return nil, err
+	}
 	order := orderedProductIDs(set)
 	if len(order) == 0 {
 		return nil, fmt.Errorf("%w: preparation has no products", domain.ErrValidation)
 	}
 	prev := m.storedBatchID(ctx, tenantID, sessionID, setID)
 	if prev != "" {
-		snap, err := m.authoring.GetMerchantGeneration(ctx, setID, prev)
+		snap, err := m.priorBatch(ctx, setID, prev)
 		if err != nil {
 			return nil, err
 		}
 		if generationStatus(snap) == "running" {
-			return map[string]any{"status": "running", "total": len(order), "batch_id": prev}, nil
+			view := generationView(set, snap, "running")
+			view["batch_id"] = prev
+			return view, nil
 		}
+	}
+	if m.scriptSetLocked(ctx, tenantID, sessionID, set, setID) {
+		return nil, fmt.Errorf("%w: script set is already approved or bound; generating again would replace approved text", domain.ErrAIRuntimeInvalidTransition)
 	}
 	// Same key for every concurrent click that saw the same previous batch, so
 	// Runtime dedups them to one batch; a finished batch yields a fresh key.
@@ -64,7 +75,9 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	}); err != nil {
 		return nil, fmt.Errorf("persist merchant generation: %w", err)
 	}
-	return map[string]any{"status": "running", "total": len(order), "batch_id": batchID}, nil
+	view := generationView(set, nil, "running")
+	view["batch_id"] = batchID
+	return view, nil
 }
 
 // GetGeneration reports status and per-product progress in owner order.
@@ -73,12 +86,15 @@ func (m *merchantPreparationManager) GetGeneration(ctx context.Context, tenantID
 	if err != nil {
 		return nil, err
 	}
-	setID := fmt.Sprint(set["id"])
+	setID, err := scriptSetID(set)
+	if err != nil {
+		return nil, err
+	}
 	batchID := m.storedBatchID(ctx, tenantID, sessionID, setID)
 	status := "idle"
 	var snap map[string]any
 	if batchID != "" {
-		if snap, err = m.authoring.GetMerchantGeneration(ctx, setID, batchID); err != nil {
+		if snap, err = m.priorBatch(ctx, setID, batchID); err != nil {
 			return nil, err
 		}
 		status = generationStatus(snap)
@@ -92,12 +108,15 @@ func (m *merchantPreparationManager) CancelGeneration(ctx context.Context, tenan
 	if err != nil {
 		return nil, err
 	}
-	setID := fmt.Sprint(set["id"])
+	setID, err := scriptSetID(set)
+	if err != nil {
+		return nil, err
+	}
 	batchID := m.storedBatchID(ctx, tenantID, sessionID, setID)
 	if batchID == "" {
 		return nil, fmt.Errorf("%w: no generation to cancel", domain.ErrAIRuntimeInvalidTransition)
 	}
-	snap, err := m.authoring.GetMerchantGeneration(ctx, setID, batchID)
+	snap, err := m.priorBatch(ctx, setID, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -107,6 +126,48 @@ func (m *merchantPreparationManager) CancelGeneration(ctx context.Context, tenan
 		}
 	}
 	return m.GetGeneration(ctx, tenantID, sessionID)
+}
+
+func scriptSetID(set map[string]any) (string, error) {
+	id, _ := set["id"].(string)
+	if strings.TrimSpace(id) == "" {
+		return "", fmt.Errorf("%w: script set id is missing", domain.ErrValidation)
+	}
+	return id, nil
+}
+
+// priorBatch reads the stored batch; a Runtime 404 (batch gone) is treated as
+// no batch (nil snapshot = idle). Other errors surface.
+func (m *merchantPreparationManager) priorBatch(ctx context.Context, setID, batchID string) (map[string]any, error) {
+	snap, err := m.authoring.GetMerchantGeneration(ctx, setID, batchID)
+	var httpErr *AIRuntimeHTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		return nil, nil
+	}
+	return snap, err
+}
+
+// scriptSetLocked reports an approved item (wire state APPROVED) or a recorded
+// approved binding of this set; generation must not replace approved text.
+func (m *merchantPreparationManager) scriptSetLocked(ctx context.Context, tenantID, sessionID string, set map[string]any, setID string) bool {
+	items, _ := set["items"].(map[string]any)
+	for _, raw := range items {
+		if item, _ := raw.(map[string]any); item != nil {
+			if st, _ := item["state"].(string); strings.EqualFold(st, "approved") {
+				return true
+			}
+		}
+	}
+	if m.sessions == nil {
+		return false
+	}
+	session, err := m.sessions.GetRuntimeSession(ctx, tenantID, sessionID)
+	if err != nil || session == nil {
+		return false
+	}
+	binding, _ := session.Metadata[executioncontract.MerchantBindingKey].(map[string]any)
+	bound, _ := binding["script_set_id"].(string)
+	return bound == setID
 }
 
 func (m *merchantPreparationManager) storedBatchID(ctx context.Context, tenantID, sessionID, setID string) string {
@@ -171,6 +232,8 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 			done++
 		case "running":
 			state, msg = "running", "Đang soạn kịch bản"
+		case "cancelled":
+			msg = "Đã dừng"
 		case "failed":
 			state, msg = "failed", "Chưa soạn được một số phần, bạn sửa tay các phần có dấu < >"
 		}

@@ -33,6 +33,9 @@ func TestAIRuntimeHandlerRegistersDirectorCatalogRoutes(t *testing.T) {
 		"POST /sessions/{sessionID}/merchant-preparation/submit",
 		"POST /sessions/{sessionID}/merchant-preparation/approve",
 		"POST /sessions/{sessionID}/merchant-preparation/bind",
+		"POST /sessions/{sessionID}/merchant-preparation/generate",
+		"GET /sessions/{sessionID}/merchant-preparation/generation",
+		"POST /sessions/{sessionID}/merchant-preparation/generation/cancel",
 		"POST /sessions/{sessionID}/media/sources",
 	} {
 		if !routes[route] {

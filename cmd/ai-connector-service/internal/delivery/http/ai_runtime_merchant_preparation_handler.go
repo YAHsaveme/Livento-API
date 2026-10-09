@@ -1,8 +1,11 @@
 package http
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/usecase"
 	"github.com/livento/livento/pkg/response"
 )
@@ -135,4 +138,63 @@ func (h *AIRuntimeHandler) BindMerchantPreparation(w http.ResponseWriter, r *htt
 		return
 	}
 	response.JSON(w, r, http.StatusOK, result)
+}
+
+type merchantGenerationCall func(usecase.MerchantPreparationManager, context.Context, string, string) (map[string]any, error)
+
+func (h *AIRuntimeHandler) merchantGeneration(w http.ResponseWriter, r *http.Request, status int, call merchantGenerationCall) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	if h.merchantPreparation == nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "MERCHANT_PREPARATION_DISABLED", "merchant preparation is not configured")
+		return
+	}
+	result, err := call(h.merchantPreparation, r.Context(), tenantID, sessionID)
+	if err != nil {
+		h.writeGenerationError(w, r, err)
+		return
+	}
+	response.JSON(w, r, status, result)
+}
+
+// writeGenerationError keeps the HTTP status mapping but never forwards raw
+// Runtime detail or transport errors to the client.
+func (h *AIRuntimeHandler) writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
+	const unavailable = "Dịch vụ soạn kịch bản tạm thời chưa phản hồi, thử lại sau"
+	var runtimeErr *usecase.AIRuntimeHTTPError
+	switch {
+	case errors.As(err, &runtimeErr):
+		code := runtimeErr.StatusCode
+		switch {
+		case code == http.StatusBadRequest || code == http.StatusUnprocessableEntity:
+			response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "Yêu cầu soạn kịch bản không hợp lệ")
+		case code == http.StatusNotFound:
+			response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_NOT_FOUND", "Không tìm thấy kịch bản hoặc tiến trình soạn")
+		case code == http.StatusConflict:
+			response.Error(w, r, http.StatusConflict, "AI_RUNTIME_INVALID_STATE", "Kịch bản đang ở trạng thái không cho phép thao tác này")
+		case code >= 400 && code <= 599 && code != http.StatusUnauthorized && code != http.StatusForbidden:
+			response.Error(w, r, code, "AI_RUNTIME_UPSTREAM_ERROR", unavailable)
+		default:
+			response.Error(w, r, http.StatusBadGateway, "AI_RUNTIME_UPSTREAM_ERROR", unavailable)
+		}
+	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrAIRuntimeInvalidTransition),
+		errors.Is(err, domain.ErrAIRuntimeSessionNotFound), errors.Is(err, domain.ErrAIRuntimeUnavailable):
+		h.writeError(w, r, err)
+	default:
+		response.Error(w, r, http.StatusBadGateway, "AI_RUNTIME_UPSTREAM_ERROR", unavailable)
+	}
+}
+
+func (h *AIRuntimeHandler) GenerateMerchantPreparation(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusAccepted, usecase.MerchantPreparationManager.StartGeneration)
+}
+
+func (h *AIRuntimeHandler) GetMerchantGeneration(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusOK, usecase.MerchantPreparationManager.GetGeneration)
+}
+
+func (h *AIRuntimeHandler) CancelMerchantGeneration(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusOK, usecase.MerchantPreparationManager.CancelGeneration)
 }

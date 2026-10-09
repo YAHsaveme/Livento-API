@@ -32,6 +32,18 @@ func (merchantAuthoringStub) ApproveMerchantScriptSet(context.Context, string, s
 	return nil, domain.ErrAIRuntimeUnavailable
 }
 
+func (merchantAuthoringStub) StartMerchantGeneration(context.Context, string, map[string]any) (map[string]any, error) {
+	return nil, domain.ErrAIRuntimeUnavailable
+}
+
+func (merchantAuthoringStub) GetMerchantGeneration(context.Context, string, string) (map[string]any, error) {
+	return nil, domain.ErrAIRuntimeUnavailable
+}
+
+func (merchantAuthoringStub) CancelMerchantGeneration(context.Context, string, string) (map[string]any, error) {
+	return nil, domain.ErrAIRuntimeUnavailable
+}
+
 func TestMerchantPreparationRejectsEmptyCatalog(t *testing.T) {
 	manager := NewMerchantPreparationManager(
 		&fakeAIContextRepository{},

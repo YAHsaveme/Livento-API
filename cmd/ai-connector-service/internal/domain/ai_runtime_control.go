@@ -127,6 +127,15 @@ type AIRuntimeSessionMember struct {
 	LiveKitURL             string `json:"livekit_url,omitempty"`
 }
 
+// AIRuntimeSessionGenerationMerger is the compare-and-set write for the merchant
+// generation record. It stores {script_set_id, batch_id} under "merchant_generation"
+// only if, in the stored row, merchant_preparation.script_set_id equals scriptSetID
+// and the current generation batch id (of that set; "" when none) equals previousBatchID.
+// It returns false (and writes nothing) on any mismatch or missing session.
+type AIRuntimeSessionGenerationMerger interface {
+	MergeMerchantGenerationIf(ctx context.Context, tenantID, streamSessionID, scriptSetID, previousBatchID, batchID string) (bool, error)
+}
+
 type AIRuntimeSessionRepository interface {
 	GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeStreamBinding, error)
 	ClaimRuntimeSession(ctx context.Context, session *AIRuntimeSession) (*AIRuntimeSessionClaim, error)

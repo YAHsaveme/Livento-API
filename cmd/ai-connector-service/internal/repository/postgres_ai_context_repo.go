@@ -11,7 +11,7 @@ const (
 	defaultAIContextProductLimit       = 5
 	maxAIContextProductLimit           = 20
 	defaultAIContextClaimsPerProduct   = 6
-	maxAIContextClaimsPerProduct       = 20
+	maxAIContextClaimsPerProduct       = 60
 	defaultAIContextVariantsPerProduct = 4
 	maxAIContextVariantsPerProduct     = 10
 )
@@ -249,7 +249,7 @@ func (r *postgresAIContextRepo) listClaimsForProducts(ctx context.Context, tenan
 				COALESCE(pc.source_url, '') AS source_url,
 				ROW_NUMBER() OVER (
 					PARTITION BY pc.product_id
-					ORDER BY pc.updated_at DESC, pc.id ASC
+					ORDER BY pc.created_at ASC, pc.id ASC
 				) AS rn
 			FROM product_claims pc
 			WHERE pc.tenant_id = $1

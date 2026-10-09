@@ -282,6 +282,10 @@ type LiveVideoHealth struct {
 	ID           string
 	Status       string
 	StreamHealth string
+	// StreamHealthRaw is the first reported stream_health exactly as Graph sent it (cut to 200
+	// bytes), kept for operator diagnosis only: Meta documents it as an object, so its real shape
+	// is not assumed. It never includes the stream URL or key, which are not requested.
+	StreamHealthRaw string
 }
 
 // GetLiveVideoHealth reads id,status,ingest_streams{stream_health}. When
@@ -311,7 +315,7 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 		return nil, errors.New("decode Facebook live health response")
 	}
 	health := &LiveVideoHealth{ID: strings.TrimSpace(payload.ID), Status: strings.TrimSpace(payload.Status)}
-	health.StreamHealth = firstStreamHealth(payload.IngestStreams)
+	health.StreamHealth, health.StreamHealthRaw = firstStreamHealth(payload.IngestStreams)
 	return health, nil
 }
 
@@ -461,7 +465,7 @@ func isLoopback(host string) bool {
 // firstStreamHealth reads stream_health from ingest_streams, which Graph returns either as an edge
 // ({"data":[...]}) or as a plain list ([...]). A shape or value it does not understand reads as "no
 // reported health", which the caller treats as not yet healthy, never as an error.
-func firstStreamHealth(raw json.RawMessage) string {
+func firstStreamHealth(raw json.RawMessage) (value, sample string) {
 	type stream struct {
 		StreamHealth json.RawMessage `json:"stream_health"`
 	}
@@ -471,15 +475,24 @@ func firstStreamHealth(raw json.RawMessage) string {
 			Data []stream `json:"data"`
 		}
 		if err := json.Unmarshal(raw, &edge); err != nil {
-			return ""
+			return "", ""
 		}
 		list = edge.Data
 	}
 	for _, item := range list {
-		var value string
-		if json.Unmarshal(item.StreamHealth, &value) == nil && strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
+		if len(item.StreamHealth) == 0 || string(item.StreamHealth) == "null" {
+			continue
+		}
+		if sample == "" {
+			sample = string(item.StreamHealth)
+			if len(sample) > 200 {
+				sample = sample[:200]
+			}
+		}
+		var text string
+		if json.Unmarshal(item.StreamHealth, &text) == nil && strings.TrimSpace(text) != "" {
+			return strings.TrimSpace(text), sample
 		}
 	}
-	return ""
+	return "", sample
 }

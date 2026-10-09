@@ -73,7 +73,7 @@ type internalBinding struct {
 
 // healthView is the allowlisted health answer: a status enum and a health word, nothing else.
 func healthView(status, streamHealth string) map[string]string {
-	return map[string]string{"provider_status": safeerr.StatusEnum(status), "stream_health": safeerr.HealthEnum(streamHealth)}
+	return map[string]string{"provider_status": safeerr.StatusEnum(status), "stream_health": safeerr.HealthEnum(strings.ToLower(strings.TrimSpace(streamHealth)))}
 }
 
 func viewOf(b *domain.FacebookLiveBinding) internalBinding {
@@ -109,6 +109,7 @@ func (h *FacebookLiveInternalHandler) Health(w http.ResponseWriter, r *http.Requ
 		h.writeError(w, r, err)
 		return
 	}
+	logHealthSample(health.StreamHealthRaw)
 	w.Header().Set("Cache-Control", "private, no-store")
 	response.JSON(w, r, http.StatusOK, healthView(health.Status, health.StreamHealth))
 }
@@ -196,4 +197,25 @@ func knownProviderCause(err error) string {
 		types = append(types, fmt.Sprintf("%T", e))
 	}
 	return strings.Join(types, ">")
+}
+
+var healthSampleLog struct {
+	sync.Mutex
+	raw  string
+	last time.Time
+}
+
+// logHealthSample shows the operator what Graph really reports as stream_health, once a minute per
+// distinct value: its documented type is an object, so the accepted words are not known up front.
+func logHealthSample(raw string) {
+	if raw == "" {
+		return
+	}
+	healthSampleLog.Lock()
+	defer healthSampleLog.Unlock()
+	if raw == healthSampleLog.raw && time.Since(healthSampleLog.last) < time.Minute {
+		return
+	}
+	healthSampleLog.raw, healthSampleLog.last = raw, time.Now()
+	slog.Info("facebook live stream_health sample", "stream_health", raw)
 }

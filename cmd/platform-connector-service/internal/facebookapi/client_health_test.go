@@ -31,18 +31,19 @@ func TestGetLiveVideoHealthReadsOnlyHealthFieldsAndNeverTheStreamURL(t *testing.
 }
 
 func TestFirstStreamHealthToleratesTheShapesGraphReturns(t *testing.T) {
-	cases := map[string]string{
-		`{"data":[{"stream_health":""},{"stream_health":"GOOD"}]}`: "GOOD",
-		`[{"stream_health":"EXCELLENT"}]`:                          "EXCELLENT",
-		`[{"stream_health":{"level":"GOOD"}}]`:                     "",
-		`[]`:                                                       "",
-		`"unexpected"`:                                             "",
-		``:                                                         "",
-		`null`:                                                     "",
+	cases := []struct{ raw, want, sample string }{
+		{`{"data":[{"stream_health":""},{"stream_health":"GOOD"}]}`, "GOOD", `""`},
+		{`[{"stream_health":"EXCELLENT"}]`, "EXCELLENT", `"EXCELLENT"`},
+		{`[{"stream_health":{"level":"GOOD"}}]`, "", `{"level":"GOOD"}`},
+		{`[]`, "", ""},
+		{`"unexpected"`, "", ""},
+		{``, "", ""},
+		{`null`, "", ""},
 	}
-	for raw, want := range cases {
-		if got := firstStreamHealth([]byte(raw)); got != want {
-			t.Errorf("firstStreamHealth(%s) = %q, want %q", raw, got, want)
+	for _, c := range cases {
+		got, sample := firstStreamHealth([]byte(c.raw))
+		if got != c.want || sample != c.sample {
+			t.Errorf("firstStreamHealth(%s) = %q, %q; want %q, %q", c.raw, got, sample, c.want, c.sample)
 		}
 	}
 }

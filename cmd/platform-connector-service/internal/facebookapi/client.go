@@ -282,6 +282,10 @@ type LiveVideoHealth struct {
 	ID           string
 	Status       string
 	StreamHealth string
+	// StreamHealthRaw is the first reported stream_health exactly as Graph sent it (cut to 200
+	// bytes), kept for operator diagnosis only: Meta documents it as an object, so its real shape
+	// is not assumed. It never includes the stream URL or key, which are not requested.
+	StreamHealthRaw string
 }
 
 // GetLiveVideoHealth reads id,status,ingest_streams{stream_health}. When
@@ -303,24 +307,15 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 		return nil, err
 	}
 	var payload struct {
-		ID            string `json:"id"`
-		Status        string `json:"status"`
-		IngestStreams struct {
-			Data []struct {
-				StreamHealth string `json:"stream_health"`
-			} `json:"data"`
-		} `json:"ingest_streams"`
+		ID            string          `json:"id"`
+		Status        string          `json:"status"`
+		IngestStreams json.RawMessage `json:"ingest_streams"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, errors.New("decode Facebook live health response")
 	}
 	health := &LiveVideoHealth{ID: strings.TrimSpace(payload.ID), Status: strings.TrimSpace(payload.Status)}
-	for _, stream := range payload.IngestStreams.Data {
-		if value := strings.TrimSpace(stream.StreamHealth); value != "" {
-			health.StreamHealth = value
-			break
-		}
-	}
+	health.StreamHealth, health.StreamHealthRaw = firstStreamHealth(payload.IngestStreams)
 	return health, nil
 }
 
@@ -465,4 +460,39 @@ func parseTime(value string) time.Time {
 
 func isLoopback(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+// firstStreamHealth reads stream_health from ingest_streams, which Graph returns either as an edge
+// ({"data":[...]}) or as a plain list ([...]). A shape or value it does not understand reads as "no
+// reported health", which the caller treats as not yet healthy, never as an error.
+func firstStreamHealth(raw json.RawMessage) (value, sample string) {
+	type stream struct {
+		StreamHealth json.RawMessage `json:"stream_health"`
+	}
+	var list []stream
+	if err := json.Unmarshal(raw, &list); err != nil {
+		var edge struct {
+			Data []stream `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &edge); err != nil {
+			return "", ""
+		}
+		list = edge.Data
+	}
+	for _, item := range list {
+		if len(item.StreamHealth) == 0 || string(item.StreamHealth) == "null" {
+			continue
+		}
+		if sample == "" {
+			sample = string(item.StreamHealth)
+			if len(sample) > 200 {
+				sample = sample[:200]
+			}
+		}
+		var text string
+		if json.Unmarshal(item.StreamHealth, &text) == nil && strings.TrimSpace(text) != "" {
+			return strings.TrimSpace(text), sample
+		}
+	}
+	return "", sample
 }

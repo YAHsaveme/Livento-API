@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,5 +66,25 @@ func TestMerchantGenerationHandlers(t *testing.T) {
 	stub.err = domain.ErrAIRuntimeInvalidTransition
 	if rec := callGeneration(t, stub, http.MethodPost, "/merchant-preparation/generation/cancel"); rec.Code != http.StatusConflict {
 		t.Fatalf("conflict = %d", rec.Code)
+	}
+}
+
+func TestMerchantGenerationErrorsDoNotLeakRuntimeDetail(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{&usecase.AIRuntimeHTTPError{StatusCode: 422, Detail: "secret pydantic detail"}, http.StatusBadRequest},
+		{&usecase.AIRuntimeHTTPError{StatusCode: 404, Detail: "secret pydantic detail"}, http.StatusNotFound},
+		{&usecase.AIRuntimeHTTPError{StatusCode: 409, Detail: "secret pydantic detail"}, http.StatusConflict},
+		{&usecase.AIRuntimeHTTPError{StatusCode: 500, Detail: "secret pydantic detail"}, http.StatusInternalServerError},
+		{&usecase.AIRuntimeHTTPError{StatusCode: 401, Detail: "secret pydantic detail"}, http.StatusBadGateway},
+		{errors.New("dial tcp 10.0.0.5: refused"), http.StatusBadGateway},
+	}
+	for _, c := range cases {
+		rec := callGeneration(t, &generationManagerStub{err: c.err}, http.MethodPost, "/merchant-preparation/generate")
+		if rec.Code != c.want || strings.Contains(rec.Body.String(), "secret") || strings.Contains(rec.Body.String(), "10.0.0.5") {
+			t.Fatalf("%v -> %d %s", c.err, rec.Code, rec.Body.String())
+		}
 	}
 }

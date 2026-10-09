@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/executioncontract"
@@ -21,6 +22,7 @@ const merchantGenerationKey = "merchant_generation"
 // StartGeneration starts (or returns the running) Runtime generate-batch for
 // this session's own script set. Ids never come from the client.
 func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+	defer m.lockGeneration(tenantID, sessionID)()
 	set, err := m.Get(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
@@ -33,7 +35,11 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if len(order) == 0 {
 		return nil, fmt.Errorf("%w: preparation has no products", domain.ErrValidation)
 	}
-	prev := m.storedBatchID(ctx, tenantID, sessionID, setID)
+	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	prev := storedBatchID(meta, setID)
 	if prev != "" {
 		snap, err := m.priorBatch(ctx, setID, prev)
 		if err != nil {
@@ -45,10 +51,10 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 			return view, nil
 		}
 	}
-	if m.scriptSetLocked(ctx, tenantID, sessionID, set, setID) {
+	if scriptSetLocked(set, meta, setID) {
 		return nil, fmt.Errorf("%w: script set is already approved or bound; generating again would replace approved text", domain.ErrAIRuntimeInvalidTransition)
 	}
-	// Same key for every concurrent click that saw the same previous batch, so
+	// Same key for every click that resolved the same previous batch, so
 	// Runtime dedups them to one batch; a finished batch yields a fresh key.
 	sum := sha256.Sum256([]byte(setID + "|" + prev))
 	started, err := m.authoring.StartMerchantGeneration(ctx, setID, map[string]any{
@@ -67,8 +73,13 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if batchID == "" {
 		return nil, fmt.Errorf("%w: runtime returned no generation batch", domain.ErrAIRuntimeUnavailable)
 	}
-	if m.sessions == nil {
-		return nil, fmt.Errorf("%w: runtime session metadata unavailable", domain.ErrAIRuntimeUnavailable)
+	// Never overwrite a record that changed since prev was resolved.
+	meta, err = m.sessionMetadata(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if storedBatchID(meta, setID) != prev {
+		return nil, fmt.Errorf("%w: generation changed concurrently", domain.ErrAIRuntimeInvalidTransition)
 	}
 	if _, err := m.sessions.MergeRuntimeSessionMetadata(ctx, tenantID, sessionID, map[string]any{
 		merchantGenerationKey: map[string]any{"script_set_id": setID, "batch_id": batchID},
@@ -78,6 +89,16 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	view := generationView(set, nil, "running")
 	view["batch_id"] = batchID
 	return view, nil
+}
+
+// lockGeneration serializes start/cancel per (tenant, session); returns the unlock func.
+// ponytail: in-process mutex assumes a single ai-connector replica; upgrade path =
+// conditional (compare-and-set) metadata update. Entries are never evicted (one per session).
+func (m *merchantPreparationManager) lockGeneration(tenantID, sessionID string) func() {
+	v, _ := m.genLocks.LoadOrStore(tenantID+"/"+sessionID, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // GetGeneration reports status and per-product progress in owner order.
@@ -90,7 +111,11 @@ func (m *merchantPreparationManager) GetGeneration(ctx context.Context, tenantID
 	if err != nil {
 		return nil, err
 	}
-	batchID := m.storedBatchID(ctx, tenantID, sessionID, setID)
+	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	batchID := storedBatchID(meta, setID)
 	status := "idle"
 	var snap map[string]any
 	if batchID != "" {
@@ -104,28 +129,42 @@ func (m *merchantPreparationManager) GetGeneration(ctx context.Context, tenantID
 
 // CancelGeneration cancels only this session's own running batch.
 func (m *merchantPreparationManager) CancelGeneration(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
-	set, err := m.Get(ctx, tenantID, sessionID)
+	unlock := m.lockGeneration(tenantID, sessionID)
+	err := m.cancelLocked(ctx, tenantID, sessionID)
+	unlock()
 	if err != nil {
 		return nil, err
+	}
+	return m.GetGeneration(ctx, tenantID, sessionID)
+}
+
+func (m *merchantPreparationManager) cancelLocked(ctx context.Context, tenantID, sessionID string) error {
+	set, err := m.Get(ctx, tenantID, sessionID)
+	if err != nil {
+		return err
 	}
 	setID, err := scriptSetID(set)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	batchID := m.storedBatchID(ctx, tenantID, sessionID, setID)
+	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	if err != nil {
+		return err
+	}
+	batchID := storedBatchID(meta, setID)
 	if batchID == "" {
-		return nil, fmt.Errorf("%w: no generation to cancel", domain.ErrAIRuntimeInvalidTransition)
+		return fmt.Errorf("%w: no generation to cancel", domain.ErrAIRuntimeInvalidTransition)
 	}
 	snap, err := m.priorBatch(ctx, setID, batchID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if generationStatus(snap) == "running" {
 		if _, err := m.authoring.CancelMerchantGeneration(ctx, setID, batchID); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return m.GetGeneration(ctx, tenantID, sessionID)
+	return nil
 }
 
 func scriptSetID(set map[string]any) (string, error) {
@@ -147,9 +186,25 @@ func (m *merchantPreparationManager) priorBatch(ctx context.Context, setID, batc
 	return snap, err
 }
 
+// sessionMetadata reads the session metadata; read errors propagate (only a
+// genuinely absent record means "no batch" / "not bound").
+func (m *merchantPreparationManager) sessionMetadata(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+	if m.sessions == nil {
+		return nil, fmt.Errorf("%w: runtime session metadata unavailable", domain.ErrAIRuntimeUnavailable)
+	}
+	session, err := m.sessions.GetRuntimeSession(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if session == nil {
+		return nil, domain.ErrAIRuntimeSessionNotFound
+	}
+	return session.Metadata, nil
+}
+
 // scriptSetLocked reports an approved item (wire state APPROVED) or a recorded
 // approved binding of this set; generation must not replace approved text.
-func (m *merchantPreparationManager) scriptSetLocked(ctx context.Context, tenantID, sessionID string, set map[string]any, setID string) bool {
+func scriptSetLocked(set, meta map[string]any, setID string) bool {
 	items, _ := set["items"].(map[string]any)
 	for _, raw := range items {
 		if item, _ := raw.(map[string]any); item != nil {
@@ -158,27 +213,13 @@ func (m *merchantPreparationManager) scriptSetLocked(ctx context.Context, tenant
 			}
 		}
 	}
-	if m.sessions == nil {
-		return false
-	}
-	session, err := m.sessions.GetRuntimeSession(ctx, tenantID, sessionID)
-	if err != nil || session == nil {
-		return false
-	}
-	binding, _ := session.Metadata[executioncontract.MerchantBindingKey].(map[string]any)
+	binding, _ := meta[executioncontract.MerchantBindingKey].(map[string]any)
 	bound, _ := binding["script_set_id"].(string)
 	return bound == setID
 }
 
-func (m *merchantPreparationManager) storedBatchID(ctx context.Context, tenantID, sessionID, setID string) string {
-	if m.sessions == nil {
-		return ""
-	}
-	session, err := m.sessions.GetRuntimeSession(ctx, tenantID, sessionID)
-	if err != nil || session == nil {
-		return ""
-	}
-	rec, _ := session.Metadata[merchantGenerationKey].(map[string]any)
+func storedBatchID(meta map[string]any, setID string) string {
+	rec, _ := meta[merchantGenerationKey].(map[string]any)
 	if s, _ := rec["script_set_id"].(string); s != setID {
 		return "" // record belongs to a previous script set
 	}
@@ -211,6 +252,7 @@ func generationStatus(snap map[string]any) string {
 	}
 }
 
+// generationView: done counts finished products (done + failed), like Runtime.
 func generationView(set, snap map[string]any, status string) map[string]any {
 	order := orderedProductIDs(set)
 	perProduct := map[string]string{}
@@ -236,6 +278,7 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 			msg = "Đã dừng"
 		case "failed":
 			state, msg = "failed", "Chưa soạn được một số phần, bạn sửa tay các phần có dấu < >"
+			done++
 		}
 		products = append(products, map[string]any{"product_id": id, "state": state, "message": msg})
 	}

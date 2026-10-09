@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -20,6 +21,7 @@ type generationAuthoring struct {
 	cancels   int
 	batchStat string
 	getErr    error
+	mu        sync.Mutex
 }
 
 func (a *generationAuthoring) CreateMerchantScriptSet(_ context.Context, req map[string]any) (map[string]any, error) {
@@ -31,15 +33,25 @@ func (a *generationAuthoring) GetMerchantScriptSet(context.Context, string) (map
 	return a.set, nil
 }
 
-func (a *generationAuthoring) StartMerchantGeneration(_ context.Context, _ string, req map[string]any) (map[string]any, error) {
+func (a *generationAuthoring) StartMerchantGeneration(_ context.Context, setID string, req map[string]any) (map[string]any, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if setID != "set-1" {
+		return nil, &AIRuntimeHTTPError{StatusCode: 404}
+	}
 	a.starts = append(a.starts, req)
 	a.batchStat = "running"
 	return map[string]any{"batch_id": fmt.Sprintf("batch-%d", len(a.starts)), "status": "queued"}, nil
 }
 
-func (a *generationAuthoring) GetMerchantGeneration(context.Context, string, string) (map[string]any, error) {
+func (a *generationAuthoring) GetMerchantGeneration(_ context.Context, setID, batchID string) (map[string]any, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.getErr != nil {
 		return nil, a.getErr
+	}
+	if setID != "set-1" || !strings.HasPrefix(batchID, "batch-") || batchID > fmt.Sprintf("batch-%d", len(a.starts)) {
+		return nil, &AIRuntimeHTTPError{StatusCode: 404}
 	}
 	return map[string]any{"outcome": a.batchStat, "products": []any{
 		map[string]any{"product_id": "zeta", "status": "done"},
@@ -48,7 +60,12 @@ func (a *generationAuthoring) GetMerchantGeneration(context.Context, string, str
 	}}, nil
 }
 
-func (a *generationAuthoring) CancelMerchantGeneration(context.Context, string, string) (map[string]any, error) {
+func (a *generationAuthoring) CancelMerchantGeneration(_ context.Context, setID, batchID string) (map[string]any, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if setID != "set-1" || batchID == "" {
+		return nil, &AIRuntimeHTTPError{StatusCode: 404}
+	}
 	a.cancels++
 	a.batchStat = "cancelled"
 	return map[string]any{"status": "cancelling"}, nil
@@ -187,5 +204,76 @@ func TestGenerationViewCancelledProductIsPendingNotWaiting(t *testing.T) {
 	p := view["products"].([]map[string]any)[0]
 	if p["state"] != "pending" || p["message"] == "Đang chờ" {
 		t.Fatalf("cancelled product = %v", p)
+	}
+}
+
+func TestMerchantGenerationConcurrentStartsCreateOneBatch(t *testing.T) {
+	m, auth, repo := newGenerationManager(t, nil)
+	var wg sync.WaitGroup
+	ids := make([]any, 8)
+	for i := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			view, err := m.StartGeneration(context.Background(), "t1", "s1")
+			if err == nil {
+				ids[i] = view["batch_id"]
+			}
+		}()
+	}
+	wg.Wait()
+	for _, id := range ids {
+		if id != "batch-1" {
+			t.Fatalf("batch ids = %v, want all batch-1", ids)
+		}
+	}
+	if len(auth.starts) != 1 {
+		t.Fatalf("runtime starts = %d, want 1", len(auth.starts))
+	}
+	if rec := repo.session.Metadata[merchantGenerationKey].(map[string]any); rec["batch_id"] != "batch-1" {
+		t.Fatalf("record = %v", rec)
+	}
+}
+
+type failingMetaRepo struct {
+	*memoryRuntimeControlRepo
+	calls, failAt int
+}
+
+func (r *failingMetaRepo) GetRuntimeSession(ctx context.Context, t, s string) (*domain.AIRuntimeSession, error) {
+	r.calls++
+	if r.calls == r.failAt {
+		return nil, errors.New("db down")
+	}
+	return r.memoryRuntimeControlRepo.GetRuntimeSession(ctx, t, s)
+}
+
+func TestMerchantGenerationMetadataReadErrorsPropagate(t *testing.T) {
+	for _, failAt := range []int{2, 3} { // 2 = initial metadata read, 3 = re-read before persisting
+		m, auth, repo := newGenerationManager(t, nil)
+		m.sessions = &failingMetaRepo{memoryRuntimeControlRepo: repo, failAt: failAt}
+		if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err == nil {
+			t.Fatalf("failAt=%d: read error was swallowed", failAt)
+		}
+		if failAt == 2 && len(auth.starts) != 0 {
+			t.Fatal("start must not reach Runtime when the metadata read failed")
+		}
+	}
+	m, _, repo := newGenerationManager(t, nil)
+	m.sessions = &failingMetaRepo{memoryRuntimeControlRepo: repo, failAt: 2}
+	if _, err := m.GetGeneration(context.Background(), "t1", "s1"); err == nil {
+		t.Fatal("get swallowed a metadata read error")
+	}
+}
+
+func TestGenerationViewDoneCountsFailedToo(t *testing.T) {
+	set := map[string]any{"product_ids": []any{"a", "b", "c"}}
+	view := generationView(set, map[string]any{"products": []any{
+		map[string]any{"product_id": "a", "status": "done"},
+		map[string]any{"product_id": "b", "status": "failed"},
+		map[string]any{"product_id": "c", "status": "running"},
+	}}, "running")
+	if view["done"] != 2 {
+		t.Fatalf("done = %v, want 2", view["done"])
 	}
 }

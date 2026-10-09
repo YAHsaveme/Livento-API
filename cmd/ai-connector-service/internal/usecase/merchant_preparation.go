@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -66,6 +67,7 @@ type merchantPreparationManager struct {
 	sessions    domain.AIRuntimeSessionRepository
 	authoring   MerchantScriptAuthoringClient
 	opts        MerchantPreparationOptions
+	genLocks    sync.Map
 }
 
 func NewMerchantPreparationManager(

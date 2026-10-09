@@ -134,6 +134,9 @@ func TestRuntimeCatalogPreparesP0EventBindingFromLiventoSession(t *testing.T) {
 		binding.ConnectedAccountID != "page-1" || binding.ExternalSessionID != "live-1" {
 		t.Fatalf("prepared binding = %#v", binding)
 	}
+	if repo.productQuery.ClaimsInCreationOrder {
+		t.Fatal("runtime catalog must keep the default claim ordering")
+	}
 }
 
 func TestRuntimeCatalogRejectsRawPreparationForP0MerchantSessionStartedWithExecutionContract(t *testing.T) {

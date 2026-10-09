@@ -59,7 +59,7 @@ func (r *postgresAIContextRepo) ListProductsForAIContext(ctx context.Context, qu
 	if err != nil {
 		return nil, err
 	}
-	claims, err := r.listClaimsForProducts(ctx, query.TenantID, productIDs, claimsLimit)
+	claims, err := r.listClaimsForProducts(ctx, query.TenantID, productIDs, claimsLimit, query.ClaimsInCreationOrder)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +237,7 @@ func (r *postgresAIContextRepo) listVariantsForProducts(ctx context.Context, ten
 	return out, rows.Err()
 }
 
-func (r *postgresAIContextRepo) listClaimsForProducts(ctx context.Context, tenantID string, productIDs []string, limitPerProduct int) (map[string][]domain.AIProductClaimContext, error) {
+func (r *postgresAIContextRepo) listClaimsForProducts(ctx context.Context, tenantID string, productIDs []string, limitPerProduct int, creationOrder bool) (map[string][]domain.AIProductClaimContext, error) {
 	query := `
 		WITH ranked AS (
 			SELECT
@@ -249,7 +249,7 @@ func (r *postgresAIContextRepo) listClaimsForProducts(ctx context.Context, tenan
 				COALESCE(pc.source_url, '') AS source_url,
 				ROW_NUMBER() OVER (
 					PARTITION BY pc.product_id
-					ORDER BY pc.created_at ASC, pc.id ASC
+					ORDER BY ` + claimRankOrder(creationOrder) + `
 				) AS rn
 			FROM product_claims pc
 			WHERE pc.tenant_id = $1
@@ -279,4 +279,14 @@ func (r *postgresAIContextRepo) listClaimsForProducts(ctx context.Context, tenan
 		out[productID] = append(out[productID], claim)
 	}
 	return out, rows.Err()
+}
+
+// claimRankOrder is the per-product ranking used both to pick the top N claims
+// and to return them. Default: most recently updated first (legacy behaviour).
+// creationOrder: oldest first, stable when a claim is edited (merchant script facts).
+func claimRankOrder(creationOrder bool) string {
+	if creationOrder {
+		return "pc.created_at ASC, pc.id ASC"
+	}
+	return "pc.updated_at DESC, pc.id ASC"
 }

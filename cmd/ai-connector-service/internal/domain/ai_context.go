@@ -125,12 +125,15 @@ type AIViewerProductSignalContext struct {
 }
 
 type AIProductContextQuery struct {
-	TenantID           string
-	SessionID          string
-	ProductRefs        []string
-	Limit              int
-	ClaimsPerProduct   int
-	VariantsPerProduct int
+	TenantID         string
+	SessionID        string
+	ProductRefs      []string
+	Limit            int
+	ClaimsPerProduct int
+	// ClaimsInCreationOrder selects/returns claims oldest-first instead of the
+	// default most-recently-updated-first.
+	ClaimsInCreationOrder bool
+	VariantsPerProduct    int
 }
 
 type AIViewerContextQuery struct {

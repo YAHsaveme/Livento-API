@@ -160,4 +160,7 @@ func TestMerchantPreparationDefaultClaimCap(t *testing.T) {
 	if repo.productQuery.ClaimsPerProduct != 40 {
 		t.Fatalf("ClaimsPerProduct = %d, want 40", repo.productQuery.ClaimsPerProduct)
 	}
+	if !repo.productQuery.ClaimsInCreationOrder {
+		t.Fatal("merchant preparation must request creation-ordered claims")
+	}
 }

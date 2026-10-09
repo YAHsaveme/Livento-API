@@ -359,6 +359,7 @@ func (m *merchantPreparationManager) products(ctx context.Context, tenantID, ses
 	products, err := m.contextRepo.ListProductsForAIContext(ctx, domain.AIProductContextQuery{
 		TenantID: tenantID, SessionID: sessionID, Limit: m.opts.MaxProducts,
 		ClaimsPerProduct: m.opts.ClaimsPerProduct, VariantsPerProduct: m.opts.VariantsPerProduct,
+		ClaimsInCreationOrder: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load approved Livento product context: %w", err)

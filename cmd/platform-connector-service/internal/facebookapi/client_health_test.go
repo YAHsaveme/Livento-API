@@ -29,3 +29,20 @@ func TestGetLiveVideoHealthReadsOnlyHealthFieldsAndNeverTheStreamURL(t *testing.
 		t.Fatal("missing token accepted")
 	}
 }
+
+func TestFirstStreamHealthToleratesTheShapesGraphReturns(t *testing.T) {
+	cases := map[string]string{
+		`{"data":[{"stream_health":""},{"stream_health":"GOOD"}]}`: "GOOD",
+		`[{"stream_health":"EXCELLENT"}]`:                          "EXCELLENT",
+		`[{"stream_health":{"level":"GOOD"}}]`:                     "",
+		`[]`:                                                       "",
+		`"unexpected"`:                                             "",
+		``:                                                         "",
+		`null`:                                                     "",
+	}
+	for raw, want := range cases {
+		if got := firstStreamHealth([]byte(raw)); got != want {
+			t.Errorf("firstStreamHealth(%s) = %q, want %q", raw, got, want)
+		}
+	}
+}

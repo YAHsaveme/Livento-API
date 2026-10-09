@@ -303,24 +303,15 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 		return nil, err
 	}
 	var payload struct {
-		ID            string `json:"id"`
-		Status        string `json:"status"`
-		IngestStreams struct {
-			Data []struct {
-				StreamHealth string `json:"stream_health"`
-			} `json:"data"`
-		} `json:"ingest_streams"`
+		ID            string          `json:"id"`
+		Status        string          `json:"status"`
+		IngestStreams json.RawMessage `json:"ingest_streams"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, errors.New("decode Facebook live health response")
 	}
 	health := &LiveVideoHealth{ID: strings.TrimSpace(payload.ID), Status: strings.TrimSpace(payload.Status)}
-	for _, stream := range payload.IngestStreams.Data {
-		if value := strings.TrimSpace(stream.StreamHealth); value != "" {
-			health.StreamHealth = value
-			break
-		}
-	}
+	health.StreamHealth = firstStreamHealth(payload.IngestStreams)
 	return health, nil
 }
 
@@ -465,4 +456,30 @@ func parseTime(value string) time.Time {
 
 func isLoopback(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+// firstStreamHealth reads stream_health from ingest_streams, which Graph returns either as an edge
+// ({"data":[...]}) or as a plain list ([...]). A shape or value it does not understand reads as "no
+// reported health", which the caller treats as not yet healthy, never as an error.
+func firstStreamHealth(raw json.RawMessage) string {
+	type stream struct {
+		StreamHealth json.RawMessage `json:"stream_health"`
+	}
+	var list []stream
+	if err := json.Unmarshal(raw, &list); err != nil {
+		var edge struct {
+			Data []stream `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &edge); err != nil {
+			return ""
+		}
+		list = edge.Data
+	}
+	for _, item := range list {
+		var value string
+		if json.Unmarshal(item.StreamHealth, &value) == nil && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }

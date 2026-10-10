@@ -80,6 +80,21 @@ func TestFacebookCollectorIngestsOnlyBoundSessionCommentsAndPersistsCursor(t *te
 	}
 }
 
+func TestFacebookChatRequestGivesHiddenAuthorsAPseudonymousViewerID(t *testing.T) {
+	binding := facebookBinding(time.Date(2026, time.August, 27, 6, 0, 0, 0, time.UTC))
+	hidden := facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: "comment-9", Message: "Giá bao nhiêu?"})
+	if hidden.UserID != "facebook-hidden:comment-9" || hidden.Metadata["facebook_author_hidden"] != true {
+		t.Fatalf("hidden author request = %#v", hidden)
+	}
+	known := facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: "comment-8", AuthorID: "viewer-1", AuthorName: "Mai", Message: "Chào"})
+	if known.UserID != "viewer-1" || known.UserName != "Mai" {
+		t.Fatalf("known author request = %#v", known)
+	}
+	if _, flagged := known.Metadata["facebook_author_hidden"]; flagged {
+		t.Fatalf("known author must not be flagged hidden: %#v", known.Metadata)
+	}
+}
+
 func TestFacebookCollectorKeepsCursorWhenProviderOmitsPaging(t *testing.T) {
 	now := time.Date(2026, time.August, 27, 6, 5, 0, 0, time.UTC)
 	binding := facebookBinding(now.Add(-time.Minute))

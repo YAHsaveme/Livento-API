@@ -121,6 +121,32 @@ func TestApprovedBindingCapabilityReceiptAndDormantAttach(t *testing.T) {
 	}
 }
 
+func TestApprovedBindingCarriesThePlatformEventBinding(t *testing.T) {
+	repo := &memoryRuntimeControlRepo{
+		session: &domain.AIRuntimeSession{RuntimeSessionID: "runtime-1", Status: domain.AIRuntimeSessionStatusActive},
+		binding: &domain.AIRuntimeStreamBinding{
+			TenantID: "tenant-1", StreamSessionID: "stream-1", Platform: "Facebook",
+			ConnectedAccountID: "page-1", ExternalSessionID: "live-1",
+		},
+	}
+	provider := &speechProvider{
+		p0RuntimeProvider: &p0RuntimeProvider{trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}, capabilities: speechCapabilities()},
+		receipt:           map[string]any{"ok": true, "session_id": "runtime-1", "binding": map[string]any{"script_set_id": "set-1"}},
+	}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{})
+	if _, err := control.BindScriptSet(context.Background(), "tenant-1", "stream-1", domain.AIRuntimeScriptSetBindingRequest{ScriptSetID: "set-1"}); err != nil {
+		t.Fatal(err)
+	}
+	got := provider.attachRequest.PlatformEventBinding
+	if got == nil || got.ContractVersion != "p0.v1" || got.TenantID != "tenant-1" || got.BusinessSessionID != "stream-1" ||
+		got.Platform != "facebook" || got.ConnectedAccountID != "page-1" || got.ExternalSessionID != "live-1" {
+		t.Fatalf("platform event binding = %+v", got)
+	}
+	if len(provider.attachRequest.Products) != 0 {
+		t.Fatal("attach must stay dormant: no raw products")
+	}
+}
+
 func TestSayPreservesLockedApprovedBytes(t *testing.T) {
 	repo := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{
 		RuntimeSessionID: "runtime-1", Status: domain.AIRuntimeSessionStatusActive,

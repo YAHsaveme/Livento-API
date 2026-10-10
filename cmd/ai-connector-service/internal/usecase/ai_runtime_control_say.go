@@ -242,11 +242,40 @@ func (u *aiRuntimeControlUsecase) BindScriptSet(ctx context.Context, tenantID, s
 		return nil, fmt.Errorf("%w: invalid approved binding receipt", domain.ErrValidation)
 	}
 	// Runtime resolves products/facts exclusively from the approved binding.
-	// An empty transport catalog cannot introduce raw facts. Attach stays dormant.
-	if _, err := u.runtime().Attach(ctx, session.RuntimeSessionID, domain.AIRuntimeAttachRequest{Products: []domain.AIRuntimeProduct{}}); err != nil {
+	// An empty transport catalog cannot introduce raw facts. Attach stays dormant. The platform
+	// event binding rides along: without it the Runtime rejects every P0 viewer comment
+	// (p0_binding_missing) and the KOL never sees the audience.
+	attach := domain.AIRuntimeAttachRequest{
+		Products:             []domain.AIRuntimeProduct{},
+		PlatformEventBinding: u.platformEventBinding(ctx, tenantID, streamSessionID),
+	}
+	if _, err := u.runtime().Attach(ctx, session.RuntimeSessionID, attach); err != nil {
 		return nil, fmt.Errorf("attach approved execution envelope: %w", err)
 	}
 	return result, nil
+}
+
+// platformEventBinding is the server-derived P0 comment binding of the stream session, or nil
+// while the session has no platform account or external live id yet.
+func (u *aiRuntimeControlUsecase) platformEventBinding(ctx context.Context, tenantID, streamSessionID string) *domain.AIRuntimePlatformEventBinding {
+	binding, err := u.sessions.GetStreamBinding(ctx, tenantID, streamSessionID)
+	if err != nil || binding == nil {
+		return nil
+	}
+	platform := strings.ToLower(strings.TrimSpace(binding.Platform))
+	account := strings.TrimSpace(binding.ConnectedAccountID)
+	external := strings.TrimSpace(binding.ExternalSessionID)
+	if platform == "" || account == "" || external == "" {
+		return nil
+	}
+	return &domain.AIRuntimePlatformEventBinding{
+		ContractVersion:    "p0.v1",
+		TenantID:           tenantID,
+		BusinessSessionID:  streamSessionID,
+		Platform:           platform,
+		ConnectedAccountID: account,
+		ExternalSessionID:  external,
+	}
 }
 
 func (u *aiRuntimeControlUsecase) Ingest(ctx context.Context, tenantID, streamSessionID string, req domain.AIRuntimeIngestRequest) (map[string]any, error) {

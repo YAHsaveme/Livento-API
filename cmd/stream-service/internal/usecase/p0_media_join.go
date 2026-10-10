@@ -278,10 +278,10 @@ func (j *P0MediaJoin) blocker(row *domain.P0MediaSession, class string) {
 	row.LastErrorClass = class
 }
 
-// firstLog reports true once per (session, state entry, persisted blocker), so an alternating
+// firstLog (the key uses microseconds: Postgres truncates StateEnteredAt to them) reports true once per (session, state entry, persisted blocker), so an alternating
 // class does not spam the log. The set is cleared when it grows past 4096 entries.
 func (j *P0MediaJoin) firstLog(row *domain.P0MediaSession, persisted string) bool {
-	key := fmt.Sprintf("%s|%d|%s", row.StreamSessionID, row.StateEnteredAt.UnixNano(), persisted)
+	key := fmt.Sprintf("%s|%d|%s", row.StreamSessionID, row.StateEnteredAt.UnixMicro(), persisted)
 	j.logMu.Lock()
 	defer j.logMu.Unlock()
 	if _, seen := j.logSeen[key]; seen {

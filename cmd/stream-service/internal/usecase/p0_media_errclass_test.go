@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	"github.com/twitchtv/twirp"
@@ -45,6 +46,9 @@ func TestClassifyProviderError(t *testing.T) {
 		{"permission denied wins over quota wording", twirp.NewError(twirp.PermissionDenied, "permission denied for quota configuration"), "unauthorized", "permission_denied", http.StatusForbidden},
 		{"not found wins over quota wording", twirp.NewError(twirp.NotFound, "quota project not found"), "not_found", "not_found", http.StatusNotFound},
 		{"unknown code with quota text", twirp.NewError(twirp.Unknown, "egress limit exceeded"), "quota_exceeded", "unknown", http.StatusInternalServerError},
+		{"429 inside another token", twirp.NewError(twirp.Internal, "connection refused to worker-14290"), "unavailable", "internal", http.StatusInternalServerError},
+		{"429 http context", errors.New("429 Too Many Requests"), "quota_exceeded", "", http.StatusTooManyRequests},
+		{"status 429 context", errors.New("request failed: status 429"), "quota_exceeded", "", http.StatusTooManyRequests},
 		{"bare concurrent is not quota", errors.New("concurrent map writes"), "unknown", "", 0},
 		{"twirp internal concurrent is not quota", twirp.NewError(twirp.Internal, "concurrent update conflict"), "unavailable", "internal", http.StatusInternalServerError},
 		{"upstream 403", &upstreamError{Status: 403, Code: "FACEBOOK_LIVE_ACCESS_DENIED"}, "unauthorized", "FACEBOOK_LIVE_ACCESS_DENIED", 403},
@@ -110,5 +114,20 @@ func TestBlockerErrLogsOncePerClassPerStateEntry(t *testing.T) {
 	}
 	if n := strings.Count(buf.String(), "p0 media join blocked"); n != 2 {
 		t.Fatalf("logged %d times, want 2 (one per class)", n)
+	}
+}
+
+func TestBlockerErrDedupSurvivesMicrosecondRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	j := &P0MediaJoin{logger: slog.New(slog.NewTextHandler(&buf, nil))}
+	ns := time.Date(2026, 10, 10, 1, 2, 3, 123456789, time.UTC)
+	row := &domain.P0MediaSession{}
+	row.StreamSessionID, row.State, row.StateEnteredAt = "s", domain.MediaStateEgressStarting, ns
+	err := errors.New("connection refused")
+	j.blockerErr(row, "egress_start_failed", err, true)
+	row.StateEnteredAt = ns.Truncate(time.Microsecond) // as reloaded from Postgres
+	j.blockerErr(row, "egress_start_failed", err, true)
+	if n := strings.Count(buf.String(), "p0 media join blocked"); n != 1 {
+		t.Fatalf("logged %d times, want 1", n)
 	}
 }

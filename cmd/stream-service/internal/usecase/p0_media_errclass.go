@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/livento/livento/pkg/safeerr"
@@ -105,10 +106,16 @@ func classOfHTTPStatus(status int) string {
 	return "unknown"
 }
 
+// http429 matches 429 only in an HTTP-status context, never as digits inside another token.
+var http429 = regexp.MustCompile(`(?:\b(?:status|http|error|code)[ :=]+429\b|\b429[ :]+too many requests)`)
+
 // textHasQuota matches explicit exhaustion phrases only.
 func textHasQuota(s string) bool {
 	t := strings.ToLower(s)
-	for _, w := range []string{"quota", "limit exceeded", "exceeded free tier", "exceeded your", "too many requests", "resource exhausted", "resource_exhausted", "rate limit", "usage limit", "429"} {
+	if http429.MatchString(t) {
+		return true
+	}
+	for _, w := range []string{"quota", "limit exceeded", "exceeded free tier", "exceeded your", "too many requests", "resource exhausted", "resource_exhausted", "rate limit", "usage limit"} {
 		if strings.Contains(t, w) {
 			return true
 		}

@@ -2,6 +2,8 @@ package usecase
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -369,6 +371,13 @@ func facebookCommentFence(binding *domain.LiveCommentBinding, claimToken string)
 
 const facebookHiddenAuthorPrefix = "facebook-hidden:"
 
+// facebookHiddenAuthorID is a bounded, deterministic pseudonym for one comment (the Runtime
+// limits viewer ids to 128 characters, and Graph comment ids can be long).
+func facebookHiddenAuthorID(commentID string) string {
+	sum := sha256.Sum256([]byte(commentID))
+	return facebookHiddenAuthorPrefix + hex.EncodeToString(sum[:16])
+}
+
 func facebookChatRequest(binding *domain.LiveCommentBinding, comment facebookapi.LiveVideoComment) domain.ChatMessageRequest {
 	userID := strings.TrimSpace(comment.AuthorID)
 	metadata := map[string]any{
@@ -380,7 +389,7 @@ func facebookChatRequest(binding *domain.LiveCommentBinding, comment facebookapi
 		// Facebook hides `from` for commenters it does not disclose to this app. Downstream P0
 		// provenance needs a non-empty viewer id, so the comment gets a per-comment pseudonymous
 		// id (no identity is invented) and is flagged.
-		userID = facebookHiddenAuthorPrefix + comment.ID
+		userID = facebookHiddenAuthorID(comment.ID)
 		metadata["facebook_author_hidden"] = true
 	}
 	return domain.ChatMessageRequest{

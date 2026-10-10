@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	lkproto "github.com/livekit/protocol/livekit"
@@ -94,6 +95,8 @@ func (c P0MediaJoinConfig) withDefaults() P0MediaJoinConfig {
 // single-flight through the row lease.
 type P0MediaJoin struct {
 	cfg      P0MediaJoinConfig
+	logMu    sync.Mutex
+	logSeen  map[string]struct{}
 	repo     domain.P0MediaRepository
 	lk       MediaLiveKit
 	egress   MediaEgressStarter
@@ -275,6 +278,22 @@ func (j *P0MediaJoin) blocker(row *domain.P0MediaSession, class string) {
 	row.LastErrorClass = class
 }
 
+// firstLog reports true once per (session, state entry, persisted blocker), so an alternating
+// class does not spam the log. The set is cleared when it grows past 4096 entries.
+func (j *P0MediaJoin) firstLog(row *domain.P0MediaSession, persisted string) bool {
+	key := fmt.Sprintf("%s|%d|%s", row.StreamSessionID, row.StateEnteredAt.UnixNano(), persisted)
+	j.logMu.Lock()
+	defer j.logMu.Unlock()
+	if _, seen := j.logSeen[key]; seen {
+		return false
+	}
+	if j.logSeen == nil || len(j.logSeen) > 4096 {
+		j.logSeen = map[string]struct{}{}
+	}
+	j.logSeen[key] = struct{}{}
+	return true
+}
+
 // blockerErr is blocker for a failed provider/peer call: it logs a stable error class (and the
 // twirp code / HTTP status when known), never the raw error text. When suffix is true the class is
 // also persisted as "<blocker>:<class>" so readiness and support can see why (e.g.
@@ -285,7 +304,7 @@ func (j *P0MediaJoin) blockerErr(row *domain.P0MediaSession, class string, err e
 	if suffix && f.Class != "" {
 		persisted = class + ":" + f.Class
 	}
-	if row.LastErrorClass != persisted {
+	if j.firstLog(row, persisted) {
 		j.logger.Warn("p0 media join blocked", "stream_session_id", row.StreamSessionID, "state", row.State,
 			"blocker", class, "error_class", f.Class, "provider_code", f.Code, "http_status", f.HTTPStatus)
 	}

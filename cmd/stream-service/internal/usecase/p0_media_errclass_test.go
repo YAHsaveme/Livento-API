@@ -42,6 +42,18 @@ func TestClassifyProviderError(t *testing.T) {
 		{"plain unauthorized", errors.New("401 Unauthorized"), "unauthorized", "", 0},
 		{"plain refused", errors.New("dial tcp: connection refused"), "unavailable", "", 0},
 		{"unknown", errors.New("boom"), "unknown", "", 0},
+		{"permission denied wins over quota wording", twirp.NewError(twirp.PermissionDenied, "permission denied for quota configuration"), "unauthorized", "permission_denied", http.StatusForbidden},
+		{"not found wins over quota wording", twirp.NewError(twirp.NotFound, "quota project not found"), "not_found", "not_found", http.StatusNotFound},
+		{"unknown code with quota text", twirp.NewError(twirp.Unknown, "egress limit exceeded"), "quota_exceeded", "unknown", http.StatusInternalServerError},
+		{"bare concurrent is not quota", errors.New("concurrent map writes"), "unknown", "", 0},
+		{"twirp internal concurrent is not quota", twirp.NewError(twirp.Internal, "concurrent update conflict"), "unavailable", "internal", http.StatusInternalServerError},
+		{"upstream 403", &upstreamError{Status: 403, Code: "FACEBOOK_LIVE_ACCESS_DENIED"}, "unauthorized", "FACEBOOK_LIVE_ACCESS_DENIED", 403},
+		{"upstream 502 wrapped", fmt.Errorf("x: %w", &upstreamError{Status: 502, Code: "FACEBOOK_LIVE_PROVIDER_ERROR"}), "unavailable", "FACEBOOK_LIVE_PROVIDER_ERROR", 502},
+		{"upstream 404", &upstreamError{Status: 404, Code: "X"}, "not_found", "X", 404},
+		{"upstream 504", &upstreamError{Status: 504}, "timeout", "", 504},
+		{"upstream 429", &upstreamError{Status: 429, Code: "RATE"}, "quota_exceeded", "RATE", 429},
+		{"upstream 409", &upstreamError{Status: 409, Code: "STATE"}, "rejected", "STATE", 409},
+		{"upstream hostile code dropped", &upstreamError{Status: 400, Code: "rtmps://h/key=SECRET and text"}, "rejected", "", 400},
 	} {
 		got := classifyProviderError(tc.err)
 		if got.Class != tc.class || got.Code != tc.code || got.HTTPStatus != tc.status {
@@ -83,5 +95,20 @@ func TestBlockerErrPersistsClassAndNeverLogsProviderText(t *testing.T) {
 	j.blockerErr(row2, "runtime_unavailable", errors.New("boom"), false)
 	if row2.LastErrorClass != "runtime_unavailable" {
 		t.Fatalf("persisted = %q", row2.LastErrorClass)
+	}
+}
+
+func TestBlockerErrLogsOncePerClassPerStateEntry(t *testing.T) {
+	var buf bytes.Buffer
+	j := &P0MediaJoin{logger: slog.New(slog.NewTextHandler(&buf, nil))}
+	row := &domain.P0MediaSession{}
+	row.StreamSessionID, row.State = "s", domain.MediaStateEgressStarting
+	a, b := errors.New("connection refused"), twirp.NewError(twirp.ResourceExhausted, "x")
+	for i := 0; i < 3; i++ { // alternating classes
+		j.blockerErr(row, "egress_start_failed", a, true)
+		j.blockerErr(row, "egress_start_failed", b, true)
+	}
+	if n := strings.Count(buf.String(), "p0 media join blocked"); n != 2 {
+		t.Fatalf("logged %d times, want 2 (one per class)", n)
 	}
 }

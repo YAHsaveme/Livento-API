@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/livento/livento/pkg/safeerr"
 	"github.com/twitchtv/twirp"
 )
 
@@ -19,16 +20,24 @@ type providerFailure struct {
 	HTTPStatus int    // HTTP status implied by the twirp code, else 0
 }
 
-// classifyProviderError maps err to a providerFailure. Matching on free text is used only to
-// choose a class (the text itself is dropped).
+// classifyProviderError maps err to a providerFailure. Authoritative structured signals (twirp
+// code, upstreamError status) win; free text is used only as a fallback and only to detect an
+// explicit exhaustion phrase for generic codes. The text itself is dropped.
 func classifyProviderError(err error) providerFailure {
 	var te twirp.Error
+	var ue *upstreamError
 	var ne net.Error
 	switch {
 	case err == nil:
 		return providerFailure{}
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return providerFailure{Class: "timeout"}
+	case errors.As(err, &ue):
+		f := providerFailure{Class: classOfHTTPStatus(ue.Status), HTTPStatus: ue.Status}
+		if code := safeerr.Code(ue.Code); code != "invalid" && code != "" {
+			f.Code = code
+		}
+		return f
 	case errors.As(err, &te):
 		f := providerFailure{Code: string(te.Code()), HTTPStatus: twirp.ServerHTTPStatusFromErrorCode(te.Code())}
 		switch te.Code() {
@@ -48,9 +57,12 @@ func classifyProviderError(err error) providerFailure {
 		default:
 			f.Class = "unknown"
 		}
-		// LiveKit Cloud can report quota/limit exhaustion with a generic code.
-		if f.Class != "quota_exceeded" && textHasQuota(te.Msg()) {
-			f.Class = "quota_exceeded"
+		// LiveKit Cloud can report quota exhaustion with a generic code only.
+		switch te.Code() {
+		case twirp.Unknown, twirp.Internal, twirp.Unavailable:
+			if textHasQuota(te.Msg()) {
+				f.Class = "quota_exceeded"
+			}
 		}
 		return f
 	case errors.As(err, &ne):
@@ -75,9 +87,28 @@ func classifyProviderError(err error) providerFailure {
 	return providerFailure{Class: "unknown"}
 }
 
+func classOfHTTPStatus(status int) string {
+	switch {
+	case status == http.StatusUnauthorized, status == http.StatusForbidden:
+		return "unauthorized"
+	case status == http.StatusNotFound:
+		return "not_found"
+	case status == http.StatusRequestTimeout, status == http.StatusGatewayTimeout:
+		return "timeout"
+	case status == http.StatusTooManyRequests:
+		return "quota_exceeded"
+	case status >= 500 && status <= 599:
+		return "unavailable"
+	case status >= 400 && status <= 499:
+		return "rejected"
+	}
+	return "unknown"
+}
+
+// textHasQuota matches explicit exhaustion phrases only.
 func textHasQuota(s string) bool {
 	t := strings.ToLower(s)
-	for _, w := range []string{"quota", "resource exhausted", "resource_exhausted", "limit exceeded", "too many requests", "rate limit", "usage limit", "concurrent"} {
+	for _, w := range []string{"quota", "limit exceeded", "exceeded free tier", "exceeded your", "too many requests", "resource exhausted", "resource_exhausted", "rate limit", "usage limit", "429"} {
 		if strings.Contains(t, w) {
 			return true
 		}

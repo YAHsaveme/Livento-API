@@ -280,8 +280,8 @@ func (j *P0MediaJoin) blocker(row *domain.P0MediaSession, class string) {
 
 // firstLog (the key uses microseconds: Postgres truncates StateEnteredAt to them) reports true once per (session, state entry, persisted blocker), so an alternating
 // class does not spam the log. The set is cleared when it grows past 4096 entries.
-func (j *P0MediaJoin) firstLog(row *domain.P0MediaSession, persisted string) bool {
-	key := fmt.Sprintf("%s|%d|%s", row.StreamSessionID, row.StateEnteredAt.UnixMicro(), persisted)
+func (j *P0MediaJoin) firstLog(row *domain.P0MediaSession, persisted string, f providerFailure) bool {
+	key := fmt.Sprintf("%s|%d|%s|%s|%d", row.StreamSessionID, row.StateEnteredAt.UnixMicro(), persisted, f.Class, f.HTTPStatus)
 	j.logMu.Lock()
 	defer j.logMu.Unlock()
 	if _, seen := j.logSeen[key]; seen {
@@ -304,7 +304,7 @@ func (j *P0MediaJoin) blockerErr(row *domain.P0MediaSession, class string, err e
 	if suffix && f.Class != "" {
 		persisted = class + ":" + f.Class
 	}
-	if j.firstLog(row, persisted) {
+	if j.firstLog(row, persisted, f) {
 		j.logger.Warn("p0 media join blocked", "stream_session_id", row.StreamSessionID, "state", row.State,
 			"blocker", class, "error_class", f.Class, "provider_code", f.Code, "http_status", f.HTTPStatus)
 	}

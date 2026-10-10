@@ -131,3 +131,20 @@ func TestBlockerErrDedupSurvivesMicrosecondRoundTrip(t *testing.T) {
 		t.Fatalf("logged %d times, want 1", n)
 	}
 }
+
+func TestBlockerErrNonSuffixedBlockerLogsEachDistinctClass(t *testing.T) {
+	var buf bytes.Buffer
+	j := &P0MediaJoin{logger: slog.New(slog.NewTextHandler(&buf, nil))}
+	row := &domain.P0MediaSession{}
+	row.StreamSessionID, row.State = "s", domain.MediaStateReadinessSubmitted
+	timeout, denied := context.DeadlineExceeded, &upstreamError{Status: 403, Code: "DENIED"}
+	j.blockerErr(row, "runtime_unavailable", timeout, false)
+	j.blockerErr(row, "runtime_unavailable", denied, false)
+	j.blockerErr(row, "runtime_unavailable", denied, false) // identical repeat
+	if n := strings.Count(buf.String(), "p0 media join blocked"); n != 2 {
+		t.Fatalf("logged %d times, want 2", n)
+	}
+	if row.LastErrorClass != "runtime_unavailable" {
+		t.Fatalf("persisted value changed: %q", row.LastErrorClass)
+	}
+}

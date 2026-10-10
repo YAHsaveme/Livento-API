@@ -38,6 +38,18 @@ func WithStartAtLatest() ConsumerOption {
 	}
 }
 
+// WithPartitionWatch makes the group re-check its topic's partitions every 5s and rebalance when
+// they change. Without it a group that joined before its topic existed keeps zero partitions
+// forever while still reporting healthy. Opt-in, for single-topic groups: with a missing topic
+// and broker auto-creation off, kafka-go would rejoin repeatedly, which hurts groups shared by
+// several consumers.
+func WithPartitionWatch() ConsumerOption {
+	return func(cfg *kafka.ReaderConfig) {
+		cfg.WatchPartitionChanges = true
+		cfg.PartitionWatchInterval = 5 * time.Second
+	}
+}
+
 type messageReader interface {
 	FetchMessage(context.Context) (kafka.Message, error)
 	CommitMessages(context.Context, ...kafka.Message) error

@@ -80,6 +80,28 @@ func TestFacebookCollectorIngestsOnlyBoundSessionCommentsAndPersistsCursor(t *te
 	}
 }
 
+func TestFacebookChatRequestGivesHiddenAuthorsAPseudonymousViewerID(t *testing.T) {
+	binding := facebookBinding(time.Date(2026, time.August, 27, 6, 0, 0, 0, time.UTC))
+	hidden := facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: "comment-9", Message: "Giá bao nhiêu?"})
+	if !strings.HasPrefix(hidden.UserID, "facebook-hidden:") || len(hidden.UserID) > 64 || hidden.Metadata["facebook_author_hidden"] != true {
+		t.Fatalf("hidden author request = %#v", hidden)
+	}
+	long := facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: strings.Repeat("9", 200), Message: "Giá bao nhiêu?"})
+	if len(long.UserID) > 64 || long.UserID != facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: strings.Repeat("9", 200), Message: "x"}).UserID {
+		t.Fatalf("pseudonym must be bounded and deterministic: %q", long.UserID)
+	}
+	if hidden.UserID == long.UserID {
+		t.Fatalf("different comments must get different pseudonyms")
+	}
+	known := facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: "comment-8", AuthorID: "viewer-1", AuthorName: "Mai", Message: "Chào"})
+	if known.UserID != "viewer-1" || known.UserName != "Mai" {
+		t.Fatalf("known author request = %#v", known)
+	}
+	if _, flagged := known.Metadata["facebook_author_hidden"]; flagged {
+		t.Fatalf("known author must not be flagged hidden: %#v", known.Metadata)
+	}
+}
+
 func TestFacebookCollectorKeepsCursorWhenProviderOmitsPaging(t *testing.T) {
 	now := time.Date(2026, time.August, 27, 6, 5, 0, 0, time.UTC)
 	binding := facebookBinding(now.Add(-time.Minute))

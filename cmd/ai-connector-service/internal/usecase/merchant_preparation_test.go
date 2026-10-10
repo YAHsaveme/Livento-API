@@ -105,3 +105,62 @@ func TestVerifyMerchantScopeRejectsCrossTenantOrSessionSet(t *testing.T) {
 		t.Fatal("cross-session set was accepted")
 	}
 }
+
+func TestMerchantFactsClaimsByTypeAndProductInfo(t *testing.T) {
+	product := domain.AIProductContext{
+		ID: "p1", Name: "Áo", Brand: " Livento ", Category: "Thời trang",
+		Claims: []domain.AIProductClaimContext{
+			{ClaimType: "feature", Text: "Vải cotton"},
+			{ClaimType: "benefit", Text: "Mát"},
+			{ClaimType: "feature", Text: "Bền màu"},
+			{ClaimType: "feature", Text: "Vải cotton"}, // duplicate
+			{ClaimType: "", Text: "Form rộng"},         // defaults to feature
+			{ClaimType: "faq", Text: "  "},             // empty dropped
+		},
+	}
+	facts, version, _, _, err := merchantFacts([]domain.AIProductContext{product}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := facts["p1"]
+	byType, _ := entry["claims_by_type"].(map[string][]string)
+	if got := strings.Join(byType["feature"], "|"); got != "Vải cotton|Bền màu|Form rộng" {
+		t.Fatalf("feature order/dedup = %q", got)
+	}
+	if len(byType["benefit"]) != 1 || len(byType) != 2 {
+		t.Fatalf("claims_by_type = %v", byType)
+	}
+	// allowed_claims keeps its flat, sorted semantics.
+	allowed, _ := entry["allowed_claims"].([]string)
+	if len(allowed) != 5 || allowed[0] > allowed[1] {
+		t.Fatalf("allowed_claims = %v", allowed)
+	}
+	info, _ := entry["product_info"].(map[string]string)
+	if info["brand"] != "Livento" || info["category"] != "Thời trang" || len(info) != 2 {
+		t.Fatalf("product_info = %v", info)
+	}
+	_, version2, _, _, _ := merchantFacts([]domain.AIProductContext{product}, time.Now().UTC())
+	if version == "" || version != version2 {
+		t.Fatalf("facts version must be deterministic: %q vs %q", version, version2)
+	}
+	bare := domain.AIProductContext{ID: "p2", Name: "Mũ"}
+	facts, _, _, _, _ = merchantFacts([]domain.AIProductContext{bare}, time.Now().UTC())
+	if _, ok := facts["p2"]["claims_by_type"]; ok {
+		t.Fatal("empty claims_by_type must be omitted")
+	}
+	if _, ok := facts["p2"]["product_info"]; ok {
+		t.Fatal("empty product_info must be omitted")
+	}
+}
+
+func TestMerchantPreparationDefaultClaimCap(t *testing.T) {
+	repo := &fakeAIContextRepository{}
+	m := NewMerchantPreparationManager(repo, &runtimeCatalogControlStub{}, nil, merchantAuthoringStub{}, MerchantPreparationOptions{})
+	_, _ = m.Create(context.Background(), "t", "s")
+	if repo.productQuery.ClaimsPerProduct != 40 {
+		t.Fatalf("ClaimsPerProduct = %d, want 40", repo.productQuery.ClaimsPerProduct)
+	}
+	if !repo.productQuery.ClaimsInCreationOrder {
+		t.Fatal("merchant preparation must request creation-ordered claims")
+	}
+}

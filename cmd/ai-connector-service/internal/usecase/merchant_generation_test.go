@@ -328,3 +328,33 @@ func TestMerchantGenerationLockMapDoesNotGrow(t *testing.T) {
 		t.Fatalf("lock map has %d leftover entries", len(m.genLocks))
 	}
 }
+
+func TestSaveDraftsOmitsEmptySpokenTextAndNilRevision(t *testing.T) {
+	m, auth, _ := newGenerationManager(t, nil)
+	rec := &draftRecorder{generationAuthoring: auth}
+	m.authoring = rec
+	rev := 3
+	_, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{
+		{ProductID: "zeta", DisplayText: "A"},
+		{ProductID: "alpha", DisplayText: "B", SpokenText: "b nói", Revision: &rev},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rec.bodies[0], map[string]any{"display_text": "A"}) {
+		t.Fatalf("body 0 = %v", rec.bodies[0])
+	}
+	if !reflect.DeepEqual(rec.bodies[1], map[string]any{"display_text": "B", "spoken_text": "b nói", "revision": 3}) {
+		t.Fatalf("body 1 = %v", rec.bodies[1])
+	}
+}
+
+type draftRecorder struct {
+	*generationAuthoring
+	bodies []map[string]any
+}
+
+func (d *draftRecorder) SaveMerchantDraft(_ context.Context, _, _ string, body map[string]any) (map[string]any, error) {
+	d.bodies = append(d.bodies, body)
+	return map[string]any{}, nil
+}

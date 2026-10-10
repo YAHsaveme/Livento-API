@@ -185,7 +185,7 @@ func main() {
 	})
 	merchantPreparationOptions := usecase.MerchantPreparationOptions{
 		MaxProducts:        getEnvInt("AI_RUNTIME_CATALOG_MAX_PRODUCTS", 20),
-		ClaimsPerProduct:   getEnvInt("AI_RUNTIME_CATALOG_CLAIMS_PER_PRODUCT", 8),
+		ClaimsPerProduct:   getEnvInt("AI_MERCHANT_PREPARATION_CLAIMS_PER_PRODUCT", 40),
 		VariantsPerProduct: getEnvInt("AI_RUNTIME_CATALOG_VARIANTS_PER_PRODUCT", 20),
 	}
 	if readiness := newStreamRuntimeNotifier(streamServiceURL); readiness != nil {

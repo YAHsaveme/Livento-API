@@ -102,6 +102,9 @@ func TestDefaultLiveChatAIContextBuilderBuildsProductViewerSnapshot(t *testing.T
 	if envelope == nil {
 		t.Fatal("envelope is nil")
 	}
+	if repo.productQuery.ClaimsInCreationOrder {
+		t.Fatal("live chat context must keep the default claim ordering")
+	}
 	wantRefs := []string{"sku-001", "sku-002", "sku-003"}
 	if !reflect.DeepEqual(repo.productQuery.ProductRefs, wantRefs) {
 		t.Fatalf("product refs = %#v, want %#v", repo.productQuery.ProductRefs, wantRefs)

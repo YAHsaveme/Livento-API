@@ -82,7 +82,7 @@ func NewMerchantPreparationManager(
 		opts.MaxProducts = 20
 	}
 	if opts.ClaimsPerProduct <= 0 {
-		opts.ClaimsPerProduct = 8
+		opts.ClaimsPerProduct = 40
 	}
 	if opts.VariantsPerProduct <= 0 {
 		opts.VariantsPerProduct = 20
@@ -200,9 +200,14 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 		if _, ok := allowed[draft.ProductID]; !ok || strings.TrimSpace(draft.DisplayText) == "" {
 			return nil, fmt.Errorf("%w: draft product and text must be present in this preparation", domain.ErrValidation)
 		}
-		if _, err := m.authoring.SaveMerchantDraft(ctx, fmt.Sprint(set["id"]), draft.ProductID, map[string]any{
-			"display_text": draft.DisplayText, "spoken_text": draft.SpokenText, "revision": draft.Revision,
-		}); err != nil {
+		body := map[string]any{"display_text": draft.DisplayText}
+		if strings.TrimSpace(draft.SpokenText) != "" {
+			body["spoken_text"] = draft.SpokenText // absent: Runtime compiles it from display_text
+		}
+		if draft.Revision != nil {
+			body["revision"] = *draft.Revision
+		}
+		if _, err := m.authoring.SaveMerchantDraft(ctx, fmt.Sprint(set["id"]), draft.ProductID, body); err != nil {
 			return nil, err
 		}
 	}
@@ -354,6 +359,7 @@ func (m *merchantPreparationManager) products(ctx context.Context, tenantID, ses
 	products, err := m.contextRepo.ListProductsForAIContext(ctx, domain.AIProductContextQuery{
 		TenantID: tenantID, SessionID: sessionID, Limit: m.opts.MaxProducts,
 		ClaimsPerProduct: m.opts.ClaimsPerProduct, VariantsPerProduct: m.opts.VariantsPerProduct,
+		ClaimsInCreationOrder: true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("load approved Livento product context: %w", err)
@@ -374,6 +380,12 @@ func merchantFacts(products []domain.AIProductContext, now time.Time) (map[strin
 			"source":         "livento_approved_product_catalog",
 			"source_version": stableVersion(product),
 			"allowed_claims": merchantClaims(product),
+		}
+		if byType := merchantClaimsByType(product); len(byType) > 0 {
+			entry["claims_by_type"] = byType
+		}
+		if info := merchantProductInfo(product); len(info) > 0 {
+			entry["product_info"] = info
 		}
 		if product.CurrentPrice != nil {
 			if !isVNDCurrency(product.CurrentPrice.Currency) {
@@ -419,6 +431,41 @@ func merchantClaims(product domain.AIProductContext) []string {
 	}
 	sort.Strings(claims)
 	return claims
+}
+
+// merchantClaimsByType groups approved claim texts by claim_type, keeping the
+// repository order (creation order) and dropping empty or duplicate texts.
+func merchantClaimsByType(product domain.AIProductContext) map[string][]string {
+	out := map[string][]string{}
+	seen := map[[2]string]struct{}{}
+	for _, claim := range product.Claims {
+		text := strings.TrimSpace(claim.Text)
+		kind := strings.TrimSpace(claim.ClaimType)
+		if kind == "" {
+			kind = "feature"
+		}
+		if text == "" {
+			continue
+		}
+		if _, dup := seen[[2]string{kind, text}]; dup {
+			continue
+		}
+		seen[[2]string{kind, text}] = struct{}{}
+		out[kind] = append(out[kind], text)
+	}
+	return out
+}
+
+func merchantProductInfo(product domain.AIProductContext) map[string]string {
+	info := map[string]string{}
+	for key, value := range map[string]string{
+		"brand": product.Brand, "category": product.Category, "short_description": product.ShortDescription,
+	} {
+		if v := strings.TrimSpace(value); v != "" {
+			info[key] = v
+		}
+	}
+	return info
 }
 
 func stableVersion(value any) string {

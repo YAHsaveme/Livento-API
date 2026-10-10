@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	lkproto "github.com/livekit/protocol/livekit"
@@ -94,6 +95,8 @@ func (c P0MediaJoinConfig) withDefaults() P0MediaJoinConfig {
 // single-flight through the row lease.
 type P0MediaJoin struct {
 	cfg      P0MediaJoinConfig
+	logMu    sync.Mutex
+	logSeen  map[string]struct{}
 	repo     domain.P0MediaRepository
 	lk       MediaLiveKit
 	egress   MediaEgressStarter
@@ -275,6 +278,39 @@ func (j *P0MediaJoin) blocker(row *domain.P0MediaSession, class string) {
 	row.LastErrorClass = class
 }
 
+// firstLog (the key uses microseconds: Postgres truncates StateEnteredAt to them) reports true once per (session, state entry, persisted blocker), so an alternating
+// class does not spam the log. The set is cleared when it grows past 4096 entries.
+func (j *P0MediaJoin) firstLog(row *domain.P0MediaSession, persisted string, f providerFailure) bool {
+	key := fmt.Sprintf("%s|%d|%s|%s|%d", row.StreamSessionID, row.StateEnteredAt.UnixMicro(), persisted, f.Class, f.HTTPStatus)
+	j.logMu.Lock()
+	defer j.logMu.Unlock()
+	if _, seen := j.logSeen[key]; seen {
+		return false
+	}
+	if j.logSeen == nil || len(j.logSeen) > 4096 {
+		j.logSeen = map[string]struct{}{}
+	}
+	j.logSeen[key] = struct{}{}
+	return true
+}
+
+// blockerErr is blocker for a failed provider/peer call: it logs a stable error class (and the
+// twirp code / HTTP status when known), never the raw error text. When suffix is true the class is
+// also persisted as "<blocker>:<class>" so readiness and support can see why (e.g.
+// egress_start_failed:quota_exceeded).
+func (j *P0MediaJoin) blockerErr(row *domain.P0MediaSession, class string, err error, suffix bool) {
+	f := classifyProviderError(err)
+	persisted := class
+	if suffix && f.Class != "" {
+		persisted = class + ":" + f.Class
+	}
+	if j.firstLog(row, persisted, f) {
+		j.logger.Warn("p0 media join blocked", "stream_session_id", row.StreamSessionID, "state", row.State,
+			"blocker", class, "error_class", f.Class, "provider_code", f.Code, "http_status", f.HTTPStatus)
+	}
+	row.LastErrorClass = persisted
+}
+
 // advance runs the preparing-phase steps (1)-(7) as far as they can go.
 func (j *P0MediaJoin) advance(ctx context.Context, session *domain.StreamSession, rt domain.RuntimeMediaInfo, generation string) error {
 	row, ok, err := j.repo.ClaimMediaSession(ctx, j.identity(session, rt, generation), j.clock.Now(), j.cfg.Lease)
@@ -309,7 +345,7 @@ func (j *P0MediaJoin) advance(ctx context.Context, session *domain.StreamSession
 func (j *P0MediaJoin) stepBinding(ctx context.Context, row *domain.P0MediaSession, rt domain.RuntimeMediaInfo) {
 	binding, err := j.platform.LiveBinding(ctx, row.TenantID, row.StreamSessionID)
 	if err != nil {
-		j.blocker(row, "binding_unavailable")
+		j.blockerErr(row, "binding_unavailable", err, false)
 		return
 	}
 	if binding.State != domain.MediaPlatformBindingBound || binding.DestinationID == "" || binding.ExternalSessionID == "" {
@@ -329,7 +365,7 @@ func (j *P0MediaJoin) stepBinding(ctx context.Context, row *domain.P0MediaSessio
 func (j *P0MediaJoin) stepAvatar(ctx context.Context, row *domain.P0MediaSession) {
 	source, reason, err := j.observeAvatar(ctx, row.RoomName)
 	if err != nil {
-		j.blocker(row, "livekit_unavailable")
+		j.blockerErr(row, "livekit_unavailable", err, true)
 		return
 	}
 	if reason != "" {
@@ -347,7 +383,7 @@ func (j *P0MediaJoin) stepEgress(ctx context.Context, row *domain.P0MediaSession
 	if row.EgressID == "" {
 		info, err := j.egress.StartMediaEgress(ctx, row.TenantID, row.StreamSessionID, row.DestinationID)
 		if err != nil {
-			j.blocker(row, "egress_start_failed")
+			j.blockerErr(row, "egress_start_failed", err, true)
 			return
 		}
 		row.EgressID = info.EgressID
@@ -360,7 +396,7 @@ func (j *P0MediaJoin) stepEgress(ctx context.Context, row *domain.P0MediaSession
 	state, err := j.egressState(ctx, row)
 	switch {
 	case err != nil:
-		j.blocker(row, "livekit_unavailable")
+		j.blockerErr(row, "livekit_unavailable", err, true)
 	case state == egressActive:
 		j.setState(row, domain.MediaStateIngestCheck)
 	case state == egressGone:
@@ -382,7 +418,7 @@ func (j *P0MediaJoin) stepIngest(ctx context.Context, row *domain.P0MediaSession
 	}
 	health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
 	if err != nil {
-		j.blocker(row, "ingest_unavailable")
+		j.blockerErr(row, "ingest_unavailable", err, false)
 		return
 	}
 	if !j.ingestAcceptable(health) {
@@ -396,7 +432,7 @@ func (j *P0MediaJoin) stepIngest(ctx context.Context, row *domain.P0MediaSession
 func (j *P0MediaJoin) stepReady(ctx context.Context, session *domain.StreamSession, rt domain.RuntimeMediaInfo, row *domain.P0MediaSession) {
 	view, err := j.runtime.GetExecution(ctx, row.TenantID, row.StreamSessionID)
 	if err != nil {
-		j.blocker(row, "runtime_unavailable")
+		j.blockerErr(row, "runtime_unavailable", err, false)
 		return
 	}
 	if view.Identity.Generation != row.Generation || view.Identity.RuntimeSessionID != row.RuntimeSessionID {
@@ -418,7 +454,7 @@ func (j *P0MediaJoin) stepReady(ctx context.Context, session *domain.StreamSessi
 		if errors.As(err, &rejected) {
 			j.blocker(row, "evidence_"+peerCode(rejected.Code))
 		} else {
-			j.blocker(row, "runtime_unavailable")
+			j.blockerErr(row, "runtime_unavailable", err, false)
 		}
 		return
 	}
@@ -430,7 +466,7 @@ func (j *P0MediaJoin) stepReady(ctx context.Context, session *domain.StreamSessi
 		if _, err := j.ready.ConfirmRuntimeReady(ctx, row.TenantID, row.StreamSessionID, domain.RuntimeCallback{
 			Generation: row.Generation, AISessionID: row.RuntimeSessionID, LiveKitURL: rt.LiveKitURL, Reason: "media_ready",
 		}); err != nil {
-			j.blocker(row, "ready_trigger_failed")
+			j.blockerErr(row, "ready_trigger_failed", err, false)
 			return
 		}
 	}

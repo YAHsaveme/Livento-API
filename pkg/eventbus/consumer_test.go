@@ -82,6 +82,21 @@ func TestNewConsumerWithStartAtLatest(t *testing.T) {
 	}
 }
 
+func TestNewConsumerWatchesPartitionChanges(t *testing.T) {
+	consumer := NewConsumer(
+		config.KafkaConfig{Brokers: []string{"localhost:9092"}, GroupID: "moderation-chat-gate"},
+		"livestream.chat.message.received",
+		func(context.Context, Event) error { return nil },
+		nil,
+	)
+	defer consumer.Close()
+
+	cfg := consumer.reader.Config()
+	if !cfg.WatchPartitionChanges || cfg.PartitionWatchInterval <= 0 {
+		t.Fatalf("consumer must rebalance when the topic gains partitions: %+v", cfg)
+	}
+}
+
 func TestRetryUntilSuccessDoesNotAdvancePastHandlerFailure(t *testing.T) {
 	attempts := 0
 	err := retryUntilSuccess(context.Background(), time.Millisecond, time.Millisecond, nil, func() error {

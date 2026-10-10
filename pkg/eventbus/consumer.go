@@ -97,6 +97,11 @@ func NewConsumer(cfg config.KafkaConfig, topic string, handler MessageHandler, l
 		MinBytes: 10e3,
 		MaxBytes: 10e6,
 		Dialer:   dialer,
+		// A group that joined before its topic existed (or before it had partitions) would
+		// otherwise keep zero partitions forever while still reporting healthy. Re-checking the
+		// partition list makes the group rebalance as soon as the topic appears or grows.
+		WatchPartitionChanges:  true,
+		PartitionWatchInterval: 5 * time.Second,
 	}
 	for _, option := range options {
 		if option != nil {

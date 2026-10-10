@@ -168,7 +168,7 @@ func startChatModerationGate(ctx context.Context, repo domain.QueueRepository, c
 	} else {
 		close(relayDone)
 	}
-	consumer := eventbus.NewConsumer(kafkaCfg, rawTopic, gate.Handle, logger)
+	consumer := eventbus.NewConsumer(kafkaCfg, rawTopic, gate.Handle, logger, eventbus.WithPartitionWatch())
 	go func() {
 		if err := consumer.Start(ctx); err != nil && ctx.Err() == nil {
 			logger.Error("chat moderation consumer stopped", "topic", rawTopic, "error", err)

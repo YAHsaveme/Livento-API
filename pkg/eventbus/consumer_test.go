@@ -82,16 +82,17 @@ func TestNewConsumerWithStartAtLatest(t *testing.T) {
 	}
 }
 
-func TestNewConsumerWatchesPartitionChanges(t *testing.T) {
-	consumer := NewConsumer(
-		config.KafkaConfig{Brokers: []string{"localhost:9092"}, GroupID: "moderation-chat-gate"},
-		"livestream.chat.message.received",
-		func(context.Context, Event) error { return nil },
-		nil,
-	)
-	defer consumer.Close()
-
-	cfg := consumer.reader.Config()
+func TestNewConsumerWatchesPartitionChangesOnlyWhenAsked(t *testing.T) {
+	handler := func(context.Context, Event) error { return nil }
+	cfgKafka := config.KafkaConfig{Brokers: []string{"localhost:9092"}, GroupID: "moderation-chat-gate"}
+	plain := NewConsumer(cfgKafka, "livestream.chat.message.received", handler, nil)
+	defer plain.Close()
+	if plain.reader.Config().WatchPartitionChanges {
+		t.Fatalf("partition watching must be opt-in")
+	}
+	watched := NewConsumer(cfgKafka, "livestream.chat.message.received", handler, nil, WithPartitionWatch())
+	defer watched.Close()
+	cfg := watched.reader.Config()
 	if !cfg.WatchPartitionChanges || cfg.PartitionWatchInterval <= 0 {
 		t.Fatalf("consumer must rebalance when the topic gains partitions: %+v", cfg)
 	}

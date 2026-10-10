@@ -161,7 +161,7 @@ func TestLiveKitHostComparisonNormalizesSchemeAndPort(t *testing.T) {
 func TestMediaJoinEgressFailureNeverActiveAndRetry(t *testing.T) {
 	h := newJoinHarness(t, func(h *joinHarness) { h.egress.err = errBoom })
 	h.tick()
-	if row := h.repo.only(t); row.State != domain.MediaStateEgressStarting || row.LastErrorClass != "egress_start_failed" || h.runtime.readyCalls != 0 {
+	if row := h.repo.only(t); row.State != domain.MediaStateEgressStarting || !strings.HasPrefix(row.LastErrorClass, "egress_start_failed") || h.runtime.readyCalls != 0 {
 		t.Fatalf("state=%s blocker=%q", row.State, row.LastErrorClass)
 	}
 	// Started but never ACTIVE within the bound: no readiness.

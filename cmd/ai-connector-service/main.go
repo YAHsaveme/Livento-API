@@ -800,12 +800,13 @@ func buildBudgetGuard(logger *slog.Logger) *usecase.BudgetGuard {
 		return nil
 	}
 	rates := usecase.BudgetCostRates{
-		BaseRequestMicros:     int64(config.GetEnvInt("BUDGET_ESTIMATE_BASE_REQUEST_MICROS", 500)),
-		TextPerThousandMicros: int64(config.GetEnvInt("BUDGET_ESTIMATE_TEXT_1K_MICROS", 2_000)),
-		AudioPerSecondMicros:  int64(config.GetEnvInt("BUDGET_ESTIMATE_AUDIO_SECOND_MICROS", 20_000)),
-		VideoPerSecondMicros:  int64(config.GetEnvInt("BUDGET_ESTIMATE_VIDEO_SECOND_MICROS", 100_000)),
-		ImagePerItemMicros:    int64(config.GetEnvInt("BUDGET_ESTIMATE_IMAGE_MICROS", 40_000)),
-		FramesPerSecondMicros: int64(config.GetEnvInt("BUDGET_ESTIMATE_FRAMES_SECOND_MICROS", 30_000)),
+		BaseRequestMicros:      int64(config.GetEnvInt("BUDGET_ESTIMATE_BASE_REQUEST_MICROS", 500)),
+		TextPerThousandMicros:  int64(config.GetEnvInt("BUDGET_ESTIMATE_TEXT_1K_MICROS", 2_000)),
+		AudioPerSecondMicros:   int64(config.GetEnvInt("BUDGET_ESTIMATE_AUDIO_SECOND_MICROS", 20_000)),
+		VideoPerSecondMicros:   int64(config.GetEnvInt("BUDGET_ESTIMATE_VIDEO_SECOND_MICROS", 100_000)),
+		ImagePerItemMicros:     int64(config.GetEnvInt("BUDGET_ESTIMATE_IMAGE_MICROS", 40_000)),
+		FramesPerSecondMicros:  int64(config.GetEnvInt("BUDGET_ESTIMATE_FRAMES_SECOND_MICROS", 30_000)),
+		RuntimePerSecondMicros: int64(config.GetEnvInt("BUDGET_ESTIMATE_RUNTIME_SECOND_MICROS", 0)),
 	}
 	client := usecase.NewHTTPBudgetPolicyClient(
 		config.GetEnv("USAGE_SERVICE_URL", "http://usage-service:8008"),

@@ -85,6 +85,23 @@ func TestBudgetEstimatorUsesSceneDuration(t *testing.T) {
 	}
 }
 
+func TestRuntimeEstimateOverrideDoesNotChangeGenerationPrices(t *testing.T) {
+	rates := DefaultBudgetCostRates()
+	rates.RuntimePerSecondMicros = 8_334
+	estimator := NewBudgetEstimator(rates)
+	if got := estimator.EstimateRuntimeSession(3600).OriginalUSD(); got != "30.002900" {
+		t.Fatalf("runtime estimate = %s", got)
+	}
+	input := domain.GenerationInput{Script: "demo", SceneBreakdown: []domain.SceneBreakdown{{DurationMS: 3600000}}}
+	config := domain.GenerationConfig{Output: domain.OutputConfig{Video: true, Audio: true}}
+	if estimator.EstimateGeneration(input, config) != NewBudgetEstimator(DefaultBudgetCostRates()).EstimateGeneration(input, config) {
+		t.Fatal("runtime override changed generation price")
+	}
+	if got := estimator.EstimateRuntimeSession(7200).OriginalUSD(); got != "60.005300" {
+		t.Fatalf("two provider-hours = %s", got)
+	}
+}
+
 func TestBudgetGuardEvaluatesRuntimeSessionAsNonDowngradable(t *testing.T) {
 	client := &fakeBudgetClient{decision: domain.BudgetDecision{
 		Action: domain.BudgetActionDowngrade,

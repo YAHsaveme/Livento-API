@@ -308,6 +308,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			runtimeSessionDurationSeconds(binding)*int64(len(memberSpecs)),
 		); err != nil {
 			u.markStartFailed(ctx, tenantID, streamSessionID, err)
+			u.releaseRuntimeBudget(ctx, tenantID, budgetRequestID, "ai_runtime_budget_start_rejected")
 			return nil, err
 		}
 	}

@@ -192,12 +192,18 @@ func buildEventSubscriber(cfg gatewayconfig.Config, hub *broker.Hub, logger *slo
 		kafkaCfg := pkgconfig.LoadKafkaConfig()
 		kafkaCfg.GroupID = cfg.EffectiveKafkaGroupID()
 		factory = func(topic string, handler eventbus.MessageHandler) consumerdelivery.TopicConsumer {
-			// Each topic has its own consumer: one that joined before its topic existed would
-			// otherwise keep zero partitions forever (Studio then never receives comments).
-			if cfg.UsesInstanceKafkaGroup() {
-				return eventbus.NewConsumer(kafkaCfg, topic, handler, logger, eventbus.WithStartAtLatest(), eventbus.WithPartitionWatch())
+			// A consumer that joined before its topic had partitions would keep zero forever (Studio
+			// then never receives comments). REALTIME_KAFKA_PARTITION_WATCH=true makes it re-check
+			// every 5s; it stays opt-in because with broker auto-creation OFF a missing topic would
+			// make the whole shared group rejoin repeatedly.
+			var options []eventbus.ConsumerOption
+			if strings.EqualFold(strings.TrimSpace(os.Getenv("REALTIME_KAFKA_PARTITION_WATCH")), "true") {
+				options = append(options, eventbus.WithPartitionWatch())
 			}
-			return eventbus.NewConsumer(kafkaCfg, topic, handler, logger, eventbus.WithPartitionWatch())
+			if cfg.UsesInstanceKafkaGroup() {
+				options = append(options, eventbus.WithStartAtLatest())
+			}
+			return eventbus.NewConsumer(kafkaCfg, topic, handler, logger, options...)
 		}
 	}
 	return consumerdelivery.NewSubscriber(consumerdelivery.SubscriberOptions{

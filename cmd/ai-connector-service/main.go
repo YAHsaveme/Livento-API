@@ -127,6 +127,7 @@ func main() {
 		StreamBindingResolver: aiRuntimeRepo,
 	})
 	runtimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
+	scriptEndBridge, _ := runtimeObserver.(*usecase.RuntimeControlEventBridge)
 	defer closeRuntimeObserver()
 	// P0-FB-018 S5: Live Credit lease loop. DEFAULT OFF (LIVE_CREDIT_ENFORCEMENT): when off
 	// nothing is built and no network call is made.
@@ -158,6 +159,16 @@ func main() {
 		runtimeControlOptions.ExecutionFailed = ending
 	}
 	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, runtimeControlOptions)
+	// DEFAULT OFF (AI_AUTO_END_ON_SCRIPT_COMPLETE): the live ends by itself after the AI host spoke
+	// the closing unit of the approved script.
+	if scriptEndBridge != nil && getEnvBool("AI_AUTO_END_ON_SCRIPT_COMPLETE", false) {
+		if commander, ok := runtimeControlUsecase.(usecase.ScriptCompleteCommander); ok {
+			scriptEndBridge.EndOnScriptComplete(commander)
+			logger.Info("the live ends automatically after the closing unit")
+		} else {
+			logger.Warn("AI_AUTO_END_ON_SCRIPT_COMPLETE ignored: the runtime control usecase cannot send it")
+		}
+	}
 	if leaseLoop != nil {
 		commander, ok := runtimeControlUsecase.(usecase.SystemEndCommander)
 		if !ok {

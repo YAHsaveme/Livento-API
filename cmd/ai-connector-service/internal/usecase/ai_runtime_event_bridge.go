@@ -14,12 +14,33 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/eventbus"
+	"github.com/livento/livento/pkg/executioncontract"
 )
 
 const TopicAIRuntimeControlEvent = "ai.runtime.control.event"
 
 type AIRuntimeEventPublisher interface {
 	Publish(ctx context.Context, topic string, event eventbus.Event) error
+}
+
+// ScriptCompleteCommander ends a live whose AI host spoke its closing (RequestScriptCompleteEnd).
+type ScriptCompleteCommander interface {
+	RequestScriptCompleteEnd(ctx context.Context, tenantID, streamSessionID string) (executioncontract.CommandOutcome, bool, error)
+}
+
+const (
+	scriptCompleteGrace    = 8 * time.Second // the closing audio is out; let the avatar finish the last words
+	scriptCompleteRetry    = 10 * time.Second
+	scriptCompleteAttempts = 4
+	scriptCompleteTimeout  = 30 * time.Second
+)
+
+// isScriptCompleteEvent reports the Runtime's "the closing unit was spoken" event.
+func isScriptCompleteEvent(event map[string]any) bool {
+	kind, _ := event["type"].(string)
+	action, _ := event["action"].(string)
+	state, _ := event["state"].(string)
+	return kind == "coordinator.speak_finished" && action == "close" && state == "completed"
 }
 
 type RuntimeControlEventBridgeOptions struct {
@@ -49,6 +70,11 @@ type RuntimeControlEventBridge struct {
 	mu       sync.Mutex
 	sessions map[string]runtimeBridgeEntry
 	wg       sync.WaitGroup
+
+	scriptEnd   ScriptCompleteCommander
+	scriptGrace time.Duration
+	scriptRetry time.Duration
+	ended       map[string]bool // stream sessions whose end after the closing was already scheduled
 }
 
 type runtimeBridgeEntry struct {
@@ -92,7 +118,59 @@ func NewRuntimeControlEventBridge(
 		dialer:         opts.Dialer,
 		logger:         opts.Logger,
 		sessions:       make(map[string]runtimeBridgeEntry),
+		ended:          make(map[string]bool),
+		scriptGrace:    scriptCompleteGrace,
+		scriptRetry:    scriptCompleteRetry,
 	}
+}
+
+// EndOnScriptComplete turns the automatic end after the closing unit on. Without it the bridge
+// only relays events (the default).
+func (b *RuntimeControlEventBridge) EndOnScriptComplete(commander ScriptCompleteCommander) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.scriptEnd = commander
+	b.mu.Unlock()
+}
+
+func (b *RuntimeControlEventBridge) scriptCompleted(session *domain.AIRuntimeSession) {
+	b.mu.Lock()
+	commander, grace, retry := b.scriptEnd, b.scriptGrace, b.scriptRetry
+	if commander == nil || b.ended[session.StreamSessionID] {
+		b.mu.Unlock()
+		return
+	}
+	b.ended[session.StreamSessionID] = true
+	b.wg.Add(1)
+	b.mu.Unlock()
+	go func() {
+		defer b.wg.Done()
+		b.logger.Info("AI host spoke its closing; ending the live",
+			"tenant_id", session.TenantID, "stream_session_id", session.StreamSessionID, "after", grace.String())
+		wait := grace
+		for attempt := 1; attempt <= scriptCompleteAttempts; attempt++ {
+			timer := time.NewTimer(wait)
+			select {
+			case <-b.rootCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			ctx, cancel := context.WithTimeout(b.rootCtx, scriptCompleteTimeout)
+			outcome, replayed, err := commander.RequestScriptCompleteEnd(ctx, session.TenantID, session.StreamSessionID)
+			cancel()
+			if err == nil {
+				b.logger.Info("live ended after the closing",
+					"stream_session_id", session.StreamSessionID, "status", outcome.Status, "replayed", replayed)
+				return
+			}
+			b.logger.Warn("ending the live after the closing failed",
+				"stream_session_id", session.StreamSessionID, "attempt", attempt, "error", err)
+			wait = retry
+		}
+	}()
 }
 
 func (b *RuntimeControlEventBridge) Start(session *domain.AIRuntimeSession) {
@@ -210,6 +288,9 @@ func (b *RuntimeControlEventBridge) consume(ctx context.Context, session *domain
 		var providerEvent map[string]any
 		if err := conn.ReadJSON(&providerEvent); err != nil {
 			return fmt.Errorf("read AI runtime control event: %w", err)
+		}
+		if isScriptCompleteEvent(providerEvent) {
+			b.scriptCompleted(session)
 		}
 		if err := b.publish(ctx, session, providerEvent); err != nil {
 			b.logger.Error("failed to publish AI runtime control event",

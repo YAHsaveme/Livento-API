@@ -211,6 +211,24 @@ func (u *aiRuntimeControlUsecase) RequestSystemEnd(ctx context.Context, tenantID
 	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, executioncontract.SystemLiveCreditsActor, commandID, command, session.CreatedAt.UTC(), expectedGeneration, executioncontract.ReasonEntitlementExhausted, true)
 }
 
+// RequestScriptCompleteEnd ends the live after the AI host spoke its closing: an End from
+// system:script-complete with no reason code, so the Runtime records a normal_end and the business
+// state follows exactly as for a merchant End. The command id is deterministic, so a repeated
+// closing event, a restart or a second replica applies it once.
+func (u *aiRuntimeControlUsecase) RequestScriptCompleteEnd(ctx context.Context, tenantID, streamSessionID string) (executioncontract.CommandOutcome, bool, error) {
+	session, err := u.GetSession(ctx, tenantID, streamSessionID)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	identity, err := executionIdentity(session)
+	if err != nil {
+		return executioncontract.CommandOutcome{}, false, err
+	}
+	return u.requestExecutionCommand(ctx, tenantID, streamSessionID, executioncontract.SystemScriptCompleteActor,
+		executioncontract.ScriptCompleteCommandID(identity), executioncontract.End,
+		session.CreatedAt.UTC(), identity.Generation, "", true)
+}
+
 // RequestSupervisorEnd is the failure supervisor's fence (P0-FB-020): an emergency_end from
 // system:failure-supervisor with no reason code and a deterministic command id, so speech and
 // turns are hard-cancelled once. It does NOT couple business state: the supervisor has already

@@ -192,10 +192,12 @@ func buildEventSubscriber(cfg gatewayconfig.Config, hub *broker.Hub, logger *slo
 		kafkaCfg := pkgconfig.LoadKafkaConfig()
 		kafkaCfg.GroupID = cfg.EffectiveKafkaGroupID()
 		factory = func(topic string, handler eventbus.MessageHandler) consumerdelivery.TopicConsumer {
+			// Each topic has its own consumer: one that joined before its topic existed would
+			// otherwise keep zero partitions forever (Studio then never receives comments).
 			if cfg.UsesInstanceKafkaGroup() {
-				return eventbus.NewConsumer(kafkaCfg, topic, handler, logger, eventbus.WithStartAtLatest())
+				return eventbus.NewConsumer(kafkaCfg, topic, handler, logger, eventbus.WithStartAtLatest(), eventbus.WithPartitionWatch())
 			}
-			return eventbus.NewConsumer(kafkaCfg, topic, handler, logger)
+			return eventbus.NewConsumer(kafkaCfg, topic, handler, logger, eventbus.WithPartitionWatch())
 		}
 	}
 	return consumerdelivery.NewSubscriber(consumerdelivery.SubscriberOptions{

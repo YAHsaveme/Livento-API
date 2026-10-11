@@ -126,3 +126,32 @@ func TestScriptCompleteDoesNothingUnlessEnabled(t *testing.T) {
 		t.Fatal("nothing may be scheduled while the feature is off")
 	}
 }
+
+func TestScriptCompleteRetriesAgainAfterEveryAttemptFailed(t *testing.T) {
+	recorder := &scriptEndRecorder{fail: scriptCompleteAttempts, done: make(chan struct{})}
+	bridge := newScriptEndBridge(recorder)
+	session := &domain.AIRuntimeSession{TenantID: "t", StreamSessionID: "s"}
+	bridge.scriptCompleted(session)
+	bridge.wg.Wait() // all four attempts failed
+	if recorder.calls != scriptCompleteAttempts {
+		t.Fatalf("calls = %d, want %d", recorder.calls, scriptCompleteAttempts)
+	}
+	bridge.scriptCompleted(session) // a later closing event must be allowed to try again
+	select {
+	case <-recorder.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the end was not retried after the outage")
+	}
+	bridge.wg.Wait()
+}
+
+func TestCloseStopsAPendingEnd(t *testing.T) {
+	recorder := &scriptEndRecorder{done: make(chan struct{})}
+	bridge := newScriptEndBridge(recorder)
+	bridge.scriptGrace = time.Hour
+	bridge.scriptCompleted(&domain.AIRuntimeSession{TenantID: "t", StreamSessionID: "s"})
+	bridge.Close() // must not wait an hour, nor send the End
+	if recorder.calls != 0 {
+		t.Fatal("a closed bridge must not end the live")
+	}
+}

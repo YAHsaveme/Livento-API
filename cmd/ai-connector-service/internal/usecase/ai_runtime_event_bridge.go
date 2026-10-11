@@ -71,6 +71,8 @@ type RuntimeControlEventBridge struct {
 	sessions map[string]runtimeBridgeEntry
 	wg       sync.WaitGroup
 
+	workCtx     context.Context
+	workCancel  context.CancelFunc
 	scriptEnd   ScriptCompleteCommander
 	scriptGrace time.Duration
 	scriptRetry time.Duration
@@ -107,8 +109,11 @@ func NewRuntimeControlEventBridge(
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	workCtx, workCancel := context.WithCancel(rootCtx)
 	return &RuntimeControlEventBridge{
 		rootCtx:        rootCtx,
+		workCtx:        workCtx,
+		workCancel:     workCancel,
 		baseURL:        strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
 		viewerToken:    strings.TrimSpace(opts.ViewerToken),
 		publisher:      publisher,
@@ -153,23 +158,32 @@ func (b *RuntimeControlEventBridge) scriptCompleted(session *domain.AIRuntimeSes
 		for attempt := 1; attempt <= scriptCompleteAttempts; attempt++ {
 			timer := time.NewTimer(wait)
 			select {
-			case <-b.rootCtx.Done():
+			case <-b.workCtx.Done():
 				timer.Stop()
 				return
 			case <-timer.C:
 			}
-			ctx, cancel := context.WithTimeout(b.rootCtx, scriptCompleteTimeout)
+			ctx, cancel := context.WithTimeout(b.workCtx, scriptCompleteTimeout)
 			outcome, replayed, err := commander.RequestScriptCompleteEnd(ctx, session.TenantID, session.StreamSessionID)
 			cancel()
 			if err == nil {
-				b.logger.Info("live ended after the closing",
-					"stream_session_id", session.StreamSessionID, "status", outcome.Status, "replayed", replayed)
+				if outcome.Status == "applied" {
+					b.logger.Info("live ended after the closing",
+						"stream_session_id", session.StreamSessionID, "replayed", replayed)
+				} else {
+					b.logger.Warn("the Runtime did not apply the end after the closing",
+						"stream_session_id", session.StreamSessionID, "status", outcome.Status, "reason", outcome.ReasonCode)
+				}
 				return
 			}
 			b.logger.Warn("ending the live after the closing failed",
 				"stream_session_id", session.StreamSessionID, "attempt", attempt, "error", err)
 			wait = retry
 		}
+		// Every attempt failed (Runtime or network outage): a later closing event may try again.
+		b.mu.Lock()
+		delete(b.ended, session.StreamSessionID)
+		b.mu.Unlock()
 	}()
 }
 
@@ -228,6 +242,7 @@ func (b *RuntimeControlEventBridge) Close() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+	b.workCancel()
 	b.wg.Wait()
 }
 

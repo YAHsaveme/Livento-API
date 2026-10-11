@@ -4,7 +4,7 @@
 
 - S1 auth-service: `/refresh` 401 lúc `14:04:49.299429171Z`, 200 lúc `14:04:49.302986491Z`. Web chưa single-flight; Redis xoá JTI khi rotate. Web sửa trong PR riêng cùng đợt này.
 - Không bật grace token ở API trong đợt này. Chấp nhận lại token đã revoke một cách đơn giản sẽ làm yếu logout/disable-account và có thể tạo nhiều successor. Nếu cần chống race giữa tab/replica: Redis atomic rotation trả **cùng successor** trong tối đa 10 giây, phân biệt revoke chủ động, ràng buộc user/session, kiểm tra account và quyền mới nhất, không lưu token thô. Cần thiết kế/test riêng cho crash và revoke-family. Single-flight Web giải quyết race đã chứng minh trong một trang; nhiều tab vẫn là giới hạn.
-- Start runtime nhận downgrade bị từ chối trước khi gọi provider nhưng thiếu Release. Test tái hiện trên mã cũ: hai trường hợp downgrade/lock đều có `releases=0`; bản sửa Release ngay khi budget evaluation không cho start. Release dùng context không bị huỷ bởi request; HTTP client vẫn có timeout. Hỏng usage-service vẫn được log và còn TTL làm fallback, không tuyên bố bảo đảm tức thì trong outage.
+- Start runtime nhận downgrade bị từ chối trước khi gọi provider nhưng thiếu Release. Test tái hiện trên mã cũ: hai trường hợp downgrade/lock đều có `releases=0`; bản sửa Release ngay khi **đã xác nhận** budget denial. Release dùng context không bị huỷ bởi request; HTTP client vẫn có timeout. Nếu Evaluate timeout/mất phản hồi, giữ reservation tới TTL vì lần retry có thể nhận cached allow; xoá nó sẽ cho phép start không giữ chỗ. Hỏng usage-service khi Release vẫn được log và còn TTL làm fallback, không tuyên bố bảo đảm tức thì trong outage.
 - Không thay bảng `budget_policies`, không bật flag và không chạy live test.
 
 ## Vì sao 432 USD/giờ
@@ -47,6 +47,8 @@ COMMIT;
 ```
 
 Không sửa các reservation production bằng SQL trong đợt này.
+
+Giới hạn đã có trước bản vá: legacy runtime retry sau provider/media failure có thể nhận cached allow của request budget đã released. P0 failed generation bị cấm retry và cần phiên mới. Cần sửa hợp đồng reacquire/attempt identity riêng trước khi dùng legacy retry như cơ chế đảm bảo budget; không mở rộng Release sang unknown Evaluate outcome.
 
 ## Downgrade
 

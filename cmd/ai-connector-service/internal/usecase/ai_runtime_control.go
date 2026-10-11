@@ -300,15 +300,20 @@ func (u *aiRuntimeControlUsecase) StartSession(
 
 	budgetRequestID := "ai-runtime-session:" + record.ID
 	if u.budget != nil {
-		if _, err := u.budget.EvaluateRuntimeSession(
+		decision, err := u.budget.EvaluateRuntimeSession(
 			ctx,
 			tenantID,
 			budgetRequestID,
 			streamSessionID,
 			runtimeSessionDurationSeconds(binding)*int64(len(memberSpecs)),
-		); err != nil {
+		)
+		if err != nil {
 			u.markStartFailed(ctx, tenantID, streamSessionID, err)
-			u.releaseRuntimeBudget(ctx, tenantID, budgetRequestID, "ai_runtime_budget_start_rejected")
+			// Only release a confirmed denial. A timeout may hide an allowed,
+			// committed decision; retries replay it and need its reservation intact.
+			if decision != nil {
+				u.releaseRuntimeBudget(ctx, tenantID, budgetRequestID, "ai_runtime_budget_start_rejected")
+			}
 			return nil, err
 		}
 	}

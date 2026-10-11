@@ -193,7 +193,7 @@ func Apply(current State, event Evidence) (State, error) {
 	next := current
 	switch event.Kind {
 	case RuntimeReady:
-		if current.Phase != Preparing || event.Phase != Ready {
+		if event.Phase != Ready || (current.Phase != Preparing && !CanRenewMediaReadiness(current, event.MediaReadiness)) {
 			return current, fmt.Errorf("%s: runtime ready phase", ReasonInvalidLifecycleState)
 		}
 		next.RuntimeReady = true

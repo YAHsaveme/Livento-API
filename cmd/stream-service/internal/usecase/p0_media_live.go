@@ -57,38 +57,75 @@ func (j *P0MediaJoin) currentRow(ctx context.Context, tenantID, sessionID string
 // recheck is the fresh GoLive observation: avatar present, egress ACTIVE,
 // ingest acceptable and the binding still this session's unpublished (or
 // already published) Live. A transport failure is a failed re-check.
-func (j *P0MediaJoin) recheck(ctx context.Context, row *domain.P0MediaSession, rt domain.RuntimeMediaInfo) string {
+func (j *P0MediaJoin) recheck(ctx context.Context, row *domain.P0MediaSession, rt domain.RuntimeMediaInfo) (string, string) {
 	if !sameLiveKitHost(rt.LiveKitURL, j.cfg.LiveKitHost) {
-		return "LIVEKIT_DEPLOYMENT_MISMATCH"
-	}
-	source, reason, err := j.observeAvatar(ctx, row.RoomName)
-	if err != nil {
-		return "livekit_unavailable"
-	}
-	if reason != "" {
-		return reason
-	}
-	if source != row.SourceID {
-		return "source_changed"
+		return "", "LIVEKIT_DEPLOYMENT_MISMATCH"
 	}
 	state, err := j.egressState(ctx, row)
 	if err != nil {
-		return "livekit_unavailable"
+		return "", "livekit_unavailable"
 	}
 	if state != egressActive {
-		return "egress_not_active"
+		return "", "egress_not_active"
 	}
 	binding, err := j.platform.LiveBinding(ctx, row.TenantID, row.StreamSessionID)
-	if err != nil || binding.DestinationID != row.DestinationID {
-		return "binding_not_bound"
+	if err != nil || binding.DestinationID != row.DestinationID || binding.BindingID != row.BindingID ||
+		binding.ExternalSessionID != row.ExternalLiveID ||
+		(binding.State != domain.MediaPlatformBindingBound && binding.State != domain.MediaPlatformBindingPublished) {
+		return "", "binding_not_bound"
 	}
 	health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
 	if err != nil {
-		return "ingest_unavailable"
+		return "", "ingest_unavailable"
 	}
 	if !j.ingestAcceptable(health) {
-		return "ingest_unhealthy"
+		return "", "ingest_unhealthy"
 	}
+	// Observe tracks last: provider reads above can span an avatar rollover.
+	source, reason, err := j.observeAvatar(ctx, row.RoomName)
+	if err != nil {
+		return "", "livekit_unavailable"
+	}
+	return source, reason
+}
+
+func (j *P0MediaJoin) readyEvidence(row *domain.P0MediaSession, source string) domain.RuntimeReadyEvidence {
+	return domain.RuntimeReadyEvidence{
+		ExpectedGeneration: row.Generation, ReadinessID: row.ReadinessID, DestinationID: row.DestinationID,
+		SourceID: source, EgressID: row.EgressID, MediaReady: true, PlatformReady: true, OccurredAt: j.clock.Now(),
+	}
+}
+
+// renewSource keeps readiness correlated across a reconnect. The Runtime accepts
+// this only in READY before start intent; its acknowledgement includes the D6 merge.
+func (j *P0MediaJoin) renewSource(ctx context.Context, row *domain.P0MediaSession, source string) string {
+	if row.State != domain.MediaStateReady || row.PublishRequestedAt != nil || row.LiveConfirmedAt != nil ||
+		row.MediaEvidenceID != "" {
+		if source == row.SourceID {
+			return "" // a publish replay cannot rewrite its readiness
+		}
+		return "source_changed"
+	}
+	if !executioncontract.SameAvatarSource(row.SourceID, source) {
+		return "source_changed"
+	}
+	// Reconcile even an unchanged row source: a prior lost acknowledgement may
+	// have renewed the Runtime while leaving this row on its previous source.
+	if err := j.runtime.SubmitRuntimeReady(ctx, row.TenantID, row.StreamSessionID, j.readyEvidence(row, source)); err != nil {
+		var rejected *domain.MediaEvidenceError
+		if errors.As(err, &rejected) {
+			return "evidence_" + peerCode(rejected.Code)
+		}
+		return "runtime_unavailable"
+	}
+	if source == row.SourceID {
+		return ""
+	}
+	row.SourceID = source
+	if err := j.saveCheckpoint(ctx, row); err != nil {
+		return "persist_failed"
+	}
+	j.logger.Info("p0 media source renewed", "stream_session_id", row.StreamSessionID, "generation", row.Generation)
 	return ""
 }
 
@@ -102,7 +139,14 @@ func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID str
 	}
 	ctx, cancel := j.opCtx(ctx)
 	defer cancel()
-	if reason := j.recheck(ctx, row, rt); reason != "" {
+	if err := j.freshSessionOK(ctx, tenantID, sessionID); err != nil {
+		return j.hold(ctx, row, err)
+	}
+	source, reason := j.recheck(ctx, row, rt)
+	if reason == "" {
+		reason = j.renewSource(ctx, row, source)
+	}
+	if reason != "" {
 		j.blocker(row, "recheck_"+reason)
 		_ = j.hold(ctx, row, nil)
 		return fmt.Errorf("%w: %s", domain.ErrMediaRecheckFailed, reason)
@@ -115,6 +159,19 @@ func (j *P0MediaJoin) PrepareGoLive(ctx context.Context, tenantID, sessionID str
 	// the caller's read must not publish.
 	if err := j.freshSessionOK(ctx, tenantID, sessionID); err != nil {
 		return j.hold(ctx, row, err)
+	}
+	// A source can roll again while its renewed evidence is being recorded. Never
+	// publish with a known mismatch; the next attempt renews the newest source.
+	currentSource, avatarReason, avatarErr := j.observeAvatar(ctx, row.RoomName)
+	if avatarErr != nil {
+		avatarReason = "livekit_unavailable"
+	} else if avatarReason == "" && currentSource != row.SourceID {
+		avatarReason = "source_changed"
+	}
+	if avatarReason != "" {
+		j.blocker(row, "recheck_"+avatarReason)
+		_ = j.hold(ctx, row, nil)
+		return fmt.Errorf("%w: %s", domain.ErrMediaRecheckFailed, avatarReason)
 	}
 	now := j.clock.Now()
 	// Recorded before the call: an ambiguous publish must still be ended.

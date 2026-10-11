@@ -327,8 +327,8 @@ func TestGoLiveRecheckRefusesAndLeavesLiveUnpublished(t *testing.T) {
 		},
 		"ingest bad":      func(h *joinHarness) { h.platform.health = domain.MediaLiveHealth{StreamHealth: "bad"} },
 		"binding changed": func(h *joinHarness) { h.platform.binding.DestinationID = "dest-other" },
-		"source changed": func(h *joinHarness) {
-			h.lk.participants[testRuntimeID] = []*lkproto.ParticipantInfo{participant("lemonslice-avatar-agent", videoTrack("TR_v2"), audioTrack("TR_a"))}
+		"publisher changed": func(h *joinHarness) {
+			h.lk.participants[testRuntimeID] = []*lkproto.ParticipantInfo{participant("other-avatar", videoTrack("TR_v2"), audioTrack("TR_a"))}
 		},
 		"deployment moved": func(h *joinHarness) {
 			info := h.repo.runtime[testTenant+"/"+testSession]

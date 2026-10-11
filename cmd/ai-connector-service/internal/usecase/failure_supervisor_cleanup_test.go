@@ -26,6 +26,9 @@ func TestHistoricalCleanupCannotDelayActiveRuntimeLostDecision(t *testing.T) {
 	r.cfg.Interval = 5 * time.Millisecond
 	r.cfg.ReadTimeout = time.Second
 	retired := *r.sessions.sessions[supStream]
+	// Historical and active rows are independent database snapshots. A struct
+	// copy alone aliases Metadata and races with active reconciliation writes.
+	retired.Metadata = deepMeta(retired.Metadata)
 	retired.ID = "00000000-0000-0000-0000-000000000009"
 	retired.StreamSessionID = "33333333-3333-3333-3333-333333333333"
 	retired.RuntimeSessionID = "retired-runtime"

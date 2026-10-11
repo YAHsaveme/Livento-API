@@ -195,7 +195,9 @@ func buildMediaEvidence(state executioncontract.State, in MediaEvidenceInput, no
 			if state.MediaReadiness != nil && *state.MediaReadiness == *media {
 				return base, true, nil
 			}
-			return base, false, &MediaEvidenceError{Code: string(executioncontract.ReasonInvalidLifecycleState)}
+			if !executioncontract.CanRenewMediaReadiness(state, media) {
+				return base, false, &MediaEvidenceError{Code: string(executioncontract.ReasonInvalidLifecycleState)}
+			}
 		}
 		base.Kind, base.Phase, base.MediaReadiness = executioncontract.RuntimeReady, executioncontract.Ready, media
 	case executioncontract.FirstAIBroadcast:

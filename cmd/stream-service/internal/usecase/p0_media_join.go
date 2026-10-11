@@ -443,12 +443,21 @@ func (j *P0MediaJoin) stepReady(ctx context.Context, session *domain.StreamSessi
 		j.blocker(row, "readiness_conflict")
 		return
 	}
+	// An avatar can reconnect while egress/ingest preparation is in progress.
+	// Refresh all media observations before recording the initial readiness or
+	// replaying an accepted readiness whose acknowledgement was lost.
+	source, reason := j.recheck(ctx, row, rt)
+	if reason != "" {
+		j.blocker(row, reason)
+		return
+	}
+	if !executioncontract.SameAvatarSource(row.SourceID, source) {
+		j.blocker(row, "source_changed")
+		return
+	}
 	// Submit is idempotent in ai-connector: a replay re-records the D6 metadata
 	// without a second Runtime write, so a lost merge heals on retry.
-	evidence := domain.RuntimeReadyEvidence{
-		ExpectedGeneration: row.Generation, ReadinessID: row.ReadinessID, DestinationID: row.DestinationID,
-		SourceID: row.SourceID, EgressID: row.EgressID, MediaReady: true, PlatformReady: true, OccurredAt: j.clock.Now(),
-	}
+	evidence := j.readyEvidence(row, source)
 	if err := j.runtime.SubmitRuntimeReady(ctx, row.TenantID, row.StreamSessionID, evidence); err != nil {
 		var rejected *domain.MediaEvidenceError
 		if errors.As(err, &rejected) {
@@ -458,6 +467,7 @@ func (j *P0MediaJoin) stepReady(ctx context.Context, session *domain.StreamSessi
 		}
 		return
 	}
+	row.SourceID = source
 	if row.ReadinessRecordedAt == nil {
 		now := j.clock.Now()
 		row.ReadinessRecordedAt = &now

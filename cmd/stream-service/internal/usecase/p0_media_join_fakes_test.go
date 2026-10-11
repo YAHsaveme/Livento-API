@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -259,13 +260,15 @@ func (r *memMediaRepo) only(t *testing.T) *domain.P0MediaSession {
 
 // fakeLK is a DOUBLE of the LiveKit server API.
 type fakeLK struct {
-	mu           sync.Mutex
-	host         string
-	participants map[string][]*lkproto.ParticipantInfo
-	egress       map[string]*lkproto.EgressInfo
-	stopCalls    []string
-	stopErr      error
-	listErr      error
+	mu               sync.Mutex
+	host             string
+	participants     map[string][]*lkproto.ParticipantInfo
+	egress           map[string]*lkproto.EgressInfo
+	stopCalls        []string
+	stopErr          error
+	listErr          error
+	participantCalls int
+	participantHook  func(int) []*lkproto.ParticipantInfo
 }
 
 func (f *fakeLK) Host() string { return f.host }
@@ -274,6 +277,10 @@ func (f *fakeLK) ListParticipants(_ context.Context, room string) ([]*lkproto.Pa
 	defer f.mu.Unlock()
 	if f.listErr != nil {
 		return nil, f.listErr
+	}
+	f.participantCalls++
+	if f.participantHook != nil {
+		return f.participantHook(f.participantCalls), nil
 	}
 	return f.participants[room], nil
 }
@@ -415,6 +422,9 @@ type fakeRuntime struct {
 	broadcastErr   error
 	lastReady      domain.RuntimeReadyEvidence
 	lastBroadcast  domain.FirstBroadcastEvidence
+	readyMedia     *executioncontract.MediaReadiness
+	startCommandID string
+	afterReady     func() error
 }
 
 func (f *fakeRuntime) GetExecution(context.Context, string, string) (domain.MediaExecutionView, error) {
@@ -432,12 +442,29 @@ func (f *fakeRuntime) SubmitRuntimeReady(_ context.Context, _, _ string, e domai
 	if e.ExpectedGeneration != f.view.Identity.Generation {
 		return &domain.MediaEvidenceError{Code: "stale_generation"}
 	}
-	if f.view.RuntimeReady && f.view.ReadinessID == e.ReadinessID {
+	media := &executioncontract.MediaReadiness{ReadinessID: e.ReadinessID, DestinationID: e.DestinationID,
+		SourceID: e.SourceID, MediaReady: e.MediaReady, PlatformReady: e.PlatformReady}
+	if f.view.RuntimeReady && f.readyMedia != nil && *f.readyMedia == *media {
 		return nil
+	}
+	id := executioncontract.Identity{TenantID: f.view.Identity.TenantID, BusinessSessionID: f.view.Identity.StreamSessionID,
+		RuntimeSessionID: f.view.Identity.RuntimeSessionID, Generation: f.view.Identity.Generation}
+	state := executioncontract.State{Identity: id, Phase: executioncontract.Phase(f.view.Phase), RuntimeReady: f.view.RuntimeReady,
+		MediaReadiness: f.readyMedia, StartCommandID: f.startCommandID, OpeningTurnID: f.view.OpeningTurnID,
+		FirstBroadcast: f.view.FirstBroadcast, FirstPlayableEvidenceID: f.view.FirstPlayableEvidenceID}
+	if _, err := executioncontract.Apply(state, executioncontract.Evidence{Identity: id, Sequence: 1,
+		Kind: executioncontract.RuntimeReady, Phase: executioncontract.Ready, MediaReadiness: media}); err != nil {
+		code, _, _ := strings.Cut(err.Error(), ":")
+		return &domain.MediaEvidenceError{Code: code}
 	}
 	f.readyCalls++
 	f.lastReady = e
+	f.readyMedia = media
+	f.view.Phase = string(executioncontract.Ready)
 	f.view.RuntimeReady, f.view.ReadinessID = true, e.ReadinessID
+	if f.afterReady != nil {
+		return f.afterReady()
+	}
 	return nil
 }
 func (f *fakeRuntime) SubmitFirstBroadcast(_ context.Context, _, _ string, e domain.FirstBroadcastEvidence) error {

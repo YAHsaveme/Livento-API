@@ -126,7 +126,8 @@ func main() {
 		AISessionResolver:     aiRuntimeRepo,
 		StreamBindingResolver: aiRuntimeRepo,
 	})
-	runtimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
+	runtimeObserver, resumeRuntimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
+	scriptEndBridge, _ := runtimeObserver.(*usecase.RuntimeControlEventBridge)
 	defer closeRuntimeObserver()
 	// P0-FB-018 S5: Live Credit lease loop. DEFAULT OFF (LIVE_CREDIT_ENFORCEMENT): when off
 	// nothing is built and no network call is made.
@@ -158,6 +159,17 @@ func main() {
 		runtimeControlOptions.ExecutionFailed = ending
 	}
 	runtimeControlUsecase := usecase.NewAIRuntimeControlUsecase(aiRuntimeRepo, aiRuntimeRepo, aiRuntime, runtimeControlOptions)
+	// DEFAULT OFF (AI_AUTO_END_ON_SCRIPT_COMPLETE): the live ends by itself after the AI host spoke
+	// the closing unit of the approved script.
+	if scriptEndBridge != nil && getEnvBool("AI_AUTO_END_ON_SCRIPT_COMPLETE", false) {
+		if commander, ok := runtimeControlUsecase.(usecase.ScriptCompleteCommander); ok {
+			scriptEndBridge.EndOnScriptComplete(commander)
+			logger.Info("the live ends automatically after the closing unit")
+		} else {
+			logger.Warn("AI_AUTO_END_ON_SCRIPT_COMPLETE ignored: the runtime control usecase cannot send it")
+		}
+	}
+	resumeRuntimeObserver()
 	if leaseLoop != nil {
 		commander, ok := runtimeControlUsecase.(usecase.SystemEndCommander)
 		if !ok {
@@ -431,15 +443,15 @@ func buildAIRuntimeEventBridge(
 	ctx context.Context,
 	repo domain.AIRuntimeSessionRepository,
 	logger *slog.Logger,
-) (usecase.RuntimeSessionObserver, func()) {
+) (usecase.RuntimeSessionObserver, func(), func()) {
 	if !getEnvBool("AI_RUNTIME_EVENT_BRIDGE_ENABLED", true) {
 		logger.Info("AI runtime control event bridge disabled")
-		return usecase.NoopRuntimeSessionObserver{}, func() {}
+		return usecase.NoopRuntimeSessionObserver{}, func() {}, func() {}
 	}
 	baseURL := strings.TrimSpace(os.Getenv("AI_RUNTIME_BASE_URL"))
 	if baseURL == "" {
 		logger.Warn("AI runtime control event bridge unavailable without AI_RUNTIME_BASE_URL")
-		return usecase.NoopRuntimeSessionObserver{}, func() {}
+		return usecase.NoopRuntimeSessionObserver{}, func() {}, func() {}
 	}
 	producer := eventbus.NewProducer(config.LoadKafkaConfig(), logger)
 	bridge := usecase.NewRuntimeControlEventBridge(ctx, producer, usecase.RuntimeControlEventBridgeOptions{
@@ -450,13 +462,17 @@ func buildAIRuntimeEventBridge(
 		PublishTimeout: config.GetEnvDuration("AI_RUNTIME_EVENT_PUBLISH_TIMEOUT", 5*time.Second),
 		Logger:         logger,
 	})
-	active, err := repo.ListActiveRuntimeSessions(ctx, getEnvInt("AI_RUNTIME_WS_RESUME_LIMIT", 500))
-	if err != nil {
-		logger.Warn("failed to resume active AI runtime control event bridges", "error", err)
-	} else {
+	// Resumed by the caller once the commander of the automatic end is installed, so a closing
+	// event received right after a restart is not dropped.
+	resume := func() {
+		active, err := repo.ListActiveRuntimeSessions(ctx, getEnvInt("AI_RUNTIME_WS_RESUME_LIMIT", 500))
+		if err != nil {
+			logger.Warn("failed to resume active AI runtime control event bridges", "error", err)
+			return
+		}
 		bridge.Resume(active)
 	}
-	return bridge, func() {
+	return bridge, resume, func() {
 		bridge.Close()
 		if err := producer.Close(); err != nil {
 			logger.Warn("failed to close AI runtime event publisher", "error", err)

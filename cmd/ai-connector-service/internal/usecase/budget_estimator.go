@@ -16,6 +16,9 @@ type BudgetCostRates struct {
 	VideoPerSecondMicros  int64
 	ImagePerItemMicros    int64
 	FramesPerSecondMicros int64
+	// Optional per-provider runtime estimate, independent of generated media rates.
+	// Zero retains the legacy audio+video estimate until an operator configures it.
+	RuntimePerSecondMicros int64
 }
 
 func DefaultBudgetCostRates() BudgetCostRates {
@@ -45,6 +48,7 @@ func NewBudgetEstimator(rates BudgetCostRates) *BudgetEstimator {
 	rates.VideoPerSecondMicros = nonNegative(rates.VideoPerSecondMicros)
 	rates.ImagePerItemMicros = nonNegative(rates.ImagePerItemMicros)
 	rates.FramesPerSecondMicros = nonNegative(rates.FramesPerSecondMicros)
+	rates.RuntimePerSecondMicros = nonNegative(rates.RuntimePerSecondMicros)
 	return &BudgetEstimator{rates: rates}
 }
 
@@ -75,6 +79,9 @@ func (e *BudgetEstimator) EstimateRuntimeSession(durationSeconds int64) BudgetCo
 	// downgrade profile at this boundary, so both estimates intentionally
 	// match; a policy downgrade is handled as a lock by BudgetGuard.
 	total := e.estimate(0, durationSeconds, 0, false, true, false, true, false)
+	if e.rates.RuntimePerSecondMicros > 0 {
+		total = saturatingAdd(e.rates.BaseRequestMicros, saturatingMultiply(durationSeconds, e.rates.RuntimePerSecondMicros))
+	}
 	return BudgetCostEstimate{
 		OriginalMicros:   total,
 		DowngradedMicros: total,

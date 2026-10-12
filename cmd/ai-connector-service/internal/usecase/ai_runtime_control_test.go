@@ -467,6 +467,49 @@ func TestAIRuntimeStartEvaluatesScheduledDurationAgainstBudget(t *testing.T) {
 	}
 }
 
+func TestAIRuntimeBudgetDenialReleasesReservationBeforeReturning(t *testing.T) {
+	for _, action := range []string{domain.BudgetActionDowngrade, domain.BudgetActionLock} {
+		t.Run(action, func(t *testing.T) {
+			repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+				TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+			}}
+			provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+			client := &fakeBudgetClient{decision: domain.BudgetDecision{Action: action}}
+			control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{BudgetGuard: NewBudgetGuard(client, nil, false, nil)})
+			_, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "user-1", "event-1", domain.StartAIRuntimeSessionRequest{})
+			if !errors.Is(err, domain.ErrBudgetLocked) {
+				t.Fatalf("err = %v", err)
+			}
+			if client.releases != 1 {
+				t.Fatalf("releases = %d, want immediate release", client.releases)
+			}
+			if provider.starts != 0 {
+				t.Fatalf("provider starts = %d", provider.starts)
+			}
+		})
+	}
+}
+
+func TestRuntimeDefaultEstimateIsSynthetic432USDPerHour(t *testing.T) {
+	estimate := NewBudgetEstimator(DefaultBudgetCostRates()).EstimateRuntimeSession(3600)
+	if estimate.OriginalUSD() != "432.000500" || estimate.DowngradedUSD() != estimate.OriginalUSD() {
+		t.Fatalf("estimate = %#v", estimate)
+	}
+}
+
+func TestAIRuntimeUnknownBudgetOutcomeKeepsReservationForCachedAllowRetry(t *testing.T) {
+	repo := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+		TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+	}}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	client := &fakeBudgetClient{err: context.DeadlineExceeded}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{BudgetGuard: NewBudgetGuard(client, nil, false, nil)})
+	_, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "user-1", "event-1", domain.StartAIRuntimeSessionRequest{})
+	if !errors.Is(err, domain.ErrBudgetUnavailable) || client.releases != 0 || provider.starts != 0 {
+		t.Fatalf("err=%v releases=%d starts=%d", err, client.releases, provider.starts)
+	}
+}
+
 // R4-R2: API switch on + Runtime switch off => the Runtime does not accept the
 // marker, the session is unmarked and the operator keeps legacy interrupt/stop.
 func TestP0StartFollowsRuntimeAcceptedMarker(t *testing.T) {

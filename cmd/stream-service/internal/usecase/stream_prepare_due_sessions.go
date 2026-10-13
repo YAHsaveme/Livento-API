@@ -64,6 +64,30 @@ func (u *streamUsecase) FailStalePreparingSessions(ctx context.Context, timeout 
 	return sessions, nil
 }
 
+func (u *streamUsecase) FailStaleReadySessions(ctx context.Context, timeout time.Duration, limit int) ([]*domain.StreamSession, error) {
+	if timeout <= 0 {
+		return nil, nil
+	}
+
+	limit = u.schedulerBatchLimit(limit)
+	now := u.clock.Now()
+	cutoff := now.Add(-timeout)
+	sessions, err := u.repo.ClaimStaleReadySessions(ctx, now, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	metadata := schedulerMetadata(map[string]any{
+		schedulerMetadataTimeoutStatus: domain.StatusReady,
+		"timeout":                      timeout.String(),
+	})
+	for _, session := range sessions {
+		u.terminateRuntime(ctx, session.TenantID, session.ID)
+		u.publish(ctx, domain.EventSessionFailed, session, schedulerActor, reasonReadyTimeout, metadata)
+	}
+	return sessions, nil
+}
+
 func (u *streamUsecase) FailStaleEndingSessions(ctx context.Context, timeout time.Duration, limit int) ([]*domain.StreamSession, error) {
 	if timeout <= 0 {
 		return nil, nil

@@ -248,6 +248,7 @@ type StreamRepository interface {
 	ClaimSessionsForPreparation(ctx context.Context, now time.Time, horizon time.Time, limit int) ([]*StreamSession, error)
 	ClaimSessionsForEnding(ctx context.Context, now time.Time, limit int) ([]*StreamSession, error)
 	ClaimStalePreparingSessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*StreamSession, error)
+	ClaimStaleReadySessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*StreamSession, error)
 	ClaimStaleEndingSessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*StreamSession, error)
 	ListSessionEvents(ctx context.Context, tenantID, sessionID string, limit int) ([]*StatusEvent, error)
 	ReplaceSessionCast(ctx context.Context, tenantID, sessionID, actorID string, members []StreamCastMember, occurredAt time.Time) error
@@ -286,6 +287,7 @@ type StreamUsecase interface {
 	PrepareDueSessions(ctx context.Context, leadTime time.Duration, limit int) ([]*StreamSession, error)
 	RequestOverdueStops(ctx context.Context, limit int) ([]*StreamSession, error)
 	FailStalePreparingSessions(ctx context.Context, timeout time.Duration, limit int) ([]*StreamSession, error)
+	FailStaleReadySessions(ctx context.Context, timeout time.Duration, limit int) ([]*StreamSession, error)
 	FailStaleEndingSessions(ctx context.Context, timeout time.Duration, limit int) ([]*StreamSession, error)
 	// ReconcileTerminalEgress retries the egress stop of terminal sessions that still carry an egress record.
 	ReconcileTerminalEgress(ctx context.Context, limit int) (int, error)

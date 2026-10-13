@@ -22,7 +22,7 @@ import (
 func TestTerminalTransitionCallSitesUseTheCleanupChokePoint(t *testing.T) {
 	committers := map[string]bool{
 		"TransitionSession": true, "TransitionWithRuntimeReadiness": true,
-		"ClaimSessionsForEnding": true, "ClaimStalePreparingSessions": true, "ClaimStaleEndingSessions": true,
+		"ClaimSessionsForEnding": true, "ClaimStalePreparingSessions": true, "ClaimStaleReadySessions": true, "ClaimStaleEndingSessions": true,
 	}
 	cleanup := map[string]bool{"afterTerminalCommit": true, "terminateRuntime": true, "cleanupEgress": true}
 	entries, err := os.ReadDir(".")

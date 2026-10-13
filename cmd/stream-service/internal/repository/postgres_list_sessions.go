@@ -225,6 +225,11 @@ func (r *postgresStreamRepo) ClaimStalePreparingSessions(ctx context.Context, no
 	return r.claimStaleSessions(ctx, domain.StatusPreparing, now, cutoff, "preparation_timeout", limit)
 }
 
+// A session left in ready keeps its media egress running to Facebook, so nothing may wait there forever.
+func (r *postgresStreamRepo) ClaimStaleReadySessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*domain.StreamSession, error) {
+	return r.claimStaleSessions(ctx, domain.StatusReady, now, cutoff, "ready_timeout", limit)
+}
+
 func (r *postgresStreamRepo) ClaimStaleEndingSessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*domain.StreamSession, error) {
 	return r.claimStaleSessions(ctx, domain.StatusEnding, now, cutoff, "ending_timeout", limit)
 }

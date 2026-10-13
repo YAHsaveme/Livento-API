@@ -199,6 +199,10 @@ func (r *memoryRepo) ClaimStalePreparingSessions(ctx context.Context, now time.T
 	return r.claimStaleSessions(ctx, domain.StatusPreparing, now, cutoff, reasonPreparationTimeout, limit)
 }
 
+func (r *memoryRepo) ClaimStaleReadySessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*domain.StreamSession, error) {
+	return r.claimStaleSessions(ctx, domain.StatusReady, now, cutoff, reasonReadyTimeout, limit)
+}
+
 func (r *memoryRepo) ClaimStaleEndingSessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*domain.StreamSession, error) {
 	return r.claimStaleSessions(ctx, domain.StatusEnding, now, cutoff, reasonEndingTimeout, limit)
 }
@@ -1016,6 +1020,56 @@ func TestFailStalePreparingSessionsIgnoresFreshSessions(t *testing.T) {
 	}
 	if len(claimed) != 0 {
 		t.Fatalf("claimed = %d, want 0", len(claimed))
+	}
+	if len(engine.terminated) != 0 {
+		t.Fatalf("terminated = %v, want none", engine.terminated)
+	}
+}
+
+func TestFailStaleReadySessionsFailsAndTerminatesRuntime(t *testing.T) {
+	now := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	publisher := &recordingPublisher{}
+	engine := &recordingEngine{}
+	uc := NewStreamUsecase(repo, publisher, engine, Options{Clock: fixedClock{now: now}})
+
+	session := mustCreateSession(t, uc, now)
+	if _, err := uc.StartSession(context.Background(), session.TenantID, session.ID, "user-1", domain.TransitionRequest{}); err != nil {
+		t.Fatalf("StartSession returned error: %v", err)
+	}
+	repo.sessions[session.ID].Status = domain.StatusReady
+	repo.sessions[session.ID].UpdatedAt = now.Add(-21 * time.Minute)
+
+	claimed, err := uc.FailStaleReadySessions(context.Background(), 20*time.Minute, 10)
+	if err != nil {
+		t.Fatalf("FailStaleReadySessions returned error: %v", err)
+	}
+	if len(claimed) != 1 || claimed[0].Status != domain.StatusFailed || claimed[0].FailureReason != reasonReadyTimeout {
+		t.Fatalf("claimed = %+v, want one failed session with %s", claimed, reasonReadyTimeout)
+	}
+	if len(engine.terminated) != 1 || engine.terminated[0] != session.ID {
+		t.Fatalf("terminated = %v, want [%s]", engine.terminated, session.ID)
+	}
+}
+
+func TestFailStaleReadySessionsIgnoresFreshAndDisabled(t *testing.T) {
+	now := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	engine := &recordingEngine{}
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, engine, Options{Clock: fixedClock{now: now}})
+
+	session := mustCreateSession(t, uc, now)
+	if _, err := uc.StartSession(context.Background(), session.TenantID, session.ID, "user-1", domain.TransitionRequest{}); err != nil {
+		t.Fatalf("StartSession returned error: %v", err)
+	}
+	repo.sessions[session.ID].Status = domain.StatusReady
+	repo.sessions[session.ID].UpdatedAt = now.Add(-5 * time.Minute)
+
+	for name, timeout := range map[string]time.Duration{"fresh": 20 * time.Minute, "disabled": 0} {
+		claimed, err := uc.FailStaleReadySessions(context.Background(), timeout, 10)
+		if err != nil || len(claimed) != 0 {
+			t.Fatalf("%s: claimed = %v err = %v, want none", name, claimed, err)
+		}
 	}
 	if len(engine.terminated) != 0 {
 		t.Fatalf("terminated = %v, want none", engine.terminated)

@@ -38,6 +38,10 @@ func (f *fakeUsecase) FailStalePreparingSessions(ctx context.Context, _ time.Dur
 	hang(ctx)
 	return nil, nil
 }
+func (f *fakeUsecase) FailStaleReadySessions(ctx context.Context, _ time.Duration, _ int) ([]*domain.StreamSession, error) {
+	hang(ctx)
+	return nil, nil
+}
 func (f *fakeUsecase) FailStaleEndingSessions(ctx context.Context, _ time.Duration, _ int) ([]*domain.StreamSession, error) {
 	hang(ctx)
 	return nil, nil

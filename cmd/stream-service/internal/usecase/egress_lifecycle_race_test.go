@@ -504,6 +504,11 @@ func TestEveryTerminalPathRunsTheEgressCleanup(t *testing.T) {
 			_, err := e.st.FailStalePreparingSessions(context.Background(), time.Minute, 10)
 			return err
 		}},
+		{"sweeper_stale_ready", domain.StatusReady, func(e *raceEnv) error {
+			e.setSession(domain.StatusReady, old)
+			_, err := e.st.FailStaleReadySessions(context.Background(), time.Minute, 10)
+			return err
+		}},
 		{"sweeper_stale_ending", domain.StatusEnding, func(e *raceEnv) error {
 			e.setSession(domain.StatusEnding, old)
 			_, err := e.st.FailStaleEndingSessions(context.Background(), time.Minute, 10)

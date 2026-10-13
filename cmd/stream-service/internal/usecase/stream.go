@@ -26,6 +26,7 @@ const (
 	reasonScheduledStartDue        = "scheduled_start_due"
 	reasonScheduledEndReached      = "scheduled_end_reached"
 	reasonPreparationTimeout       = "preparation_timeout"
+	reasonReadyTimeout             = "ready_timeout"
 	reasonEndingTimeout            = "ending_timeout"
 	reasonEmergencyStop            = "emergency_stop"
 	emergencyStopDefaultSource     = "operator"

@@ -46,6 +46,7 @@ func (r *Runner) Run(ctx context.Context) {
 		"poll_interval", r.cfg.PollInterval.String(),
 		"preparation_lead", r.cfg.PreparationLead.String(),
 		"preparation_timeout", r.cfg.PreparationTimeout.String(),
+		"ready_timeout", r.cfg.ReadyTimeout.String(),
 		"ending_timeout", r.cfg.EndingTimeout.String(),
 		"batch_size", r.cfg.BatchSize,
 	)
@@ -89,6 +90,13 @@ func (r *Runner) tick(ctx context.Context) {
 		r.logger.Error("stream scheduler preparing timeout sweep failed", "error", err)
 	} else if len(stalePreparing) > 0 {
 		r.logger.Warn("stream scheduler failed stale preparing sessions", "count", len(stalePreparing))
+	}
+
+	staleReady, err := r.usecase.FailStaleReadySessions(tickCtx, r.cfg.ReadyTimeout, r.cfg.BatchSize)
+	if err != nil {
+		r.logger.Error("stream scheduler ready timeout sweep failed", "error", err)
+	} else if len(staleReady) > 0 {
+		r.logger.Warn("stream scheduler failed stale ready sessions", "count", len(staleReady))
 	}
 
 	staleEnding, err := r.usecase.FailStaleEndingSessions(tickCtx, r.cfg.EndingTimeout, r.cfg.BatchSize)

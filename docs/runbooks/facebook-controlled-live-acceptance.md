@@ -67,6 +67,7 @@ sự được migrate và `SELECT version, dirty FROM schema_migrations` (mong �
   - `FACEBOOK_LIVE_RTMP_ENABLED=false`: egress Livento tắt.
   - `FACEBOOK_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE`: mặc định 10 giây.
 - `stream-service`: `STREAM_PREPARATION_TIMEOUT`, mặc định 10 phút. Session P0 ở `preparing` đến khi có merchant binding hoặc hết hạn.
+- `stream-service`: `STREAM_READY_TIMEOUT`, mặc định 20 phút (0 = tắt). Session `ready` mà chưa `go-live` quá hạn bị chuyển `failed` (`ready_timeout`), Runtime bị dừng và egress đến Facebook được dọn; một session bị bỏ quên ở `ready` giữ egress chạy liên tục.
 - Topology, cần quyết định trước (Report #45 §6-6):
   - (i) chạy ai-connector với Runtime thật;
   - (ii) không triển khai ai-connector. Prepare event không được tiêu thụ, session ở `preparing` đến timeout, có thể kéo dài timeout chỉ trong môi trường dev.

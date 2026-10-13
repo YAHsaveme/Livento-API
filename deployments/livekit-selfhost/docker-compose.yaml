@@ -1,0 +1,55 @@
+# Self-hosted LiveKit (server + egress + TLS proxy) for ONE AWS EC2 host. See README.md.
+# Host networking on purpose: the WebRTC UDP range is 10,000 ports and Docker port publishing of
+# that many ports is slow and fragile. Redis stays on 127.0.0.1 and is shared by server and egress.
+name: livekit-selfhost
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--bind", "127.0.0.1", "--save", "", "--appendonly", "no"]
+    network_mode: host
+
+  livekit:
+    image: livekit/livekit-server:${LIVEKIT_SERVER_VERSION:?pin a released version, see README}
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml
+    network_mode: host
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?required}: ${LIVEKIT_API_SECRET:?required}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    depends_on:
+      - redis
+
+  egress:
+    image: livekit/egress:${LIVEKIT_EGRESS_VERSION:?pin a released version, see README}
+    restart: unless-stopped
+    network_mode: host
+    # Chrome (RoomComposite) needs this since egress v1.7.6; without it egress fails to start Chrome.
+    cap_add:
+      - SYS_ADMIN
+    environment:
+      EGRESS_CONFIG_FILE: /etc/egress.yaml
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?required}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?required}
+      LIVEKIT_WS_URL: ws://127.0.0.1:7880
+    volumes:
+      - ./egress.yaml:/etc/egress.yaml:ro
+    depends_on:
+      - livekit
+
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LIVEKIT_DOMAIN: ${LIVEKIT_DOMAIN:?required, e.g. lk.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - livekit
+
+volumes:
+  caddy_data:

@@ -1,0 +1,16 @@
+# LiveKit server for one EC2 host with an Elastic IP. The API key/secret come from LIVEKIT_KEYS.
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  # EC2: the instance only knows its private address; LiveKit learns the public one through STUN.
+  use_external_ip: true
+redis:
+  address: 127.0.0.1:6379
+room:
+  # A room nobody joined or that everybody left is closed, so it cannot hold an egress forever.
+  empty_timeout: 300
+  departure_timeout: 20
+logging:
+  level: info

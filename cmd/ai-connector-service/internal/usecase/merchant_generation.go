@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/authoringpolicy"
 	"github.com/livento/livento/pkg/executioncontract"
 )
 
@@ -19,10 +20,64 @@ import (
 // "merchant_preparation" would be clobbered by Create (and vice versa).
 const merchantGenerationKey = "merchant_generation"
 
+func generationBudgetUsed(meta map[string]any) int {
+	rec, _ := meta["merchant_generation_budget"].(map[string]any)
+	switch used := rec["used"].(type) {
+	case int:
+		return used
+	case float64:
+		return int(used)
+	default:
+		return 0
+	}
+}
+
+func (m *merchantPreparationManager) authoringPolicy(ctx context.Context) (authoringpolicy.Policy, error) {
+	if m.opts.Policy != nil {
+		p, err := m.opts.Policy.AuthoringPolicy(ctx)
+		if err != nil {
+			return p, fmt.Errorf("%w: authoring policy unavailable", domain.ErrAIRuntimeUnavailable)
+		}
+		return p, nil
+	}
+	p := authoringpolicy.Default()
+	p.TargetSeconds, p.FullRuns = m.opts.GenerationTargetSeconds, m.opts.GenerationMaxRuns
+	return p, nil
+}
+
+func (m *merchantPreparationManager) generationBudgetView(view, meta map[string]any, policy authoringpolicy.Policy) map[string]any {
+	remaining := policy.FullRuns - generationBudgetUsed(meta)
+	if remaining < 0 {
+		remaining = 0
+	}
+	view["remaining_generations"] = remaining
+	view["generation_limit"] = policy.FullRuns
+	view["target_duration_s"] = policy.TargetSeconds
+	rec, _ := meta["merchant_part_generation_budget"].(map[string]any)
+	used := 0
+	switch value := rec["used"].(type) {
+	case int:
+		used = value
+	case float64:
+		used = int(value)
+	}
+	remainingParts := policy.PartRuns - used
+	if remainingParts < 0 {
+		remainingParts = 0
+	}
+	view["remaining_part_generations"] = remainingParts
+	view["part_generation_limit"] = policy.PartRuns
+	return view
+}
+
 // StartGeneration starts (or returns the running) Runtime generate-batch for
 // this session's own script set. Ids never come from the client.
 func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
 	defer m.lockGeneration(tenantID, sessionID)()
+	policy, err := m.authoringPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
 	set, err := m.Get(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
@@ -48,7 +103,7 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 		if generationStatus(snap) == "running" {
 			view := generationView(set, snap, "running")
 			view["batch_id"] = prev
-			return view, nil
+			return m.generationBudgetView(view, meta, policy), nil
 		}
 	}
 	if scriptSetLocked(set, meta, setID) {
@@ -57,11 +112,24 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	// Same key for every click that resolved the same previous batch, so
 	// Runtime dedups them to one batch; a finished batch yields a fresh key.
 	sum := sha256.Sum256([]byte(setID + "|" + prev))
+	requestKey := "mg-" + hex.EncodeToString(sum[:])[:40]
+	budget, ok := m.sessions.(domain.MerchantGenerationBudget)
+	if !ok {
+		return nil, fmt.Errorf("%w: durable generation budget unavailable", domain.ErrAIRuntimeUnavailable)
+	}
+	reserved, err := budget.ReserveMerchantGeneration(ctx, tenantID, sessionID, setID, prev, requestKey, policy.FullRuns)
+	if err != nil {
+		return nil, err
+	}
+	if !reserved {
+		return nil, domain.ErrMerchantGenerationLimit
+	}
 	started, err := m.authoring.StartMerchantGeneration(ctx, setID, map[string]any{
 		"product_ids":       order,
-		"target_duration_s": m.opts.GenerationTargetSeconds,
+		"target_duration_s": policy.TargetSeconds,
 		"ordered_units":     true,
-		"idempotency_key":   "mg-" + hex.EncodeToString(sum[:])[:40],
+		"replace_existing":  true,
+		"idempotency_key":   requestKey,
 	})
 	if err != nil {
 		return nil, err
@@ -88,7 +156,11 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	}
 	view := generationView(set, nil, "running")
 	view["batch_id"] = batchID
-	return view, nil
+	currentMeta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return m.generationBudgetView(view, currentMeta, policy), nil
 }
 
 // lockGeneration serializes start/cancel/create per (tenant, session) inside this
@@ -147,7 +219,11 @@ func (m *merchantPreparationManager) GetGeneration(ctx context.Context, tenantID
 		}
 		status = generationStatus(snap)
 	}
-	return generationView(set, snap, status), nil
+	policy, err := m.authoringPolicy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return m.generationBudgetView(generationView(set, snap, status), meta, policy), nil
 }
 
 // CancelGeneration cancels only this session's own running batch.
@@ -279,12 +355,14 @@ func generationStatus(snap map[string]any) string {
 func generationView(set, snap map[string]any, status string) map[string]any {
 	order := orderedProductIDs(set)
 	perProduct := map[string]string{}
+	details := map[string]map[string]any{}
 	if raw, ok := snap["products"].([]any); ok {
 		for _, v := range raw {
 			p, _ := v.(map[string]any)
 			id, _ := p["product_id"].(string)
 			st, _ := p["status"].(string)
 			perProduct[id] = st
+			details[id] = p
 		}
 	}
 	products := make([]map[string]any, 0, len(order))
@@ -300,10 +378,30 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 		case "cancelled":
 			msg = "Đã dừng"
 		case "failed":
-			state, msg = "failed", "Chưa soạn được một số phần, bạn sửa tay các phần có dấu < >"
+			state, msg = "failed", "Một số phần chưa đáp ứng kiểm tra thông tin hoặc độ dài. Các phần đã tạo được giữ để bạn soạn lại riêng phần cần sửa."
 			done++
 		}
-		products = append(products, map[string]any{"product_id": id, "state": state, "message": msg})
+		entry := map[string]any{"product_id": id, "state": state, "message": msg}
+		if details[id]["kept_previous_version"] == true {
+			entry["message"] = "Bản mới chưa đạt kiểm tra, hệ thống đã giữ nguyên kịch bản trước đó. Bạn có thể soạn lại riêng phần cần cải thiện."
+		}
+		if fallback, ok := details[id]["fallback_units"].([]any); ok && len(fallback) > 0 {
+			entry["recovered_parts"] = len(fallback)
+			entry["message"] = fmt.Sprintf("%d phần dùng thông tin gốc vì bản AI chưa đạt kiểm tra. Kịch bản vẫn được giữ; bạn có thể soạn lại riêng phần muốn diễn đạt tự nhiên hơn.", len(fallback))
+		}
+		if issues, ok := details[id]["issues"].([]any); ok && len(issues) > 0 {
+			issue, _ := issues[0].(map[string]any)
+			code, _ := issue["rule_id"].(string)
+			switch code {
+			case "CLAIM_PRICE", "CLAIM_DISCOUNT", "CLAIM_FACTUAL":
+				entry["message"] = "Lời soạn có thông tin chưa khớp dữ liệu sản phẩm đã duyệt. Soạn lại riêng phần có lỗi; các phần khác vẫn được giữ."
+			case "SPEECH_DURATION_TOTAL", "SPEECH_DURATION_SEGMENT":
+				entry["message"] = "Độ dài lời soạn chưa đáp ứng kiểm tra. Bạn có thể soạn lại riêng phần có lỗi."
+			case "REPETITION_LOCAL", "REPETITION_CROSS":
+				entry["message"] = "Lời soạn lặp cách diễn đạt quá nhiều. Bạn có thể soạn lại riêng phần bị lặp."
+			}
+		}
+		products = append(products, entry)
 	}
 	return map[string]any{"status": status, "total": len(order), "done": done, "products": products}
 }

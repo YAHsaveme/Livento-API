@@ -117,7 +117,7 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 		t.Fatalf("start = %v, %v", started, err)
 	}
 	req := auth.starts[0]
-	if !reflect.DeepEqual(req["product_ids"], []string{"zeta", "alpha", "mid"}) || req["target_duration_s"] != 180 || req["ordered_units"] != true {
+	if !reflect.DeepEqual(req["product_ids"], []string{"zeta", "alpha", "mid"}) || req["target_duration_s"] != 360 || req["ordered_units"] != true {
 		t.Fatalf("runtime request = %v", req)
 	}
 
@@ -143,6 +143,41 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 	}
 	if auth.starts[0]["idempotency_key"] == auth.starts[1]["idempotency_key"] {
 		t.Fatal("restart reused the old idempotency key")
+	}
+}
+
+func (r *memoryRuntimeControlRepo) ReserveMerchantGeneration(_ context.Context, _, _, setID, prev, key string, limit int) (bool, error) {
+	meta := r.session.Metadata
+	prep, _ := meta["merchant_preparation"].(map[string]any)
+	if prep["script_set_id"] != setID || storedBatchID(meta, setID) != prev {
+		return false, nil
+	}
+	rec, _ := meta["merchant_generation_budget"].(map[string]any)
+	used, _ := rec["used"].(int)
+	if rec["request_key"] == key {
+		return true, nil
+	}
+	if used >= limit {
+		return false, nil
+	}
+	meta["merchant_generation_budget"] = map[string]any{"request_key": key, "used": used + 1}
+	return true, nil
+}
+
+func TestGenerationBudgetSurvivesSetReplacementAndBlocksBeforeProvider(t *testing.T) {
+	m, auth, repo := newGenerationManager(t, nil)
+	for i := 0; i < 3; i++ {
+		if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err != nil {
+			t.Fatal(err)
+		}
+		auth.batchStat = "succeeded"
+	}
+	delete(repo.session.Metadata, merchantGenerationKey) // a fresh preparation cannot reset the budget
+	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); !errors.Is(err, domain.ErrMerchantGenerationLimit) {
+		t.Fatalf("err=%v", err)
+	}
+	if len(auth.starts) != 3 {
+		t.Fatalf("paid calls=%d", len(auth.starts))
 	}
 }
 

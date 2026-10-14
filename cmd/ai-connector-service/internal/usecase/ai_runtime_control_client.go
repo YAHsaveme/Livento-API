@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -355,6 +356,19 @@ func (c *HTTPAIRuntimeClient) ApproveMerchantScriptSet(ctx context.Context, scri
 func (c *HTTPAIRuntimeClient) StartMerchantGeneration(ctx context.Context, scriptSetID string, req map[string]any) (map[string]any, error) {
 	var response map[string]any
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/generate-batch", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
+func (c *HTTPAIRuntimeClient) RegenerateMerchantPart(ctx context.Context, setID, productID string, index int, req map[string]any) (map[string]any, error) {
+	var response map[string]any
+	path := "/api/v1/script-sets/" + url.PathEscape(setID) + "/products/" + url.PathEscape(productID) + "/segments/" + strconv.Itoa(index) + "/regenerate"
+	err := c.doJSON(ctx, http.MethodPost, path, req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+func (c *HTTPAIRuntimeClient) GetMerchantPartWorkflow(ctx context.Context, setID, productID, workflowID string) (map[string]any, error) {
+	var response map[string]any
+	path := "/api/v1/script-sets/" + url.PathEscape(setID) + "/products/" + url.PathEscape(productID) + "/workflows/" + url.PathEscape(workflowID)
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &response, runtimeAuthViewer, "", "")
 	return response, err
 }
 

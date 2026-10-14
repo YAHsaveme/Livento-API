@@ -500,19 +500,18 @@ func firstStreamHealth(raw json.RawMessage) (value, sample string) {
 	return "", sample
 }
 
-// Thresholds for reading Graph's stream_health measurements as a health word. Graph reports numbers,
-// not a verdict (first real run: video_bitrate, video_framerate, audio_bitrate, size, gop), and Meta
-// documents no scale, so these are deliberately low: they only tell "media is arriving" from
-// "nothing or almost nothing is arriving". Tune them from real runs.
+// Video floors for reading Graph's stream_health measurements as a health word.
+// Audio must be arriving, but bitrate cannot establish whether the host is speaking:
+// encoded silence during preparation and pauses uses about 5-6 kbps in real runs.
+// Requiring speech-level audio bitrate before READY prevents the host from starting.
 const (
 	minHealthyVideoBitrate   = 300_000 // bits/s
-	minHealthyAudioBitrate   = 16_000  // bits/s
 	minHealthyVideoFramerate = 10      // frames/s
 )
 
-// healthFromMetrics returns "good" when video and audio are both arriving at a usable rate,
-// "poor" when they arrive but below those floors, "no_signal" when either is absent, and "" when
-// the object carries none of the measurements.
+// healthFromMetrics returns "good" when usable video and a positive audio signal
+// are arriving (including encoded silence), "poor" when video is below the floors,
+// "no_signal" when either signal is absent, and "" when a required measurement is missing.
 func healthFromMetrics(raw json.RawMessage) string {
 	var m struct {
 		VideoBitrate   *float64 `json:"video_bitrate"`
@@ -525,7 +524,7 @@ func healthFromMetrics(raw json.RawMessage) string {
 	if *m.VideoBitrate <= 0 || *m.AudioBitrate <= 0 {
 		return "no_signal"
 	}
-	if *m.VideoBitrate < minHealthyVideoBitrate || *m.AudioBitrate < minHealthyAudioBitrate ||
+	if *m.VideoBitrate < minHealthyVideoBitrate ||
 		(m.VideoFramerate != nil && *m.VideoFramerate < minHealthyVideoFramerate) {
 		return "poor"
 	}

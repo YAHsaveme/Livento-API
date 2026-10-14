@@ -70,3 +70,47 @@ func TestHealthFromMetricsReadsTheRealGraphMeasurements(t *testing.T) {
 		t.Errorf("end to end: got %q sample %q", got, sample)
 	}
 }
+
+func TestGetLiveVideoHealthAcceptsSilentAudioBeforeTheHostSpeaks(t *testing.T) {
+	// Captured from the blocked static-avatar preparation on 2026-10-14. Facebook
+	// was receiving both tracks, but encoded silence used less than 16 kbps.
+	const metrics = `{"video_bitrate":4557210,"video_framerate":30.372057,"video_gop_size":2000,"video_height":1920,"video_width":1080,"audio_bitrate":5954.948}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Query().Get("fields") != "id,status,ingest_streams{stream_health}" {
+			t.Errorf("unexpected health request: %s %s", r.Method, r.URL.RawQuery)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"live-a","status":"UNPUBLISHED","ingest_streams":{"data":[{"stream_health":` + metrics + `}]}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL + "/v26.0", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.Status != "UNPUBLISHED" || health.StreamHealth != "good" || health.StreamHealthRaw != metrics {
+		t.Fatalf("silent preparation was not recognized as receiving both tracks: %+v", health)
+	}
+}
+
+func TestSilentAudioHealthStillRequiresUsableVideoAndAnAudioSignal(t *testing.T) {
+	cases := []struct{ name, raw, want string }{
+		{"silent audio", `{"video_bitrate":4000000,"video_framerate":30,"audio_bitrate":5300}`, "good"},
+		{"no audio", `{"video_bitrate":4000000,"video_framerate":30,"audio_bitrate":0}`, "no_signal"},
+		{"negative audio", `{"video_bitrate":4000000,"video_framerate":30,"audio_bitrate":-1}`, "no_signal"},
+		{"missing audio", `{"video_bitrate":4000000,"video_framerate":30}`, ""},
+		{"no video", `{"video_bitrate":0,"video_framerate":30,"audio_bitrate":5300}`, "no_signal"},
+		{"weak video", `{"video_bitrate":100000,"video_framerate":30,"audio_bitrate":5300}`, "poor"},
+		{"low frame rate", `{"video_bitrate":4000000,"video_framerate":3,"audio_bitrate":5300}`, "poor"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := healthFromMetrics([]byte(c.raw)); got != c.want {
+				t.Fatalf("health = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

@@ -1,5 +1,9 @@
 # Platform administrator and read-only system dashboard (P0-FB-028)
 
+The separate [script authoring settings capability](script-authoring-policy.md)
+adds operator configuration writes through its own restricted settings login.
+The dashboard reader and audit writer described below retain their original scope.
+
 Service `platform-admin-service` (port 8013), route `GET /api/v1/platform-admin/dashboard`
 through the gateway. **Default off** (`LIVENTO_PLATFORM_ADMIN_ENABLED=false`): the service
 opens no database connection and every admin route answers 404. The gateway never exposes `/internal`.

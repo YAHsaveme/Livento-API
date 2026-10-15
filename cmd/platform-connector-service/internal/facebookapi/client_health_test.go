@@ -24,7 +24,7 @@ func TestGetLiveVideoHealthReadsOnlyHealthFieldsAndNeverTheStreamURL(t *testing.
 	if err != nil || health.ID != "live-a" || health.Status != "UNPUBLISHED" || health.StreamHealth != "GOOD" {
 		t.Fatalf("health=%+v err=%v", health, err)
 	}
-	if fields != "id,status,ingest_streams{stream_health}" {
+	if fields != "id,status,ingest_streams{stream_health},dash_preview_url,secure_stream_url" {
 		t.Fatalf("fields = %q", fields)
 	}
 	if _, err := client.GetLiveVideoHealth(context.Background(), "", "live-a"); err == nil {
@@ -78,7 +78,7 @@ func TestGetLiveVideoHealthAcceptsSilentAudioBeforeTheHostSpeaks(t *testing.T) {
 	// was receiving both tracks, but encoded silence used less than 16 kbps.
 	const metrics = `{"video_bitrate":4557210,"video_framerate":30.372057,"video_gop_size":2000,"video_height":1920,"video_width":1080,"audio_bitrate":5954.948}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Query().Get("fields") != "id,status,ingest_streams{stream_health}" {
+		if r.Method != http.MethodGet || r.URL.Query().Get("fields") != "id,status,ingest_streams{stream_health},dash_preview_url,secure_stream_url" {
 			t.Errorf("unexpected health request: %s %s", r.Method, r.URL.RawQuery)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -131,7 +131,7 @@ func TestGetLiveVideoHealthExplainsAnEmptyIngestForTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if health.StreamHealth != "" || health.StreamHealthRaw != `no stream_health; status=UNPUBLISHED ingest_streams={"data":[]}` {
+	if health.StreamHealth != "" || health.StreamHealthRaw != `no stream_health; status=UNPUBLISHED ingest_streams={"data":[]} dash_preview=false stream_url_sha=e3b0c442` {
 		t.Fatalf("health=%+v", health)
 	}
 }

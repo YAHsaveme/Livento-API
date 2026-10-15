@@ -410,10 +410,29 @@ func (j *P0MediaJoin) stepEgress(ctx context.Context, row *domain.P0MediaSession
 	}
 }
 
+// ingestRestartDwell is the least time an egress stays under ingest_check before a dead one is replaced.
+const ingestRestartDwell = 30 * time.Second
+
 func (j *P0MediaJoin) stepIngest(ctx context.Context, row *domain.P0MediaSession) {
 	binding, err := j.platform.LiveBinding(ctx, row.TenantID, row.StreamSessionID)
 	if err != nil || binding.DestinationID != row.DestinationID || binding.State != domain.MediaPlatformBindingBound {
 		j.blocker(row, "binding_not_bound")
+		return
+	}
+	// An egress that ended (room closed, source gone) can never make the ingest healthy; go back so
+	// the avatar is re-observed and a fresh egress started instead of waiting on health forever.
+	switch state, err := j.egressState(ctx, row); {
+	case err != nil:
+		j.blockerErr(row, "livekit_unavailable", err, true)
+		return
+	case state == egressGone:
+		j.blocker(row, "egress_not_active")
+		// A replacement only after this egress had its chance (ingest_check dwell), so a stream that
+		// keeps dying cannot make the join start a new egress every tick.
+		if j.clock.Now().Sub(row.StateEnteredAt) >= ingestRestartDwell {
+			row.EgressID = ""
+			j.setState(row, domain.MediaStateAvatarWait)
+		}
 		return
 	}
 	health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)

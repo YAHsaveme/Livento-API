@@ -762,3 +762,21 @@ func TestLastObservedOKAdvancesOnlyOnPositiveObservation(t *testing.T) {
 		t.Fatalf("failed observation moved last_ok: media=%v platform=%v", lastOK("media"), lastOK("platform"))
 	}
 }
+
+func TestMediaJoinEndedEgressDuringIngestCheckRestartsFromAvatarWait(t *testing.T) {
+	h := newJoinHarness(t, func(h *joinHarness) { h.platform.health = domain.MediaLiveHealth{StreamHealth: "bad"} })
+	h.tick()
+	if h.repo.only(t).State != domain.MediaStateIngestCheck {
+		t.Fatalf("state=%s", h.repo.only(t).State)
+	}
+	h.lk.setEgress("EG_1", lkproto.EgressStatus_EGRESS_COMPLETE, lkproto.StreamInfo_FINISHED)
+	h.tick() // too soon: a dying stream must not be replaced every tick
+	if h.egress.calls != 1 {
+		t.Fatalf("egress restarted without the dwell: starts=%d", h.egress.calls)
+	}
+	h.clock.Advance(31 * time.Second)
+	h.tick() // observes the ended egress, goes back and starts a fresh one in the same tick
+	if h.egress.calls != 2 {
+		t.Fatalf("egress starts=%d, want a fresh egress after the ended one", h.egress.calls)
+	}
+}

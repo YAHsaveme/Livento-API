@@ -561,3 +561,12 @@ func TestFacebookLiveLifecycleCreateFollowUpResultHandling(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveStoppedEndsOnlyThroughEnd(t *testing.T) {
+	if state, ok := endedAwareState("LIVE_STOPPED"); !ok || state != domain.FacebookLiveBindingStateEnded {
+		t.Fatalf("End mapping: %q ok=%v", state, ok)
+	}
+	if _, ok := facebookLiveBindingStateForProviderStatus("LIVE_STOPPED"); ok {
+		t.Fatal("create/publish mapping must keep fencing unrecognised LIVE_STOPPED")
+	}
+}

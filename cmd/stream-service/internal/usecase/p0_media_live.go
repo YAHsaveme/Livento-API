@@ -240,6 +240,25 @@ func (j *P0MediaJoin) MediaLive(ctx context.Context, tenantID, sessionID, genera
 	return false
 }
 
+// ingestBlockerAfter is how long the Facebook ingest may stay unseen before Studio is told why.
+const ingestBlockerAfter = 60 * time.Second
+
+// MediaBlocker names why a preparing session is not ready when it is the Facebook side that cannot
+// see the stream (egress running, ingest empty). Read-only; "" when there is nothing to say.
+func (j *P0MediaJoin) MediaBlocker(ctx context.Context, tenantID, sessionID string) string {
+	rows, err := j.repo.ListMediaSessions(ctx, tenantID, sessionID)
+	if err != nil {
+		return ""
+	}
+	for _, row := range rows {
+		if row.State == domain.MediaStateIngestCheck && row.LastErrorClass == "ingest_unhealthy" &&
+			j.clock.Now().Sub(row.StateEnteredAt) >= ingestBlockerAfter {
+			return "facebook_ingest_not_received"
+		}
+	}
+	return ""
+}
+
 // FaultCleanup runs when publish succeeded but ready -> live did not: stop
 // egress, end the Live and audit. The business outcome is not rewritten.
 func (j *P0MediaJoin) FaultCleanup(ctx context.Context, tenantID, sessionID, reason string) {
@@ -434,8 +453,17 @@ func (j *P0MediaJoin) cleanupClaimed(ctx context.Context, row *domain.P0MediaSes
 	}
 	if !doneRef(c.Refs["platform_live"]) {
 		switch {
-		case row.PublishRequestedAt == nil:
+		case row.PublishRequestedAt == nil && (row.BindingID == "" || !strings.HasPrefix(reason, "session_")):
 			c.Refs["platform_live"] = "not_published"
+		case row.PublishRequestedAt == nil:
+			// The business session is over and nothing was published, but its Live Video would
+			// otherwise stay UNPUBLISHED on the Page forever. Best effort: a failure here never blocks cleanup.
+			if _, err := j.platform.End(ctx, row.TenantID, row.StreamSessionID); err != nil {
+				j.logger.Warn("p0 media cleanup: could not end the unpublished Live", "stream_session_id", row.StreamSessionID, "error_class", errClass(err))
+				c.Refs["platform_live"] = "not_published"
+			} else {
+				c.Refs["platform_live"] = "ended"
+			}
 		default:
 			if _, err := j.platform.End(ctx, row.TenantID, row.StreamSessionID); err != nil {
 				c.Refs["platform_live"] = "error"

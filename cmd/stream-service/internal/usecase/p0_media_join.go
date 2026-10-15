@@ -205,7 +205,11 @@ func (j *P0MediaJoin) ProcessSession(ctx context.Context, tenantID, sessionID st
 			if session.Status == domain.StatusReady && j.pendingPublish(row) {
 				continue // an outstanding publish intent: the recovery below owns it (uncapped, never dropped)
 			}
-			if err := j.cleanup(ctx, row.MediaIdentity, "session_"+string(session.Status)); err != nil {
+			reason := "session_" + string(session.Status)
+			if superseded && !session.Status.Terminal() && session.Status != domain.StatusEnding {
+				reason = "superseded" // the session's single Live Video still belongs to the current generation
+			}
+			if err := j.cleanup(ctx, row.MediaIdentity, reason); err != nil {
 				errs = append(errs, err)
 			}
 		}

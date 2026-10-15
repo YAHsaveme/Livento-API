@@ -131,7 +131,7 @@ func TestGetLiveVideoHealthExplainsAnEmptyIngestForTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if health.StreamHealth != "" || health.StreamHealthRaw != `no stream_health; status=UNPUBLISHED ingest_streams={"data":[]} dash_preview=false stream_url_sha=e3b0c442` {
+	if health.StreamHealth != "" || health.StreamHealthRaw != `no stream_health; status=UNPUBLISHED ingest_streams={"data":[]} dash_preview=false stream_url_sha=e3b0c442 url_parts=unparsable` {
 		t.Fatalf("health=%+v", health)
 	}
 }
@@ -153,5 +153,19 @@ func TestGetLiveVideoHealthDiagnosticTruncatesOnARuneBoundary(t *testing.T) {
 	}
 	if !utf8.ValidString(health.StreamHealthRaw) {
 		t.Fatalf("diagnostic is not valid UTF-8: %q", health.StreamHealthRaw)
+	}
+}
+
+func TestURLPartsFingerprintHidesTheURLButShowsWhichPartDiffers(t *testing.T) {
+	a := urlPartsFingerprint("rtmps://live-api-s.facebook.com:443/rtmp/KEY123?s_bl=1&a=tokenA")
+	b := urlPartsFingerprint("rtmps://live-api-s.facebook.com:443/rtmp/KEY123?s_bl=1&a=tokenB")
+	if strings.Contains(a, "KEY123") || strings.Contains(a, "tokenA") {
+		t.Fatalf("fingerprint leaks the URL: %s", a)
+	}
+	if a == b || !strings.HasPrefix(a, "host=live-api-s.facebook.com:443,key=") {
+		t.Fatalf("a=%s b=%s", a, b)
+	}
+	if urlPartsFingerprint("%%") != "unparsable" {
+		t.Fatal("bad URL must not panic")
 	}
 }

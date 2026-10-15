@@ -770,9 +770,8 @@ func TestMediaJoinEndedEgressDuringIngestCheckRestartsFromAvatarWait(t *testing.
 		t.Fatalf("state=%s", h.repo.only(t).State)
 	}
 	h.lk.setEgress("EG_1", lkproto.EgressStatus_EGRESS_COMPLETE, lkproto.StreamInfo_FINISHED)
-	h.tick()
-	row := h.repo.only(t)
-	if row.EgressID != "" || row.State == domain.MediaStateIngestCheck {
-		t.Fatalf("stuck on a dead egress: state=%s egress=%q", row.State, row.EgressID)
+	h.tick() // observes the ended egress, goes back and starts a fresh one in the same tick
+	if h.egress.calls != 2 {
+		t.Fatalf("egress starts=%d, want a fresh egress after the ended one", h.egress.calls)
 	}
 }

@@ -2,7 +2,10 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"github.com/go-chi/chi/v5"
+	"io"
 	"net/http"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -179,6 +182,10 @@ func (h *AIRuntimeHandler) writeGenerationError(w http.ResponseWriter, r *http.R
 		default:
 			response.Error(w, r, http.StatusBadGateway, "AI_RUNTIME_UPSTREAM_ERROR", unavailable)
 		}
+	case errors.Is(err, domain.ErrMerchantGenerationLimit):
+		response.Error(w, r, http.StatusTooManyRequests, "SCRIPT_GENERATION_LIMIT", "Phiên này đã hết lượt AI soạn kịch bản. Kịch bản đã tạo vẫn được giữ để bạn xem, chỉnh sửa và sử dụng.")
+	case errors.Is(err, domain.ErrMerchantPartGenerationLimit):
+		response.Error(w, r, http.StatusTooManyRequests, "SCRIPT_PART_GENERATION_LIMIT", "Phiên này đã hết lượt AI soạn lại từng phần. Nội dung đang có vẫn được giữ để bạn xem, chỉnh sửa và sử dụng.")
 	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrAIRuntimeInvalidTransition),
 		errors.Is(err, domain.ErrAIRuntimeSessionNotFound), errors.Is(err, domain.ErrAIRuntimeUnavailable):
 		h.writeError(w, r, err)
@@ -187,8 +194,47 @@ func (h *AIRuntimeHandler) writeGenerationError(w http.ResponseWriter, r *http.R
 	}
 }
 
+func (h *AIRuntimeHandler) RegenerateMerchantPart(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusAccepted, func(manager usecase.MerchantPreparationManager, ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+		part, ok := manager.(usecase.MerchantPartPreparationManager)
+		if !ok {
+			return nil, domain.ErrAIRuntimeUnavailable
+		}
+		var req usecase.MerchantPartRequest
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			return nil, domain.ErrValidation
+		}
+		var extra any
+		if dec.Decode(&extra) != io.EOF {
+			return nil, domain.ErrValidation
+		}
+		return part.RegeneratePart(ctx, tenantID, sessionID, req)
+	})
+}
+func (h *AIRuntimeHandler) GetMerchantPartWorkflow(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusOK, func(manager usecase.MerchantPreparationManager, ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+		part, ok := manager.(usecase.MerchantPartPreparationManager)
+		if !ok {
+			return nil, domain.ErrAIRuntimeUnavailable
+		}
+		return part.GetPartWorkflow(ctx, tenantID, sessionID, chi.URLParam(r, "productID"), chi.URLParam(r, "workflowID"))
+	})
+}
+
 func (h *AIRuntimeHandler) GenerateMerchantPreparation(w http.ResponseWriter, r *http.Request) {
 	h.merchantGeneration(w, r, http.StatusAccepted, usecase.MerchantPreparationManager.StartGeneration)
+}
+
+func (h *AIRuntimeHandler) GetMerchantAuthoringPolicy(w http.ResponseWriter, r *http.Request) {
+	h.merchantGeneration(w, r, http.StatusOK, func(manager usecase.MerchantPreparationManager, ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+		policy, ok := manager.(usecase.MerchantAuthoringPolicyManager)
+		if !ok {
+			return nil, domain.ErrAIRuntimeUnavailable
+		}
+		return policy.GetAuthoringPolicy(ctx, tenantID, sessionID)
+	})
 }
 
 func (h *AIRuntimeHandler) GetMerchantGeneration(w http.ResponseWriter, r *http.Request) {

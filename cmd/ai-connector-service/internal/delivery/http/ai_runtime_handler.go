@@ -76,6 +76,9 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 		r.With(requireAIRuntimeOperator).Post("/merchant-preparation/approve", h.ApproveMerchantPreparation)
 		r.With(requireAIRuntimeOperator).Post("/merchant-preparation/bind", h.BindMerchantPreparation)
 		r.With(requireAIRuntimeOperator).Post("/merchant-preparation/generate", h.GenerateMerchantPreparation)
+		r.With(requireAIRuntimeOperator).Get("/merchant-preparation/policy", h.GetMerchantAuthoringPolicy)
+		r.With(requireAIRuntimeOperator).Post("/merchant-preparation/regenerate-part", h.RegenerateMerchantPart)
+		r.With(requireAIRuntimeOperator).Get("/merchant-preparation/parts/{productID}/workflows/{workflowID}", h.GetMerchantPartWorkflow)
 		r.With(requireAIRuntimeOperator).Get("/merchant-preparation/generation", h.GetMerchantGeneration)
 		r.With(requireAIRuntimeOperator).Post("/merchant-preparation/generation/cancel", h.CancelMerchantGeneration)
 		r.Post("/media/token", h.MintMediaToken)
@@ -476,6 +479,8 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		response.Error(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency key or stream session was already used with another request")
 	case errors.Is(err, domain.ErrAIRuntimeOperationPending):
 		response.Error(w, r, http.StatusConflict, "AI_RUNTIME_OPERATION_PENDING", err.Error())
+	case errors.Is(err, domain.ErrMerchantGenerationLimit):
+		response.Error(w, r, http.StatusTooManyRequests, "SCRIPT_GENERATION_LIMIT", "Phiên này đã hết lượt AI soạn toàn bộ. Kịch bản hiện tại vẫn được giữ; bạn có thể soạn lại riêng phần cần sửa nếu còn lượt.")
 	case errors.Is(err, domain.ErrAIRuntimeInvalidTransition):
 		response.Error(w, r, http.StatusConflict, "AI_RUNTIME_INVALID_STATE", err.Error())
 	case errors.Is(err, domain.ErrEntitlementExhausted):

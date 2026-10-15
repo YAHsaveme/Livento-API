@@ -136,6 +136,15 @@ type AIRuntimeSessionGenerationMerger interface {
 	MergeMerchantGenerationIf(ctx context.Context, tenantID, streamSessionID, scriptSetID, previousBatchID, batchID string) (bool, error)
 }
 
+// A durable per-session semantic budget, independent of script-set replacements.
+// The same request key reuses its reservation, including an ambiguous network retry.
+type MerchantGenerationBudget interface {
+	ReserveMerchantGeneration(ctx context.Context, tenantID, sessionID, setID, previousBatchID, requestKey string, limit, targetSeconds int) (bool, error)
+}
+
+var ErrMerchantGenerationLimit = errors.New("merchant_generation_limit")
+var ErrMerchantPartGenerationLimit = errors.New("merchant_part_generation_limit")
+
 type AIRuntimeSessionRepository interface {
 	GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeStreamBinding, error)
 	ClaimRuntimeSession(ctx context.Context, session *AIRuntimeSession) (*AIRuntimeSessionClaim, error)

@@ -267,6 +267,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == adminPrefix+"dashboard" {
 		route = "dashboard"
 	}
+	if r.URL.Path == adminPrefix+"authoring-settings" {
+		route = "authoring-settings"
+	}
 	if r.URL.Path == adminPrefix+"login" {
 		h.login(w, r)
 		return
@@ -288,6 +291,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Retry-After", "60")
 		writeError(w, 429, "PLATFORM_ADMIN_RATE_LIMITED")
+		return
+	}
+	if route == "authoring-settings" {
+		h.authoringSettings(w, r, subject)
 		return
 	}
 	if route == "unknown" || r.Method != http.MethodGet {

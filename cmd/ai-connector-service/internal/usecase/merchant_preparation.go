@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/authoringpolicy"
 	"github.com/livento/livento/pkg/executioncontract"
 )
 
@@ -57,8 +58,11 @@ type MerchantPreparationOptions struct {
 	// Readiness triggers stream-service READY verification after a bind.
 	Readiness StreamRuntimeNotifier
 	// GenerationTargetSeconds is the per-product script length requested from
-	// Runtime (Runtime accepts 60..7200). Default 180.
+	// Runtime (Runtime accepts 60..7200). Default 360.
 	GenerationTargetSeconds int
+	// Includes the initial generation; repeated clicks on a running batch reuse it.
+	GenerationMaxRuns int
+	Policy            authoringpolicy.Reader
 }
 
 type merchantPreparationManager struct {
@@ -88,7 +92,10 @@ func NewMerchantPreparationManager(
 		opts.VariantsPerProduct = 20
 	}
 	if opts.GenerationTargetSeconds < 60 || opts.GenerationTargetSeconds > 7200 {
-		opts.GenerationTargetSeconds = 180
+		opts.GenerationTargetSeconds = 360
+	}
+	if opts.GenerationMaxRuns <= 0 {
+		opts.GenerationMaxRuns = 3
 	}
 	if opts.Clock == nil {
 		opts.Clock = func() time.Time {

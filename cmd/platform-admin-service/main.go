@@ -27,6 +27,7 @@ var version = "dev"
 type adminConfig struct {
 	Enabled                                            bool
 	Secret, Issuer, Audience, Scope, ReadDSN, AuditDSN string
+	SettingsDSN                                        string // separate role; only the authoring policy and its append-only history
 	Subjects                                           map[string]bool
 	CostInputs                                         map[string]string // raw operator-configured USD/minute by provider; absent or empty = unknown
 	CreditPrice, LowBalanceThreshold                   string            // optional operator values, no default
@@ -36,14 +37,15 @@ type adminConfig struct {
 
 func loadConfig() adminConfig {
 	c := adminConfig{
-		Enabled:  config.GetEnvBool("LIVENTO_PLATFORM_ADMIN_ENABLED", false),
-		Secret:   os.Getenv("LIVENTO_PLATFORM_ADMIN_JWT_SECRET"),
-		Issuer:   "livento-platform-admin",
-		Audience: "livento-platform-admin-api",
-		Scope:    os.Getenv("LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE"),
-		ReadDSN:  os.Getenv("LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL"),
-		AuditDSN: os.Getenv("LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL"),
-		Subjects: map[string]bool{}, MerchantJWT: config.LoadJWTConfig(), CostInputs: map[string]string{},
+		Enabled:     config.GetEnvBool("LIVENTO_PLATFORM_ADMIN_ENABLED", false),
+		Secret:      os.Getenv("LIVENTO_PLATFORM_ADMIN_JWT_SECRET"),
+		Issuer:      "livento-platform-admin",
+		Audience:    "livento-platform-admin-api",
+		Scope:       os.Getenv("LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE"),
+		ReadDSN:     os.Getenv("LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL"),
+		AuditDSN:    os.Getenv("LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL"),
+		SettingsDSN: os.Getenv("LIVENTO_PLATFORM_ADMIN_SETTINGS_DATABASE_URL"),
+		Subjects:    map[string]bool{}, MerchantJWT: config.LoadJWTConfig(), CostInputs: map[string]string{},
 		CreditPrice:         strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_CREDIT_PRICE_USD_PER_MINUTE")),
 		LowBalanceThreshold: strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOW_BALANCE_THRESHOLD_MINUTES")),
 	}
@@ -147,6 +149,20 @@ func initialize(ctx context.Context, c adminConfig) (*pgRepository, func(), erro
 	if err := repo.validateRoles(ctx); err != nil {
 		closePools()
 		return nil, nil, err
+	}
+	if c.SettingsDSN != "" {
+		settings, err := openPool(ctx, c.SettingsDSN)
+		if err != nil {
+			closePools()
+			return nil, nil, err
+		}
+		if err := validateSettingsRole(ctx, settings); err != nil {
+			settings.Close()
+			closePools()
+			return nil, nil, err
+		}
+		repo.settings = settings
+		return repo, func() { settings.Close(); closePools() }, nil
 	}
 	return repo, closePools, nil
 }

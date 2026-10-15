@@ -2,6 +2,8 @@ package facebookapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -301,15 +303,17 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 	}
 	endpoint := *c.baseURL
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + url.PathEscape(liveVideoID)
-	endpoint.RawQuery = url.Values{"fields": {"id,status,ingest_streams{stream_health}"}}.Encode()
+	endpoint.RawQuery = url.Values{"fields": {"id,status,ingest_streams{stream_health},dash_preview_url,secure_stream_url"}}.Encode()
 	body, err := c.do(ctx, http.MethodGet, endpoint, accessToken, nil)
 	if err != nil {
 		return nil, err
 	}
 	var payload struct {
-		ID            string          `json:"id"`
-		Status        string          `json:"status"`
-		IngestStreams json.RawMessage `json:"ingest_streams"`
+		ID              string          `json:"id"`
+		Status          string          `json:"status"`
+		IngestStreams   json.RawMessage `json:"ingest_streams"`
+		DashPreviewURL  string          `json:"dash_preview_url"`
+		SecureStreamURL string          `json:"secure_stream_url"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, errors.New("decode Facebook live health response")
@@ -323,7 +327,13 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 		if len(raw) > 200 {
 			raw = strings.ToValidUTF8(raw[:200], "") // never leave half a multibyte character
 		}
-		health.StreamHealthRaw = "no stream_health; status=" + health.Status + " ingest_streams=" + raw
+		// Only presence and a short fingerprint of the two URLs are logged, never the URLs themselves: a
+		// preview that exists tells whether Facebook is receiving media; the fingerprint tells whether the
+		// ingest URL Facebook currently reports for this Live is the one the egress was given.
+		sum := sha256.Sum256([]byte(payload.SecureStreamURL))
+		health.StreamHealthRaw = "no stream_health; status=" + health.Status + " ingest_streams=" + raw +
+			" dash_preview=" + strconv.FormatBool(strings.TrimSpace(payload.DashPreviewURL) != "") +
+			" stream_url_sha=" + hex.EncodeToString(sum[:4])
 	}
 	return health, nil
 }

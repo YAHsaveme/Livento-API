@@ -239,7 +239,7 @@ func TestMediaJoinSupersededGenerationRowIsCleanedAndCannotBeUsed(t *testing.T) 
 	h := newJoinHarness(t)
 	old := domain.MediaIdentity{TenantID: testTenant, StreamSessionID: testSession, RuntimeSessionID: "rt-old", Generation: "gen-old"}
 	row, _, _ := h.repo.ClaimMediaSession(context.Background(), old, h.clock.Now(), time.Second)
-	row.EgressID, row.State = "EG_old", domain.MediaStateReady
+	row.EgressID, row.State, row.BindingID = "EG_old", domain.MediaStateReady, "b-old"
 	_ = h.repo.SaveMediaSession(context.Background(), row, true)
 	h.lk.setEgress("EG_old", lkproto.EgressStatus_EGRESS_ACTIVE, lkproto.StreamInfo_ACTIVE)
 	h.tick()
@@ -253,6 +253,9 @@ func TestMediaJoinSupersededGenerationRowIsCleanedAndCannotBeUsed(t *testing.T) 
 	}
 	if len(h.lk.stopCalls) != 1 || h.lk.stopCalls[0] != "EG_old" {
 		t.Fatalf("stop calls = %v", h.lk.stopCalls)
+	}
+	if h.platform.endCalls != 0 {
+		t.Fatalf("superseded cleanup ended the session's shared Live: ends=%d", h.platform.endCalls)
 	}
 }
 

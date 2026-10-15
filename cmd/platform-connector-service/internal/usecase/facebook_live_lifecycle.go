@@ -236,7 +236,7 @@ func (s *FacebookLiveLifecycle) End(ctx context.Context, tenantID, sessionID str
 	if err != nil {
 		return nil, fmt.Errorf("verify Facebook live before end: %w", err)
 	}
-	state, recognized := facebookLiveBindingStateForProviderStatus(live.Status)
+	state, recognized := endedAwareState(live.Status)
 	if !recognized {
 		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, live.Status)
 		return nil, domain.ErrFacebookLiveProviderStateIncompatible
@@ -255,7 +255,7 @@ func (s *FacebookLiveLifecycle) End(ctx context.Context, tenantID, sessionID str
 	if err != nil {
 		return nil, fmt.Errorf("verify Facebook live end result: %w", err)
 	}
-	state, recognized = facebookLiveBindingStateForProviderStatus(result.Status)
+	state, recognized = endedAwareState(result.Status)
 	if !recognized {
 		_, _ = s.bindings.MarkFacebookLiveBinding(ctx, binding.ID, domain.FacebookLiveBindingStateReconciliationRequired, result.Status)
 		return nil, domain.ErrFacebookLiveProviderStateIncompatible
@@ -338,13 +338,23 @@ func isDefinitiveFacebookProviderRejection(err error) bool {
 	return providerError.StatusCode != http.StatusRequestTimeout && !providerError.Transient
 }
 
+// endedAwareState is the status mapping for End only: Facebook reports LIVE_STOPPED once a Live has been
+// stopped, which is an ended Live there. Create and publish keep the stricter mapping, where an
+// unrecognised status must still fence the binding for reconciliation.
+func endedAwareState(providerStatus string) (string, bool) {
+	if strings.EqualFold(strings.TrimSpace(providerStatus), "LIVE_STOPPED") {
+		return domain.FacebookLiveBindingStateEnded, true
+	}
+	return facebookLiveBindingStateForProviderStatus(providerStatus)
+}
+
 func facebookLiveBindingStateForProviderStatus(providerStatus string) (string, bool) {
 	switch strings.ToUpper(strings.TrimSpace(providerStatus)) {
 	case "UNPUBLISHED", "SCHEDULED":
 		return domain.FacebookLiveBindingStateBound, true
 	case "LIVE", "LIVE_NOW":
 		return domain.FacebookLiveBindingStatePublished, true
-	case "VOD", "LIVE_STOPPED": // LIVE_STOPPED: Facebook's own status once a Live has been stopped
+	case "VOD":
 		return domain.FacebookLiveBindingStateEnded, true
 	default:
 		return "", false

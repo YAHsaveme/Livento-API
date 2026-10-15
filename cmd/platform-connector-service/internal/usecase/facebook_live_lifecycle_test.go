@@ -562,10 +562,11 @@ func TestFacebookLiveLifecycleCreateFollowUpResultHandling(t *testing.T) {
 	}
 }
 
-func TestLiveStoppedIsAnEndedFacebookLive(t *testing.T) {
-	for _, status := range []string{"VOD", "LIVE_STOPPED", "live_stopped"} {
-		if state, ok := facebookLiveBindingStateForProviderStatus(status); !ok || state != domain.FacebookLiveBindingStateEnded {
-			t.Fatalf("%s -> %q ok=%v, want ended", status, state, ok)
-		}
+func TestLiveStoppedEndsOnlyThroughEnd(t *testing.T) {
+	if state, ok := endedAwareState("LIVE_STOPPED"); !ok || state != domain.FacebookLiveBindingStateEnded {
+		t.Fatalf("End mapping: %q ok=%v", state, ok)
+	}
+	if _, ok := facebookLiveBindingStateForProviderStatus("LIVE_STOPPED"); ok {
+		t.Fatal("create/publish mapping must keep fencing unrecognised LIVE_STOPPED")
 	}
 }

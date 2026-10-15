@@ -453,11 +453,11 @@ func (j *P0MediaJoin) cleanupClaimed(ctx context.Context, row *domain.P0MediaSes
 	}
 	if !doneRef(c.Refs["platform_live"]) {
 		switch {
-		case row.PublishRequestedAt == nil && row.BindingID == "":
+		case row.PublishRequestedAt == nil && (row.BindingID == "" || !strings.HasPrefix(reason, "session_")):
 			c.Refs["platform_live"] = "not_published"
 		case row.PublishRequestedAt == nil:
-			// Never published, but the Live Video created for this session would otherwise stay
-			// UNPUBLISHED on the Page forever. Best effort: a failure here never blocks cleanup.
+			// The business session is over and nothing was published, but its Live Video would
+			// otherwise stay UNPUBLISHED on the Page forever. Best effort: a failure here never blocks cleanup.
 			if _, err := j.platform.End(ctx, row.TenantID, row.StreamSessionID); err != nil {
 				j.logger.Warn("p0 media cleanup: could not end the unpublished Live", "stream_session_id", row.StreamSessionID, "error_class", errClass(err))
 				c.Refs["platform_live"] = "not_published"

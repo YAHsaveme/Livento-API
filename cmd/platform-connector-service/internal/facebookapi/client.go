@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -333,7 +334,7 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 		sum := sha256.Sum256([]byte(payload.SecureStreamURL))
 		health.StreamHealthRaw = "no stream_health; status=" + health.Status + " ingest_streams=" + raw +
 			" dash_preview=" + strconv.FormatBool(strings.TrimSpace(payload.DashPreviewURL) != "") +
-			" stream_url_sha=" + hex.EncodeToString(sum[:4])
+			" stream_url_sha=" + hex.EncodeToString(sum[:4]) + " url_parts=" + urlPartsFingerprint(payload.SecureStreamURL)
 	}
 	return health, nil
 }
@@ -548,4 +549,30 @@ func healthFromMetrics(raw json.RawMessage) string {
 		return "poor"
 	}
 	return "good"
+}
+
+// urlPartsFingerprint describes an ingest URL for the log without revealing it: the last path segment
+// (the stream key) and each query parameter value as a 2-byte sha256 fingerprint, parameter names in
+// sorted order. Comparing two URLs part by part shows which component differs.
+func urlPartsFingerprint(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "unparsable"
+	}
+	fp := func(value string) string {
+		sum := sha256.Sum256([]byte(value))
+		return hex.EncodeToString(sum[:2])
+	}
+	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
+	parts := []string{"host=" + u.Host, "key=" + fp(segments[len(segments)-1])}
+	query := u.Query()
+	names := make([]string, 0, len(query))
+	for name := range query {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		parts = append(parts, name+"="+fp(query.Get(name)))
+	}
+	return strings.Join(parts, ",")
 }

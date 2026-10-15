@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestGetLiveVideoHealthReadsOnlyHealthFieldsAndNeverTheStreamURL(t *testing.T) {
@@ -112,5 +114,44 @@ func TestSilentAudioHealthStillRequiresUsableVideoAndAnAudioSignal(t *testing.T)
 				t.Fatalf("health = %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestGetLiveVideoHealthExplainsAnEmptyIngestForTheLog(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"live-a","status":"UNPUBLISHED","ingest_streams":{"data":[]}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL + "/v26.0", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.StreamHealth != "" || health.StreamHealthRaw != `no stream_health; status=UNPUBLISHED ingest_streams={"data":[]}` {
+		t.Fatalf("health=%+v", health)
+	}
+}
+
+func TestGetLiveVideoHealthDiagnosticTruncatesOnARuneBoundary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// 150 two-byte runes put the 200-byte cut inside a character.
+		_, _ = w.Write([]byte(`{"id":"live-a","status":"UNPUBLISHED","ingest_streams":{"data":[{"x":"` + strings.Repeat("é", 150) + `"}]}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL + "/v26.0", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(health.StreamHealthRaw) {
+		t.Fatalf("diagnostic is not valid UTF-8: %q", health.StreamHealthRaw)
 	}
 }

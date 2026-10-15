@@ -316,6 +316,15 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 	}
 	health := &LiveVideoHealth{ID: strings.TrimSpace(payload.ID), Status: strings.TrimSpace(payload.Status)}
 	health.StreamHealth, health.StreamHealthRaw = firstStreamHealth(payload.IngestStreams)
+	if health.StreamHealthRaw == "" {
+		// Diagnostics only (logged, never returned): what Facebook says when it reports no health at
+		// all, e.g. no ingest stream yet. The query asks for stream_health only, so no URL or key.
+		raw := strings.TrimSpace(string(payload.IngestStreams))
+		if len(raw) > 200 {
+			raw = strings.ToValidUTF8(raw[:200], "") // never leave half a multibyte character
+		}
+		health.StreamHealthRaw = "no stream_health; status=" + health.Status + " ingest_streams=" + raw
+	}
 	return health, nil
 }
 

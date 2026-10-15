@@ -59,6 +59,31 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	if _, ok := scriptSetProducts(set)[req.ProductID]; !ok {
 		return nil, domain.ErrValidation
 	}
+	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	client, ok := m.authoring.(merchantPartAuthoringClient)
+	if !ok {
+		return nil, domain.ErrAIRuntimeUnavailable
+	}
+	sum := sha256.Sum256([]byte(setID + "|" + req.ProductID + "|" + req.VersionID + "|" + fmt.Sprint(req.SegmentIndex) + "|" + req.IdempotencyKey))
+	key := "mp-" + hex.EncodeToString(sum[:])
+	body := map[string]any{"idempotency_key": key, "expected_version_id": req.VersionID}
+	record, _ := meta["merchant_part_generation_budget"].(map[string]any)
+	known := false
+	switch keys := record["keys"].(type) {
+	case map[string]any:
+		known = keys[key] == true
+	case map[string]bool:
+		known = keys[key]
+	}
+	// A reserved, source-scoped replay may read the original workflow even
+	// after it committed. Runtime validates its original source/index; an
+	// unknown stale operation still fails before any provider dispatch.
+	if known {
+		return client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, body)
+	}
 	items, _ := set["items"].(map[string]any)
 	item, _ := items[req.ProductID].(map[string]any)
 	if item["current_version_id"] != req.VersionID || item["state"] == "APPROVED" {
@@ -79,10 +104,6 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	if !found {
 		return nil, fmt.Errorf("%w: selected AI part is unavailable", domain.ErrValidation)
 	}
-	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
-	if err != nil {
-		return nil, err
-	}
 	binding, _ := meta[executioncontract.MerchantBindingKey].(map[string]any)
 	if binding["script_set_id"] == setID {
 		return nil, domain.ErrAIRuntimeInvalidTransition
@@ -100,16 +121,10 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	if err != nil {
 		return nil, err
 	}
-	client, ok := m.authoring.(merchantPartAuthoringClient)
-	if !ok {
-		return nil, domain.ErrAIRuntimeUnavailable
-	}
 	budget, ok := m.sessions.(merchantPartBudget)
 	if !ok {
 		return nil, domain.ErrAIRuntimeUnavailable
 	}
-	sum := sha256.Sum256([]byte(setID + "|" + req.ProductID + "|" + req.VersionID + "|" + fmt.Sprint(req.SegmentIndex) + "|" + req.IdempotencyKey))
-	key := "mp-" + hex.EncodeToString(sum[:])
 	reserved, err := budget.ReserveMerchantPartGeneration(ctx, tenantID, sessionID, setID, key, policy.PartRuns)
 	if err != nil {
 		return nil, err
@@ -125,9 +140,7 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 		}
 		return nil, domain.ErrMerchantPartGenerationLimit
 	}
-	return client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, map[string]any{
-		"idempotency_key": key, "expected_version_id": req.VersionID,
-	})
+	return client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, body)
 }
 
 func (m *merchantPreparationManager) GetPartWorkflow(ctx context.Context, tenantID, sessionID, productID, workflowID string) (map[string]any, error) {

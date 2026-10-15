@@ -64,6 +64,12 @@ func TestPartRepairValidatesSourceBeforeSpendingAndReusesRequest(t *testing.T) {
 	if rec["used"] != 1 {
 		t.Fatal("repeated click spent another allowance")
 	}
+	item := base.set["items"].(map[string]any)["zeta"].(map[string]any)
+	item["current_version_id"] = "v2" // repair committed but original response was lost
+	if _, err := m.RegeneratePart(ctx, "t1", "s1", req); err != nil {
+		t.Fatalf("known request must replay after commit: %v", err)
+	}
+	item["current_version_id"] = "v1"
 	req.VersionID = "old-version"
 	if _, err := m.RegeneratePart(ctx, "t1", "s1", req); !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) {
 		t.Fatal("stale source accepted")
@@ -71,7 +77,7 @@ func TestPartRepairValidatesSourceBeforeSpendingAndReusesRequest(t *testing.T) {
 	rec["used"] = 10
 	req.VersionID = "v1"
 	req.IdempotencyKey = "new-click"
-	if _, err := m.RegeneratePart(ctx, "t1", "s1", req); !errors.Is(err, domain.ErrMerchantPartGenerationLimit) || a.calls != 2 {
+	if _, err := m.RegeneratePart(ctx, "t1", "s1", req); !errors.Is(err, domain.ErrMerchantPartGenerationLimit) || a.calls != 3 {
 		t.Fatal("exhausted part budget reached provider")
 	}
 }

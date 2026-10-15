@@ -93,4 +93,22 @@ func TestAuthoringSettingsPostgres(t *testing.T) {
 	if _, err := settings.Exec(ctx, `DELETE FROM platform_authoring_policy_history`); err == nil {
 		t.Fatal("settings role erased audit history")
 	}
+	var login string
+	if err := settings.QueryRow(ctx, `SELECT current_user`).Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	// A non-inherited membership can still permit SET ROLE, even though all
+	// direct table privilege checks look safe.
+	if _, err := admin.Exec(ctx, `CREATE ROLE authoring_hidden_merchant NOLOGIN`); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Exec(ctx, `DROP ROLE authoring_hidden_merchant`)
+	grant := `GRANT authoring_hidden_merchant TO ` + login + ` WITH INHERIT FALSE, SET TRUE`
+	if _, err := admin.Exec(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Exec(ctx, `REVOKE authoring_hidden_merchant FROM `+login)
+	if err := validateSettingsRole(ctx, settings); err == nil {
+		t.Fatal("hidden SET ROLE membership accepted")
+	}
 }

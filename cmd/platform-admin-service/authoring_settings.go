@@ -21,6 +21,9 @@ func validateSettingsRole(ctx context.Context, p *pgxpool.Pool) error {
  SELECT NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
  AND current_user=session_user
  AND pg_has_role(current_user,'platform_admin_settings_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16),'USAGE')
+ AND NOT EXISTS (SELECT 1 FROM pg_roles x WHERE x.oid<>r.oid
+  AND x.rolname<>'platform_admin_settings_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)
+  AND pg_has_role(current_user,x.oid,'MEMBER'))
  AND NOT has_schema_privilege(current_user,'public','CREATE')
  AND NOT has_database_privilege(current_user,current_database(),'CREATE')
  AND has_table_privilege(current_user,'platform_authoring_policy','SELECT')

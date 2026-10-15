@@ -32,6 +32,21 @@ func generationBudgetUsed(meta map[string]any) int {
 	}
 }
 
+func reservedTarget(meta map[string]any) int {
+	rec, _ := meta["merchant_generation_budget"].(map[string]any)
+	target := 0
+	switch value := rec["target_seconds"].(type) {
+	case int:
+		target = value
+	case float64:
+		target = int(value)
+	}
+	if target < 60 || target > 1200 {
+		return 0
+	}
+	return target
+}
+
 func (m *merchantPreparationManager) authoringPolicy(ctx context.Context) (authoringpolicy.Policy, error) {
 	if m.opts.Policy != nil {
 		p, err := m.opts.Policy.AuthoringPolicy(ctx)
@@ -53,6 +68,9 @@ func (m *merchantPreparationManager) generationBudgetView(view, meta map[string]
 	view["remaining_generations"] = remaining
 	view["generation_limit"] = policy.FullRuns
 	view["target_duration_s"] = policy.TargetSeconds
+	if view["status"] == "running" && reservedTarget(meta) > 0 {
+		view["target_duration_s"] = reservedTarget(meta)
+	}
 	rec, _ := meta["merchant_part_generation_budget"].(map[string]any)
 	used := 0
 	switch value := rec["used"].(type) {
@@ -117,16 +135,25 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if !ok {
 		return nil, fmt.Errorf("%w: durable generation budget unavailable", domain.ErrAIRuntimeUnavailable)
 	}
-	reserved, err := budget.ReserveMerchantGeneration(ctx, tenantID, sessionID, setID, prev, requestKey, policy.FullRuns)
+	reserved, err := budget.ReserveMerchantGeneration(ctx, tenantID, sessionID, setID, prev, requestKey, policy.FullRuns, policy.TargetSeconds)
 	if err != nil {
 		return nil, err
 	}
 	if !reserved {
 		return nil, domain.ErrMerchantGenerationLimit
 	}
+	reservedMeta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	reservation, _ := reservedMeta["merchant_generation_budget"].(map[string]any)
+	target := reservedTarget(reservedMeta)
+	if reservation["request_key"] != requestKey || target == 0 {
+		return nil, domain.ErrAIRuntimeInvalidTransition
+	}
 	started, err := m.authoring.StartMerchantGeneration(ctx, setID, map[string]any{
 		"product_ids":       order,
-		"target_duration_s": policy.TargetSeconds,
+		"target_duration_s": target,
 		"ordered_units":     true,
 		"replace_existing":  true,
 		"idempotency_key":   requestKey,

@@ -38,7 +38,7 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 		}
 	}
 	race(func(i int) (bool, error) {
-		return repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fmt.Sprint("full-", i), 3)
+		return repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fmt.Sprint("full-", i), 3, 360)
 	}, 3)
 	race(func(i int) (bool, error) {
 		return repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", fmt.Sprint("part-", i), 10)
@@ -47,8 +47,12 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 	if err := admin.QueryRow(ctx, `SELECT metadata #>> '{merchant_generation_budget,request_key}', (SELECT key FROM jsonb_object_keys(metadata #> '{merchant_part_generation_budget,keys}') AS key LIMIT 1) FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&fullKey, &partKey); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fullKey, 3); err != nil || !ok {
+	if ok, err := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fullKey, 3, 420); err != nil || !ok {
 		t.Fatal("full replay lost")
+	}
+	var target int
+	if err := admin.QueryRow(ctx, `SELECT (metadata #>> '{merchant_generation_budget,target_seconds}')::int FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&target); err != nil || target != 360 {
+		t.Fatal("replay changed reserved duration")
 	}
 	if ok, err := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", partKey, 10); err != nil || !ok {
 		t.Fatal("part replay lost")
@@ -59,7 +63,7 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 	if _, err := admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata=metadata || '{"merchant_preparation":{"script_set_id":"set-B"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-B", "", "new-set", 3); ok {
+	if ok, _ := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-B", "", "new-set", 3, 360); ok {
 		t.Fatal("new set reset full budget")
 	}
 	if ok, _ := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-B", "new-part", 10); ok {

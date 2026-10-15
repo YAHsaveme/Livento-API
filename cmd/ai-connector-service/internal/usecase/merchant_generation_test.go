@@ -21,6 +21,7 @@ type generationAuthoring struct {
 	cancels   int
 	batchStat string
 	getErr    error
+	startErr  error
 	mu        sync.Mutex
 }
 
@@ -41,7 +42,33 @@ func (a *generationAuthoring) StartMerchantGeneration(_ context.Context, setID s
 	}
 	a.starts = append(a.starts, req)
 	a.batchStat = "running"
+	if a.startErr != nil {
+		return nil, a.startErr
+	}
 	return map[string]any{"batch_id": fmt.Sprintf("batch-%d", len(a.starts)), "status": "queued"}, nil
+}
+
+func TestGenerationRetryPinsReservedTargetAcrossPolicyChange(t *testing.T) {
+	m, auth, repo := newGenerationManager(t, nil)
+	auth.startErr = errors.New("lost response")
+	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err == nil {
+		t.Fatal("expected lost response")
+	}
+	m.opts.GenerationTargetSeconds = 420
+	auth.startErr = nil
+	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(auth.starts) != 2 || auth.starts[1]["target_duration_s"] != 360 || auth.starts[0]["idempotency_key"] != auth.starts[1]["idempotency_key"] {
+		t.Fatal("ambiguous retry changed request payload")
+	}
+	if generationBudgetUsed(repo.session.Metadata) != 1 {
+		t.Fatal("retry spent twice")
+	}
+	view, err := m.GetGeneration(context.Background(), "t1", "s1")
+	if err != nil || view["target_duration_s"] != 360 {
+		t.Fatal("running view lost pinned target")
+	}
 }
 
 func (a *generationAuthoring) GetMerchantGeneration(_ context.Context, setID, batchID string) (map[string]any, error) {
@@ -146,7 +173,7 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 	}
 }
 
-func (r *memoryRuntimeControlRepo) ReserveMerchantGeneration(_ context.Context, _, _, setID, prev, key string, limit int) (bool, error) {
+func (r *memoryRuntimeControlRepo) ReserveMerchantGeneration(_ context.Context, _, _, setID, prev, key string, limit, targetSeconds int) (bool, error) {
 	meta := r.session.Metadata
 	prep, _ := meta["merchant_preparation"].(map[string]any)
 	if prep["script_set_id"] != setID || storedBatchID(meta, setID) != prev {
@@ -160,7 +187,7 @@ func (r *memoryRuntimeControlRepo) ReserveMerchantGeneration(_ context.Context, 
 	if used >= limit {
 		return false, nil
 	}
-	meta["merchant_generation_budget"] = map[string]any{"request_key": key, "used": used + 1}
+	meta["merchant_generation_budget"] = map[string]any{"request_key": key, "used": used + 1, "target_seconds": targetSeconds}
 	return true, nil
 }
 

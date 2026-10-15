@@ -114,3 +114,22 @@ func TestSilentAudioHealthStillRequiresUsableVideoAndAnAudioSignal(t *testing.T)
 		})
 	}
 }
+
+func TestGetLiveVideoHealthExplainsAnEmptyIngestForTheLog(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"live-a","status":"UNPUBLISHED","ingest_streams":{"data":[]}}`))
+	}))
+	defer server.Close()
+	client, err := NewClient(Config{BaseURL: server.URL + "/v26.0", HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if health.StreamHealth != "" || health.StreamHealthRaw != `no stream_health; status=UNPUBLISHED ingest_streams={"data":[]}` {
+		t.Fatalf("health=%+v", health)
+	}
+}

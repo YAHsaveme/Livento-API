@@ -46,6 +46,13 @@ func (u *streamUsecase) GetSessionReadiness(ctx context.Context, tenantID, sessi
 	if !eligible {
 		view.Blockers = append(view.Blockers, "session_not_ready")
 	}
+	if gate, ok := u.options.MediaGate.(interface {
+		MediaBlocker(ctx context.Context, tenantID, sessionID string) string
+	}); ok && session.Platform == domain.PlatformFacebook && !eligible {
+		if reason := gate.MediaBlocker(ctx, tenantID, sessionID); reason != "" {
+			view.Blockers = append(view.Blockers, reason)
+		}
+	}
 	view.DependencyReady = eligible && gatePasses
 	// Media readiness is claimed only from the API-produced P0-FB-010 evidence for
 	// the CURRENT generation (the same MediaReadyGeneration that READY and GoLive

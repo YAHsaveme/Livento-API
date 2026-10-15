@@ -640,14 +640,27 @@ func TestCleanupOnEndStopsEgressThenEndsPublishedLiveOnceAndLeavesOutcome(t *tes
 	}
 }
 
-func TestCleanupDoesNotEndAnUnpublishedLive(t *testing.T) {
+func TestCleanupEndsAnUnpublishedLive(t *testing.T) {
 	h := newJoinHarness(t)
 	h.toReady()
 	h.setStatus(domain.StatusCanceled)
 	h.tick()
 	row := h.repo.only(t)
-	if row.Cleanup.Refs["platform_live"] != "not_published" || h.platform.endCalls != 0 || row.State != domain.MediaStateCleaned {
+	if row.Cleanup.Refs["platform_live"] != "ended" || h.platform.endCalls != 1 || row.State != domain.MediaStateCleaned {
 		t.Fatalf("cleanup=%+v ends=%d", row.Cleanup, h.platform.endCalls)
+	}
+}
+
+// Ending a never-published Live is best effort: a Facebook failure must not block the cleanup.
+func TestCleanupUnpublishedLiveEndFailureDoesNotBlock(t *testing.T) {
+	h := newJoinHarness(t)
+	h.toReady()
+	h.platform.endErr = errBoom
+	h.setStatus(domain.StatusCanceled)
+	h.tick()
+	row := h.repo.only(t)
+	if row.Cleanup.Refs["platform_live"] != "not_published" || row.State != domain.MediaStateCleaned {
+		t.Fatalf("cleanup=%+v state=%s", row.Cleanup, row.State)
 	}
 }
 
@@ -656,6 +669,7 @@ func TestCleanupRetriesBoundedThenFailsWithoutRewritingOutcome(t *testing.T) {
 	h := newJoinHarness(t)
 	h.toReady()
 	h.lk.stopErr = errBoom
+	h.platform.endErr = errBoom // best-effort end of the unpublished Live fails: still "not_published"
 	h.setStatus(domain.StatusFailed)
 	for i := 0; i < 2; i++ {
 		_ = h.join.ProcessSession(context.Background(), testTenant, testSession)
@@ -778,5 +792,19 @@ func TestMediaJoinEndedEgressDuringIngestCheckRestartsFromAvatarWait(t *testing.
 	h.tick() // observes the ended egress, goes back and starts a fresh one in the same tick
 	if h.egress.calls != 2 {
 		t.Fatalf("egress starts=%d, want a fresh egress after the ended one", h.egress.calls)
+	}
+}
+
+func TestMediaBlockerNamesAnIngestFacebookCannotSee(t *testing.T) {
+	h := newJoinHarness(t, func(h *joinHarness) { h.platform.health = domain.MediaLiveHealth{} })
+	h.tick()
+	if got := h.join.MediaBlocker(context.Background(), testTenant, testSession); got != "" {
+		t.Fatalf("blocker %q right after ingest_check began", got)
+	}
+	h.clock.Advance(61 * time.Second)
+	h.lk.setEgress("EG_1", lkproto.EgressStatus_EGRESS_ACTIVE, lkproto.StreamInfo_ACTIVE)
+	h.tick()
+	if got := h.join.MediaBlocker(context.Background(), testTenant, testSession); got != "facebook_ingest_not_received" {
+		t.Fatalf("blocker %q, want facebook_ingest_not_received", got)
 	}
 }

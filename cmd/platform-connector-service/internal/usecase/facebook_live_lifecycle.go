@@ -344,7 +344,7 @@ func facebookLiveBindingStateForProviderStatus(providerStatus string) (string, b
 		return domain.FacebookLiveBindingStateBound, true
 	case "LIVE", "LIVE_NOW":
 		return domain.FacebookLiveBindingStatePublished, true
-	case "VOD":
+	case "VOD", "LIVE_STOPPED": // LIVE_STOPPED: Facebook's own status once a Live has been stopped
 		return domain.FacebookLiveBindingStateEnded, true
 	default:
 		return "", false

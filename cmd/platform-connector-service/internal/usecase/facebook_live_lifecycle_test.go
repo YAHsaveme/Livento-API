@@ -561,3 +561,11 @@ func TestFacebookLiveLifecycleCreateFollowUpResultHandling(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveStoppedIsAnEndedFacebookLive(t *testing.T) {
+	for _, status := range []string{"VOD", "LIVE_STOPPED", "live_stopped"} {
+		if state, ok := facebookLiveBindingStateForProviderStatus(status); !ok || state != domain.FacebookLiveBindingStateEnded {
+			t.Fatalf("%s -> %q ok=%v, want ended", status, state, ok)
+		}
+	}
+}

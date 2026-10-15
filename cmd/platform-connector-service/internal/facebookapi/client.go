@@ -321,7 +321,7 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 		// all, e.g. no ingest stream yet. The query asks for stream_health only, so no URL or key.
 		raw := strings.TrimSpace(string(payload.IngestStreams))
 		if len(raw) > 200 {
-			raw = raw[:200]
+			raw = strings.ToValidUTF8(raw[:200], "") // never leave half a multibyte character
 		}
 		health.StreamHealthRaw = "no stream_health; status=" + health.Status + " ingest_streams=" + raw
 	}

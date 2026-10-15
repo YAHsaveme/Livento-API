@@ -762,3 +762,17 @@ func TestLastObservedOKAdvancesOnlyOnPositiveObservation(t *testing.T) {
 		t.Fatalf("failed observation moved last_ok: media=%v platform=%v", lastOK("media"), lastOK("platform"))
 	}
 }
+
+func TestMediaJoinEndedEgressDuringIngestCheckRestartsFromAvatarWait(t *testing.T) {
+	h := newJoinHarness(t, func(h *joinHarness) { h.platform.health = domain.MediaLiveHealth{StreamHealth: "bad"} })
+	h.tick()
+	if h.repo.only(t).State != domain.MediaStateIngestCheck {
+		t.Fatalf("state=%s", h.repo.only(t).State)
+	}
+	h.lk.setEgress("EG_1", lkproto.EgressStatus_EGRESS_COMPLETE, lkproto.StreamInfo_FINISHED)
+	h.tick()
+	row := h.repo.only(t)
+	if row.EgressID != "" || row.State == domain.MediaStateIngestCheck {
+		t.Fatalf("stuck on a dead egress: state=%s egress=%q", row.State, row.EgressID)
+	}
+}

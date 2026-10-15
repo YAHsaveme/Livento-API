@@ -416,6 +416,18 @@ func (j *P0MediaJoin) stepIngest(ctx context.Context, row *domain.P0MediaSession
 		j.blocker(row, "binding_not_bound")
 		return
 	}
+	// An egress that ended (room closed, source gone) can never make the ingest healthy; go back so
+	// the avatar is re-observed and a fresh egress started instead of waiting on health forever.
+	switch state, err := j.egressState(ctx, row); {
+	case err != nil:
+		j.blockerErr(row, "livekit_unavailable", err, true)
+		return
+	case state == egressGone:
+		row.EgressID = ""
+		j.setState(row, domain.MediaStateAvatarWait)
+		j.blocker(row, "egress_not_active")
+		return
+	}
 	health, err := j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
 	if err != nil {
 		j.blockerErr(row, "ingest_unavailable", err, false)

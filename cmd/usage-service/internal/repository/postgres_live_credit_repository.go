@@ -512,13 +512,22 @@ ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
 
 func (t *liveCreditTx) EntryByKey(ctx context.Context, tenantID, key string) (*usecase.LiveCreditEntry, error) {
 	var e usecase.LiveCreditEntry
+	var basis []byte
 	err := t.tx.QueryRow(ctx, `
-SELECT entry_kind, direction, amount_ms, reason_code, actor_id, idempotency_key FROM live_credit_ledger_entries
- WHERE tenant_id = $1 AND idempotency_key = $2`, tenantID, key).Scan(&e.Kind, &e.Direction, &e.AmountMS, &e.ReasonCode, &e.ActorID, &e.IdempotencyKey)
+SELECT entry_kind, direction, amount_ms, reason_code, actor_id, idempotency_key, basis FROM live_credit_ledger_entries
+ WHERE tenant_id = $1 AND idempotency_key = $2`, tenantID, key).Scan(&e.Kind, &e.Direction, &e.AmountMS, &e.ReasonCode, &e.ActorID, &e.IdempotencyKey, &basis)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	return &e, err
+	if err != nil {
+		return nil, err
+	}
+	if len(basis) > 0 {
+		if err := json.Unmarshal(basis, &e.Basis); err != nil {
+			return nil, err
+		}
+	}
+	return &e, nil
 }
 
 func (t *liveCreditTx) Balance(ctx context.Context) (int64, int64, error) {

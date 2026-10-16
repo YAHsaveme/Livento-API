@@ -250,28 +250,94 @@ func (s *LiveCreditLeases) RecordLiveness(ctx context.Context, id domain.LiveCre
 	})
 }
 
-// Grant records a test entitlement (H2): an auditable grant entry with the acting principal and
-// the reason. There is no plan catalog and no ConsumeEntitlement. The key makes a retry idempotent.
-func (s *LiveCreditLeases) Grant(ctx context.Context, tenantID string, amountMS int64, actor, reason, key string) (balanceMS int64, replayed bool, err error) {
+// Grant source labels recorded in the ledger basis. A purchase and an admin grant carry a
+// mandatory reference (order id / command id) and a key namespace so the two callers can never
+// collide with each other or with a test grant.
+const (
+	GrantSourceTest      = "test_grant"
+	GrantSourcePurchase  = "purchase"
+	GrantSourceAdmin     = "admin_grant"
+	grantKeyPurchasePref = "order:"
+	grantKeyAdminPref    = "admin:"
+)
+
+// GrantInput is one credit grant. BasisSource defaults to test_grant (the original H2 behaviour).
+type GrantInput struct {
+	TenantID    string
+	AmountMS    int64
+	Actor       string
+	Reason      string
+	Key         string
+	BasisSource string
+	BasisRef    string
+}
+
+// validateGrant normalizes and checks a grant. The 365-day cap bounds a single grant's amount; it
+// is not an expiry policy (credit does not expire).
+func validateGrant(in GrantInput) (GrantInput, error) {
 	const maxGrantMS = int64(365 * 24 * 60 * 60 * 1000)
-	if _, perr := uuid.Parse(tenantID); perr != nil || amountMS <= 0 || amountMS > maxGrantMS ||
-		strings.TrimSpace(actor) == "" || strings.TrimSpace(reason) == "" || strings.TrimSpace(key) == "" || len(key) > 200 {
-		return 0, false, ErrLiveCreditInvalid
+	if _, perr := uuid.Parse(in.TenantID); perr != nil || in.AmountMS <= 0 || in.AmountMS > maxGrantMS ||
+		strings.TrimSpace(in.Actor) == "" || strings.TrimSpace(in.Reason) == "" ||
+		strings.TrimSpace(in.Key) == "" || len(in.Key) > 200 {
+		return in, ErrLiveCreditInvalid
 	}
-	tenantID = strings.ToLower(tenantID)
-	entry := LiveCreditEntry{Kind: "grant", Direction: "credit", AmountMS: amountMS, ReasonCode: reason, ActorID: actor,
-		IdempotencyKey: "grant:" + key, Basis: map[string]any{"source": "test_grant"}}
-	err = s.store.InTenantTx(ctx, tenantID, func(tx LiveCreditTx) error {
-		inserted, err := tx.InsertEntry(ctx, tenantID, entry)
+	in.TenantID = strings.ToLower(in.TenantID)
+	if in.BasisSource == "" {
+		in.BasisSource = GrantSourceTest
+	}
+	ref := strings.TrimSpace(in.BasisRef)
+	in.BasisRef = ref
+	switch in.BasisSource {
+	case GrantSourceTest:
+		// A test grant may not squat on the purchase / admin key namespaces.
+		if ref != "" || strings.HasPrefix(in.Key, grantKeyPurchasePref) || strings.HasPrefix(in.Key, grantKeyAdminPref) {
+			return in, ErrLiveCreditInvalid
+		}
+	case GrantSourcePurchase:
+		if ref == "" || len(ref) > 200 || !strings.HasPrefix(in.Key, grantKeyPurchasePref) {
+			return in, ErrLiveCreditInvalid
+		}
+	case GrantSourceAdmin:
+		if ref == "" || len(ref) > 200 || !strings.HasPrefix(in.Key, grantKeyAdminPref) {
+			return in, ErrLiveCreditInvalid
+		}
+	default:
+		return in, ErrLiveCreditInvalid
+	}
+	return in, nil
+}
+
+// Grant records a test entitlement (H2): an auditable grant entry with the acting principal and
+// the reason. The key makes a retry idempotent.
+func (s *LiveCreditLeases) Grant(ctx context.Context, tenantID string, amountMS int64, actor, reason, key string) (balanceMS int64, replayed bool, err error) {
+	return s.GrantWithBasis(ctx, GrantInput{TenantID: tenantID, AmountMS: amountMS, Actor: actor, Reason: reason, Key: key})
+}
+
+// GrantWithBasis is Grant with an explicit, validated basis (purchase / admin_grant / test_grant).
+// A replay with the same key must match amount, actor, reason AND basis; anything else conflicts.
+func (s *LiveCreditLeases) GrantWithBasis(ctx context.Context, in GrantInput) (balanceMS int64, replayed bool, err error) {
+	in, err = validateGrant(in)
+	if err != nil {
+		return 0, false, err
+	}
+	basis := map[string]any{"source": in.BasisSource}
+	if in.BasisRef != "" {
+		basis["ref"] = in.BasisRef
+	}
+	entry := LiveCreditEntry{Kind: "grant", Direction: "credit", AmountMS: in.AmountMS, ReasonCode: in.Reason, ActorID: in.Actor,
+		IdempotencyKey: "grant:" + in.Key, Basis: basis}
+	err = s.store.InTenantTx(ctx, in.TenantID, func(tx LiveCreditTx) error {
+		inserted, err := tx.InsertEntry(ctx, in.TenantID, entry)
 		if err != nil {
 			return err
 		}
 		if !inserted {
-			prior, err := tx.EntryByKey(ctx, tenantID, entry.IdempotencyKey)
+			prior, err := tx.EntryByKey(ctx, in.TenantID, entry.IdempotencyKey)
 			if err != nil {
 				return err
 			}
-			if prior == nil || prior.AmountMS != amountMS || prior.ActorID != actor || prior.ReasonCode != reason {
+			if prior == nil || prior.AmountMS != in.AmountMS || prior.ActorID != in.Actor || prior.ReasonCode != in.Reason ||
+				!sameGrantBasis(prior.Basis, basis) {
 				return ErrLiveCreditConflict
 			}
 			replayed = true
@@ -281,6 +347,16 @@ func (s *LiveCreditLeases) Grant(ctx context.Context, tenantID string, amountMS 
 		return err
 	})
 	return balanceMS, replayed, err
+}
+
+// sameGrantBasis compares the two recorded basis fields. A ledger row written before basis refs
+// existed carries only {"source":"test_grant"}.
+func sameGrantBasis(prior, want map[string]any) bool {
+	str := func(m map[string]any, k string) string {
+		v, _ := m[k].(string)
+		return v
+	}
+	return str(prior, "source") == str(want, "source") && str(prior, "ref") == str(want, "ref")
 }
 
 // Summary is the tenant's read-only Live Credit view: exact milliseconds, no credit number (H1).

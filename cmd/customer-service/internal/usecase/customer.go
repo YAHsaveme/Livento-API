@@ -10,6 +10,7 @@ import (
 	"net/mail"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,21 +29,65 @@ type Config struct {
 	PublicWebURL string
 	PublicAPIURL string
 	CheckoutTTL  time.Duration
+	// CheckoutProviders lists the providers that may create NEW checkouts. A provider missing here
+	// is still verified and settled for links it already issued: switching a provider off must
+	// never strand a customer who already paid.
+	CheckoutProviders map[string]bool
+
+	GrantMaxAttempts  int           // attempts before a grant is parked as failed (default 8)
+	GrantRetryBase    time.Duration // first retry delay, doubled per attempt (default 30s)
+	GrantRetryMax     time.Duration // cap of the retry delay (default 15m)
+	ReconcileWindow   time.Duration // how far back unsettled orders are checked (default 7 days)
+	ReconcileMinGap   time.Duration // minimum time between two checks of one order (default 2m)
+	WorkerInterval    time.Duration // tick of the background worker (default 15s)
+	GrantClaimTimeout time.Duration // lease on a claimed grant (default 60s)
 }
 
 type CustomerUsecase struct {
 	repository domain.Repository
 	assistant  domain.Assistant
-	payment    domain.PaymentProvider
+	providers  map[string]domain.PaymentProvider
 	notifier   domain.InquiryNotifier
+	credits    domain.CreditGranter
 	config     Config
 }
 
-func NewCustomerUsecase(repository domain.Repository, assistant domain.Assistant, payment domain.PaymentProvider, notifier domain.InquiryNotifier, config Config) *CustomerUsecase {
+// NewCustomerUsecase wires the payment providers by name (momo, payos).
+func NewCustomerUsecase(repository domain.Repository, assistant domain.Assistant, providers map[string]domain.PaymentProvider, notifier domain.InquiryNotifier, config Config) *CustomerUsecase {
 	if config.CheckoutTTL <= 0 {
 		config.CheckoutTTL = 15 * time.Minute
 	}
-	return &CustomerUsecase{repository: repository, assistant: assistant, payment: payment, notifier: notifier, config: config}
+	if config.GrantMaxAttempts <= 0 {
+		config.GrantMaxAttempts = 8
+	}
+	if config.GrantRetryBase <= 0 {
+		config.GrantRetryBase = 30 * time.Second
+	}
+	if config.GrantRetryMax <= 0 {
+		config.GrantRetryMax = 15 * time.Minute
+	}
+	if config.ReconcileWindow <= 0 {
+		config.ReconcileWindow = 7 * 24 * time.Hour
+	}
+	if config.ReconcileMinGap <= 0 {
+		config.ReconcileMinGap = 2 * time.Minute
+	}
+	if config.WorkerInterval <= 0 {
+		config.WorkerInterval = 15 * time.Second
+	}
+	if config.GrantClaimTimeout <= 0 {
+		config.GrantClaimTimeout = 60 * time.Second
+	}
+	if providers == nil {
+		providers = map[string]domain.PaymentProvider{}
+	}
+	return &CustomerUsecase{repository: repository, assistant: assistant, providers: providers, notifier: notifier, config: config}
+}
+
+// WithCreditGranter installs the Live Credit delivery client (usage-service).
+func (u *CustomerUsecase) WithCreditGranter(granter domain.CreditGranter) *CustomerUsecase {
+	u.credits = granter
+	return u
 }
 
 func (u *CustomerUsecase) ListPlans(ctx context.Context) ([]domain.ServicePlan, error) {
@@ -229,7 +274,8 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	if input.Provider == "" {
 		input.Provider = domain.PaymentProviderMoMo
 	}
-	if input.Provider != domain.PaymentProviderMoMo || u.payment == nil || !u.payment.Enabled() {
+	provider, ok := u.providers[input.Provider]
+	if !ok || provider == nil || !provider.Enabled() || !u.checkoutAllowed(input.Provider) {
 		return nil, domain.ErrProviderDisabled
 	}
 	allowed, err := u.repository.CheckTenantMembership(ctx, tenantID, userID)
@@ -241,7 +287,9 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	}
 	existing, err := u.repository.GetPaymentOrderByIdempotency(ctx, tenantID, idempotencyKey)
 	if err == nil {
-		if existing.Status == domain.PaymentFailed || existing.CheckoutURL == "" {
+		// A failed, expired or cancelled order has no usable link: the client starts over with a new key.
+		if existing.Status == domain.PaymentFailed || existing.Status == domain.PaymentExpired ||
+			existing.Status == domain.PaymentCancelled || existing.CheckoutURL == "" {
 			return nil, domain.ErrInvalidInput
 		}
 		return checkoutFromOrder(existing), nil
@@ -257,45 +305,114 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 		return nil, domain.ErrInvalidInput
 	}
 	now := time.Now().UTC()
-	providerOrderID := "LIVENTO" + strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", ""))[:24]
+	providerOrderID, err := u.newProviderOrderID(ctx, input.Provider)
+	if err != nil {
+		return nil, err
+	}
+	orderID := uuid.NewString()
 	order := &domain.PaymentOrder{
-		TenantID: tenantID, UserID: userID, PlanID: plan.ID, PlanCode: plan.Code,
+		ID: orderID, TenantID: tenantID, UserID: userID, PlanID: plan.ID, PlanCode: plan.Code,
 		Provider: input.Provider, ProviderOrderID: providerOrderID, IdempotencyKey: idempotencyKey,
 		AmountVND: plan.AmountVND, ExpiresAt: now.Add(u.config.CheckoutTTL),
+		PlanCatalogVersion: plan.CatalogVersion,
+	}
+	// The credit this purchase delivers is frozen on the order NOW (never re-read from the plan),
+	// with a fixed grant key and reason, so every retry sends exactly the same grant.
+	if plan.LiveCreditMinutes != nil && *plan.LiveCreditMinutes > 0 {
+		order.CreditGrantMS = int64(*plan.LiveCreditMinutes) * 60_000
+		order.GrantKey = "order:" + orderID
+		order.GrantReason = "plan purchase: " + plan.Code
 	}
 	if err := u.repository.CreatePaymentOrder(ctx, order); err != nil {
 		return nil, err
 	}
 	redirectURL, err := addQuery(u.config.PublicWebURL+"/thanh-toan/ket-qua", "livento_order_id", order.ID)
-	if err != nil || !isHTTPSURL(redirectURL) || !isHTTPSURL(u.config.PublicAPIURL) {
+	cancelURL, cancelErr := addQuery(u.config.PublicWebURL+"/thanh-toan/ket-qua", "livento_order_id", order.ID)
+	if cancelErr == nil {
+		cancelURL, cancelErr = addQuery(cancelURL, "status", "cancel")
+	}
+	if err != nil || cancelErr != nil || !isHTTPSURL(redirectURL) || !isHTTPSURL(u.config.PublicAPIURL) {
 		_ = u.repository.SetPaymentFailed(ctx, order.ID)
 		return nil, domain.ErrInvalidInput
 	}
-	checkoutURL, err := u.payment.CreateCheckout(ctx, domain.PaymentRequest{
+	link, err := provider.CreateCheckout(ctx, domain.PaymentRequest{
 		OrderID: providerOrderID, RequestID: uuid.NewString(), AmountVND: plan.AmountVND,
-		OrderInfo: "LIVENTO - " + plan.Name, RedirectURL: redirectURL,
-		IPNURL: strings.TrimRight(u.config.PublicAPIURL, "/") + "/api/v1/customer/payments/momo/ipn",
+		OrderInfo: "LIVENTO - " + plan.Name, RedirectURL: redirectURL, CancelURL: cancelURL,
+		IPNURL:    strings.TrimRight(u.config.PublicAPIURL, "/") + "/api/v1/customer/payments/" + input.Provider + "/ipn",
+		ExpiresAt: order.ExpiresAt,
 	})
 	if err != nil {
 		_ = u.repository.SetPaymentFailed(ctx, order.ID)
 		return nil, err
 	}
-	order.CheckoutURL = checkoutURL
-	if err := u.repository.SetPaymentCheckout(ctx, order.ID, checkoutURL); err != nil {
+	order.CheckoutURL = link.URL
+	if err := u.repository.SetPaymentCheckout(ctx, order.ID, link.URL, link.PaymentLinkID); err != nil {
 		return nil, err
 	}
 	return checkoutFromOrder(order), nil
 }
 
-func (u *CustomerUsecase) HandleMoMoCallback(ctx context.Context, payload []byte) (*domain.PaymentOrder, error) {
-	if u.payment == nil {
+func (u *CustomerUsecase) checkoutAllowed(provider string) bool {
+	if u.config.CheckoutProviders == nil {
+		return true
+	}
+	return u.config.CheckoutProviders[provider]
+}
+
+// newProviderOrderID returns the provider-side order id: a unique decimal orderCode for PayOS
+// (it must be an integer), an opaque string for MoMo.
+func (u *CustomerUsecase) newProviderOrderID(ctx context.Context, provider string) (string, error) {
+	if provider == domain.PaymentProviderPayOS {
+		code, err := u.repository.NextPayOSOrderCode(ctx)
+		if err != nil {
+			return "", err
+		}
+		return strconv.FormatInt(code, 10), nil
+	}
+	return "LIVENTO" + strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", ""))[:24], nil
+}
+
+// HandleCallback verifies and applies one provider callback. A successful payment is first
+// CONFIRMED with the provider when the provider supports lookups (so a forged or replayed
+// envelope cannot settle an order), then settles the order once; the credit grant follows.
+func (u *CustomerUsecase) HandleCallback(ctx context.Context, providerName string, payload []byte) (*domain.SettlementResult, error) {
+	provider, ok := u.providers[providerName]
+	if !ok || provider == nil {
 		return nil, domain.ErrProviderDisabled
 	}
-	callback, err := u.payment.ParseAndVerifyCallback(payload)
+	callback, err := provider.ParseAndVerifyCallback(payload)
 	if err != nil {
 		return nil, err
 	}
-	return u.repository.ApplyPaymentCallback(ctx, *callback)
+	if callback.ResultCode == 0 {
+		if lookup, ok := provider.(domain.PaymentLookup); ok {
+			confirmed, err := lookup.LookupPayment(ctx, callback.ProviderOrderID)
+			if err != nil || confirmed == nil || !confirmed.Paid || confirmed.AmountVND != callback.AmountVND {
+				return nil, domain.ErrPaymentUnconfirmed
+			}
+		}
+	}
+	result, err := u.repository.ApplyPaymentCallback(ctx, *callback)
+	if errors.Is(err, domain.ErrNotFound) && providerName == domain.PaymentProviderPayOS {
+		// A correctly signed callback for no known order is the provider's webhook probe.
+		return nil, domain.ErrIgnoredCallback
+	}
+	if err != nil {
+		return nil, err
+	}
+	if result.Settled {
+		u.deliverCreditBestEffort(ctx, result.Order)
+	}
+	return result, nil
+}
+
+// HandleMoMoCallback is kept for the MoMo IPN route.
+func (u *CustomerUsecase) HandleMoMoCallback(ctx context.Context, payload []byte) (*domain.PaymentOrder, error) {
+	result, err := u.HandleCallback(ctx, domain.PaymentProviderMoMo, payload)
+	if err != nil {
+		return nil, err
+	}
+	return result.Order, nil
 }
 
 func (u *CustomerUsecase) GetPaymentOrder(ctx context.Context, tenantID, userID, orderID string) (*domain.PaymentOrder, error) {

@@ -77,7 +77,15 @@ type momoCreateResponse struct {
 	PayURL     string `json:"payUrl"`
 }
 
-func (m *MoMo) CreateCheckout(ctx context.Context, request domain.PaymentRequest) (string, error) {
+func (m *MoMo) CreateCheckout(ctx context.Context, request domain.PaymentRequest) (domain.CheckoutLink, error) {
+	url, err := m.createCheckoutURL(ctx, request)
+	if err != nil {
+		return domain.CheckoutLink{}, err
+	}
+	return domain.CheckoutLink{URL: url}, nil
+}
+
+func (m *MoMo) createCheckoutURL(ctx context.Context, request domain.PaymentRequest) (string, error) {
 	if !m.Enabled() {
 		return "", domain.ErrProviderDisabled
 	}
@@ -199,6 +207,7 @@ func (m *MoMo) ParseAndVerifyCallback(payload []byte) (*domain.PaymentCallback, 
 		return nil, domain.ErrInvalidSignature
 	}
 	return &domain.PaymentCallback{
+		Provider:              domain.PaymentProviderMoMo,
 		EventKey:              event.RequestID + ":" + strconv.FormatInt(event.TransID, 10) + ":" + strconv.Itoa(event.ResultCode),
 		ProviderOrderID:       event.OrderID,
 		ProviderTransactionID: strconv.FormatInt(event.TransID, 10),

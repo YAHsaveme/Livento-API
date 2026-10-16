@@ -20,6 +20,7 @@ import (
 type LiveCreditApplication interface {
 	IssueLease(context.Context, usecase.LeaseRequest) (usecase.LeaseDecision, error)
 	Grant(ctx context.Context, tenantID string, amountMS int64, actor, reason, key string) (int64, bool, error)
+	GrantWithBasis(ctx context.Context, in usecase.GrantInput) (int64, bool, error)
 	Summary(context.Context, string) (usecase.LiveCreditSummary, error)
 	RecordLiveness(ctx context.Context, id domain.LiveCreditIdentity, observedAt time.Time) error
 }
@@ -120,6 +121,10 @@ type grantRequestDTO struct {
 	ActorID  string `json:"actor_id"`
 	Reason   string `json:"reason"`
 	GrantKey string `json:"grant_key"`
+	// BasisSource is purchase | admin_grant | test_grant (default test_grant); purchase and
+	// admin_grant require BasisRef and a key in their own namespace (order: / admin:).
+	BasisSource string `json:"basis_source"`
+	BasisRef    string `json:"basis_ref"`
 }
 
 // Grant records an auditable test entitlement (H2). The actor and reason are mandatory.
@@ -132,7 +137,8 @@ func (h *LiveCreditHandler) Grant(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusBadRequest, "LIVE_CREDIT_INVALID", "Invalid grant request.")
 		return
 	}
-	balance, replayed, err := h.service.Grant(r.Context(), in.TenantID, in.AmountMS, in.ActorID, in.Reason, in.GrantKey)
+	balance, replayed, err := h.service.GrantWithBasis(r.Context(), usecase.GrantInput{TenantID: in.TenantID, AmountMS: in.AmountMS,
+		Actor: in.ActorID, Reason: in.Reason, Key: in.GrantKey, BasisSource: in.BasisSource, BasisRef: in.BasisRef})
 	if err != nil {
 		h.writeError(w, r, err)
 		return

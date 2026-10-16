@@ -103,6 +103,8 @@ data:
   MOMO_ENDPOINT: "https://test-payment.momo.vn/v2/gateway/api/create"
   MOMO_REQUEST_TYPE: "captureWallet"
   PAYMENT_CHECKOUT_TTL: "15m"
+  PAYOS_ENABLED: "false"
+  PAYOS_ENDPOINT: "https://api-merchant.payos.vn"
   PLATFORM_EVENT_SIMULATOR_ENABLED: "false"
   COMMENT_DISPATCHER_ENABLED: "true"
   COMMENT_DISPATCHER_BATCH_SIZE: "16"

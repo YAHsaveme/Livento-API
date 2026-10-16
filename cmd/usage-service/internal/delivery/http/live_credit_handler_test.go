@@ -25,6 +25,7 @@ type liveCreditStub struct {
 	decision usecase.LeaseDecision
 	err      error
 	grants   int
+	grantIn  usecase.GrantInput
 	liveness []time.Time
 	liveID   domain.LiveCreditIdentity
 }
@@ -41,6 +42,11 @@ func (s *liveCreditStub) IssueLease(_ context.Context, r usecase.LeaseRequest) (
 }
 func (s *liveCreditStub) Grant(context.Context, string, int64, string, string, string) (int64, bool, error) {
 	s.grants++
+	return 5000, false, s.err
+}
+func (s *liveCreditStub) GrantWithBasis(_ context.Context, in usecase.GrantInput) (int64, bool, error) {
+	s.grants++
+	s.grantIn = in
 	return 5000, false, s.err
 }
 func (s *liveCreditStub) Summary(context.Context, string) (usecase.LiveCreditSummary, error) {
@@ -116,6 +122,22 @@ func TestLiveCreditGrantRoute(t *testing.T) {
 	bad := &liveCreditStub{err: usecase.ErrLiveCreditInvalid}
 	if rec = serve(NewLiveCreditHandler(bad, "s"), "/internal/v1/live-credits/grants", "s", `{}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("%d", rec.Code)
+	}
+}
+
+func TestLiveCreditGrantRouteCarriesTheBasis(t *testing.T) {
+	stub := &liveCreditStub{}
+	rec := serve(NewLiveCreditHandler(stub, "s"), "/internal/v1/live-credits/grants", "s",
+		`{"tenant_id":"11111111-1111-4111-8111-111111111111","amount_ms":60000,"actor_id":"system:payment","reason":"plan purchase","grant_key":"order:o1","basis_source":"purchase","basis_ref":"o1"}`)
+	if rec.Code != 200 || stub.grantIn.BasisSource != "purchase" || stub.grantIn.BasisRef != "o1" || stub.grantIn.Key != "order:o1" {
+		t.Fatalf("basis must reach the use case: %d %+v", rec.Code, stub.grantIn)
+	}
+	// Without a basis the original test-grant behaviour is kept (the use case defaults it).
+	legacy := &liveCreditStub{}
+	rec = serve(NewLiveCreditHandler(legacy, "s"), "/internal/v1/live-credits/grants", "s",
+		`{"tenant_id":"11111111-1111-4111-8111-111111111111","amount_ms":1000,"actor_id":"ops","reason":"test","grant_key":"k"}`)
+	if rec.Code != 200 || legacy.grantIn.BasisSource != "" || legacy.grantIn.BasisRef != "" {
+		t.Fatalf("legacy grant body must stay valid: %d %+v", rec.Code, legacy.grantIn)
 	}
 }
 

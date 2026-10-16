@@ -639,33 +639,105 @@ func TestMarkingGrantedRollsBackWhenTheNotificationCannotBeWritten(t *testing.T)
 }
 
 // The race: the older order decides "I am the newest" before the newer one has committed, then the
-// newer one settles completely, then the older one writes. Without per-tenant serialization the older
-// plan would overwrite the newer one.
+// newer one settles, then the older one writes. Without per-tenant serialization the older plan would
+// overwrite the newer one. The test is driven by barriers, not sleeps: it proves the older transaction
+// reached the seam and that the newer one is really waiting on the tenant advisory lock before the
+// older one is released.
 func TestAnOlderSettlementThatDecidedEarlyCannotOverwriteTheNewerPlan(t *testing.T) {
 	e := newSettleEnv(t)
 	olderPlan := e.plan("older", 100_000, nil)
 	newerPlan := e.plan("newer", 200_000, nil)
 	older := e.order(olderPlan, "payos", "1800000"+uuid.NewString()[:6], 100_000, 0, time.Now().Add(-2*time.Hour))
 	newer := e.order(newerPlan, "payos", "1810000"+uuid.NewString()[:6], 200_000, 0, time.Now().Add(-1*time.Hour))
+	reached := make(chan struct{})
+	release := make(chan struct{})
 	e.repo.afterLatestCheck = func(id string) {
 		if id == older.ID {
-			time.Sleep(600 * time.Millisecond) // the newer settlement gets all the time it needs
+			close(reached)
+			<-release // the older settlement has decided and now waits
 		}
 	}
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
+	run := func(o *domain.PaymentOrder, event string) {
 		defer wg.Done()
-		if _, err := e.repo.ApplyPaymentCallback(context.Background(), cb(older, "race-old", 0)); err != nil {
+		if _, err := e.repo.ApplyPaymentCallback(context.Background(), cb(o, event, 0)); err != nil {
 			t.Error(err)
 		}
-	}()
-	time.Sleep(150 * time.Millisecond) // the older order is now past its decision and waiting
-	if _, err := e.repo.ApplyPaymentCallback(context.Background(), cb(newer, "race-new", 0)); err != nil {
-		t.Fatal(err)
 	}
+	wg.Add(1)
+	go run(older, "race-old")
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the older settlement never reached its decision point")
+	}
+	wg.Add(1)
+	go run(newer, "race-new")
+	// The newer settlement must now be blocked on the tenant advisory lock held by the older one.
+	deadline := time.Now().Add(10 * time.Second)
+	for e.count(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`) == 0 {
+		if time.Now().After(deadline) {
+			close(release)
+			wg.Wait()
+			t.Fatal("the newer settlement is not waiting on the tenant lock: the serialization is not in effect")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	close(release)
 	wg.Wait()
 	if planID, _, _ := e.subscription(); planID != newerPlan {
 		t.Fatalf("the newer plan must survive an older settlement that decided earlier, got %s", planID)
+	}
+}
+
+// Subscription arithmetic for every kind of existing subscription.
+func TestSettlementExtendsOrRestartsTheSubscriptionByItsState(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     string
+		startAgo   string // interval before now
+		endIn      string // interval after now; "" = NULL end
+		keepsStart bool
+		minDays    float64 // minimum days from now to the new end
+		maxDays    float64
+	}{
+		{"active with time left keeps its start and adds a month", "active", "10 days", "10 days", true, 38, 42},
+		{"active and already expired restarts from now", "active", "40 days", "-5 days", false, 27, 32},
+		{"active with no end restarts from now", "active", "40 days", "", false, 27, 32},
+		{"cancelled with time left does not extend dead time", "cancelled", "10 days", "10 days", false, 27, 32},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSettleEnv(t)
+			base := e.plan("base", 100_000, nil)
+			next := e.plan("next", 200_000, nil)
+			endExpr := "NULL"
+			if tc.endIn != "" {
+				endExpr = "now() + interval '" + tc.endIn + "'"
+			}
+			e.exec(`INSERT INTO customer_subscriptions (tenant_id, plan_id, status, provider, current_period_start, current_period_end,
+			        plan_code_snapshot, plan_catalog_version, plan_snapshot, entitlements_snapshot)
+			        VALUES ($1, $2, $3, 'momo', now() - interval '`+tc.startAgo+`', `+endExpr+`, 'base', 1, '{}'::jsonb, '{}'::jsonb)`, e.tenant, base, tc.status)
+			var startBefore time.Time
+			e.pool.QueryRow(context.Background(), `SELECT current_period_start FROM customer_subscriptions WHERE tenant_id = $1`, e.tenant).Scan(&startBefore)
+			o := e.order(next, "payos", "1900000"+uuid.NewString()[:6], 200_000, 0, time.Now())
+			e.apply(cb(o, "sub-"+o.ID, 0))
+			planID, start, _ := e.subscription()
+			days := time.Until(e.subscriptionEnd()).Hours() / 24
+			if planID != next {
+				t.Fatalf("the newest order's plan applies: %s", planID)
+			}
+			if tc.keepsStart != start.Equal(startBefore) {
+				t.Fatalf("period start kept=%v want %v (%v -> %v)", start.Equal(startBefore), tc.keepsStart, startBefore, start)
+			}
+			if days < tc.minDays || days > tc.maxDays {
+				t.Fatalf("new end is %.1f days away, want %v..%v", days, tc.minDays, tc.maxDays)
+			}
+			var status string
+			e.pool.QueryRow(context.Background(), `SELECT status FROM customer_subscriptions WHERE tenant_id = $1`, e.tenant).Scan(&status)
+			if status != "active" {
+				t.Fatalf("a settled purchase leaves the subscription active: %s", status)
+			}
+		})
 	}
 }

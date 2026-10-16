@@ -14,25 +14,27 @@ import (
 type fakeRepo struct {
 	domain.Repository // unimplemented methods panic: a test must not reach them
 
-	plan           *domain.ServicePlan
-	existing       *domain.PaymentOrder
-	found          *domain.PaymentOrder // FindPaymentOrderByProvider (default: an order without a saved link)
-	findErr        error
-	markGrantedErr error
-	resetOperator  string
-	created        *domain.PaymentOrder
-	setCheckout    [2]string
-	applyResult    *domain.SettlementResult
-	applyErr       error
-	applyCalls     int
-	claim          *domain.PaymentOrder
-	claimErr       error
-	granted        []string
-	attempts       []attempt
-	resetCalls     int
-	resetErr       error
-	expireCalls    int
-	payosCodeCalls int
+	plan            *domain.ServicePlan
+	existing        *domain.PaymentOrder
+	found           *domain.PaymentOrder // FindPaymentOrderByProvider (default: an order without a saved link)
+	findErr         error
+	markGrantedErr  error
+	resetOperator   string
+	reconcileOrders []domain.PaymentOrder
+	applied         []domain.PaymentCallback
+	created         *domain.PaymentOrder
+	setCheckout     [2]string
+	applyResult     *domain.SettlementResult
+	applyErr        error
+	applyCalls      int
+	claim           *domain.PaymentOrder
+	claimErr        error
+	granted         []string
+	attempts        []attempt
+	resetCalls      int
+	resetErr        error
+	expireCalls     int
+	payosCodeCalls  int
 }
 
 type attempt struct {
@@ -75,9 +77,13 @@ func (f *fakeRepo) SetPaymentCheckout(_ context.Context, _ string, url, link str
 	f.setCheckout = [2]string{url, link}
 	return nil
 }
-func (f *fakeRepo) ApplyPaymentCallback(context.Context, domain.PaymentCallback) (*domain.SettlementResult, error) {
+func (f *fakeRepo) ApplyPaymentCallback(_ context.Context, cb domain.PaymentCallback) (*domain.SettlementResult, error) {
 	f.applyCalls++
+	f.applied = append(f.applied, cb)
 	return f.applyResult, f.applyErr
+}
+func (f *fakeRepo) ClaimOrdersToReconcile(context.Context, string, time.Duration, time.Duration, int) ([]domain.PaymentOrder, error) {
+	return f.reconcileOrders, nil
 }
 func (f *fakeRepo) ClaimCreditGrant(context.Context, string, time.Duration) (*domain.PaymentOrder, error) {
 	return f.claim, f.claimErr
@@ -446,5 +452,49 @@ func TestACrashBeforeRecordingTheGrantIsRepairedByAReplay(t *testing.T) {
 	u.deliverCredit(context.Background(), *order) // the worker retries later: replay, then record
 	if ledger.balance != order.CreditGrantMS || len(repo.granted) != 1 {
 		t.Fatalf("no second credit, and the grant is finally recorded: balance=%d granted=%v", ledger.balance, repo.granted)
+	}
+}
+
+// perOrderProvider answers lookups per provider order id.
+type perOrderProvider struct {
+	fakeProvider
+	answers map[string]*domain.PaymentLookupResult
+}
+
+func (p *perOrderProvider) LookupPayment(_ context.Context, id string) (*domain.PaymentLookupResult, error) {
+	if a, ok := p.answers[id]; ok {
+		return a, nil
+	}
+	return nil, errors.New("unknown order")
+}
+
+func TestReconciliationSettlesOnlyConfirmedPaymentsWithTheSameAmountAndLink(t *testing.T) {
+	mk := func(id, link string) domain.PaymentOrder {
+		return domain.PaymentOrder{ID: uuid.NewString(), ProviderOrderID: id, AmountVND: 100_000, ProviderPaymentLinkID: link, CreditGrantStatus: domain.CreditGrantPending,
+			CreditGrantMS: 600_000, GrantKey: "order:" + id, GrantReason: "plan purchase: month", TenantID: uuid.NewString()}
+	}
+	paid, notPaid, otherSum, otherLink, unknown := mk("1", "L1"), mk("2", "L2"), mk("3", "L3"), mk("4", "L4"), mk("5", "L5")
+	prov := &perOrderProvider{fakeProvider: fakeProvider{enabled: true}, answers: map[string]*domain.PaymentLookupResult{
+		"1": {Paid: true, AmountVND: 100_000, PaymentLinkID: "L1", Reference: "ref-1"},
+		"2": {Paid: false, AmountVND: 100_000, PaymentLinkID: "L2"},
+		"3": {Paid: true, AmountVND: 5_000, PaymentLinkID: "L3"},
+		"4": {Paid: true, AmountVND: 100_000, PaymentLinkID: "SOMEONE-ELSES"},
+	}}
+	claimed := paid
+	repo := &fakeRepo{reconcileOrders: []domain.PaymentOrder{paid, notPaid, otherSum, otherLink, unknown},
+		claim: &claimed, applyResult: &domain.SettlementResult{Order: &paid, Settled: true}}
+	granter := &fakeGranter{}
+	u := newTestUsecase(repo, map[string]domain.PaymentProvider{"payos": prov}, Config{}).WithCreditGranter(granter)
+	u.reconcileOnce(context.Background())
+	if len(repo.applied) != 1 {
+		t.Fatalf("only the confirmed, same-amount, same-link payment settles: %+v", repo.applied)
+	}
+	got := repo.applied[0]
+	if got.ProviderOrderID != "1" || got.EventKey != "reconcile:"+paid.ID || got.ResultCode != 0 || got.PaymentLinkID != "L1" ||
+		got.ProviderTransactionID != "ref-1" || got.AmountVND != 100_000 || got.Provider != "payos" {
+		t.Fatalf("the reconciliation callback carries the looked-up identity: %+v", got)
+	}
+	if len(granter.requests) != 1 || granter.requests[0].Key != paid.GrantKey || len(repo.granted) != 1 {
+		t.Fatalf("settlement by reconciliation is followed by the frozen credit grant: %+v %v", granter.requests, repo.granted)
 	}
 }

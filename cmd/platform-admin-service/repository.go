@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type pgRepository struct{ read, audit, settings *pgxpool.Pool }
+type pgRepository struct{ read, audit, settings, commands *pgxpool.Pool }
 
 var safeViews = []string{"platform_admin_events_v1", "platform_admin_snapshot_v1", "platform_admin_merchants_v1", "platform_admin_business_cohorts_v1", "platform_admin_business_lives_v1", "platform_admin_business_credits_v1"}
 

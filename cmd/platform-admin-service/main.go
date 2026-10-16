@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -33,6 +34,13 @@ type adminConfig struct {
 	CreditPrice, LowBalanceThreshold                   string            // optional operator values, no default
 	MerchantJWT                                        config.JWTConfig
 	LoginEmail, LoginHash, LoginSubject                string // optional single operator login; empty LoginEmail = login route off
+
+	// Manual credit grants (M4), default off. They need their own restricted DB role (commands and an
+	// append-only event log) and the usage-service internal URL/secret (server side only).
+	CreditEnabled         bool
+	CommandsDSN           string
+	MaxGrantMinutes       int
+	UsageURL, UsageSecret string
 }
 
 func loadConfig() adminConfig {
@@ -49,6 +57,11 @@ func loadConfig() adminConfig {
 		CreditPrice:         strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_CREDIT_PRICE_USD_PER_MINUTE")),
 		LowBalanceThreshold: strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOW_BALANCE_THRESHOLD_MINUTES")),
 	}
+	c.CreditEnabled = config.GetEnvBool("LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED", false)
+	c.CommandsDSN = os.Getenv("LIVENTO_PLATFORM_ADMIN_COMMANDS_DATABASE_URL")
+	c.MaxGrantMinutes = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES", defaultMaxGrantMin)
+	c.UsageURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_URL"))
+	c.UsageSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_SECRET"))
 	c.LoginEmail = strings.ToLower(strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOGIN_EMAIL")))
 	c.LoginHash = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOGIN_PASSWORD_BCRYPT"))
 	c.LoginSubject = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOGIN_SUBJECT"))
@@ -101,6 +114,14 @@ func (c adminConfig) validate() error {
 	}
 	if c.ReadDSN == "" || c.AuditDSN == "" || c.ReadDSN == c.AuditDSN {
 		return errors.New("separate restricted reader and audit DSNs required")
+	}
+	if c.CreditEnabled {
+		usage, err := url.Parse(c.UsageURL)
+		if c.CommandsDSN == "" || c.CommandsDSN == c.ReadDSN || c.CommandsDSN == c.AuditDSN || c.CommandsDSN == c.SettingsDSN ||
+			err != nil || (usage.Scheme != "http" && usage.Scheme != "https") || usage.Host == "" || usage.User != nil ||
+			len(c.UsageSecret) < 16 || c.MaxGrantMinutes < 1 || c.MaxGrantMinutes > 10080 {
+			return errors.New("credit grants need their own commands DSN, a usage-service URL, a secret of at least 16 characters and a per-grant cap of 1..10080 minutes")
+		}
 	}
 	return nil
 }
@@ -162,7 +183,23 @@ func initialize(ctx context.Context, c adminConfig) (*pgRepository, func(), erro
 			return nil, nil, err
 		}
 		repo.settings = settings
-		return repo, func() { settings.Close(); closePools() }, nil
+		prev := closePools
+		closePools = func() { settings.Close(); prev() }
+	}
+	if c.CreditEnabled {
+		commands, err := openPool(ctx, c.CommandsDSN)
+		if err != nil {
+			closePools()
+			return nil, nil, err
+		}
+		if err := validateCommandsRole(ctx, commands); err != nil {
+			commands.Close()
+			closePools()
+			return nil, nil, err
+		}
+		repo.commands = commands
+		prev := closePools
+		closePools = func() { commands.Close(); prev() }
 	}
 	return repo, closePools, nil
 }
@@ -207,6 +244,9 @@ func main() {
 		store = repo
 	}
 	handler := newHandler(c, store, time.Now)
+	if c.CreditEnabled {
+		handler.granter = newUsageClient(c.UsageURL, c.UsageSecret)
+	}
 	if err := httpserver.Run(ctx, ":"+config.GetEnv("PORT", "8013"), handler, slog.Default(), 5*time.Second, 10*time.Second, 15*time.Second, 30*time.Second, 10*time.Second); err != nil {
 		slog.Error("platform administrator server stopped", "version", version)
 		os.Exit(1)

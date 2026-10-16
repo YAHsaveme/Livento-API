@@ -20,22 +20,26 @@ import (
 // itself arrives: the Live's DASH preview manifest (dash_preview_url) is a live manifest with video and
 // audio and a growing last-video-frame time. When stream_health is absent that manifest is the evidence
 // that media is arriving; a reported stream_health (even one this code does not understand) is never
-// overridden by it. A frozen or cached manifest must never pass, so the evidence is two reads a moment
-// apart whose last video frame has advanced. The whole check stays within 2.5 s so that, after the two Graph
-// reads that precede it (ownership check and health, about 1-2.5 s) it still fits the 5 s stream-service call
-// deadline: when it cannot finish there is simply no evidence this round and the next poll tries again.
+// overridden by it. A frozen or cached manifest must never pass, so the evidence is a last video frame that
+// has advanced since the previous poll. One fetch of at most 2 s, so that after the two Graph reads that precede
+// it (ownership check and health, about 1-2.5 s) it still fits the 5 s stream-service call deadline: when it
+// cannot finish there is simply no evidence this round and the next poll tries again.
 const (
 	maxPreviewManifestSize = 256 << 10
 	previewFetchTimeout    = 1 * time.Second
-	previewTotalTimeout    = 2500 * time.Millisecond
-	previewProgressGap     = 1000 * time.Millisecond
+	previewTotalTimeout    = 2 * time.Second
 	// previewMinVideoMs is the least video that must already have arrived; previewMaxStaleMs how far the
 	// last video frame may trail Facebook's own clock, previewMaxFutureMs how far it may lead it; the
 	// last frame must advance by previewMinAdvanceMs between the two reads.
 	previewMinVideoMs   = 2000
 	previewMaxStaleMs   = 15000
 	previewMaxFutureMs  = 30000
-	previewMinAdvanceMs = 300
+	previewMinAdvanceMs = 1000
+	// previewMinPollGap: reads closer than this reuse the last verdict; previewMaxPollGap: an older baseline
+	// is no baseline; previewForgetAfter: how long a Live is remembered.
+	previewMinPollGap  = 3 * time.Second
+	previewMaxPollGap  = 60 * time.Second
+	previewForgetAfter = 10 * time.Minute
 	// previewMaxMs bounds every manifest number so no arithmetic can overflow.
 	previewMaxMs = int64(1) << 50
 )
@@ -134,40 +138,62 @@ func (c *Client) fetchPreviewManifest(ctx context.Context, u *url.URL) (previewM
 	return manifest, ""
 }
 
+// previewObservation is what one health read of a Live's preview manifest showed.
+type previewObservation struct {
+	at          time.Time
+	firstAvMs   int64
+	lastFrameMs int64
+	verdict     string // "good" or ""
+}
+
 // previewIngestHealth returns "good" only when the preview manifest proves a live stream with video and
-// audio whose last video frame is current AND advancing between two reads. The second value is a short
-// log-only reason (never the URL).
-func (c *Client) previewIngestHealth(ctx context.Context, raw string) (string, string) {
+// audio whose last video frame is current AND has advanced since the previous health read of the same Live.
+// Facebook updates the manifest in steps of about 2 s (the same values repeat for 2-3 s), so progress is
+// measured between polls, which arrive about 5 s apart, never inside one call. The first read of a Live
+// is only a baseline. The second value is a short log-only reason (never the URL).
+func (c *Client) previewIngestHealth(ctx context.Context, liveVideoID, raw string) (string, string) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || !c.previewAllowed(u) {
 		return "", "preview=url_not_allowed"
 	}
 	ctx, cancel := context.WithTimeout(ctx, previewTotalTimeout)
 	defer cancel()
-	first, reason := c.fetchPreviewManifest(ctx, u)
+	manifest, reason := c.fetchPreviewManifest(ctx, u)
 	if reason != "" {
 		return "", reason
 	}
-	if health, why := judgePreviewManifest(first); health == "" {
-		return "", why
-	}
-	select {
-	case <-time.After(previewProgressGap):
-	case <-ctx.Done():
-		return "", "preview=timeout"
-	}
-	second, reason := c.fetchPreviewManifest(ctx, u)
-	if reason != "" {
-		return "", reason
-	}
-	health, why := judgePreviewManifest(second)
+	health, why := judgePreviewManifest(manifest)
 	if health == "" {
 		return "", why
 	}
-	if advance := second.LastVideoFrameTs - first.LastVideoFrameTs; advance < previewMinAdvanceMs {
-		return "", fmt.Sprintf("preview=frozen advance_ms=%d", advance)
+	now := c.now()
+	c.previewMu.Lock()
+	defer c.previewMu.Unlock()
+	for id, seen := range c.previewSeen {
+		if now.Sub(seen.at) > previewForgetAfter {
+			delete(c.previewSeen, id)
+		}
 	}
-	return "good", why
+	prev, ok := c.previewSeen[liveVideoID]
+	gap := now.Sub(prev.at)
+	switch {
+	case ok && gap >= 0 && gap < previewMinPollGap:
+		// A second read right behind the first: no new information, repeat the last verdict.
+		return prev.verdict, "preview=reused " + why
+	case !ok || gap < 0 || gap > previewMaxPollGap || prev.firstAvMs != manifest.FirstAvTimeMs:
+		c.previewSeen[liveVideoID] = previewObservation{at: now, firstAvMs: manifest.FirstAvTimeMs, lastFrameMs: manifest.LastVideoFrameTs}
+		return "", "preview=baseline " + why
+	}
+	advance := manifest.LastVideoFrameTs - prev.lastFrameMs
+	verdict := ""
+	if advance >= previewMinAdvanceMs {
+		verdict = "good"
+	}
+	c.previewSeen[liveVideoID] = previewObservation{at: now, firstAvMs: manifest.FirstAvTimeMs, lastFrameMs: manifest.LastVideoFrameTs, verdict: verdict}
+	if verdict == "" {
+		return "", fmt.Sprintf("preview=frozen advance_ms=%d gap_ms=%d", advance, gap.Milliseconds())
+	}
+	return "good", fmt.Sprintf("preview=good advance_ms=%d gap_ms=%d %s", advance, gap.Milliseconds(), why)
 }
 
 func judgePreviewManifest(m previewManifest) (string, string) {

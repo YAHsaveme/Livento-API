@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/livento/livento/pkg/admincommand"
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/httpserver"
 	"golang.org/x/crypto/bcrypt"
@@ -35,6 +36,9 @@ type adminConfig struct {
 	ContactRevealSubjects                              map[string]bool         // operators granted admin.contacts.reveal; empty = no raw reveal
 	Profiles                                           map[string]adminProfile // optional configured display identity; absent = role fallback
 	ProfilesError                                      error
+	ProfileManageSubjects, UserManageSubjects          map[string]bool
+	CustomerBaseURL, AuthBaseURL                       string
+	InternalServiceSecret                              string
 	FXProviderURL                                      string // Frankfurter v2 compatible base URL; empty = FX unknown
 }
 
@@ -78,12 +82,34 @@ func loadConfig() adminConfig {
 	}
 	c.Profiles, c.ProfilesError = parseProfiles(os.Getenv("LIVENTO_PLATFORM_ADMIN_PROFILES_JSON"), c.Subjects)
 	c.FXProviderURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_FX_PROVIDER_URL"))
+	c.ProfileManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_PROFILE_MANAGE_SUBJECTS"))
+	c.UserManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_USER_MANAGE_SUBJECTS"))
+	c.CustomerBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_CUSTOMER_BASE_URL"))
+	c.AuthBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_AUTH_BASE_URL"))
+	c.InternalServiceSecret = strings.TrimSpace(os.Getenv("LIVENTO_INTERNAL_SERVICE_SECRET"))
 	return c
 }
 
 func (c adminConfig) validate() error {
 	if !c.Enabled {
 		return nil
+	}
+	if c.Production && (c.CustomerBaseURL != "" || c.AuthBaseURL != "" || len(c.ProfileManageSubjects) > 0 || len(c.UserManageSubjects) > 0) && len(c.InternalServiceSecret) < 32 {
+		return errors.New("owning service commands require an internal service secret of at least 32 characters")
+	}
+	for _, grants := range []map[string]bool{c.ProfileManageSubjects, c.UserManageSubjects} {
+		for s := range grants {
+			if !safeSubject(s) || !c.Subjects[s] {
+				return errors.New("management grant requires allowlisted operator")
+			}
+		}
+	}
+	for owner, endpoint := range map[string]string{"customer-profile": c.CustomerBaseURL, "customer-state": c.AuthBaseURL} {
+		if endpoint != "" {
+			if _, err := normalizeOwnerBaseURL(endpoint, owner, c.Production); err != nil {
+				return errors.New("invalid owning service endpoint")
+			}
+		}
 	}
 	if len(c.Secret) < 32 || c.Secret == c.MerchantJWT.Secret || c.Issuer == "" || c.Audience == "" ||
 		c.Issuer == c.MerchantJWT.Issuer || c.Audience == c.MerchantJWT.Audience {
@@ -285,7 +311,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	// contact. Default customer-bearing DTOs also redact incidental contact text.
 	switch value.(type) {
 	case AdminUsersResult, *AdminUsersResult, FeedbackPageResult, *FeedbackPageResult,
-		SurveyContactPage, *SurveyContactPage, AdminMerchantsResult, *AdminMerchantsResult:
+		SurveyContactPage, *SurveyContactPage, AdminMerchantsResult, *AdminMerchantsResult, AdminCustomerDetail, *AdminCustomerDetail:
 		data, err := privateDirectoryJSON(value)
 		if err != nil {
 			writeError(w, 503, "PLATFORM_ADMIN_DATA_UNAVAILABLE")

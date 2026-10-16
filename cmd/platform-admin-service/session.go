@@ -207,7 +207,7 @@ const (
 	scopeContactsRead  = "contacts:read"
 )
 
-var contactRoutes = map[string]bool{"users": true, "feedback-list": true, "survey-contacts": true}
+var contactRoutes = map[string]bool{"users": true, "feedback-list": true, "survey-contacts": true, "customer-detail": true}
 
 // admin.contacts.reveal (raw single-channel disclosure) is a separate grant from
 // LIVENTO_PLATFORM_ADMIN_CONTACT_REVEAL_SUBJECTS; contacts:read alone sees masks.
@@ -219,9 +219,21 @@ func (c adminConfig) scopesFor(subject string) []string {
 	if c.ContactRevealSubjects[subject] {
 		scopes = append(scopes, scopeContactsReveal)
 	}
+	if c.ProfileManageSubjects[subject] {
+		scopes = append(scopes, "admin.customers.manage_profile")
+	}
+	if c.UserManageSubjects[subject] {
+		scopes = append(scopes, "admin.users.manage")
+	}
 	return scopes
 }
 func (c adminConfig) routeAllowed(subject, route string) bool {
+	if route == "customer-profile" {
+		return c.ProfileManageSubjects[subject]
+	}
+	if route == "customer-state" {
+		return c.UserManageSubjects[subject]
+	}
 	if route == routeContactsReveal {
 		return c.ContactRevealSubjects[subject]
 	}

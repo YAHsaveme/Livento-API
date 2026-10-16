@@ -18,6 +18,7 @@ var safeViews = []string{
 	"platform_admin_customers_v1", "platform_admin_customer_memberships_v1", "platform_admin_revenue_v1",
 	"platform_admin_revenue_by_plan_v1", "platform_admin_revenue_by_merchant_v1", "platform_admin_growth_v1",
 	"platform_admin_audit_summary_v1", platformAdminFeedbackView, platformAdminSurveyEligibleView,
+	"platform_admin_business_profiles_v1", "platform_admin_workspace_context_v1", "platform_admin_customer_support_context_v1",
 }
 
 func validateRole(ctx context.Context, p *pgxpool.Pool, kind string) error {

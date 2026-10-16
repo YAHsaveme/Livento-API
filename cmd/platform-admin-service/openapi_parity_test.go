@@ -124,6 +124,14 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "customerTarget" {
+					for template, route := range map[string]string{"customers/{id}": "customer-detail", "customers/{id}/state": "customer-state", "workspaces/{id}/business-profile": "customer-profile"} {
+						if target, kind, ok := customerTarget(adminPrefix + strings.ReplaceAll(template, "{id}", revealCustomer)); !ok || target != revealCustomer || kind != route {
+							t.Fatal("runtime customer route mismatch")
+						}
+						live[adminPrefix+template] = true
+					}
+				}
 				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "contactRevealTarget" {
 					// Dynamic route is recognized by this runtime matcher, not a
 					// literal switch case. Prove its template before inventorying it.
@@ -150,7 +158,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 	for path := range live {
 		t.Run(strings.TrimPrefix(path, adminPrefix), func(t *testing.T) {
 			method := "get"
-			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") || strings.HasSuffix(path, "/contacts/reveal") {
+			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") || strings.HasSuffix(path, "/contacts/reveal") || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") {
 				method = "post"
 			}
 			op := paths.at(t, path, method)
@@ -169,6 +177,15 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 				if strings.HasSuffix(path, "/contacts/reveal") {
 					want = scopeContactsReveal
 				}
+				if route == "customers/{id}" {
+					want = scopeContactsRead
+				}
+				if strings.HasSuffix(path, "/state") {
+					want = "admin.users.manage"
+				}
+				if strings.HasSuffix(path, "/business-profile") {
+					want = "admin.customers.manage_profile"
+				}
 				if op.value["x-required-scope"] != want {
 					t.Fatalf("route scope: got %v want %s", op.value["x-required-scope"], want)
 				}
@@ -180,7 +197,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 19 {
+	if len(live) != 22 {
 		t.Fatalf("review changed route inventory: %d", len(live))
 	}
 }
@@ -196,6 +213,7 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 		"data-quality": foundationQualityReport{}, "feedback/summary": FeedbackSummaryResult{},
 		"feedback": FeedbackPageResult{}, "survey-contacts": SurveyContactPage{}, "me": meResponse{}, "fx": fxResponse{},
 		"customers/{id}/contacts/reveal": contactRevealResponse{},
+		"customers/{id}":                 AdminCustomerDetail{}, "customers/{id}/state": stateCommandResult{}, "workspaces/{id}/business-profile": businessProfile{},
 	}
 	var check func(*testing.T, adminAPINode, reflect.Type, string)
 	var properties func(adminAPINode) map[string]adminAPINode
@@ -268,7 +286,7 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 	for path, value := range responses {
 		t.Run(path, func(t *testing.T) {
 			method := "get"
-			if path == "customers/{id}/contacts/reveal" {
+			if path == "customers/{id}/contacts/reveal" || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") {
 				method = "post"
 			}
 			check(t, paths.at(t, adminPrefix+path, method, "responses", "200", "content", "application/json", "schema"), reflect.TypeOf(value), path)
@@ -295,7 +313,7 @@ func TestAdminOpenAPIMetricCategories(t *testing.T) {
 func TestAdminOpenAPIQueryParameters(t *testing.T) {
 	queries := map[string]string{
 		"dashboard": "from to limit offset", "overview": "from to bucket limit offset search state plan",
-		"users": "from to bucket limit offset search state plan", "revenue": "from to bucket limit offset plan",
+		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan",
 		"merchants": "from to bucket limit offset search state plan", "audit-security": "from to bucket limit offset",
 		"analytics/web": "from to bucket", "analytics/studio": "from to bucket", "analytics/realtime": "",
 		"analytics/geography": "from to bucket", "data-quality": "from to bucket", "me": "", "fx": "amount_usd",

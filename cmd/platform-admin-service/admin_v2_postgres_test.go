@@ -156,6 +156,7 @@ func TestAdminV2SafeViews(t *testing.T) {
 		"platform_admin_events_v1": true, "platform_admin_snapshot_v1": true, "platform_admin_merchants_v1": true,
 		"platform_admin_business_cohorts_v1": true, "platform_admin_business_lives_v1": true, "platform_admin_business_credits_v1": true,
 		"platform_admin_feedback_v1": true, "platform_admin_survey_eligible_v1": true,
+		"platform_admin_business_profiles_v1": true, "platform_admin_workspace_context_v1": true, "platform_admin_customer_support_context_v1": true,
 	}
 	for view := range a2Columns {
 		approved[view] = true
@@ -340,21 +341,7 @@ AND NOT has_any_column_privilege($1,$2,'INSERT,UPDATE')`, "platform_admin_test_r
 			t.Fatalf("reader write grant on %s: %v", view, err)
 		}
 	}
-	for table, columns := range a2Grants {
-		allowed := strings.Split(columns, ", ")
-		if table == "tenants" {
-			allowed = append(allowed, "id", "created_at") // migration 52
-		}
-		var actual []string
-		if err := admin.QueryRow(ctx, `SELECT array_agg(attname::text ORDER BY attname) FROM pg_attribute
-WHERE attrelid=$2::regclass AND attnum>0 AND NOT attisdropped AND has_column_privilege($1,attrelid,attname,'SELECT')`, owner, "public."+table).Scan(&actual); err != nil {
-			t.Fatal(err)
-		}
-		slices.Sort(allowed)
-		if !slices.Equal(actual, allowed) {
-			t.Fatalf("owner source grant differs on %s: %v", table, actual)
-		}
-	}
+	assertOwnerSourceGrants(t, ctx, admin, owner)
 	var retainedMembership bool
 	if err := admin.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_auth_members WHERE roleid=$1::regrole AND member=current_user::regrole)`, owner).Scan(&retainedMembership); err != nil || retainedMembership {
 		t.Fatalf("migrator retains owner membership: %v", err)
@@ -553,12 +540,21 @@ WHERE c.oid=$1::regclass AND acl.grantee=$2::regrole AND (acl.privilege_type<>'S
 func TestAdminV2PostgresRoundTrip(t *testing.T) {
 	repo, admin := testPGRepo(t) // validates all thirteen views after migrations
 	ctx := context.Background()
-	up := a2MigrationSQL(t, "000054_platform_admin_customer_business_views.up.sql")
-	down := a2MigrationSQL(t, "000054_platform_admin_customer_business_views.down.sql")
-	// Feedback/survey projections depend on A2. Unwind them first, then
-	// restore both the projections and the later channel privacy revision.
-	down = a2MigrationSQL(t, "000058_platform_admin_feedback_views.down.sql") + "\n" + down
-	up += "\n" + a2MigrationSQL(t, "000058_platform_admin_feedback_views.up.sql") + "\n" + a2MigrationSQL(t, "000061_platform_admin_survey_channel_privacy.up.sql")
+	// Feedback/survey (58/61) and Task3 (64) projections depend on A2 sources.
+	// Unwind them first, then replay in migration order.
+	var up, down []string
+	unwound := map[string]bool{}
+	for _, name := range a2RoundTripDown {
+		down = append(down, a2MigrationSQL(t, name))
+	}
+	for _, name := range a2RoundTripUp {
+		sql := a2MigrationSQL(t, name)
+		up = append(up, sql)
+		for _, view := range migrationViews(sql) {
+			unwound[view] = true
+		}
+	}
+	upSQL, downSQL := strings.Join(up, "\n"), strings.Join(down, "\n")
 	apply := func(sql string) error {
 		tx, err := admin.Begin(ctx)
 		if err != nil {
@@ -570,32 +566,56 @@ func TestAdminV2PostgresRoundTrip(t *testing.T) {
 		}
 		return tx.Commit(ctx)
 	}
-	if err := apply(down); err != nil {
+	if err := apply(downSQL); err != nil {
 		t.Fatalf("A2 down: %v", err)
 	}
 	restored := false
 	defer func() {
 		if !restored {
-			if err := apply(up); err != nil {
+			if err := apply(upSQL); err != nil {
 				t.Errorf("restore A2 after failed round-trip: %v", err)
 			}
 		}
 	}()
 	for _, view := range safeViews {
-		if a2Columns[view] != "" || view == platformAdminFeedbackView || view == platformAdminSurveyEligibleView {
+		if unwound[view] {
+			// Dependent projections are absent, never left reading revoked sources.
+			var present bool
+			if err := admin.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, "public."+view).Scan(&present); err != nil || present {
+				t.Fatalf("A2 down left dependent view %s in place: %v", view, err)
+			}
 			continue
 		}
 		if _, err := repo.read.Exec(ctx, "SELECT 1 FROM public."+view+" LIMIT 1"); err != nil {
 			t.Fatalf("A2 down broke pre-A2 view %s: %v", view, err)
 		}
 	}
-	if err := apply(up); err != nil {
+	if err := apply(upSQL); err != nil {
 		t.Fatalf("A2 reapply: %v", err)
 	}
 	restored = true
 	if err := repo.validateRoles(ctx); err != nil {
 		t.Fatalf("startup validation after A2 down/up: %v", err)
 	}
+	// Re-up leaves every projection, including Task3's, usable by the
+	// restricted reader with exact least-privilege owner source grants.
+	var owner, reader string
+	if err := admin.QueryRow(ctx, `SELECT 'platform_admin_view_'||left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16),
+'platform_admin_read_'||left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)`).Scan(&owner, &reader); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range safeViews {
+		if _, err := repo.read.Exec(ctx, "SELECT * FROM public."+view+" LIMIT 1"); err != nil {
+			t.Fatalf("A2 down/up left view %s unusable: %v", view, err)
+		}
+	}
+	for _, view := range []string{"platform_admin_business_profiles_v1", "platform_admin_workspace_context_v1", "platform_admin_customer_support_context_v1"} {
+		if !unwound[view] {
+			t.Fatalf("Task3 view %s not covered by the A2 round trip", view)
+		}
+		assertA2ViewACL(t, ctx, admin, view, owner, reader)
+	}
+	assertOwnerSourceGrants(t, ctx, admin, owner)
 }
 
 func TestAdminV2PostgresNonSuperuserRollbackAndDefaultACL(t *testing.T) {

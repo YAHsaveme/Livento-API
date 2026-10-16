@@ -299,6 +299,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case adminPrefix + "me", adminPrefix + "logout", adminPrefix + "fx":
 		route = strings.TrimPrefix(r.URL.Path, adminPrefix)
 	default:
+		if _, kind, ok := customerTarget(r.URL.Path); ok {
+			route = kind
+		}
 		if _, ok := contactRevealTarget(r.URL.Path); ok {
 			route = routeContactsReveal
 		}
@@ -349,7 +352,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reads are GET; the contact reveal is the one POST action behind a session.
 	method := http.MethodGet
-	if route == routeContactsReveal {
+	if route == routeContactsReveal || route == "customer-profile" || route == "customer-state" {
 		method = http.MethodPost
 	}
 	if route == "unknown" || route == "logout" || r.Method != method {
@@ -370,6 +373,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch route {
+	case "customer-detail":
+		h.serveCustomerDetail(w, r, subject, now)
+		return
+	case "customer-profile", "customer-state":
+		h.serveCustomerCommand(w, r, subject, route)
+		return
 	case "me":
 		h.serveMe(w, r, subject, session)
 		return
@@ -400,6 +409,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		q, err = parseQuery(values, now)
 	} else {
 		bq, err = parseBusinessQuery(values, now)
+		if err == nil && route != "users" && (bq.AccountKind != "" || bq.OrganizationKind != "" || bq.OperatingScale != "") {
+			err = errors.New("unsupported route classification filter")
+		}
 		if err == nil && ((route == "revenue" && (bq.Search != "" || bq.State != "")) ||
 			(route == "audit-security" && (bq.Search != "" || bq.State != "" || bq.Plan != ""))) {
 			err = errors.New("unsupported route filter")

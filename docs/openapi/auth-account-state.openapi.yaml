@@ -1,0 +1,36 @@
+openapi: 3.0.3
+info: {title: Auth-service owning account state command, version: 1.0.0}
+security:
+  - operatorBearer: []
+    internalSecret: []
+paths:
+  /internal/v1/admin/users/{id}/state:
+    post:
+      operationId: changeAuthAccountState
+      x-required-scope: admin.users.manage
+      description: >-
+        X-Livento-Internal-Secret is verified before the dedicated Admin JWT,
+        server grant and shared durable session. Never routed by public gateways.
+        Only is_active and updated_at can be changed. expected_updated_at must match;
+        owner mutation and append-only idempotency receipt commit atomically.
+        Maximum 4096-byte JSON object; unknown fields, trailing data and queries rejected.
+      parameters:
+        - {$ref: './platform-admin-customers.openapi.yaml#/components/parameters/ID'}
+        - {$ref: './platform-admin-customers.openapi.yaml#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: './platform-admin-customers.openapi.yaml#/components/schemas/StateCommand'}}}
+      responses:
+        '200':
+          description: Committed account state or original receipt; Cache-Control no-store
+          content: {application/json: {schema: {$ref: './platform-admin-customers.openapi.yaml#/components/schemas/StateResult'}}}
+        '400': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Invalid'}
+        '401': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Unauthorized'}
+        '404': {$ref: './customer-business-profile.openapi.yaml#/components/responses/NotFound'}
+        '409': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Conflict'}
+        '503': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT}
+    internalSecret: {type: apiKey, in: header, name: X-Livento-Internal-Secret}

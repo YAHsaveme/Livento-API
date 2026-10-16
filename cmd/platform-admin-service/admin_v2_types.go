@@ -3,11 +3,13 @@ package main
 import "time"
 
 type businessQuery struct {
-	From, To            time.Time
-	ObservedAt          time.Time
-	Bucket              string
-	Limit, Offset       int
-	Search, State, Plan string
+	From, To                                      time.Time
+	ObservedAt                                    time.Time
+	Bucket                                        string
+	Limit, Offset                                 int
+	Search, State, Plan                           string
+	AccountKind, OrganizationKind, OperatingScale string
+	CustomerID                                    string // internal exact-target detail read; never parsed from filters
 }
 
 // unavailableField deliberately carries no inferred value.
@@ -56,11 +58,12 @@ type CustomerSubscription struct {
 	CurrentPeriodEnd   *time.Time `json:"current_period_end"`
 }
 type CustomerWorkspace struct {
-	ID            string                 `json:"id"`
-	Name          string                 `json:"name"`
-	Role          string                 `json:"role"`
-	JoinedAt      time.Time              `json:"joined_at"`
-	Subscriptions []CustomerSubscription `json:"subscriptions"`
+	ID              string                 `json:"id"`
+	Name            string                 `json:"name"`
+	Role            string                 `json:"role"`
+	JoinedAt        time.Time              `json:"joined_at"`
+	Subscriptions   []CustomerSubscription `json:"subscriptions"`
+	BusinessProfile businessProfile        `json:"business_profile"`
 }
 
 // AdminCustomer has no raw contact field: email/phone exist only as masked

@@ -258,6 +258,18 @@ paths:
           description: Explicit contacts:read allowlist required. Masked first-party customer/account details (email_masked and phone_masked, with contact text redacted in labels), consent/source state and bounded workspaces/subscriptions (at most 100 each, overflow flags). Account-active flag is not product activity. Auth-provider identifiers are unsupported. Survey outreach still requires channel consent. Unknown last activity is explicit. Literal name/email search; current account and subscription filters, never historical snapshots.
           operationId: getPlatformAdminUsers
           parameters:
+              - in: query
+                name: account_kind
+                schema: {$ref: './platform-admin-customers.openapi.yaml#/components/schemas/AccountKind'}
+                description: Matches a workspace profile; users without a membership are unknown. Counts remain distinct registered people.
+              - in: query
+                name: organization_kind
+                schema: {$ref: './platform-admin-customers.openapi.yaml#/components/schemas/OrganizationKind'}
+                description: Must match the same workspace as all other classification filters. No legal-company inference.
+              - in: query
+                name: operating_scale
+                schema: {$ref: './platform-admin-customers.openapi.yaml#/components/schemas/OperatingScale'}
+                description: Declared/verified/imported scale only. Region and global activity filters are unsupported and rejected; no authoritative directory filter source exists.
               - description: 'Inclusive UTC instant; default to minus 24 hours (analytics: seven days). Window at most 366 days.'
                 in: query
                 name: from
@@ -720,6 +732,8 @@ components:
         type: object
     CustomerWorkspace:
         properties:
+            business_profile:
+                $ref: './platform-admin-customers.openapi.yaml#/components/schemas/BusinessProfile'
             id:
                 type: string
             joined_at:
@@ -739,6 +753,7 @@ components:
             - role
             - joined_at
             - subscriptions
+            - business_profile
         type: object
     adminTimestampValue:
         properties:

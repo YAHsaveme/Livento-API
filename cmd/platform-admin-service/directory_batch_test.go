@@ -60,6 +60,9 @@ func (tx *directoryTx) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, e
 		if tx.unexpected {
 			values[0][0] = "unexpected-user"
 		}
+		for i := range values {
+			values[i] = append(values[i], "unknown", "unknown", "unknown", "unknown", int64(0), (*time.Time)(nil))
+		}
 		return &directoryRows{values: values}, nil
 	}
 	if tx.populated && tx.calls == 4 {

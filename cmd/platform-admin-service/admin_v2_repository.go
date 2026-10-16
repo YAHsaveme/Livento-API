@@ -54,6 +54,14 @@ const customerIdentityFilter = ` FROM public.platform_admin_customers_v1 c WHERE
 const customerFilter = customerIdentityFilter + `
  AND ($5='' OR EXISTS(SELECT 1 FROM jsonb_array_elements(c.current_subscriptions) s WHERE s->>'plan_code'=$5 AND s->>'status'='active')) `
 
+// EXISTS preserves the registered-person population. All supplied predicates
+// must match the same workspace profile; unknown never implies an inferred kind.
+const customerClassificationFilter = ` AND (
+ ($6='' AND $7='' AND $8='') OR EXISTS (
+ SELECT 1 FROM public.platform_admin_customer_memberships_v1 cm JOIN public.platform_admin_business_profiles_v1 bp ON bp.tenant_id=cm.tenant_id
+ WHERE cm.user_id=c.user_id AND cm.joined_at<$2 AND ($6='' OR bp.account_kind=$6) AND ($7='' OR bp.organization_kind=$7) AND ($8='' OR bp.operating_scale=$8))
+ OR ($6 IN ('','unknown') AND $7 IN ('','unknown') AND $8 IN ('','unknown') AND NOT EXISTS (SELECT 1 FROM public.platform_admin_customer_memberships_v1 cm WHERE cm.user_id=c.user_id AND cm.joined_at<$2))) `
+
 // Workspace queries must match the subscription of the workspace being counted.
 const workspaceCustomerFilter = customerIdentityFilter + `
  AND ($5='' OR EXISTS(SELECT 1 FROM jsonb_array_elements(c.current_subscriptions) s WHERE s->>'tenant_id'=w.merchant_id::text AND s->>'plan_code'=$5 AND s->>'status'='active')) `
@@ -67,12 +75,13 @@ func customerArgs(q businessQuery) []any {
 }
 func adminUsers(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminUsersResult, error) {
 	out := AdminUsersResult{Items: []AdminCustomer{}, Limit: q.Limit, Offset: q.Offset}
-	args := customerArgs(q)
-	err := tx.QueryRow(ctx, `SELECT count(*)`+customerFilter+` AND c.signup_at >= $1`, args...).Scan(&out.Total)
+	args := append(customerArgs(q), q.AccountKind, q.OrganizationKind, q.OperatingScale, q.CustomerID)
+	filter := customerFilter + customerClassificationFilter + ` AND (($9='' AND c.signup_at >= $1) OR c.user_id::text=$9)`
+	err := tx.QueryRow(ctx, `SELECT count(*)`+filter, args...).Scan(&out.Total)
 	if err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(ctx, `SELECT c.user_id::text,c.full_name,c.email,c.is_active,c.signup_at,c.phone_e164,c.phone_verified_at,c.survey_email_consent,c.survey_phone_consent,c.consent_updated_at,c.last_paid_at`+customerFilter+` AND c.signup_at >= $1 ORDER BY c.signup_at DESC,c.user_id LIMIT $6 OFFSET $7`, append(args, q.Limit, q.Offset)...)
+	rows, err := tx.Query(ctx, `SELECT c.user_id::text,c.full_name,c.email,c.is_active,c.signup_at,c.phone_e164,c.phone_verified_at,c.survey_email_consent,c.survey_phone_consent,c.consent_updated_at,c.last_paid_at`+filter+` ORDER BY c.signup_at DESC,c.user_id LIMIT $10 OFFSET $11`, append(args, q.Limit, q.Offset)...)
 	if err != nil {
 		return out, err
 	}
@@ -104,18 +113,18 @@ func adminUsers(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminUsersResu
 	}
 	// Two bounded batch reads for the entire page, instead of two DB round trips
 	// per customer. LATERAL keeps each customer's 100-row + has-more cap intact.
-	rows, err = tx.Query(ctx, `SELECT ids.user_id::text,m.tenant_id::text,m.workspace_name,m.role,m.joined_at
+	rows, err = tx.Query(ctx, `SELECT ids.user_id::text,m.tenant_id::text,m.workspace_name,m.role,m.joined_at,p.account_kind,p.organization_kind,p.operating_scale,p.provenance,p.version,p.updated_at
 	 FROM unnest($1::uuid[]) AS ids(user_id) CROSS JOIN LATERAL (
 	 SELECT tenant_id,workspace_name,role,joined_at FROM public.platform_admin_customer_memberships_v1
 	 WHERE user_id=ids.user_id AND joined_at<$2 ORDER BY tenant_id LIMIT 101
-	 ) m ORDER BY ids.user_id,m.tenant_id`, ids, q.To)
+	 ) m JOIN public.platform_admin_business_profiles_v1 p ON p.tenant_id=m.tenant_id ORDER BY ids.user_id,m.tenant_id`, ids, q.To)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
 		var id string
-		w := CustomerWorkspace{Subscriptions: []CustomerSubscription{}}
-		if err := rows.Scan(&id, &w.ID, &w.Name, &w.Role, &w.JoinedAt); err != nil {
+		w := CustomerWorkspace{Subscriptions: []CustomerSubscription{}, BusinessProfile: unknownBusinessProfile()}
+		if err := rows.Scan(&id, &w.ID, &w.Name, &w.Role, &w.JoinedAt, &w.BusinessProfile.AccountKind, &w.BusinessProfile.OrganizationKind, &w.BusinessProfile.OperatingScale, &w.BusinessProfile.Provenance, &w.BusinessProfile.Version, &w.BusinessProfile.UpdatedAt); err != nil {
 			rows.Close()
 			return out, err
 		}

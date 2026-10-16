@@ -23,8 +23,10 @@ info:
     Raw contact requires POST customers/{id}/contacts/reveal with the separate server-side
     admin.contacts.reveal grant from LIVENTO_PLATFORM_ADMIN_CONTACT_REVEAL_SUBJECTS (a subset
     of contact readers), approved field/purpose, and durable audit before disclosure.
-    State-changing operations are POST login (issues a session), POST logout (revokes one),
-    and POST contact reveal (appends disclosure evidence). JSON responses carry Cache-Control no-store. Error bodies are
+    Bounded profile and account-state commands delegate to their owning services, require
+    separate server-side management grants, purpose, idempotency and optimistic preconditions,
+    and append immutable receipts with the mutation. State-changing operations also include
+    POST login, logout and contact reveal. JSON responses carry Cache-Control no-store. Error bodies are
     {"error": {"code", "message"}} with a fixed localized message; 401 responses for reads and
     logout use code PLATFORM_ADMIN_FORBIDDEN.
 servers:
@@ -32,6 +34,12 @@ servers:
 security:
   - operatorBearer: []
 paths:
+  /api/v1/platform-admin/customers/{id}:
+    $ref: './platform-admin-customers.openapi.yaml#/paths/~1api~1v1~1platform-admin~1customers~1{id}'
+  /api/v1/platform-admin/customers/{id}/state:
+    $ref: './platform-admin-customers.openapi.yaml#/paths/~1api~1v1~1platform-admin~1customers~1{id}~1state'
+  /api/v1/platform-admin/workspaces/{id}/business-profile:
+    $ref: './platform-admin-customers.openapi.yaml#/paths/~1api~1v1~1platform-admin~1workspaces~1{id}~1business-profile'
   /api/v1/platform-admin/login:
     post:
       operationId: loginPlatformAdmin
@@ -79,7 +87,7 @@ paths:
       summary: Revoke the server-side session bound to the presented operator token
       x-required-scope: analytics:read
       description: >-
-        The one narrow state-changing exception to the read-only API. The token is verified
+        Session revocation is a narrow security write. The token is verified
         exactly like a read (HS256 signature, issuer, audience, operator claims, allowlisted
         subject) except that an expired token is accepted, so ending an already-dead session is
         harmless. The not-before time is still enforced. Every authentic operator token receives the same 204 whether its session was
@@ -318,8 +326,8 @@ components:
         scopes:
           type: array
           minItems: 1
-          maxItems: 2
-          items: {type: string, enum: ['analytics:read', 'contacts:read']}
+          maxItems: 5
+          items: {type: string, enum: ['analytics:read', 'contacts:read', 'admin.contacts.reveal', 'admin.customers.manage_profile', 'admin.users.manage']}
         session:
           type: object
           required: [issued_at, expires_at]

@@ -408,7 +408,7 @@ func readContractFile(t *testing.T, path string) string {
 func TestGatewayRoutesLiveCreditSummaryButNeverInternalRoutes(t *testing.T) {
 	repositoryRoot := filepath.Join("..", "..")
 	// Every prefix-stripping proxy whose upstream registers /internal/ handlers.
-	strippedInternalPrefixes := []string{"usage", "ai", "platforms", "sessions", "platform-admin"}
+	strippedInternalPrefixes := []string{"usage", "ai", "platforms", "sessions", "platform-admin", "auth"}
 	found := 0
 	for _, relativePath := range []string{
 		filepath.Join("deployments", "free-preview", "gateway.conf"),
@@ -421,6 +421,11 @@ func TestGatewayRoutesLiveCreditSummaryButNeverInternalRoutes(t *testing.T) {
 		}
 		found++
 		conf := regexp.MustCompile(`(?m)^\s*#.*\n`).ReplaceAllString(strings.ReplaceAll(readContractFile(t, path), "\r\n", "\n"), "")
+		// Customer routes retain the public path. A trailing slash upstream here
+		// would strip the prefix and expose /internal/v1/admin/workspaces/....
+		if !regexp.MustCompile(`location /api/v1/customer/ \{\s+limit_req[^;]+;\s+proxy_pass http://customer_service;\s+\}`).MatchString(conf) {
+			t.Errorf("%s must preserve the customer prefix to isolate internal owner routes", relativePath)
+		}
 		summary := regexp.MustCompile(`location ~ \^/api/v1/workspaces/\[\^/\]\+/live-credits/summary\$ \{\s+limit_req zone=api_general burst=40 nodelay;\s+proxy_pass http://usage_service;\s+\}`)
 		if !summary.MatchString(conf) {
 			t.Errorf("%s does not route the Live Credit summary to usage_service like the budget routes", relativePath)
@@ -435,9 +440,12 @@ func TestGatewayRoutesLiveCreditSummaryButNeverInternalRoutes(t *testing.T) {
 			t.Errorf("%s must not proxy or rewrite to an /internal/ path", relativePath)
 		}
 		for _, prefix := range strippedInternalPrefixes {
-			deny := fmt.Sprintf("location ^~ /api/v1/%s/internal/ {\n            return 404;\n        }", prefix)
+			deny := regexp.MustCompile(`location \^~ /api/v1/` + regexp.QuoteMeta(prefix) + `/internal/ \{(?:\s+(?:access_log|error_log)[^;{}]*;)*\s+return 404;\s+\}`)
 			generic := fmt.Sprintf("location /api/v1/%s/ {", prefix)
-			denyAt := strings.Index(conf, deny)
+			denyAt := -1
+			if match := deny.FindStringIndex(conf); match != nil {
+				denyAt = match[0]
+			}
 			genericAt := strings.Index(conf, generic)
 			if denyAt < 0 {
 				t.Errorf("%s must deny /api/v1/%s/internal/ with a ^~ location returning 404", relativePath, prefix)

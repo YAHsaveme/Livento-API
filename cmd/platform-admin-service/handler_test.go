@@ -50,7 +50,7 @@ const merchantSubject = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 func testConfig() adminConfig {
 	return adminConfig{Enabled: true, Secret: strings.Repeat("A", 48), Issuer: "livento-platform-admin", Audience: "livento-platform-admin-api", Scope: "local", Subjects: map[string]bool{operatorSubject: true}, ContactSubjects: map[string]bool{operatorSubject: true}, ReadDSN: "reader-test", AuditDSN: "audit-test",
-		MerchantJWT: config.JWTConfig{Secret: strings.Repeat("M", 48), Issuer: "livento-auth", Audience: "livento-api", RequireTokenType: true}}
+		InternalServiceSecret: strings.Repeat("i", 40), MerchantJWT: config.JWTConfig{Secret: strings.Repeat("M", 48), Issuer: "livento-auth", Audience: "livento-api", RequireTokenType: true}}
 }
 func adminToken(t *testing.T, c adminConfig) string {
 	t.Helper()

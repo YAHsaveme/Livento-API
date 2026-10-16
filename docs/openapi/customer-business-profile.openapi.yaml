@@ -1,0 +1,49 @@
+openapi: 3.0.3
+info: {title: Customer-service owning business profile command, version: 1.0.0}
+security:
+  - operatorBearer: []
+    internalSecret: []
+paths:
+  /internal/v1/admin/workspaces/{tenantID}/business-profile:
+    post:
+      operationId: changeCustomerBusinessProfile
+      x-required-scope: admin.customers.manage_profile
+      description: >-
+        Internal customer-service ownership boundary. Verifies X-Livento-Internal-Secret
+        before the dedicated Admin JWT,
+        server-derived grant and shared durable session again. Uses owning DB transaction
+        for optimistic version comparison, classification and immutable idempotency receipt.
+        Exactly one JSON object, maximum 4096 bytes; unknown fields and queries rejected.
+      parameters:
+        - {in: path, name: tenantID, required: true, schema: {type: string, format: uuid}}
+        - {$ref: './platform-admin-customers.openapi.yaml#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: './platform-admin-customers.openapi.yaml#/components/schemas/ProfileCommand'}}}
+      responses:
+        '200':
+          description: Committed classification or original retry receipt; Cache-Control no-store
+          content: {application/json: {schema: {$ref: './platform-admin-customers.openapi.yaml#/components/schemas/BusinessProfile'}}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT}
+    internalSecret: {type: apiKey, in: header, name: X-Livento-Internal-Secret}
+  schemas:
+    Error:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: {type: string, enum: [INVALID_COMMAND, OWNER_FORBIDDEN, TARGET_NOT_FOUND, COMMAND_CONFLICT, OWNER_UNAVAILABLE]}
+  responses:
+    Invalid: {description: INVALID_COMMAND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Unauthorized: {description: OWNER_FORBIDDEN, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    NotFound: {description: TARGET_NOT_FOUND, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Conflict: {description: COMMAND_CONFLICT, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    Unavailable: {description: OWNER_UNAVAILABLE or OWNER_FORBIDDEN when session store is unavailable, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}

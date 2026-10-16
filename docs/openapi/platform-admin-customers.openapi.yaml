@@ -1,0 +1,221 @@
+openapi: 3.0.3
+info:
+  title: LIVENTO customer detail and bounded management
+  version: 1.0.0
+security:
+  - operatorBearer: []
+paths:
+  /api/v1/platform-admin/customers/{id}:
+    get:
+      operationId: getPlatformAdminCustomerDetail
+      x-required-scope: contacts:read
+      description: >-
+        One registered person, with at most 100 memberships and 100 subscriptions
+        and explicit overflow flags. Classification belongs to each workspace.
+        No query parameters. Contacts and incidental contact text are masked.
+        Last activity and active_in_window use a bounded 30-day per-user analytics
+        window when verified coverage exists; missing coverage stays unknown.
+        Payments are lifetime LIVENTO orders charged to this user, not merchant GMV
+        or a sum of workspace revenue. Livestreams describe authoritative started
+        sessions for the returned memberships only, not inferred success or AI duration.
+        Support shows stored inquiry/conversation/feedback counts; cases are unavailable
+        until their owning workflow exists. Missing sources fail closed or carry unknown.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+      responses:
+        '200':
+          description: Safe customer detail; Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CustomerDetail'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/platform-admin/workspaces/{id}/business-profile:
+    post:
+      operationId: managePlatformAdminBusinessProfile
+      x-required-scope: admin.customers.manage_profile
+      description: >-
+        Delegates to the owning customer-service. Requires an active durable Admin
+        session and the server-configured LIVENTO_PLATFORM_ADMIN_PROFILE_MANAGE_SUBJECTS
+        grant in both services. No client permissions are trusted. expected_version=0
+        creates a previously absent profile; updates must match the current version.
+        Enum-only metadata is never inferred. Purpose is classification_review.
+        A canonical UUID Idempotency-Key binds actor, target and typed body. Exact
+        retries return the original result; changed payload/key reuse or stale version
+        returns 409. Owner mutation and append-only receipt are atomic. No query parameters.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProfileCommand'}
+      responses:
+        '200':
+          description: Committed profile or original retry receipt; Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BusinessProfile'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/platform-admin/customers/{id}/state:
+    post:
+      operationId: managePlatformAdminCustomerState
+      x-required-scope: admin.users.manage
+      description: >-
+        Delegates suspend (active=false) or reactivate (active=true) to auth-service.
+        Requires an active durable Admin session and server-side
+        LIVENTO_PLATFORM_ADMIN_USER_MANAGE_SUBJECTS grant in both services.
+        expected_updated_at must match account_state_updated_at from customer detail.
+        Same UUID idempotency and atomic audit guarantees as profile management.
+        Existing auth login/refresh disabled-account policy applies; already-issued
+        merchant access tokens keep their existing expiry semantics.
+        No credential edits, deletion or role changes. No query parameters.
+      parameters:
+        - $ref: '#/components/parameters/ID'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StateCommand'}
+      responses:
+        '200':
+          description: Committed state or original retry receipt; Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StateResult'}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    ID: {in: path, name: id, required: true, schema: {type: string, format: uuid}, description: Canonical nonzero lowercase UUID}
+    IdempotencyKey: {in: header, name: Idempotency-Key, required: true, schema: {type: string, format: uuid}, description: Canonical nonzero lowercase UUID, never contact text}
+  responses:
+    Invalid:
+      description: PLATFORM_ADMIN_INVALID_REQUEST; invalid UUID, enum, semantics, missing precondition/purpose, unknown fields, trailing JSON, query string or body over 4096 bytes
+      content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}
+    Unauthorized:
+      description: PLATFORM_ADMIN_FORBIDDEN; missing, expired, revoked or unauthentic session/token
+      content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}
+    Forbidden:
+      description: PLATFORM_ADMIN_INSUFFICIENT_SCOPE or PLATFORM_ADMIN_FORBIDDEN; missing server-derived grant or invalid operator claims
+      content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}
+    NotFound:
+      description: PLATFORM_ADMIN_CUSTOMER_UNAVAILABLE, disabled feature or unsupported route/method
+      content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}
+    Conflict:
+      description: PLATFORM_ADMIN_COMMAND_CONFLICT; stale precondition or changed idempotency payload
+      content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}
+    RateLimited:
+      description: PLATFORM_ADMIN_RATE_LIMITED; 30 requests/minute/operator
+      headers: {Retry-After: {schema: {type: integer, enum: [60]}}}
+      content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}
+    Unavailable:
+      description: PLATFORM_ADMIN_SESSION_UNAVAILABLE, PLATFORM_ADMIN_AUDIT_UNAVAILABLE, PLATFORM_ADMIN_DATA_UNAVAILABLE or PLATFORM_ADMIN_OWNER_UNAVAILABLE; failure is never replaced with zero
+      content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}
+  schemas:
+    AccountKind: {type: string, enum: [individual, organization, unknown]}
+    OrganizationKind: {type: string, enum: [retail_shop, business, other, unknown]}
+    OperatingScale: {type: string, enum: [solo, micro, small, medium, large, enterprise, unknown]}
+    Provenance: {type: string, enum: [self_declared, operator_verified, imported_verified, unknown]}
+    BusinessProfile:
+      type: object
+      additionalProperties: false
+      required: [account_kind, organization_kind, operating_scale, provenance, version, updated_at]
+      description: Workspace segmentation. Individual/unknown requires unknown organization_kind; unknown account requires unknown scale; unknown provenance requires all classifications unknown. Missing profile is all unknown, version 0, updated_at null.
+      properties:
+        account_kind: {$ref: '#/components/schemas/AccountKind'}
+        organization_kind: {$ref: '#/components/schemas/OrganizationKind'}
+        operating_scale: {$ref: '#/components/schemas/OperatingScale'}
+        provenance: {$ref: '#/components/schemas/Provenance'}
+        version: {type: integer, format: int64, minimum: 0}
+        updated_at: {type: string, format: date-time, nullable: true}
+    ProfileCommand:
+      type: object
+      additionalProperties: false
+      required: [account_kind, organization_kind, operating_scale, provenance, expected_version, purpose]
+      properties:
+        account_kind: {$ref: '#/components/schemas/AccountKind'}
+        organization_kind: {$ref: '#/components/schemas/OrganizationKind'}
+        operating_scale: {$ref: '#/components/schemas/OperatingScale'}
+        provenance: {$ref: '#/components/schemas/Provenance'}
+        expected_version: {type: integer, format: int64, minimum: 0}
+        purpose: {type: string, enum: [classification_review]}
+    StateCommand:
+      type: object
+      additionalProperties: false
+      required: [active, expected_updated_at, purpose]
+      properties:
+        active: {type: boolean}
+        expected_updated_at: {type: string, format: date-time}
+        purpose: {type: string, enum: [account_security, customer_request, policy_violation]}
+    StateResult:
+      type: object
+      additionalProperties: false
+      required: [active, updated_at]
+      properties:
+        active: {type: boolean}
+        updated_at: {type: string, format: date-time}
+    CustomerDetail:
+      type: object
+      required: [customer, population, account_state_updated_at, payments, livestreams, usage, support]
+      properties:
+        customer: {$ref: './platform-admin-business.openapi.yaml#/components/schemas/AdminCustomer'}
+        population: {type: string, enum: [registered_person]}
+        account_state_updated_at: {type: string, format: date-time}
+        payments: {$ref: '#/components/schemas/PaymentSummary'}
+        livestreams: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/LiveSummary'}}
+        usage: {$ref: '#/components/schemas/UsageSummary'}
+        support: {$ref: '#/components/schemas/SupportSummary'}
+    PaymentSummary:
+      type: object
+      required: [availability, population, transactions, paid_orders, paid_revenue_vnd]
+      properties:
+        availability: {type: string, enum: [available]}
+        population: {type: string, enum: [paying_account_livento_orders_lifetime]}
+        transactions: {type: integer, format: int64}
+        paid_orders: {type: integer, format: int64}
+        paid_revenue_vnd: {$ref: './platform-admin-business.openapi.yaml#/components/schemas/Measured'}
+    LiveSummary:
+      type: object
+      required: [tenant_id, availability, started_sessions, last_started_at]
+      properties:
+        tenant_id: {type: string, format: uuid}
+        availability: {type: string, enum: [available]}
+        started_sessions: {type: integer, format: int64}
+        last_started_at: {type: string, format: date-time, nullable: true}
+    SupportSummary:
+      type: object
+      required: [availability, inquiries, conversations, feedback, cases]
+      properties:
+        availability: {type: string, enum: [available]}
+        inquiries: {type: integer, format: int64}
+        conversations: {type: integer, format: int64}
+        feedback: {type: integer, format: int64}
+        cases: {$ref: './platform-admin-business.openapi.yaml#/components/schemas/unavailableField'}
+    UsageSummary:
+      type: object
+      required: [availability, reason, active_in_window, window]
+      properties:
+        availability: {type: string, enum: [available, unknown]}
+        reason: {type: string}
+        active_in_window: {type: boolean, nullable: true, description: From verified per-user analytics coverage; null when unavailable}
+        window: {$ref: './platform-admin-business.openapi.yaml#/components/schemas/Window'}

@@ -29,7 +29,8 @@ func TestCanonicalPaidEvidencePostgres(t *testing.T) {
 		exec(`INSERT INTO customer_contact_profiles(user_id,survey_email_consent) VALUES ($1,'opted_in')`, id)
 	}
 	exec(`INSERT INTO tenants(id,name,slug,created_by) VALUES ($1::uuid,'fixture',$1::text,$2)`, tenant, valid)
-	exec(`INSERT INTO service_plans(id,code,name,amount_vnd,billing_period_months) VALUES ($1::uuid,'canonical_'||$1::text,'fixture',2000,1)`, plan)
+	// Migration 24: display price defaults to 0 and must be >= the charged amount.
+	exec(`INSERT INTO service_plans(id,code,name,amount_vnd,original_amount_vnd,billing_period_months) VALUES ($1::uuid,'canonical_'||$1::text,'fixture',2000,2000,1)`, plan)
 	for _, row := range []struct {
 		user    string
 		created time.Time

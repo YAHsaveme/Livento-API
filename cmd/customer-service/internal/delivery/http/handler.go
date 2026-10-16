@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/httprate"
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/cmd/customer-service/internal/usecase"
+	"github.com/livento/livento/pkg/admincommand"
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/middleware"
 	"github.com/livento/livento/pkg/response"
@@ -52,6 +53,7 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 	})
 
 	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
+	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/workspaces/{tenantID}/business-profile", h.changeBusinessProfile)
 }
 
 func (h *Handler) ConsumeEntitlement(w http.ResponseWriter, r *http.Request) {

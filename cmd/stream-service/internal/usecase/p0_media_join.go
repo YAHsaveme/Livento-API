@@ -97,6 +97,7 @@ type P0MediaJoin struct {
 	cfg      P0MediaJoinConfig
 	logMu    sync.Mutex
 	logSeen  map[string]struct{}
+	warming  sync.Map // session id -> in-flight background ingest read
 	repo     domain.P0MediaRepository
 	lk       MediaLiveKit
 	egress   MediaEgressStarter
@@ -233,6 +234,21 @@ func (j *P0MediaJoin) ProcessSession(ctx context.Context, tenantID, sessionID st
 	return errors.Join(errs...)
 }
 
+// warmIngestEvidence reads a READY session's ingest health in the background, outside the row claim (a slow
+// provider read must never make go-live see the session as busy), at most one read in flight per session.
+// The reading is discarded: only the connector's remembered progress matters.
+func (j *P0MediaJoin) warmIngestEvidence(tenantID, sessionID string) {
+	if _, busy := j.warming.LoadOrStore(sessionID, struct{}{}); busy {
+		return
+	}
+	go func() {
+		defer j.warming.Delete(sessionID)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_, _ = j.platform.LiveHealth(ctx, tenantID, sessionID)
+	}()
+}
+
 // detachedBound is the worst case of a save that must survive the cancellation of its caller (the
 // operation deadline or a client disconnect): one bounded PostgreSQL write, never an open-ended wait.
 const detachedBound = 10 * time.Second
@@ -341,7 +357,7 @@ func (j *P0MediaJoin) advance(ctx context.Context, session *domain.StreamSession
 			// ingest by progress BETWEEN polls and a READY session that is not polled would reach go-live
 			// with an expired baseline. The reading itself is discarded.
 			if row.PublishRequestedAt == nil {
-				_, _ = j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
+				j.warmIngestEvidence(row.TenantID, row.StreamSessionID)
 			}
 			return j.hold(ctx, row, nil)
 		default:

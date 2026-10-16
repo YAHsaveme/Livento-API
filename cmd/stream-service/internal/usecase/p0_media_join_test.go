@@ -817,10 +817,21 @@ func TestMediaBlockerNamesAnIngestFacebookCannotSee(t *testing.T) {
 func TestReadySessionKeepsReadingIngestHealthBeforePublish(t *testing.T) {
 	h := newJoinHarness(t)
 	h.toReady()
+	h.platform.mu.Lock()
 	before := h.platform.healthCalls
-	h.tick()
-	h.tick()
-	if got := h.platform.healthCalls - before; got < 2 {
-		t.Fatalf("READY made %d health reads over two ticks, want one per tick", got)
+	h.platform.mu.Unlock()
+	h.tick() // the read runs in the background, outside the row claim
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		h.platform.mu.Lock()
+		got := h.platform.healthCalls - before
+		h.platform.mu.Unlock()
+		if got >= 1 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("READY made no background health read")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

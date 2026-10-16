@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -216,41 +217,87 @@ func manifestAt(kind string, lastFrameMs, serverMs int64, audio string) string {
 	return fmt.Sprintf(previewManifestFixture, kind, lastFrameMs, serverMs, audio)
 }
 
-func TestPreviewManifestIsIngestEvidenceWhenStreamHealthIsAbsent(t *testing.T) {
+// pollSeq reads a Live's health len(frames) times, 5 s apart on a fake clock, one manifest read per call.
+func pollSeq(t *testing.T, kind string, audio string, frames []int64, gap time.Duration) []string {
+	t.Helper()
 	const graph = `{"id":"live-a","status":"UNPUBLISHED","ingest_streams":[{"id":"1"}],"dash_preview_url":"PREVIEW_URL"}`
-	advancing := func(audio string, kind string) func(int) string {
-		return func(n int) string {
-			ts := int64(156000 + n*2000)
-			return manifestAt(kind, ts, 1000000+ts+500, audio)
+	client := previewTestClient(t, func(n int) string {
+		return manifestAt(kind, frames[n], 1000000+frames[n]+500, audio)
+	}, graph)
+	clock := time.Unix(1_800_000_000, 0)
+	client.now = func() time.Time { return clock }
+	var out []string
+	for range frames {
+		health, err := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+		if err != nil {
+			t.Fatal(err)
 		}
+		out = append(out, health.StreamHealth)
+		clock = clock.Add(gap)
 	}
-	cases := []struct {
-		name string
-		next func(int) string
-		want string
+	return out
+}
+
+func TestPreviewManifestIsIngestEvidenceOnceFramesAdvanceBetweenPolls(t *testing.T) {
+	advancing := []int64{156000, 158000, 160000, 162000}
+	for name, tc := range map[string]struct {
+		kind, audio string
+		frames      []int64
+		gap         time.Duration
+		want        []string
 	}{
-		{"fresh advancing video and audio", advancing(previewAudioSet, "dynamic"), "good"},
-		{"frozen manifest (cached, same frames)", func(int) string { return manifestAt("dynamic", 156000, 1000000+156000+500, previewAudioSet) }, ""},
-		{"frames trail the server clock", func(n int) string {
-			return manifestAt("dynamic", int64(156000+n*2000), 1000000+int64(156000+n*2000)+60000, previewAudioSet)
-		}, ""},
-		{"frames far ahead of the server clock", func(n int) string {
-			return manifestAt("dynamic", int64(156000+n*2000), 1000000+int64(156000+n*2000)-60000, previewAudioSet)
-		}, ""},
-		{"no audio", advancing("", "dynamic"), ""},
-		{"too little video", func(int) string { return manifestAt("dynamic", 500, 1000000+500, previewAudioSet) }, ""},
-		{"not a live manifest", advancing(previewAudioSet, "static"), ""},
-		{"not xml", func(int) string { return "<html>nope" }, ""},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			client := previewTestClient(t, tc.next, graph)
-			health, err := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
-			if err != nil {
-				t.Fatal(err)
+		"baseline then good":                 {"dynamic", previewAudioSet, advancing, 5 * time.Second, []string{"", "good", "good", "good"}},
+		"frozen manifest never passes":       {"dynamic", previewAudioSet, []int64{156000, 156000, 156000, 156000}, 5 * time.Second, []string{"", "", "", ""}},
+		"advance too small":                  {"dynamic", previewAudioSet, []int64{156000, 156400, 156800}, 5 * time.Second, []string{"", "", ""}},
+		"polls closer than 3 s reuse":        {"dynamic", previewAudioSet, []int64{156000, 156000, 158000}, 1 * time.Second, []string{"", "", ""}},
+		"baseline older than 60 s":           {"dynamic", previewAudioSet, advancing, 90 * time.Second, []string{"", "", "", ""}},
+		"no audio":                           {"dynamic", "", advancing, 5 * time.Second, []string{"", "", "", ""}},
+		"not a live manifest":                {"static", previewAudioSet, advancing, 5 * time.Second, []string{"", "", "", ""}},
+		"too little video until 2 s arrived": {"dynamic", previewAudioSet, []int64{500, 2500, 4500}, 5 * time.Second, []string{"", "", "good"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := pollSeq(t, tc.kind, tc.audio, tc.frames, tc.gap)
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
 			}
-			if health.StreamHealth != tc.want {
-				t.Fatalf("health=%q raw=%q, want %q", health.StreamHealth, health.StreamHealthRaw, tc.want)
+		})
+	}
+}
+
+func TestPreviewReusesTheLastVerdictForAPollRightBehindAnother(t *testing.T) {
+	// 5 s apart: baseline, good; then a call 1 s later repeats "good" without a new comparison.
+	const graph = `{"id":"live-a","status":"UNPUBLISHED","ingest_streams":[{"id":"1"}],"dash_preview_url":"PREVIEW_URL"}`
+	frames := []int64{156000, 158000, 158000}
+	client := previewTestClient(t, func(n int) string { return manifestAt("dynamic", frames[n], 1000000+frames[n]+500, previewAudioSet) }, graph)
+	clock := time.Unix(1_800_000_000, 0)
+	client.now = func() time.Time { return clock }
+	var got []string
+	for _, step := range []time.Duration{5 * time.Second, 1 * time.Second, 0} {
+		health, _ := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+		got = append(got, health.StreamHealth)
+		clock = clock.Add(step)
+	}
+	if fmt.Sprint(got) != fmt.Sprint([]string{"", "good", "good"}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestPreviewFramesFarFromTheServerClockNeverPass(t *testing.T) {
+	const graph = `{"id":"live-a","status":"UNPUBLISHED","ingest_streams":[{"id":"1"}],"dash_preview_url":"PREVIEW_URL"}`
+	for name, offset := range map[string]int64{"trailing": 60000, "leading": -60000} {
+		t.Run(name, func(t *testing.T) {
+			client := previewTestClient(t, func(n int) string {
+				ts := int64(156000 + n*2000)
+				return manifestAt("dynamic", ts, 1000000+ts+offset, previewAudioSet)
+			}, graph)
+			clock := time.Unix(1_800_000_000, 0)
+			client.now = func() time.Time { return clock }
+			for range 3 {
+				health, _ := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+				if health.StreamHealth != "" {
+					t.Fatalf("%s manifest passed: %+v", name, health)
+				}
+				clock = clock.Add(5 * time.Second)
 			}
 		})
 	}
@@ -353,5 +400,41 @@ func TestPreviewErrorClassDoesNotLeakAMalformedRedirectLocation(t *testing.T) {
 	}
 	if got := previewErrorClass(err); got != "cause=other" {
 		t.Fatalf("log value %q", got)
+	}
+}
+
+func TestPreviewReplayedOlderSnapshotsNeverPass(t *testing.T) {
+	// 158000 -> 156000 -> 158000 never exceeds the largest frame time seen, so it must never pass.
+	got := pollSeq(t, "dynamic", previewAudioSet, []int64{158000, 156000, 158000, 158000}, 5*time.Second)
+	if fmt.Sprint(got) != fmt.Sprint([]string{"", "", "", ""}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestPreviewNewEpochNeedsItsOwnProgress(t *testing.T) {
+	const graph = `{"id":"live-a","status":"UNPUBLISHED","ingest_streams":[{"id":"1"}],"dash_preview_url":"PREVIEW_URL"}`
+	epoch := func(first int64, last int64) string {
+		return fmt.Sprintf(previewManifestFixture, "dynamic", last, first+last+500, previewAudioSet)
+	}
+	client := previewTestClient(t, func(n int) string {
+		switch n {
+		case 0:
+			return epoch(1000000, 156000)
+		case 1:
+			return epoch(1000000, 158000)
+		default:
+			return epoch(2000000, 160000) // a new stream epoch, read right after a good poll
+		}
+	}, graph)
+	clock := time.Unix(1_800_000_000, 0)
+	client.now = func() time.Time { return clock }
+	var got []string
+	for _, step := range []time.Duration{5 * time.Second, 1 * time.Second, 0} {
+		health, _ := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+		got = append(got, health.StreamHealth)
+		clock = clock.Add(step)
+	}
+	if fmt.Sprint(got) != fmt.Sprint([]string{"", "good", ""}) {
+		t.Fatalf("got %q: a new epoch must not inherit the previous 'good'", got)
 	}
 }

@@ -48,6 +48,10 @@ type P0MediaJoinConfig struct {
 	// definitive "the Live ended outside Livento" answer as an open platform interval. Off, a platform
 	// read error is ignored exactly as before.
 	LiveGoneDetection bool
+	// WarmIngestEvidence makes a READY session keep reading its ingest health in the background, so the
+	// connector's remembered preview progress (the stand-in for the stream_health Facebook no longer
+	// reports) is fresh when go-live re-checks it. Set by the service, off in unit tests.
+	WarmIngestEvidence bool
 }
 
 func (c P0MediaJoinConfig) withDefaults() P0MediaJoinConfig {
@@ -97,6 +101,7 @@ type P0MediaJoin struct {
 	cfg      P0MediaJoinConfig
 	logMu    sync.Mutex
 	logSeen  map[string]struct{}
+	warming  sync.Map // session id -> in-flight background ingest read
 	repo     domain.P0MediaRepository
 	lk       MediaLiveKit
 	egress   MediaEgressStarter
@@ -233,6 +238,21 @@ func (j *P0MediaJoin) ProcessSession(ctx context.Context, tenantID, sessionID st
 	return errors.Join(errs...)
 }
 
+// warmIngestEvidence reads a READY session's ingest health in the background, outside the row claim (a slow
+// provider read must never make go-live see the session as busy), at most one read in flight per session.
+// The reading is discarded: only the connector's remembered progress matters.
+func (j *P0MediaJoin) warmIngestEvidence(tenantID, sessionID string) {
+	if _, busy := j.warming.LoadOrStore(sessionID, struct{}{}); busy {
+		return
+	}
+	go func() {
+		defer j.warming.Delete(sessionID)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_, _ = j.platform.LiveHealth(ctx, tenantID, sessionID)
+	}()
+}
+
 // detachedBound is the worst case of a save that must survive the cancellation of its caller (the
 // operation deadline or a client disconnect): one bounded PostgreSQL write, never an open-ended wait.
 const detachedBound = 10 * time.Second
@@ -336,6 +356,14 @@ func (j *P0MediaJoin) advance(ctx context.Context, session *domain.StreamSession
 			j.stepIngest(ctx, row)
 		case domain.MediaStateReadinessSubmitted:
 			j.stepReady(ctx, session, rt, row)
+		case domain.MediaStateReady:
+			// Keep the ingest evidence warm: Facebook no longer reports stream_health, so the connector proves
+			// ingest by progress BETWEEN polls and a READY session that is not polled would reach go-live
+			// with an expired baseline. The reading itself is discarded.
+			if row.PublishRequestedAt == nil && j.cfg.WarmIngestEvidence {
+				j.warmIngestEvidence(row.TenantID, row.StreamSessionID)
+			}
+			return j.hold(ctx, row, nil)
 		default:
 			return j.hold(ctx, row, nil)
 		}

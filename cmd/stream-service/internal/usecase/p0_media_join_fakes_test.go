@@ -364,6 +364,7 @@ type fakePlatform struct {
 	// track: LiveHealth reports the provider status of the modelled Live.
 	effect, track, live               bool
 	publishCalls, endCalls, bindCalls int
+	healthCalls                       int
 }
 
 func (f *fakePlatform) LiveBinding(context.Context, string, string) (domain.MediaLiveBinding, error) {
@@ -375,6 +376,7 @@ func (f *fakePlatform) LiveBinding(context.Context, string, string) (domain.Medi
 func (f *fakePlatform) LiveHealth(context.Context, string, string) (domain.MediaLiveHealth, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.healthCalls++
 	h := f.health
 	if f.track {
 		h.ProviderStatus = "UNPUBLISHED"

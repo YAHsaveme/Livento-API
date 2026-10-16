@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -43,6 +44,10 @@ type Client struct {
 	httpClient     *http.Client
 	previewAllowed func(*url.URL) bool
 	previewClient  *http.Client
+	// previewSeen remembers the last preview reading of each Live so progress is measured between polls.
+	previewMu   sync.Mutex
+	previewSeen map[string]previewObservation
+	now         func() time.Time
 }
 
 type APIError struct {
@@ -109,7 +114,7 @@ func NewClient(config Config) (*Client, error) {
 		allowed = defaultPreviewAllowed
 	}
 	// The strict dialler (public addresses only) applies unless a test overrides the allowed hosts.
-	return &Client{baseURL: parsed, httpClient: client, previewAllowed: allowed, previewClient: newPreviewHTTPClient(config.PreviewAllowed == nil)}, nil
+	return &Client{baseURL: parsed, httpClient: client, previewAllowed: allowed, previewClient: newPreviewHTTPClient(config.PreviewAllowed == nil), previewSeen: map[string]previewObservation{}, now: time.Now}, nil
 }
 
 func (c *Client) ListLiveVideoComments(
@@ -334,7 +339,7 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 	// Only when Facebook reported no stream_health at all (StreamHealthRaw is empty): a reported value, even
 	// one this code does not understand, is never replaced by the preview.
 	if health.StreamHealthRaw == "" && strings.TrimSpace(payload.DashPreviewURL) != "" {
-		health.StreamHealth, previewNote = c.previewIngestHealth(ctx, payload.DashPreviewURL)
+		health.StreamHealth, previewNote = c.previewIngestHealth(ctx, liveVideoID, payload.DashPreviewURL)
 		if health.StreamHealth != "" {
 			health.StreamHealthRaw = "stream_health absent; " + previewNote
 		}

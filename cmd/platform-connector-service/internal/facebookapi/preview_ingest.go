@@ -19,12 +19,14 @@ import (
 // audio and a growing last-video-frame time. When stream_health is absent that manifest is the evidence
 // that media is arriving; a reported stream_health (even one this code does not understand) is never
 // overridden by it. A frozen or cached manifest must never pass, so the evidence is two reads a moment
-// apart whose last video frame has advanced.
+// apart whose last video frame has advanced. The whole check stays under the 3 s that remain of the
+// stream-service call deadline (5 s, of which the Graph read takes about 1 s): when it cannot finish there is
+// simply no evidence this round and the next poll tries again.
 const (
 	maxPreviewManifestSize = 256 << 10
-	previewFetchTimeout    = 5 * time.Second
-	previewTotalTimeout    = 12 * time.Second
-	previewProgressGap     = 1500 * time.Millisecond
+	previewFetchTimeout    = 2 * time.Second
+	previewTotalTimeout    = 3 * time.Second
+	previewProgressGap     = 1000 * time.Millisecond
 	// previewMinVideoMs is the least video that must already have arrived; previewMaxStaleMs how far the
 	// last video frame may trail Facebook's own clock, previewMaxFutureMs how far it may lead it; the
 	// last frame must advance by previewMinAdvanceMs between the two reads.

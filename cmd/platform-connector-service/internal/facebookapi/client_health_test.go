@@ -2,12 +2,17 @@ package facebookapi
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"unicode/utf8"
 )
@@ -315,10 +320,38 @@ func TestPreviewOnlyFetchesFacebookCDNHostsOnPublicAddresses(t *testing.T) {
 	}
 }
 
-func TestPreviewErrorClassNeverCarriesTheURL(t *testing.T) {
-	_, err := http.Get("http://127.0.0.1:1/secret-path?token=abc")
-	got := previewErrorClass(err)
-	if strings.Contains(got, "secret-path") || strings.Contains(got, "token=abc") || !strings.HasPrefix(got, "cause=") {
-		t.Fatalf("cause leaks the request URL or is malformed: %s", got)
+func TestPreviewErrorClassIsAFixedWordNeverErrorText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"timeout":     {fmt.Errorf("wrap: %w", context.DeadlineExceeded), "cause=timeout"},
+		"dns":         {&net.DNSError{Err: "no such host", Name: "secret.example"}, "cause=dns"},
+		"refused":     {&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, "cause=refused"},
+		"unreachable": {&net.OpError{Op: "dial", Err: syscall.ENETUNREACH}, "cause=unreachable"},
+		"reset":       {io.EOF, "cause=reset"},
+		"tls":         {x509.UnknownAuthorityError{}, "cause=tls"},
+		"non public":  {fmt.Errorf("dial: %w", errNonPublicAddress), "cause=non_public_address"},
+		"other":       {errors.New("https://x/secret-path?token=abc failed"), "cause=other"},
+	} {
+		if got := previewErrorClass(tc.err); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// A redirect whose Location is malformed puts that Location into Go's own error text; the log must not.
+func TestPreviewErrorClassDoesNotLeakAMalformedRedirectLocation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", "/secret-path%zz?token=abc")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer server.Close()
+	_, err := http.Get(server.URL)
+	if err == nil || !strings.Contains(err.Error(), "token=abc") {
+		t.Fatalf("setup: expected Go's error to embed the Location, got %v", err)
+	}
+	if got := previewErrorClass(err); got != "cause=other" {
+		t.Fatalf("log value %q", got)
 	}
 }

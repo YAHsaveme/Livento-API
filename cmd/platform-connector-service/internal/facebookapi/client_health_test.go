@@ -2,9 +2,12 @@ package facebookapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 )
@@ -167,5 +170,147 @@ func TestURLPartsFingerprintHidesTheURLButShowsWhichPartDiffers(t *testing.T) {
 	}
 	if urlPartsFingerprint("%%") != "unparsable" {
 		t.Fatal("bad URL must not panic")
+	}
+}
+
+const previewManifestFixture = `<?xml version="1.0"?>
+<MPD type="%s" xmlns="urn:mpeg:dash:schema:mpd:2011" firstAvTimeMs="1000000" lastVideoFrameTs="%d" currentServerTimeMs="%d">
+  <Period id="p" start="PT0S">
+    <AdaptationSet segmentAlignment="true"><Representation id="v" mimeType="video/mp4" width="640" height="360"/></AdaptationSet>
+    %s
+  </Period>
+</MPD>`
+
+const previewAudioSet = `<AdaptationSet mimeType="application/mp4"><Representation id="a" mimeType="audio/mp4"/></AdaptationSet>`
+
+// previewTestClient serves manifests from next(n), n being the 0-based read count, and a Graph answer whose
+// dash_preview_url points at it.
+func previewTestClient(t *testing.T, next func(n int) string, graph string) *Client {
+	t.Helper()
+	var reads atomic.Int32
+	preview := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Errorf("the Graph token reached the preview host")
+		}
+		_, _ = w.Write([]byte(next(int(reads.Add(1)) - 1)))
+	}))
+	t.Cleanup(preview.Close)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(strings.ReplaceAll(graph, "PREVIEW_URL", preview.URL+"/m.mpd")))
+	}))
+	t.Cleanup(api.Close)
+	client, err := NewClient(Config{BaseURL: api.URL + "/v26.0", HTTPClient: api.Client(), PreviewAllowed: func(*url.URL) bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func manifestAt(kind string, lastFrameMs, serverMs int64, audio string) string {
+	return fmt.Sprintf(previewManifestFixture, kind, lastFrameMs, serverMs, audio)
+}
+
+func TestPreviewManifestIsIngestEvidenceWhenStreamHealthIsAbsent(t *testing.T) {
+	const graph = `{"id":"live-a","status":"UNPUBLISHED","ingest_streams":[{"id":"1"}],"dash_preview_url":"PREVIEW_URL"}`
+	advancing := func(audio string, kind string) func(int) string {
+		return func(n int) string {
+			ts := int64(156000 + n*2000)
+			return manifestAt(kind, ts, 1000000+ts+500, audio)
+		}
+	}
+	cases := []struct {
+		name string
+		next func(int) string
+		want string
+	}{
+		{"fresh advancing video and audio", advancing(previewAudioSet, "dynamic"), "good"},
+		{"frozen manifest (cached, same frames)", func(int) string { return manifestAt("dynamic", 156000, 1000000+156000+500, previewAudioSet) }, ""},
+		{"frames trail the server clock", func(n int) string {
+			return manifestAt("dynamic", int64(156000+n*2000), 1000000+int64(156000+n*2000)+60000, previewAudioSet)
+		}, ""},
+		{"frames far ahead of the server clock", func(n int) string {
+			return manifestAt("dynamic", int64(156000+n*2000), 1000000+int64(156000+n*2000)-60000, previewAudioSet)
+		}, ""},
+		{"no audio", advancing("", "dynamic"), ""},
+		{"too little video", func(int) string { return manifestAt("dynamic", 500, 1000000+500, previewAudioSet) }, ""},
+		{"not a live manifest", advancing(previewAudioSet, "static"), ""},
+		{"not xml", func(int) string { return "<html>nope" }, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := previewTestClient(t, tc.next, graph)
+			health, err := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if health.StreamHealth != tc.want {
+				t.Fatalf("health=%q raw=%q, want %q", health.StreamHealth, health.StreamHealthRaw, tc.want)
+			}
+		})
+	}
+}
+
+func TestPreviewNeverOverridesAReportedStreamHealth(t *testing.T) {
+	good := func(n int) string {
+		ts := int64(156000 + n*2000)
+		return manifestAt("dynamic", ts, 1000000+ts, previewAudioSet)
+	}
+	for name, graph := range map[string]string{
+		"recognised":   `{"id":"live-a","status":"UNPUBLISHED","ingest_streams":{"data":[{"stream_health":"poor"}]},"dash_preview_url":"PREVIEW_URL"}`,
+		"unrecognised": `{"id":"live-a","status":"UNPUBLISHED","ingest_streams":{"data":[{"stream_health":{"level":"GOOD"}}]},"dash_preview_url":"PREVIEW_URL"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := previewTestClient(t, good, graph)
+			health, err := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+			if err != nil || health.StreamHealth == "good" {
+				t.Fatalf("health=%+v err=%v: a reported stream_health must not be replaced by the preview", health, err)
+			}
+		})
+	}
+}
+
+func TestPreviewManifestRejectsImplausibleNumbers(t *testing.T) {
+	m := previewManifest{Type: "dynamic", FirstAvTimeMs: 1000000, LastVideoFrameTs: 5000, CurrentServerTimeMs: 1005000}
+	m.Periods = append(m.Periods, struct {
+		Sets []struct {
+			Mime string `xml:"mimeType,attr"`
+			Reps []struct {
+				Mime string `xml:"mimeType,attr"`
+			} `xml:"Representation"`
+		} `xml:"AdaptationSet"`
+	}{})
+	for name, mutate := range map[string]func(*previewManifest){
+		"negative": func(m *previewManifest) { m.LastVideoFrameTs = -5 },
+		"huge":     func(m *previewManifest) { m.CurrentServerTimeMs = int64(1) << 62 },
+	} {
+		bad := m
+		mutate(&bad)
+		if health, why := judgePreviewManifest(bad); health != "" || !strings.Contains(why, "implausible") {
+			t.Fatalf("%s: health=%q why=%q", name, health, why)
+		}
+	}
+}
+
+func TestPreviewOnlyFetchesFacebookCDNHostsOnPublicAddresses(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"https://scontent.fsgn2-6.fna.fbcdn.net/x.mpd": true,
+		"http://scontent.fna.fbcdn.net/x.mpd":          false,
+		"https://example.com/x.mpd":                    false,
+		"https://fbcdn.net.evil.example/x.mpd":         false,
+		"https://127.0.0.1/x.mpd":                      false,
+	} {
+		u, err := url.Parse(raw)
+		if err != nil || defaultPreviewAllowed(u) != want {
+			t.Fatalf("%s allowed=%v, want %v", raw, defaultPreviewAllowed(u), want)
+		}
+	}
+	for address, public := range map[string]bool{
+		"157.240.1.1:443": true, "127.0.0.1:443": false, "10.0.0.5:443": false, "169.254.169.254:80": false,
+		"192.168.1.1:443": false, "[::1]:443": false, "[fe80::1]:443": false, "0.0.0.0:443": false,
+	} {
+		if err := publicOnlyControl("tcp", address, nil); (err == nil) != public {
+			t.Fatalf("%s public=%v err=%v", address, public, err)
+		}
 	}
 }

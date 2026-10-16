@@ -90,3 +90,33 @@ func TestAChangedFaultReasonClosesTheOldIntervalAndOpensTheNew(t *testing.T) {
 		t.Fatalf("history must keep the closed ingest_unhealthy interval and open the new reason: %+v", all)
 	}
 }
+
+// Facebook no longer reports stream_health for API-created Lives: while the Live is published an empty
+// reading is unknown, never an ingest failure; an explicit bad value or an ended Live still is.
+func TestPublishedLiveWithoutReportedHealthIsUnknownNotUnhealthy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		health   domain.MediaLiveHealth
+		wantOpen bool
+	}{
+		"live, no health":        {domain.MediaLiveHealth{ProviderStatus: "LIVE"}, false},
+		"live_now, no health":    {domain.MediaLiveHealth{ProviderStatus: "live_now"}, false},
+		"live, explicit bad":     {domain.MediaLiveHealth{ProviderStatus: "LIVE", StreamHealth: "bad"}, true},
+		"stopped, no health":     {domain.MediaLiveHealth{ProviderStatus: "LIVE_STOPPED"}, true},
+		"unpublished, no health": {domain.MediaLiveHealth{ProviderStatus: "UNPUBLISHED"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := liveHarness(t)
+			h.platform.mu.Lock()
+			h.platform.health = tc.health
+			h.platform.mu.Unlock()
+			h.tick()
+			open := false
+			for _, i := range platformIntervals(t, h) {
+				open = open || (i.EndedAt == nil && i.Reason == "ingest_unhealthy")
+			}
+			if open != tc.wantOpen {
+				t.Fatalf("ingest_unhealthy open=%v, want %v", open, tc.wantOpen)
+			}
+		})
+	}
+}

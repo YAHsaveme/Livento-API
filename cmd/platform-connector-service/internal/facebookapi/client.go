@@ -34,11 +34,15 @@ var graphVersionPathPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)
 type Config struct {
 	BaseURL    string
 	HTTPClient *http.Client
+	// PreviewAllowed overrides which preview manifest URLs may be fetched (tests only).
+	PreviewAllowed func(*url.URL) bool
 }
 
 type Client struct {
-	baseURL    *url.URL
-	httpClient *http.Client
+	baseURL        *url.URL
+	httpClient     *http.Client
+	previewAllowed func(*url.URL) bool
+	previewClient  *http.Client
 }
 
 type APIError struct {
@@ -100,7 +104,12 @@ func NewClient(config Config) (*Client, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 20 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)}
 	}
-	return &Client{baseURL: parsed, httpClient: client}, nil
+	allowed := config.PreviewAllowed
+	if allowed == nil {
+		allowed = defaultPreviewAllowed
+	}
+	// The strict dialler (public addresses only) applies unless a test overrides the allowed hosts.
+	return &Client{baseURL: parsed, httpClient: client, previewAllowed: allowed, previewClient: newPreviewHTTPClient(config.PreviewAllowed == nil)}, nil
 }
 
 func (c *Client) ListLiveVideoComments(
@@ -321,6 +330,15 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 	}
 	health := &LiveVideoHealth{ID: strings.TrimSpace(payload.ID), Status: strings.TrimSpace(payload.Status)}
 	health.StreamHealth, health.StreamHealthRaw = firstStreamHealth(payload.IngestStreams)
+	previewNote := ""
+	// Only when Facebook reported no stream_health at all (StreamHealthRaw is empty): a reported value, even
+	// one this code does not understand, is never replaced by the preview.
+	if health.StreamHealthRaw == "" && strings.TrimSpace(payload.DashPreviewURL) != "" {
+		health.StreamHealth, previewNote = c.previewIngestHealth(ctx, payload.DashPreviewURL)
+		if health.StreamHealth != "" {
+			health.StreamHealthRaw = "stream_health absent; " + previewNote
+		}
+	}
 	if health.StreamHealthRaw == "" {
 		// Diagnostics only (logged, never returned): what Facebook says when it reports no health at
 		// all, e.g. no ingest stream yet. The query asks for stream_health only, so no URL or key.
@@ -333,7 +351,7 @@ func (c *Client) GetLiveVideoHealth(ctx context.Context, accessToken, liveVideoI
 		// ingest URL Facebook currently reports for this Live is the one the egress was given.
 		sum := sha256.Sum256([]byte(payload.SecureStreamURL))
 		health.StreamHealthRaw = "no stream_health; status=" + health.Status + " ingest_streams=" + raw +
-			" dash_preview=" + strconv.FormatBool(strings.TrimSpace(payload.DashPreviewURL) != "") +
+			" dash_preview=" + strconv.FormatBool(strings.TrimSpace(payload.DashPreviewURL) != "") + strings.TrimRight(" "+previewNote, " ") +
 			" stream_url_sha=" + hex.EncodeToString(sum[:4]) + " url_parts=" + urlPartsFingerprint(payload.SecureStreamURL)
 	}
 	return health, nil

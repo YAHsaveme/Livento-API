@@ -5,6 +5,8 @@ ALTER TABLE platform_admin_audit DROP CONSTRAINT IF EXISTS platform_admin_audit_
 -- NOT VALID: audit rows written for the new routes stay (the table is append-only).
 ALTER TABLE platform_admin_audit ADD CONSTRAINT platform_admin_audit_route_check
  CHECK (route IN ('dashboard','unknown','authoring-settings')) NOT VALID;
+DROP TRIGGER IF EXISTS platform_admin_credit_commands_guard ON platform_admin_credit_commands;
+DROP FUNCTION IF EXISTS platform_admin_credit_commands_guard();
 DROP TRIGGER IF EXISTS platform_admin_credit_events_no_truncate ON platform_admin_credit_command_events;
 DROP TRIGGER IF EXISTS platform_admin_credit_events_no_edit ON platform_admin_credit_command_events;
 DROP TABLE IF EXISTS platform_admin_credit_command_events;

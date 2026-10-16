@@ -130,8 +130,12 @@ func TestDispatchIsAtomicAndRunsOnce(t *testing.T) {
 	if n := e.count(`SELECT count(*) FROM platform_admin_credit_command_events WHERE command_id = $1::uuid AND event = 'dispatch_requested'`, cmd.ID); n != 1 {
 		t.Fatalf("one durable dispatch_requested event: %d", n)
 	}
+	if _, err := e.repo.BeginReconcile(ctx, cmd.ID, operatorSubject); !errors.Is(err, errCommandState) {
+		t.Fatalf("a fresh dispatching command may still be in flight: it is not reconcilable yet: %v", err)
+	}
+	e.exec(`UPDATE platform_admin_credit_commands SET updated_at = now() - interval '3 minutes' WHERE id = $1::uuid`, cmd.ID)
 	if _, err := e.repo.BeginReconcile(ctx, cmd.ID, operatorSubject); err != nil {
-		t.Fatalf("a dispatching command (crash after commit) can be reconciled: %v", err)
+		t.Fatalf("a stale dispatching command (crash after commit) can be reconciled: %v", err)
 	}
 	if err := e.repo.FinishCreditCommand(ctx, cmd.ID, operatorSubject, cmdReplayed, "replayed", 200, ""); err != nil {
 		t.Fatal(err)
@@ -251,5 +255,98 @@ func TestTheRestrictedLoginCanRunTheWorkflowAndNothingElse(t *testing.T) {
 	t.Cleanup(func() { _, _ = e.admin.Exec(context.Background(), `REVOKE SELECT ON tenants FROM m4_cmd_login`) })
 	if err := validateCommandsRole(ctx, login); err == nil {
 		t.Fatal("a login with an extra table privilege must fail the validation")
+	}
+}
+
+func TestFinishNeverOverwritesAResolvedCommandAndRejectionNeedsAnUnreconciledDispatch(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	// resolved stays resolved
+	a, _, _ := e.repo.CreateCreditCommand(ctx, e.tenant, 60_000, "finish guard", operatorSubject)
+	if _, err := e.repo.BeginDispatch(ctx, a.ID, operatorSubject); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.FinishCreditCommand(ctx, a.ID, operatorSubject, cmdGranted, "granted", 200, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, late := range []struct{ status, event string }{{cmdPendingReconc, "ambiguous"}, {cmdRejected, "rejected"}, {cmdReplayed, "replayed"}} {
+		if err := e.repo.FinishCreditCommand(ctx, a.ID, secondSubject, late.status, late.event, 500, ""); !errors.Is(err, errCommandState) {
+			t.Fatalf("a late %s must not overwrite a granted command: %v", late.status, err)
+		}
+	}
+	if got, _ := e.repo.GetCreditCommand(ctx, a.ID); got.Status != cmdGranted {
+		t.Fatalf("%s", got.Status)
+	}
+	if n := e.count(`SELECT count(*) FROM platform_admin_credit_command_events WHERE command_id = $1::uuid AND event IN ('ambiguous','rejected','replayed')`, a.ID); n != 0 {
+		t.Fatalf("a refused outcome records no event: %d", n)
+	}
+	// rejection is only for a dispatch that was never reconciled
+	e2 := newM4Env(t)
+	b, _, _ := e2.repo.CreateCreditCommand(ctx, e2.tenant, 60_000, "no late rejection", operatorSubject)
+	e2.repo.BeginDispatch(ctx, b.ID, operatorSubject)
+	e2.exec(`UPDATE platform_admin_credit_commands SET updated_at = now() - interval '3 minutes' WHERE id = $1::uuid`, b.ID)
+	if _, err := e2.repo.BeginReconcile(ctx, b.ID, secondSubject); err != nil {
+		t.Fatal(err)
+	}
+	if err := e2.repo.FinishCreditCommand(ctx, b.ID, operatorSubject, cmdRejected, "rejected", 400, ""); !errors.Is(err, errCommandState) {
+		t.Fatalf("once reconciled, a rejection (which would unblock the tenant) is refused: %v", err)
+	}
+}
+
+func TestTheDatabaseGuardsThePayloadAndTheTransitions(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	cmd, _, _ := e.repo.CreateCreditCommand(ctx, e.tenant, 60_000, "db guard", operatorSubject)
+	for name, sql := range map[string]string{
+		"amount":                           `UPDATE platform_admin_credit_commands SET amount_ms = 1 WHERE id = $1::uuid`,
+		"reason":                           `UPDATE platform_admin_credit_commands SET reason = 'changed' WHERE id = $1::uuid`,
+		"created_by":                       `UPDATE platform_admin_credit_commands SET created_by = 'someone' WHERE id = $1::uuid`,
+		"tenant":                           `UPDATE platform_admin_credit_commands SET tenant_id = gen_random_uuid() WHERE id = $1::uuid`,
+		"skip dispatch (draft -> granted)": `UPDATE platform_admin_credit_commands SET status = 'granted' WHERE id = $1::uuid`,
+	} {
+		if _, err := e.admin.Exec(ctx, sql, cmd.ID); err == nil {
+			t.Fatalf("changing %s must be refused by the database", name)
+		}
+	}
+	e.repo.BeginDispatch(ctx, cmd.ID, operatorSubject)
+	e.repo.FinishCreditCommand(ctx, cmd.ID, operatorSubject, cmdGranted, "granted", 200, "")
+	for _, to := range []string{"draft", "dispatching", "pending_reconciliation", "rejected"} {
+		if _, err := e.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = $2 WHERE id = $1::uuid`, cmd.ID, to); err == nil {
+			t.Fatalf("a granted command cannot move to %s", to)
+		}
+	}
+	if _, err := e.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET reason = repeat('x', 65) WHERE id = $1::uuid`, cmd.ID); err == nil {
+		t.Fatal("a reason beyond the ledger column is refused")
+	}
+}
+
+func TestTheRoleValidatorRequiresEveryPrivilegeNotJustOne(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	var group string
+	e.admin.QueryRow(ctx, `SELECT 'platform_admin_commands_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)`).Scan(&group)
+	e.exec(`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'm4_cmd_login2') THEN
+			EXECUTE format('CREATE ROLE m4_cmd_login2 LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE', 'pw');
+		END IF;
+		EXECUTE format('GRANT %I TO m4_cmd_login2', '` + group + `');
+	END $$`)
+	t.Cleanup(func() {
+		_, _ = e.admin.Exec(context.Background(), `GRANT INSERT ON platform_admin_credit_commands TO `+group)
+		_, _ = e.admin.Exec(context.Background(), `REVOKE `+group+` FROM m4_cmd_login2`)
+	})
+	u, _ := url.Parse(os.Getenv("LIVENTO_M4_TEST_DATABASE_URL"))
+	u.User = url.UserPassword("m4_cmd_login2", "pw")
+	login, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(login.Close)
+	if err := validateCommandsRole(ctx, login); err != nil {
+		t.Fatalf("the full set passes: %v", err)
+	}
+	e.exec(`REVOKE INSERT ON platform_admin_credit_commands FROM ` + group)
+	if err := validateCommandsRole(ctx, login); err == nil {
+		t.Fatal("a login that lacks INSERT must fail the validation (it would fail at runtime with a 503)")
 	}
 }

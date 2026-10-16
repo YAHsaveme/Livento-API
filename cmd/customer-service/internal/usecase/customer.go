@@ -321,7 +321,7 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	if plan.LiveCreditMinutes != nil && *plan.LiveCreditMinutes > 0 {
 		order.CreditGrantMS = int64(*plan.LiveCreditMinutes) * 60_000
 		order.GrantKey = "order:" + orderID
-		order.GrantReason = "plan purchase: " + plan.Code
+		order.GrantReason = "plan purchase" // the ledger keeps 64 characters; the order id is the basis ref
 	}
 	if err := u.repository.CreatePaymentOrder(ctx, order); err != nil {
 		return nil, err

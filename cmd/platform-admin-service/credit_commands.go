@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -34,6 +35,12 @@ const (
 	creditCommandsRoute  = "credit-commands"
 	creditWritePerMinute = 10
 	defaultMaxGrantMin   = 600
+	// usage-service stores the reason in live_credit_ledger_entries.reason_code VARCHAR(64): a longer
+	// reason would be accepted here and then fail forever at the ledger (a stranded command).
+	maxReasonRunes = 64
+	// A `dispatching` command is reconcilable only after this long (the call has an 8 s timeout and the
+	// outcome record 5 s): reconciling a dispatch that is still in flight would race it.
+	dispatchStaleAfter = 2 * time.Minute
 )
 
 const (
@@ -105,6 +112,27 @@ type creditSummary struct {
 
 // ---- handler ---------------------------------------------------------------------------------
 
+// canonicalUUID accepts only the canonical lower/upper-case form (uuid.Parse also accepts urn:, braces
+// and 32-hex forms, which the database would then reject as a 500).
+func canonicalUUID(s string) (string, bool) {
+	u, err := uuid.Parse(s)
+	if err != nil || !strings.EqualFold(s, u.String()) {
+		return "", false
+	}
+	return u.String(), true
+}
+
+func validReason(reason string) bool {
+	n := 0
+	for _, r := range reason {
+		if unicode.IsControl(r) {
+			return false
+		}
+		n++
+	}
+	return n >= 3 && n <= maxReasonRunes
+}
+
 func creditRouteOf(path string) string {
 	switch {
 	case path == creditPrefix || strings.HasPrefix(path, creditPrefix+"/"):
@@ -171,14 +199,14 @@ func (h *handler) creditSummaryRoute(w http.ResponseWriter, r *http.Request, gra
 		writeError(w, 404, "PLATFORM_ADMIN_ROUTE_UNAVAILABLE")
 		return
 	}
-	tenant := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, adminPrefix+"tenants/"), "/credit-summary")
-	if _, err := uuid.Parse(tenant); err != nil {
+	tenant, ok := canonicalUUID(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, adminPrefix+"tenants/"), "/credit-summary"))
+	if !ok {
 		writeError(w, 400, "CREDIT_TENANT_INVALID")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	summary, err := granter.TenantSummary(ctx, strings.ToLower(tenant))
+	summary, err := granter.TenantSummary(ctx, tenant)
 	if err != nil {
 		writeError(w, 503, "CREDIT_SUMMARY_UNAVAILABLE")
 		return
@@ -213,8 +241,8 @@ func (h *handler) createCommand(w http.ResponseWriter, r *http.Request, repo cre
 		maxMinutes = defaultMaxGrantMin
 	}
 	reason := strings.TrimSpace(in.Reason)
-	if _, err := uuid.Parse(in.TenantID); err != nil || in.Minutes < 1 || in.Minutes > maxMinutes ||
-		len([]rune(reason)) < 3 || len([]rune(reason)) > 500 {
+	tenantID, tenantOK := canonicalUUID(in.TenantID)
+	if !tenantOK || in.Minutes < 1 || in.Minutes > maxMinutes || !validReason(reason) {
 		writeError(w, 400, "CREDIT_COMMAND_INVALID")
 		return
 	}
@@ -225,7 +253,7 @@ func (h *handler) createCommand(w http.ResponseWriter, r *http.Request, repo cre
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	cmd, created, err := repo.CreateCreditCommand(ctx, strings.ToLower(in.TenantID), in.Minutes*60_000, reason, subject)
+	cmd, created, err := repo.CreateCreditCommand(ctx, strings.ToLower(tenantID), in.Minutes*60_000, reason, subject)
 	if errors.Is(err, errTenantNotFound) {
 		writeError(w, 404, "CREDIT_TENANT_NOT_FOUND")
 		return
@@ -249,7 +277,8 @@ func (h *handler) listCommands(w http.ResponseWriter, r *http.Request, repo cred
 	}
 	tenant, status := values.Get("tenant_id"), values.Get("status")
 	if tenant != "" {
-		if _, err := uuid.Parse(tenant); err != nil {
+		var ok bool
+		if tenant, ok = canonicalUUID(tenant); !ok {
 			writeError(w, 400, "CREDIT_COMMAND_INVALID")
 			return
 		}
@@ -269,7 +298,8 @@ func (h *handler) listCommands(w http.ResponseWriter, r *http.Request, repo cred
 }
 
 func (h *handler) getCommand(w http.ResponseWriter, r *http.Request, repo creditRepository, id string) {
-	if _, err := uuid.Parse(id); err != nil {
+	id, ok := canonicalUUID(id)
+	if !ok {
 		writeError(w, 400, "CREDIT_COMMAND_INVALID")
 		return
 	}
@@ -290,7 +320,8 @@ func (h *handler) getCommand(w http.ResponseWriter, r *http.Request, repo credit
 // runCommand dispatches a draft command or reconciles an ambiguous one. Both send the identical,
 // immutable grant (same key, same actor = the creating admin, same basis).
 func (h *handler) runCommand(w http.ResponseWriter, r *http.Request, repo creditRepository, granter creditGranter, subject, id string, reconcile bool) {
-	if _, err := uuid.Parse(id); err != nil {
+	id, idOK := canonicalUUID(id)
+	if !idOK {
 		writeError(w, 400, "CREDIT_COMMAND_INVALID")
 		return
 	}
@@ -330,7 +361,17 @@ func (h *handler) runCommand(w http.ResponseWriter, r *http.Request, repo credit
 
 	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancelFinish()
-	if err := repo.FinishCreditCommand(finishCtx, cmd.ID, subject, status, event, httpStatus, grantDetail(grantErr)); err != nil {
+	if err := repo.FinishCreditCommand(finishCtx, cmd.ID, subject, status, event, httpStatus, grantDetail(grantErr)); errors.Is(err, errCommandState) {
+		// Someone else already resolved the command (for example a reconcile that got a definite answer):
+		// that state wins and is never overwritten by this late outcome.
+		current, getErr := repo.GetCreditCommand(finishCtx, cmd.ID)
+		if getErr != nil {
+			writeError(w, 503, "CREDIT_COMMANDS_UNAVAILABLE")
+			return
+		}
+		writeJSON(w, 409, map[string]any{"error": map[string]string{"code": "CREDIT_COMMAND_STATE", "message": "Lệnh đã được xử lý bởi một thao tác khác."}, "command": current})
+		return
+	} else if err != nil {
 		// The credit may exist. The command stays `dispatching`; reconcile settles it with the same key.
 		slog.Error("credit command outcome not recorded", "command_id", cmd.ID, "error_kind", "finish_command")
 		writeError(w, 503, "CREDIT_COMMAND_STATE_NOT_SAVED")
@@ -400,7 +441,7 @@ type usageClient struct {
 
 func newUsageClient(baseURL, secret string) *usageClient {
 	return &usageClient{baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), secret: strings.TrimSpace(secret),
-		client: &http.Client{Timeout: 8 * time.Second}}
+		client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (c *usageClient) Grant(ctx context.Context, g grantRequest) (int, bool, error) {
@@ -489,6 +530,15 @@ func (p *pgRepository) commandsPool() (*pgxpool.Pool, error) {
 }
 
 func (p *pgRepository) CreateCreditCommand(ctx context.Context, tenantID string, amountMS int64, reason, operator string) (creditCommand, bool, error) {
+	// The unresolved command may be resolved between the unique conflict and the re-select: try again once.
+	cmd, created, err := p.createCreditCommandOnce(ctx, tenantID, amountMS, reason, operator)
+	if errors.Is(err, errCommandNotFound) {
+		return p.createCreditCommandOnce(ctx, tenantID, amountMS, reason, operator)
+	}
+	return cmd, created, err
+}
+
+func (p *pgRepository) createCreditCommandOnce(ctx context.Context, tenantID string, amountMS int64, reason, operator string) (creditCommand, bool, error) {
 	pool, err := p.commandsPool()
 	if err != nil {
 		return creditCommand{}, false, err
@@ -575,6 +625,9 @@ func (p *pgRepository) transition(ctx context.Context, id, operator, event strin
 	for _, s := range allowed {
 		ok = ok || cmd.Status == s
 	}
+	if event == "reconcile_requested" && cmd.Status == cmdDispatching && time.Since(cmd.UpdatedAt) < dispatchStaleAfter {
+		ok = false
+	}
 	if !ok {
 		return cmd, errCommandState
 	}
@@ -595,6 +648,8 @@ func (p *pgRepository) BeginDispatch(ctx context.Context, id, operator string) (
 	return p.transition(ctx, id, operator, "dispatch_requested", []string{cmdDraft}, cmdDispatching)
 }
 
+// BeginReconcile: a pending_reconciliation command can always be reconciled; a `dispatching` one only when
+// it is stale (a crash after the grant), never while its dispatch may still be in flight.
 func (p *pgRepository) BeginReconcile(ctx context.Context, id, operator string) (creditCommand, error) {
 	return p.transition(ctx, id, operator, "reconcile_requested", []string{cmdDispatching, cmdPendingReconc}, "")
 }
@@ -616,8 +671,20 @@ func (p *pgRepository) FinishCreditCommand(ctx context.Context, id, operator, st
 	if detail != "" {
 		detailArg = detail
 	}
-	if _, err := tx.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = $2, last_http_status = $3, updated_at = now() WHERE id = $1::uuid`, id, status, http); err != nil {
+	// Guarded: only an unresolved command can be resolved, so a late outcome never overwrites a resolved
+	// one. `rejected` (final, unblocks the tenant) is additionally only allowed for a command that was
+	// never reconciled: once a reconcile ran, the first attempt may have committed.
+	command, err := tx.Exec(ctx, `
+		UPDATE platform_admin_credit_commands SET status = $2, last_http_status = $3, updated_at = now()
+		WHERE id = $1::uuid AND status IN ('dispatching','pending_reconciliation')
+		  AND ($2 <> 'rejected' OR (status = 'dispatching' AND NOT EXISTS (
+		        SELECT 1 FROM platform_admin_credit_command_events e WHERE e.command_id = $1::uuid AND e.event = 'reconcile_requested')))`,
+		id, status, http)
+	if err != nil {
 		return err
+	}
+	if command.RowsAffected() != 1 {
+		return errCommandState
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO platform_admin_credit_command_events (command_id, operator, event, http_status, detail) VALUES ($1::uuid, $2, $3, $4, $5)`,
 		id, operator, event, http, detailArg); err != nil {
@@ -640,8 +707,11 @@ func validateCommandsRole(ctx context.Context, p *pgxpool.Pool) error {
   AND pg_has_role(current_user,x.oid,'MEMBER'))
  AND NOT has_schema_privilege(current_user,'public','CREATE')
  AND NOT has_database_privilege(current_user,current_database(),'CREATE')
- AND has_table_privilege(current_user,'platform_admin_credit_commands','SELECT,INSERT,UPDATE')
- AND has_table_privilege(current_user,'platform_admin_credit_command_events','SELECT,INSERT')
+ AND has_table_privilege(current_user,'platform_admin_credit_commands','SELECT')
+ AND has_table_privilege(current_user,'platform_admin_credit_commands','INSERT')
+ AND has_table_privilege(current_user,'platform_admin_credit_commands','UPDATE')
+ AND has_table_privilege(current_user,'platform_admin_credit_command_events','SELECT')
+ AND has_table_privilege(current_user,'platform_admin_credit_command_events','INSERT')
  AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
   WHERE n.nspname='public' AND c.relkind IN ('r','v','m','p','f','S') AND (
    c.relowner=r.oid OR has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')

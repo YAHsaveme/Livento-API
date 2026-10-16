@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,22 @@ func TestValidateGrantBasisRules(t *testing.T) {
 		if _, err := validateGrant(in); !errors.Is(err, ErrLiveCreditInvalid) {
 			t.Fatalf("%+v must be refused: %v", in, err)
 		}
+	}
+}
+
+func TestAReasonLongerThanTheLedgerColumnIsInvalidNotAnInternalError(t *testing.T) {
+	long := GrantInput{TenantID: grantTenant, AmountMS: 60_000, Actor: "a", Key: "admin:c1", BasisSource: GrantSourceAdmin, BasisRef: "c1"}
+	long.Reason = strings.Repeat("x", 65)
+	if _, err := validateGrant(long); !errors.Is(err, ErrLiveCreditInvalid) {
+		t.Fatalf("a 65-character reason would fail at reason_code VARCHAR(64): %v", err)
+	}
+	long.Reason = strings.Repeat("x", 64)
+	if _, err := validateGrant(long); err != nil {
+		t.Fatalf("64 characters fit: %v", err)
+	}
+	long.Reason = strings.Repeat("ạ", 64) // runes, not bytes
+	if _, err := validateGrant(long); err != nil {
+		t.Fatalf("64 multi-byte characters fit: %v", err)
 	}
 }
 

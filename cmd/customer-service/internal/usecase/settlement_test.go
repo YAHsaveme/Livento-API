@@ -183,7 +183,7 @@ func TestCheckoutFreezesTheCreditAndUsesAnIntegerCodeForPayOS(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := repo.created
-	if o.CreditGrantMS != 3_600_000 || o.GrantKey != "order:"+o.ID || o.GrantReason != "plan purchase: month" || o.PlanCatalogVersion != 3 {
+	if o.CreditGrantMS != 3_600_000 || o.GrantKey != "order:"+o.ID || o.GrantReason != "plan purchase" || o.PlanCatalogVersion != 3 {
 		t.Fatalf("credit, key and reason are frozen on the order at checkout: %+v", o)
 	}
 	if o.ProviderOrderID != "100000001" || payos.lastReq.OrderID != "100000001" {

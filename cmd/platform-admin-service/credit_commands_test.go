@@ -31,10 +31,11 @@ type memCreditRepo struct {
 	missing   map[string]bool // tenants that do not exist
 	beginErr  error
 	finishErr error
+	stale     map[string]bool // dispatching commands old enough to reconcile
 }
 
 func newMemCreditRepo() *memCreditRepo {
-	return &memCreditRepo{commands: map[string]*creditCommand{}, missing: map[string]bool{}}
+	return &memCreditRepo{commands: map[string]*creditCommand{}, missing: map[string]bool{}, stale: map[string]bool{}}
 }
 
 func (m *memCreditRepo) CreateCreditCommand(_ context.Context, tenantID string, amountMS int64, reason, operator string) (creditCommand, bool, error) {
@@ -92,6 +93,9 @@ func (m *memCreditRepo) transition(id, operator, event string, allowed []string,
 	for _, s := range allowed {
 		good = good || c.Status == s
 	}
+	if event == "reconcile_requested" && c.Status == cmdDispatching && !m.stale[id] {
+		good = false // a dispatch that may still be in flight is not reconcilable
+	}
 	if !good {
 		return *c, errCommandState
 	}
@@ -117,6 +121,19 @@ func (m *memCreditRepo) FinishCreditCommand(_ context.Context, id, operator, sta
 		return m.finishErr
 	}
 	c := m.commands[id]
+	if c.Status != cmdDispatching && c.Status != cmdPendingReconc {
+		return errCommandState // a resolved command is never overwritten
+	}
+	if status == cmdRejected {
+		if c.Status != cmdDispatching {
+			return errCommandState
+		}
+		for _, e := range m.events {
+			if e.command == id && e.event == "reconcile_requested" {
+				return errCommandState // once reconciled, the first attempt may have committed
+			}
+		}
+	}
 	c.Status = status
 	if httpStatus > 0 {
 		c.LastHTTPStatus = &httpStatus
@@ -143,6 +160,7 @@ type fakeUsage struct {
 	requests []grantRequest
 	answers  []usageAnswer // consumed in order; empty = 200 not replayed
 	ledger   map[string]int64
+	onGrant  func() // runs inside Grant (to interleave another admin's action)
 	summary  creditSummary
 	sumErr   error
 }
@@ -158,6 +176,9 @@ func (u *fakeUsage) Grant(_ context.Context, r grantRequest) (int, bool, error) 
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.requests = append(u.requests, r)
+	if u.onGrant != nil {
+		u.onGrant()
+	}
 	if u.ledger == nil {
 		u.ledger = map[string]int64{}
 	}
@@ -389,6 +410,10 @@ func TestAnOutcomeThatCannotBeSavedLeavesTheCommandForReconciliation(t *testing.
 		t.Fatalf("the command stays dispatching: %s", got.Status)
 	}
 	repo.finishErr = nil
+	if w := send(h, "POST", creditPrefix+"/"+cmd.ID+"/reconcile", tokenFor(t, c, secondSubject), ""); w.Code != 409 {
+		t.Fatalf("a dispatching command is not reconcilable until it is stale (its dispatch may be in flight): %d", w.Code)
+	}
+	repo.stale[cmd.ID] = true
 	w = send(h, "POST", creditPrefix+"/"+cmd.ID+"/reconcile", tokenFor(t, c, secondSubject), "")
 	if w.Code != 200 || decodeCommand(t, w).Status != cmdReplayed || len(usage.ledger) != 1 {
 		t.Fatalf("reconcile settles it without a second credit: %d %s ledger=%v", w.Code, w.Body, usage.ledger)
@@ -514,5 +539,55 @@ func TestCreditConfigValidation(t *testing.T) {
 	off.CreditEnabled, off.CommandsDSN, off.UsageURL, off.UsageSecret = false, "", "", ""
 	if err := off.validate(); err != nil {
 		t.Fatalf("disabled credit grants need none of it: %v", err)
+	}
+}
+
+func TestReasonAndIdentifiersAreValidatedStrictly(t *testing.T) {
+	h, repo, _, c := creditHandler(t)
+	tok := tokenFor(t, c, operatorSubject)
+	long := strings.Repeat("x", maxReasonRunes+1)
+	for name, body := range map[string]string{
+		"reason longer than the ledger column": createBody(tenantA, 5, long),
+		"control character in the reason":      `{"tenant_id":"` + tenantA + `","minutes":5,"reason":"bad\u0000reason"}`,
+		"urn form of the tenant id":            createBody("urn:uuid:"+tenantA, 5, "reason ok"),
+		"braced tenant id":                     createBody("{"+tenantA+"}", 5, "reason ok"),
+		"compact (32 hex) tenant id":           createBody(strings.ReplaceAll(tenantA, "-", ""), 5, "reason ok"),
+	} {
+		if w := send(h, "POST", creditPrefix, tok, body); w.Code != 400 {
+			t.Fatalf("%s must be 400, got %d", name, w.Code)
+		}
+	}
+	if len(repo.commands) != 0 {
+		t.Fatal("nothing created")
+	}
+	if w := send(h, "POST", creditPrefix, tok, createBody(tenantA, 5, strings.Repeat("x", maxReasonRunes))); w.Code != 201 {
+		t.Fatalf("a reason of exactly the ledger limit is accepted: %d", w.Code)
+	}
+	if w := send(h, "POST", creditPrefix+"/urn:uuid:"+uuid.NewString()+"/dispatch", tok, ""); w.Code != 400 {
+		t.Fatalf("a non-canonical command id is 400: %d", w.Code)
+	}
+	if w := send(h, "GET", adminPrefix+"tenants/{"+tenantA+"}/credit-summary", tok, ""); w.Code != 400 {
+		t.Fatalf("a non-canonical tenant id is 400: %d", w.Code)
+	}
+}
+
+// A dispatch whose outcome is a definite 4xx must not overwrite a state that someone else already
+// resolved, and must not mark a reconciled command rejected.
+func TestALateOutcomeNeverOverwritesAResolvedCommand(t *testing.T) {
+	h, repo, usage, c := creditHandler(t)
+	cmd := createCommandVia(t, h, c, operatorSubject, tenantA, 5)
+	// During the dispatch call another admin's reconcile resolves the command.
+	usage.onGrant = func() {
+		repo.cmu.Lock()
+		repo.commands[cmd.ID].Status = cmdGranted
+		repo.cmu.Unlock()
+	}
+	usage.answers = []usageAnswer{{status: 400}}
+	w := send(h, "POST", creditPrefix+"/"+cmd.ID+"/dispatch", tokenFor(t, c, operatorSubject), "")
+	if w.Code != 409 {
+		t.Fatalf("the late outcome is a state conflict: %d %s", w.Code, w.Body)
+	}
+	if got, _ := repo.GetCreditCommand(context.Background(), cmd.ID); got.Status != cmdGranted {
+		t.Fatalf("a resolved command is never overwritten: %s", got.Status)
 	}
 }

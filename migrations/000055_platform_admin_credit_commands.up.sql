@@ -8,7 +8,7 @@ CREATE TABLE platform_admin_credit_commands (
  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
  tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
  amount_ms bigint NOT NULL CHECK (amount_ms > 0),
- reason text NOT NULL CHECK (char_length(reason) BETWEEN 3 AND 500),
+ reason text NOT NULL CHECK (char_length(reason) BETWEEN 3 AND 64), -- ledger reason_code is VARCHAR(64)
  grant_key text NOT NULL,
  created_by text NOT NULL CHECK (char_length(created_by) BETWEEN 1 AND 100),
  status text NOT NULL DEFAULT 'draft'
@@ -25,6 +25,27 @@ CREATE UNIQUE INDEX uq_platform_admin_credit_commands_open
  ON platform_admin_credit_commands (tenant_id)
  WHERE status IN ('draft','dispatching','pending_reconciliation');
 CREATE INDEX idx_platform_admin_credit_commands_tenant ON platform_admin_credit_commands (tenant_id, created_at DESC);
+
+-- The payload is immutable at the database level and a resolved command never changes state again
+-- (the application role has table-wide UPDATE, so the guard lives here).
+CREATE OR REPLACE FUNCTION platform_admin_credit_commands_guard() RETURNS trigger
+ LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.id <> OLD.id OR NEW.tenant_id <> OLD.tenant_id OR NEW.amount_ms <> OLD.amount_ms OR NEW.reason <> OLD.reason
+    OR NEW.grant_key <> OLD.grant_key OR NEW.created_by <> OLD.created_by OR NEW.created_at <> OLD.created_at THEN
+  RAISE EXCEPTION 'the payload of a credit command is immutable';
+ END IF;
+ IF NEW.status <> OLD.status AND NOT (
+    (OLD.status = 'draft' AND NEW.status = 'dispatching')
+    OR (OLD.status = 'dispatching' AND NEW.status IN ('granted','replayed','rejected','pending_reconciliation'))
+    OR (OLD.status = 'pending_reconciliation' AND NEW.status IN ('granted','replayed','rejected'))) THEN
+  RAISE EXCEPTION 'credit command transition % -> % is not allowed', OLD.status, NEW.status;
+ END IF;
+ RETURN NEW;
+END; $$;
+REVOKE ALL ON FUNCTION platform_admin_credit_commands_guard() FROM PUBLIC;
+CREATE TRIGGER platform_admin_credit_commands_guard BEFORE UPDATE ON platform_admin_credit_commands
+ FOR EACH ROW EXECUTE FUNCTION platform_admin_credit_commands_guard();
 
 CREATE TABLE platform_admin_credit_command_events (
  id bigserial PRIMARY KEY,

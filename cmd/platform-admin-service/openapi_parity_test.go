@@ -1,0 +1,308 @@
+package main
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Read the checked-in documents, not a generated bundle that can be stale.
+type adminAPINode struct {
+	file  string
+	value map[string]any
+}
+
+func adminAPIDocument(t *testing.T, file string) adminAPINode {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]any
+	if err := yaml.Unmarshal(b, &v); err != nil {
+		t.Fatal(err)
+	}
+	return adminAPINode{file, v}
+}
+
+func (n adminAPINode) at(t *testing.T, keys ...string) adminAPINode {
+	t.Helper()
+	n = n.resolve(t)
+	for _, key := range keys {
+		v, ok := n.value[key].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: missing object %s", n.file, strings.Join(keys, "/"))
+		}
+		n.value = v
+		n = n.resolve(t)
+	}
+	return n
+}
+
+func (n adminAPINode) resolve(t *testing.T) adminAPINode {
+	t.Helper()
+	for depth := 0; depth < 30; depth++ {
+		ref, ok := n.value["$ref"].(string)
+		if !ok {
+			return n
+		}
+		parts := strings.SplitN(ref, "#", 2)
+		file := n.file
+		if parts[0] != "" {
+			file = filepath.Join(filepath.Dir(file), parts[0])
+		}
+		n = adminAPIDocument(t, file)
+		if len(parts) != 2 || !strings.HasPrefix(parts[1], "/") {
+			t.Fatalf("invalid reference %s", ref)
+		}
+		for _, key := range strings.Split(parts[1][1:], "/") {
+			key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
+			v, ok := n.value[key].(map[string]any)
+			if !ok {
+				t.Fatalf("%s: unresolved reference %s", file, ref)
+			}
+			n.value = v
+		}
+	}
+	t.Fatal("reference cycle")
+	return n
+}
+
+func adminAPIRoot(t *testing.T) adminAPINode {
+	return adminAPIDocument(t, filepath.Join("..", "..", "docs", "openapi", "platform-admin.openapi.yaml"))
+}
+
+func TestAdminOpenAPIReferences(t *testing.T) {
+	root := adminAPIRoot(t)
+	seen := map[string]bool{}
+	var walk func(adminAPINode)
+	walk = func(n adminAPINode) {
+		if ref, ok := n.value["$ref"].(string); ok {
+			key := n.file + "#" + ref
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			walk(n.resolve(t))
+		}
+		for _, v := range n.value {
+			switch child := v.(type) {
+			case map[string]any:
+				walk(adminAPINode{n.file, child})
+			case []any:
+				for _, item := range child {
+					if m, ok := item.(map[string]any); ok {
+						walk(adminAPINode{n.file, m})
+					}
+				}
+			}
+		}
+	}
+	walk(root)
+}
+
+func TestAdminOpenAPILiveRoutes(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "handler.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]bool{}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "ServeHTTP" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			b, ok := n.(*ast.BinaryExpr)
+			if !ok || b.Op != token.ADD {
+				return true
+			}
+			id, ok := b.X.(*ast.Ident)
+			lit, literal := b.Y.(*ast.BasicLit)
+			if ok && literal && id.Name == "adminPrefix" && lit.Kind == token.STRING {
+				value, _ := strconv.Unquote(lit.Value)
+				live[adminPrefix+value] = true
+			}
+			return true
+		})
+	}
+	paths := adminAPIRoot(t).at(t, "paths")
+	for path := range live {
+		t.Run(strings.TrimPrefix(path, adminPrefix), func(t *testing.T) {
+			method := "get"
+			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") {
+				method = "post"
+			}
+			op := paths.at(t, path, method)
+			if op.value["operationId"] == nil {
+				t.Fatal("operationId required")
+			}
+			if !strings.HasSuffix(path, "/login") {
+				route := strings.TrimPrefix(path, adminPrefix)
+				if route == "feedback" {
+					route = "feedback-list"
+				}
+				want := scopeAnalyticsRead
+				if contactRoutes[route] {
+					want = scopeContactsRead
+				}
+				if op.value["x-required-scope"] != want {
+					t.Fatalf("route scope: got %v want %s", op.value["x-required-scope"], want)
+				}
+			}
+		})
+	}
+	for path := range paths.value {
+		if strings.HasPrefix(path, adminPrefix) && !live[path] {
+			t.Errorf("documented route is not live: %s", path)
+		}
+	}
+	if len(live) != 18 {
+		t.Fatalf("review changed route inventory: %d", len(live))
+	}
+}
+
+// All exported response fields (including nested and embedded structs) must
+// remain reachable from the operation's actual success schema.
+func TestAdminOpenAPIResponseFields(t *testing.T) {
+	responses := map[string]any{
+		"dashboard": dashboard{}, "overview": AdminOverviewResult{}, "users": AdminUsersResult{},
+		"revenue": AdminRevenueResult{}, "merchants": AdminMerchantsResult{}, "audit-security": AdminAuditSecurityResult{},
+		"analytics/web": AnalyticsSurfaceReport{}, "analytics/studio": AnalyticsSurfaceReport{},
+		"analytics/realtime": AnalyticsRealtimeReport{}, "analytics/geography": AnalyticsGeographyReport{},
+		"data-quality": foundationQualityReport{}, "feedback/summary": FeedbackSummaryResult{},
+		"feedback": FeedbackPageResult{}, "survey-contacts": SurveyContactPage{}, "me": meResponse{}, "fx": fxResponse{},
+	}
+	var check func(*testing.T, adminAPINode, reflect.Type, string)
+	var properties func(adminAPINode) map[string]adminAPINode
+	properties = func(n adminAPINode) map[string]adminAPINode {
+		n = n.resolve(t)
+		out := map[string]adminAPINode{}
+		if all, ok := n.value["allOf"].([]any); ok {
+			for _, v := range all {
+				for k, p := range properties(adminAPINode{n.file, v.(map[string]any)}) {
+					out[k] = p
+				}
+			}
+		}
+		if props, ok := n.value["properties"].(map[string]any); ok {
+			for k, p := range props {
+				out[k] = adminAPINode{n.file, p.(map[string]any)}
+			}
+		}
+		return out
+	}
+	check = func(t *testing.T, n adminAPINode, typ reflect.Type, path string) {
+		t.Helper()
+		n = n.resolve(t)
+		for typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		if typ == reflect.TypeOf(time.Time{}) {
+			if n.value["format"] != "date-time" {
+				t.Errorf("%s: time must be date-time", path)
+			}
+			return
+		}
+		wantType := map[reflect.Kind]string{
+			reflect.String: "string", reflect.Bool: "boolean", reflect.Int: "integer",
+			reflect.Int64: "integer", reflect.Uint64: "integer", reflect.Float64: "number",
+			reflect.Slice: "array", reflect.Array: "array",
+		}[typ.Kind()]
+		if wantType != "" && n.value["type"] != wantType {
+			t.Errorf("%s: schema type %v, response type %s", path, n.value["type"], wantType)
+		}
+		switch typ.Kind() {
+		case reflect.Struct:
+			props := properties(n)
+			var fields func(reflect.Type)
+			fields = func(typ reflect.Type) {
+				for i := 0; i < typ.NumField(); i++ {
+					f := typ.Field(i)
+					name := strings.Split(f.Tag.Get("json"), ",")[0]
+					if f.Anonymous && name == "" {
+						fields(f.Type)
+						continue
+					}
+					if name == "" || name == "-" {
+						continue
+					}
+					p, ok := props[name]
+					if !ok {
+						t.Errorf("%s: response field %s absent from schema", path, name)
+						continue
+					}
+					check(t, p, f.Type, path+"."+name)
+				}
+			}
+			fields(typ)
+		case reflect.Slice, reflect.Array:
+			check(t, n.at(t, "items"), typ.Elem(), path+"[]")
+		}
+	}
+	paths := adminAPIRoot(t).at(t, "paths")
+	for path, value := range responses {
+		t.Run(path, func(t *testing.T) {
+			check(t, paths.at(t, adminPrefix+path, "get", "responses", "200", "content", "application/json", "schema"), reflect.TypeOf(value), path)
+		})
+	}
+}
+
+func TestAdminOpenAPIMetricCategories(t *testing.T) {
+	n := adminAPIRoot(t).at(t, "components", "schemas", "Metric", "properties", "category")
+	got := map[string]bool{}
+	for _, value := range n.value["enum"].([]any) {
+		got[value.(string)] = true
+	}
+	for _, spec := range catalog {
+		if !got[spec.category] {
+			t.Errorf("dashboard category %s missing from OpenAPI", spec.category)
+		}
+	}
+	if !got["business"] {
+		t.Error("readBusiness emits business category")
+	}
+}
+
+func TestAdminOpenAPIQueryParameters(t *testing.T) {
+	queries := map[string]string{
+		"dashboard": "from to limit offset", "overview": "from to bucket limit offset search state plan",
+		"users": "from to bucket limit offset search state plan", "revenue": "from to bucket limit offset plan",
+		"merchants": "from to bucket limit offset search state plan", "audit-security": "from to bucket limit offset",
+		"analytics/web": "from to bucket", "analytics/studio": "from to bucket", "analytics/realtime": "",
+		"analytics/geography": "from to bucket", "data-quality": "from to bucket", "me": "", "fx": "amount_usd",
+		"feedback/summary": "from to bucket", "feedback": "from to category rating follow_up limit offset",
+		"survey-contacts": "from to channel cohort limit offset",
+	}
+	paths := adminAPIRoot(t).at(t, "paths")
+	for path, keys := range queries {
+		t.Run(path, func(t *testing.T) {
+			op := paths.at(t, adminPrefix+path, "get")
+			got := []string{}
+			if params, ok := op.value["parameters"].([]any); ok {
+				for _, param := range params {
+					p := (adminAPINode{op.file, param.(map[string]any)}).resolve(t)
+					if p.value["in"] == "query" {
+						got = append(got, p.value["name"].(string))
+					}
+				}
+			}
+			want := strings.Fields(keys)
+			sort.Strings(want)
+			sort.Strings(got)
+			if strings.Join(got, " ") != strings.Join(want, " ") {
+				t.Fatalf("query keys got %v want %v", got, want)
+			}
+		})
+	}
+}

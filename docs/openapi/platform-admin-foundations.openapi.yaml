@@ -1,0 +1,159 @@
+openapi: 3.0.3
+info:
+  title: Livento Platform Admin P3 P4 P5 Foundations
+  version: 1.0.0
+  description: >-
+    Evidence catalog for existing producers. Unknown and unsupported values are null.
+    Source-route references require the source response's own history, heartbeat and
+    denominator checks; ingestion freshness alone cannot prove complete history.
+servers:
+  - url: http://localhost:8080
+security:
+  - operatorBearer: []
+paths:
+  /api/v1/platform-admin/data-quality:
+    get:
+      operationId: getPlatformAdminDataQuality
+      x-required-scope: analytics:read
+      summary: Read bounded analytics quality and blocked metric cards
+      description: >-
+        GET only, dedicated platform_admin auth and durable audit before any read.
+        Catalog construction adds no repository reads: one internal quality call
+        executes at most one bounded query for each of website and Studio.
+        Returns 200 with explicit unavailable sources and a preserved catalog if
+        analytics is disabled or fails. Authentication, rate and audit failures
+        retain their error status. Cache-Control is no-store.
+        observed_at is the catalog assembly clock, not a producer observation.
+        latest_source_event_at is the latest received event in the selected window.
+        Source freshness is an age, with no invented service SLO/stale threshold.
+        For source-route references, a null value with read_source_route reason
+        directs the consumer to that route; it does not claim the producer absent.
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+          description: Defaults to to minus seven days; UTC half-open range at most 366 days
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+          description: Defaults to observation time; at most one minute of future clock skew
+        - name: bucket
+          in: query
+          schema: {type: string, enum: [day, week, month, year], default: day}
+          description: Reuses analytics bucket allowlist; quality is a window aggregate
+      responses:
+        '200':
+          description: Partial foundation catalog and explicit source quality
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FoundationQualityReport'}
+        '400': {description: Invalid or duplicate query parameters or unbounded window}
+        '401': {description: Missing or invalid operator token}
+        '403': {description: Merchant or non-allowlisted operator denied}
+        '404': {description: Feature disabled or read-only route unavailable for this method}
+        '429': {description: Operator rate limit}
+        '503': {description: Durable audit unavailable}
+components:
+  securitySchemes:
+    operatorBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Dedicated platform_admin issuer/audience/role; merchant credentials rejected
+  schemas:
+    AnalyticsMetric:
+      type: object
+      required: [availability, value]
+      description: Only available evidence has a finite nonnegative value; other states are null
+      properties:
+        availability: {type: string, enum: [available, unknown, unavailable, unsupported]}
+        value: {type: number, minimum: 0, nullable: true}
+        reason: {type: string}
+    AnalyticsTimestamp:
+      type: object
+      required: [availability, value]
+      properties:
+        availability: {type: string, enum: [available, unknown, unavailable, unsupported]}
+        value: {type: string, format: date-time, nullable: true}
+    QualitySurface:
+      type: object
+      required: [surface, from, to, coverage_scope, latest_ingested_event_at, latest_occurred_event_at, source_freshness_seconds, average_ingestion_lag_seconds, heartbeat_producer_available, region_coverage_percent, consented_event_coverage, duplicate_events, rejected_events]
+      description: >-
+        Observed consented events, including coarse Unknown geography. Region
+        coverage is resolved events divided by observed events; consent coverage
+        is unsupported without a complete denominator. No raw IP or fine location.
+        Duplicate/rejected counts are unsupported without durable telemetry.
+      properties:
+        surface: {type: string, enum: [website, studio]}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        coverage_scope: {type: string, enum: [observed_events]}
+        latest_ingested_event_at: {$ref: '#/components/schemas/AnalyticsTimestamp'}
+        latest_occurred_event_at: {$ref: '#/components/schemas/AnalyticsTimestamp'}
+        source_freshness_seconds: {$ref: '#/components/schemas/AnalyticsMetric'}
+        average_ingestion_lag_seconds: {$ref: '#/components/schemas/AnalyticsMetric'}
+        heartbeat_producer_available: {$ref: '#/components/schemas/AnalyticsMetric'}
+        region_coverage_percent: {$ref: '#/components/schemas/AnalyticsMetric'}
+        consented_event_coverage: {$ref: '#/components/schemas/AnalyticsMetric'}
+        duplicate_events: {$ref: '#/components/schemas/AnalyticsMetric'}
+        rejected_events: {$ref: '#/components/schemas/AnalyticsMetric'}
+    FoundationMetric:
+      type: object
+      required: [id, category, availability, value, unit, reason, measurement_kind, source, source_route, coverage_scope, producer_gap, blocked_cards, latest_source_event_at, source_freshness_seconds]
+      description: >-
+        Reuses the existing metric envelope with evidence metadata. Stable ID
+        order, explicit gaps and blocked cards. Presentation targets are reference
+        goals, never measurements; successful_sessions_count's target 8 belongs
+        to the ten-session presentation reference and has no measured denominator.
+        Partial evidence has a null value. Unsupported kind with partial status
+        means a related status snapshot exists but cannot measure this metric.
+        Configured rates sum four operator inputs under an explicit all-providers
+        assumption and never establish actual spend or cost per actual live minute.
+      properties:
+        id: {type: string}
+        category: {type: string, enum: [website, studio, geography, livestream, presentation, manual, operability]}
+        availability: {type: string, enum: [available, partial, unknown, unavailable, unsupported]}
+        value: {type: number, minimum: 0, nullable: true}
+        unit: {type: string}
+        reason: {type: string}
+        measurement_kind: {type: string, enum: [observed, derived, configured_estimate, unsupported, manual]}
+        breakdown:
+          type: array
+          items:
+            type: object
+            required: [reason, value]
+            properties:
+              reason: {type: string}
+              value: {type: number}
+        source: {type: string}
+        source_route: {type: string, pattern: '^/api/v1/platform-admin/'}
+        coverage_scope: {type: string}
+        producer_gap: {type: string}
+        blocked_cards: {type: array, items: {type: string}}
+        latest_source_event_at: {$ref: '#/components/schemas/AnalyticsTimestamp'}
+        source_freshness_seconds: {$ref: '#/components/schemas/AnalyticsMetric'}
+        target: {type: number, minimum: 0}
+        target_operator: {type: string, enum: [gte, lte]}
+        inputs:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: {$ref: './platform-admin.openapi.yaml#/components/schemas/CostInput'}
+    FoundationQualityReport:
+      type: object
+      required: [website, studio, contract_version, observed_at, window, time_zone, availability, reason, metric_catalog]
+      properties:
+        website: {$ref: '#/components/schemas/QualitySurface'}
+        studio: {$ref: '#/components/schemas/QualitySurface'}
+        contract_version: {type: string, enum: ['1.0']}
+        observed_at: {type: string, format: date-time}
+        window:
+          type: object
+          required: [from, to]
+          properties:
+            from: {type: string, format: date-time}
+            to: {type: string, format: date-time}
+        time_zone: {type: string, enum: [UTC]}
+        availability: {type: string, enum: [partial]}
+        reason: {type: string, enum: [catalog_contains_missing_or_partial_producers, analytics_unavailable_catalog_preserved]}
+        metric_catalog: {type: array, items: {$ref: '#/components/schemas/FoundationMetric'}}

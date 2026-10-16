@@ -245,10 +245,10 @@
     {
       "id": "live_credit_minutes_refunded",
       "category": "money",
-      "availability": "unknown",
-      "value": null,
+      "availability": "available",
+      "value": 1,
       "unit": "minutes",
-      "reason": "ledger_corrections_do_not_prove_customer_refunds"
+      "reason": "recorded_adjustment_credits_not_cash_refunds"
     },
     {
       "id": "live_credit_adjustments",
@@ -331,6 +331,78 @@
       "value": null,
       "unit": "count",
       "reason": "inbox_intake_is_not_complete_platform_comment_measurement"
+    },
+    {
+      "id": "successful_sessions_count",
+      "category": "operations",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "count",
+      "reason": "terminal_execution_aggregates_do_not_prove_distinct_successful_business_sessions"
+    },
+    {
+      "id": "failed_sessions_count",
+      "category": "operations",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "count",
+      "reason": "terminal_execution_aggregates_do_not_prove_distinct_failed_business_sessions"
+    },
+    {
+      "id": "ai_live_hours_per_shop_week",
+      "category": "live_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "hours/shop/week",
+      "reason": "booked_credit_usage_is_not_complete_on_air_duration_per_shop_week"
+    },
+    {
+      "id": "time_to_first_live_ms",
+      "category": "live_quality",
+      "availability": "unknown",
+      "value": null,
+      "unit": "ms",
+      "reason": "ordered_first_live_cohort_latency_coverage_not_verified"
+    },
+    {
+      "id": "comment_answer_correctness_rate",
+      "category": "ai_quality",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_correlated_delivered_answer_review_rubric_or_complete_denominator"
+    },
+    {
+      "id": "shops_live_week4",
+      "category": "merchants",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "count",
+      "reason": "first_and_second_live_projection_cannot_observe_all_week_four_lives"
+    },
+    {
+      "id": "live_retention_week4",
+      "category": "merchants",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_complete_week_four_live_cohort_followup_not_product_user_retention"
+    },
+    {
+      "id": "trial_to_paid_conversion",
+      "category": "money",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_canonical_trial_enrollment_or_trial_to_payment_attribution"
+    },
+    {
+      "id": "website_to_signup_conversion",
+      "category": "merchants",
+      "availability": "unsupported",
+      "value": null,
+      "unit": "percent",
+      "reason": "no_reviewed_consented_website_visitor_to_customer_identity_attribution"
     },
     {
       "id": "activation_workspaces",

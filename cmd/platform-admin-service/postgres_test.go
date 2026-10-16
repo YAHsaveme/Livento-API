@@ -43,6 +43,8 @@ func testPGRepo(t *testing.T) (*pgRepository, *pgxpool.Pool) {
 	if e := repo.validateRoles(context.Background()); e != nil {
 		t.Fatal(e)
 	}
+	pgTestSessions = repo
+	t.Cleanup(func() { pgTestSessions = nil })
 	return repo, admin
 }
 func execSQL(t *testing.T, p *pgxpool.Pool, sql string, args ...any) {
@@ -118,6 +120,8 @@ func TestPlatformAdminPostgres(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	assertDashboardMetricContract(t, empty, false)
+	wantBusinessUnknown(t, empty, "live_credit_minutes_refunded")
 	for _, id := range []string{"terminal_ended", "terminal_failed", "live_credit_minutes_used", "live_credit_adjustments", "moderation_approved"} {
 		m := valueOf(t, empty, id)
 		if m.Availability != "unknown" || m.Value != nil {
@@ -142,6 +146,11 @@ func TestPlatformAdminPostgres(t *testing.T) {
 	}
 	for id, value := range map[string]float64{"live_sessions_now": 1, "terminal_ended": 1, "terminal_failed": 1, "control_lost": 1, "runtime_lost": 0, "supervisor_interventions": 1, "business_terminal_divergence": 0, "orphan_egress_count": 1, "active_merchants": 2, "live_credit_minutes_used": 3, "live_credit_adjustments": 1, "moderation_approved": 2, "moderation_blocked": 1, "moderation_rejected": 1} {
 		wantValue(t, out, id, value)
+	}
+	assertDashboardMetricContract(t, out, true)
+	wantValue(t, out, "live_credit_minutes_refunded", 1)
+	if m := valueOf(t, out, "live_credit_minutes_refunded"); *m.Reason != "recorded_adjustment_credits_not_cash_refunds" {
+		t.Fatalf("adjustment provenance lost: %+v", m)
 	}
 	if len(out.Merchants.Items) != 1 || out.Merchants.Items[0].ID != "10000000-0000-4000-8000-000000000001" || !out.Merchants.HasMore {
 		t.Fatal("cross-tenant stable pagination incorrect")
@@ -281,13 +290,23 @@ func TestPlatformAdminPostgres(t *testing.T) {
 	})
 	t.Run("recorded_zero_and_negative_net_corrections", func(t *testing.T) {
 		q := query{From: time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC), Limit: 25}
-		zero, e := repo.Dashboard(ctx, q, "dev", fixtureNow)
+		beforeHistory, e := repo.Dashboard(ctx, q, "dev", fixtureNow)
 		if e != nil {
 			t.Fatal(e)
 		}
-		for _, id := range []string{"terminal_ended", "terminal_failed", "live_credit_minutes_used", "moderation_approved"} {
+		for _, id := range []string{"terminal_ended", "terminal_failed", "control_lost", "runtime_lost", "supervisor_interventions", "live_credit_minutes_used", "live_credit_adjustments", "live_credit_minutes_refunded", "moderation_approved", "moderation_blocked", "moderation_rejected"} {
+			wantBusinessUnknown(t, beforeHistory, id)
+		}
+		assertDashboardMetricContract(t, beforeHistory, false)
+		q.From, q.To = fixtureNow, fixtureNow.Add(time.Hour)
+		zero, e := repo.Dashboard(ctx, q, "dev", q.To)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, id := range []string{"terminal_failed", "control_lost", "runtime_lost", "supervisor_interventions", "live_credit_minutes_used", "live_credit_minutes_refunded", "moderation_approved", "moderation_blocked", "moderation_rejected"} {
 			wantValue(t, zero, id, 0)
 		}
+		assertDashboardMetricContract(t, zero, false)
 		q.From = time.Date(2026, 10, 5, 3, 0, 0, 0, time.UTC)
 		q.To = q.From.Add(time.Hour)
 		negative, e := repo.Dashboard(ctx, q, "local", fixtureNow)
@@ -295,8 +314,63 @@ func TestPlatformAdminPostgres(t *testing.T) {
 			t.Fatal(e)
 		}
 		wantValue(t, negative, "live_credit_minutes_used", -1)
+		wantValue(t, negative, "live_credit_minutes_refunded", 1)
+		assertDashboardMetricContract(t, negative, false)
 	})
 	t.Run("business_metrics", func(t *testing.T) { verifyBusinessPostgres(t, repo, admin) })
+	t.Run("returned_credit_excludes_grants_debits_and_out_of_window_rows", func(t *testing.T) {
+		for _, item := range []struct {
+			kind, direction, at string
+			ms                  int
+		}{
+			{"grant", "credit", "2026-10-07T01:00:00Z", 600000},
+			{"adjustment", "debit", "2026-10-07T02:00:00Z", 120000},
+			{"adjustment", "credit", "2026-10-07T03:00:00Z", 0},
+			{"adjustment", "credit", "2026-10-08T00:00:00Z", 180000},
+		} {
+			execSQL(t, admin, `INSERT INTO live_credit_ledger_entries
+                (tenant_id,business_session_id,runtime_session_id,generation,entry_kind,direction,amount_ms,reason_code,idempotency_key,actor_id,created_at)
+                VALUES ('10000000-0000-4000-8000-000000000002',
+                CASE WHEN $1='grant' THEN NULL ELSE '40000000-0000-4000-8000-000000000002' END,
+                CASE WHEN $1='grant' THEN NULL ELSE 'runtime-2' END,
+                CASE WHEN $1='grant' THEN NULL ELSE 'current' END,
+                $1,$2,$3,'late_evidence_correction',$4,'fixture',$5)`,
+				item.kind, item.direction, item.ms, "phase2-"+item.at, item.at)
+		}
+		q := query{From: time.Date(2026, 10, 7, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC), Limit: 25}
+		out, err := repo.Dashboard(ctx, q, "local", q.To)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertDashboardMetricContract(t, out, false)
+		wantValue(t, out, "live_credit_minutes_refunded", 0)
+		wantValue(t, out, "credit_granted_minutes", 10)
+		wantValue(t, out, "credit_adjusted_minutes", -2)
+		wantValue(t, out, "live_credit_adjustments", 2) // Includes the zero-amount audit.
+		q.From, q.To = q.To, q.To.Add(24*time.Hour)
+		out, err = repo.Dashboard(ctx, q, "local", q.To)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertDashboardMetricContract(t, out, false)
+		wantValue(t, out, "live_credit_minutes_refunded", 3)
+	})
+	t.Run("failure_initializes_terminal_family_before_end_evidence", func(t *testing.T) {
+		// Append an earlier failure; terminal records are immutable. All ended
+		// evidence is later than To, so only this failure initializes history.
+		execSQL(t, admin, `INSERT INTO ai_runtime_terminal_outcomes
+            (tenant_id,stream_session_id,generation,runtime_session_id,terminal_record_id,record_hash,terminal_phase,reason_code,failure_class,business_outcome,source,terminal_sequence,first_ai_broadcast,terminal_at,recorded_at)
+            VALUES ('10000000-0000-4000-8000-000000000002','40000000-0000-4000-8000-000000000002','history-failure','runtime-history','tr:'||repeat('e',64),repeat('e',64),'failed','execution_failed','control_lost','FAILED','api_supervisor',1,true,'2026-07-03T01:45:00Z','2026-07-03T01:45:00Z')`)
+		q := query{From: time.Date(2026, 7, 3, 1, 46, 0, 0, time.UTC), To: time.Date(2026, 7, 3, 2, 0, 0, 0, time.UTC), Limit: 25}
+		out, err := repo.Dashboard(ctx, q, "local", fixtureNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertDashboardMetricContract(t, out, false)
+		for _, id := range []string{"terminal_ended", "terminal_failed", "control_lost", "runtime_lost", "supervisor_interventions"} {
+			wantValue(t, out, id, 0)
+		}
+	})
 }
 func requestCount(p *pgxpool.Pool, sql string, args ...any) (int, error) {
 	var n int

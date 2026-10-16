@@ -1,21 +1,167 @@
 openapi: 3.0.3
 info:
   title: Livento Platform Administrator Dashboard
-  version: 1.0.0
+  version: 1.3.0
   description: >-
     Read-only cross-tenant system dashboard for allowlisted platform operators (P0-FB-028).
-    Default off: when LIVENTO_PLATFORM_ADMIN_ENABLED is false every path returns 404.
+    Default off: when LIVENTO_PLATFORM_ADMIN_ENABLED is false every path returns a plain-text 404.
     Uses a dedicated short-lived operator JWT; merchant tokens are rejected with 403.
     Unknown/unsupported metrics are null with a fixed reason, never zero.
+    Every authenticated request is processed in this order: token verification (401/403),
+    per-operator rate limit (30 requests per minute, 429 with Retry-After), active server-side
+    session check (401 when unknown/revoked/expired, 503 PLATFORM_ADMIN_SESSION_UNAVAILABLE when
+    the shared session store cannot prove it), route/method check (404
+    PLATFORM_ADMIN_ROUTE_UNAVAILABLE for any non-GET read or unknown route), route scope check
+    (403 PLATFORM_ADMIN_INSUFFICIENT_SCOPE), query validation (400) and a durable audit row
+    before any read (503 PLATFORM_ADMIN_AUDIT_UNAVAILABLE when it cannot be written).
+    Route scopes are derived server-side from configuration, never from token claims: every
+    allowlisted operator holds analytics:read; contacts:read is granted only to subjects listed
+    in LIVENTO_PLATFORM_ADMIN_CONTACT_SUBJECTS and is required by the contact-bearing routes
+    users, feedback and survey-contacts. Each operation declares its scope in x-required-scope.
+    The only state-changing operations are POST login (issues a session) and POST logout
+    (revokes one). All responses carry Cache-Control no-store. Error bodies are
+    {"error": {"code", "message"}} with a fixed localized message; 401 responses for reads and
+    logout use code PLATFORM_ADMIN_FORBIDDEN.
 servers:
   - url: http://localhost:8080
 security:
   - operatorBearer: []
 paths:
+  /api/v1/platform-admin/login:
+    post:
+      operationId: loginPlatformAdmin
+      summary: Exchange the configured operator email and password for a 15-minute operator token
+      description: >-
+        Unauthenticated. Available only when LIVENTO_PLATFORM_ADMIN_LOGIN_EMAIL is configured;
+        otherwise, and for any method other than POST, the response is a plain-text 404.
+        The server-side session (keyed by the token's jti) is made durable before the success
+        audit and before the token is returned. Attempts are capped globally at 10 failed or
+        in-flight attempts per minute; successful attempts release their slot.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: >-
+                Exactly one JSON object, at most 4096 bytes; unknown fields or trailing data are
+                rejected with 400. The email is trimmed and compared case-insensitively.
+              properties:
+                email: {type: string}
+                password: {type: string, maxLength: 72, description: At most 72 bytes (bcrypt limit)}
+      responses:
+        '200':
+          description: Operator token issued (Cache-Control no-store)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LoginResponse'}
+        '400': {description: 'PLATFORM_ADMIN_INVALID_QUERY (malformed, oversized, unknown-field or trailing-data body; password over 72 bytes)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {description: PLATFORM_ADMIN_LOGIN_FAILED (unknown email or wrong password; indistinguishable and constant-time), content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '404': {description: 'Feature disabled, login not configured or method other than POST (plain-text body)'}
+        '429':
+          description: PLATFORM_ADMIN_RATE_LIMITED (10 failed or in-flight attempts per minute, global)
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {description: PLATFORM_ADMIN_SESSION_UNAVAILABLE (session could not be made durable; no token is issued) or PLATFORM_ADMIN_AUDIT_UNAVAILABLE, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /api/v1/platform-admin/logout:
+    post:
+      operationId: logoutPlatformAdmin
+      summary: Revoke the server-side session bound to the presented operator token
+      x-required-scope: analytics:read
+      description: >-
+        The one narrow state-changing exception to the read-only API. The token is verified
+        exactly like a read (HS256 signature, issuer, audience, operator claims, allowlisted
+        subject) except that an expired token is accepted, so ending an already-dead session is
+        harmless. The not-before time is still enforced. Every authentic operator token receives the same 204 whether its session was
+        active, already revoked, expired or unknown, so the response never reveals session state;
+        repeating the call is idempotent. Revocation is written before the audit row. Any query
+        string and request body are ignored. The route scope check is not applied (every
+        operator holds analytics:read). GET or any other method on this path is treated as an
+        authenticated read of an unsupported route: 401/403 when the token is not accepted,
+        otherwise 404 PLATFORM_ADMIN_ROUTE_UNAVAILABLE.
+      responses:
+        '204':
+          description: Session revoked or already inactive; empty body
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+        '401': {description: 'PLATFORM_ADMIN_FORBIDDEN code with status 401: missing, malformed or unauthentic token (bad signature, issuer or audience)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '403': {description: 'PLATFORM_ADMIN_FORBIDDEN: verified merchant token, non-allowlisted subject, non-operator claims, future not-before or issued-at more than one minute in the future', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/SessionUnavailable'}
+  /api/v1/platform-admin/me:
+    get:
+      operationId: getPlatformAdminMe
+      summary: Read the calling operator's display identity, scopes and session lifetime
+      x-required-scope: analytics:read
+      description: >-
+        Display identity comes from LIVENTO_PLATFORM_ADMIN_PROFILES_JSON; without a configured
+        profile the role fallback name is returned and nothing is guessed. The response never
+        contains the token or its jti. Any query string is rejected with 400.
+      responses:
+        '200':
+          description: Operator identity (Cache-Control no-store)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+        '400': {description: PLATFORM_ADMIN_INVALID_QUERY (any query string), content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/SessionUnavailable'}
+  /api/v1/platform-admin/fx:
+    get:
+      operationId: getPlatformAdminFx
+      summary: USD to VND reference exchange rate for display only
+      x-required-scope: analytics:read
+      description: >-
+        Reference/display only: the rate is never used for stored revenue, billing or any other
+        computed metric. Provider is Frankfurter v2 (`GET /v2/rate/USD/VND` on the origin
+        configured in LIVENTO_PLATFORM_ADMIN_FX_PROVIDER_URL). The provider is refreshed at most
+        hourly (one-minute backoff after a failure, single flight); a failed or malformed refresh
+        never replaces the last good observation. State is available when the observation is at
+        most 6 hours old and the provider date is at most 5 days old; stale (rate still returned,
+        reason fx_observation_stale) when either bound is exceeded but the observation is at most
+        7 days old; otherwise unknown (rate and conversions null). There is no hard-coded or
+        fallback rate: an unconfigured, failing or invalid provider yields state unknown with a
+        reason. The provider outcome never changes the HTTP status (always 200 once audited).
+        Conversions are amount_usd multiplied by the exact rate, rounded half up to integer VND.
+      parameters:
+        - name: amount_usd
+          in: query
+          required: false
+          style: form
+          explode: true
+          description: >-
+            Repeat 0 to 20 times. Each value is a nonnegative decimal with up to 12 integer and
+            6 fractional digits. Any other query parameter is rejected with 400.
+          schema:
+            type: array
+            maxItems: 20
+            items: {type: string, pattern: '^[0-9]{1,12}(\.[0-9]{1,6})?$'}
+      responses:
+        '200':
+          description: Reference rate and conversions (Cache-Control no-store)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FxRate'}
+        '400': {description: 'PLATFORM_ADMIN_INVALID_QUERY (unknown parameter, more than 20 amounts or an amount not matching the pattern)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/SessionUnavailable'}
   /api/v1/platform-admin/dashboard:
     get:
       operationId: getPlatformAdminDashboard
       summary: Read the bounded, audited system dashboard
+      x-required-scope: analytics:read
       parameters:
         - {name: from, in: query, schema: {type: string, format: date-time}, description: Default to minus 24 hours; window at most 31 days}
         - {name: to, in: query, schema: {type: string, format: date-time}, description: Default now; at most about 1 minute of clock skew}
@@ -27,27 +173,188 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Dashboard'}
-        '400': {description: PLATFORM_ADMIN_INVALID_QUERY, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-        '401': {description: Missing or invalid operator token}
-        '403': {description: PLATFORM_ADMIN_FORBIDDEN (merchant token, non-allowlisted subject or bad claims)}
-        '404': {description: Feature disabled or unknown route}
-        '429': {description: PLATFORM_ADMIN_RATE_LIMITED (30 requests/minute/operator; Retry-After)}
-        '503': {description: PLATFORM_ADMIN_AUDIT_UNAVAILABLE or PLATFORM_ADMIN_DATA_UNAVAILABLE}
+        '400': {description: 'PLATFORM_ADMIN_INVALID_QUERY (unknown, repeated or empty parameter, or bounds exceeded)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/DataUnavailable'}
+  /api/v1/platform-admin/overview:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1overview'
+  /api/v1/platform-admin/users:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1users'
+  /api/v1/platform-admin/revenue:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1revenue'
+  /api/v1/platform-admin/merchants:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1merchants'
+  /api/v1/platform-admin/audit-security:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1audit-security'
+  /api/v1/platform-admin/analytics/web:
+    $ref: './platform-admin-analytics.openapi.yaml#/paths/~1api~1v1~1platform-admin~1analytics~1web'
+  /api/v1/platform-admin/analytics/studio:
+    $ref: './platform-admin-analytics.openapi.yaml#/paths/~1api~1v1~1platform-admin~1analytics~1studio'
+  /api/v1/platform-admin/analytics/realtime:
+    $ref: './platform-admin-analytics.openapi.yaml#/paths/~1api~1v1~1platform-admin~1analytics~1realtime'
+  /api/v1/platform-admin/analytics/geography:
+    $ref: './platform-admin-analytics.openapi.yaml#/paths/~1api~1v1~1platform-admin~1analytics~1geography'
+  /api/v1/platform-admin/data-quality:
+    $ref: './platform-admin-foundations.openapi.yaml#/paths/~1api~1v1~1platform-admin~1data-quality'
+  /api/v1/platform-admin/feedback/summary:
+    $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1feedback~1summary'
+  /api/v1/platform-admin/feedback:
+    $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1feedback'
+  /api/v1/platform-admin/survey-contacts:
+    $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1survey-contacts'
 components:
   securitySchemes:
-    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT, description: 'Issuer livento-platform-admin, aud array [livento-platform-admin-api], role/token_type platform_admin, max 15 minutes'}
+    operatorBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Issuer livento-platform-admin, aud array [livento-platform-admin-api], role/token_type
+        platform_admin, HS256, max 15 minutes, allowlisted subject, no tenant/workspace claims.
+        The token carries a jti (UUID) bound to a durable server-side session registered at
+        issue time; every read requires that session to be active, and POST logout revokes it,
+        so a logged-out token is rejected with 401 on every instance from the next request.
+  headers:
+    RetryAfter:
+      description: Seconds until the per-minute budget resets
+      schema: {type: integer, enum: [60]}
+  responses:
+    Unauthorized:
+      description: >-
+        Missing, malformed or unauthentic operator token, or a token whose server-side session is
+        unknown, revoked, expired or lacks a jti; these cases are indistinguishable. Body code is
+        PLATFORM_ADMIN_FORBIDDEN with status 401.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Forbidden:
+      description: 'PLATFORM_ADMIN_FORBIDDEN: verified merchant token, non-allowlisted subject or non-operator claims'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    ContactForbidden:
+      description: >-
+        PLATFORM_ADMIN_FORBIDDEN (verified merchant token, non-allowlisted subject or non-operator
+        claims) or PLATFORM_ADMIN_INSUFFICIENT_SCOPE (operator lacks contacts:read because the
+        subject is not listed in LIVENTO_PLATFORM_ADMIN_CONTACT_SUBJECTS; the denial is audited
+        before the response)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: >-
+        Feature disabled (plain-text body, before any authentication) or, for an authenticated
+        operator with an active session, an unsupported method or route (JSON
+        PLATFORM_ADMIN_ROUTE_UNAVAILABLE)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    RateLimited:
+      description: PLATFORM_ADMIN_RATE_LIMITED (30 requests per minute per operator, shared by all routes including logout)
+      headers:
+        Retry-After: {$ref: '#/components/headers/RetryAfter'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    SessionUnavailable:
+      description: PLATFORM_ADMIN_SESSION_UNAVAILABLE (shared session store cannot prove or update the session) or PLATFORM_ADMIN_AUDIT_UNAVAILABLE (durable audit row cannot be written)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    DataUnavailable:
+      description: PLATFORM_ADMIN_SESSION_UNAVAILABLE, PLATFORM_ADMIN_AUDIT_UNAVAILABLE or PLATFORM_ADMIN_DATA_UNAVAILABLE (bounded read failed or exceeded its five-second deadline; no substituted metrics)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    AnalyticsUnavailable:
+      description: PLATFORM_ADMIN_SESSION_UNAVAILABLE, PLATFORM_ADMIN_AUDIT_UNAVAILABLE or PLATFORM_ADMIN_ANALYTICS_UNAVAILABLE (analytics not configured, failed, timed out after four seconds or returned evidence that failed validation)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
   schemas:
     Error:
       type: object
       required: [error]
       properties:
-        error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: >-
+                One of PLATFORM_ADMIN_INVALID_QUERY, PLATFORM_ADMIN_FORBIDDEN,
+                PLATFORM_ADMIN_INSUFFICIENT_SCOPE, PLATFORM_ADMIN_LOGIN_FAILED,
+                PLATFORM_ADMIN_ROUTE_UNAVAILABLE, PLATFORM_ADMIN_RATE_LIMITED,
+                PLATFORM_ADMIN_SESSION_UNAVAILABLE, PLATFORM_ADMIN_AUDIT_UNAVAILABLE,
+                PLATFORM_ADMIN_DATA_UNAVAILABLE, PLATFORM_ADMIN_ANALYTICS_UNAVAILABLE
+            message: {type: string}
+    LoginResponse:
+      type: object
+      required: [access_token, expires_at]
+      properties:
+        access_token: {type: string, description: Operator JWT (15-minute lifetime) carrying the session jti}
+        expires_at: {type: string, format: date-time}
+    Me:
+      type: object
+      required: [subject, display_name, display_name_source, avatar_url, role, scopes, session]
+      description: Never contains the token or its jti.
+      properties:
+        subject: {type: string, format: uuid}
+        display_name: {type: string, minLength: 1, maxLength: 80, description: 'Configured profile name, or "Platform administrator" for role_fallback'}
+        display_name_source: {type: string, enum: [role_fallback, configured]}
+        avatar_url: {type: string, format: uri, nullable: true, description: 'Always present; null unless a configured profile supplies an https URL'}
+        role: {type: string, enum: [platform_admin]}
+        scopes:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items: {type: string, enum: ['analytics:read', 'contacts:read']}
+        session:
+          type: object
+          required: [issued_at, expires_at]
+          properties:
+            issued_at: {type: string, format: date-time}
+            expires_at: {type: string, format: date-time}
+    FxConversion:
+      type: object
+      required: [amount_usd, amount_vnd, rounding]
+      properties:
+        amount_usd: {type: string, description: The requested amount echoed verbatim}
+        amount_vnd: {type: string, nullable: true, pattern: '^[0-9]+$', description: Integer VND; null unless state is available or stale}
+        rounding: {type: string, enum: [half_up_to_integer_vnd]}
+    FxRate:
+      type: object
+      required: [base, quote, rate, provider, source_url, provider_date, observed_at, age_seconds, state, reason, purpose, conversions]
+      properties:
+        base: {type: string, enum: [USD]}
+        quote: {type: string, enum: [VND]}
+        rate: {type: string, nullable: true, pattern: '^[0-9]+(\.[0-9]+)?$', description: Exact positive decimal VND per USD as published; null when state is unknown}
+        provider: {type: string, enum: [frankfurter]}
+        source_url: {type: string, description: 'Full provider URL (origin + /v2/rate/USD/VND); empty string when the provider is not configured'}
+        provider_date: {type: string, format: date, nullable: true}
+        observed_at: {type: string, format: date-time, nullable: true, description: When this service fetched the observation}
+        age_seconds: {type: integer, format: int64, minimum: 0, nullable: true}
+        state: {type: string, enum: [available, stale, unknown]}
+        reason:
+          type: string
+          nullable: true
+          description: Null when available
+          enum: [fx_provider_not_configured, fx_provider_unavailable, fx_provider_invalid_response, fx_observation_stale, fx_observation_expired, null]
+        purpose: {type: string, enum: [reference_display_only]}
+        conversions:
+          type: array
+          maxItems: 20
+          items: {$ref: '#/components/schemas/FxConversion'}
     Metric:
       type: object
       required: [id, category, availability, value, unit, reason]
       properties:
         id: {type: string}
-        category: {type: string, enum: [operations, live_quality, ai_quality, money, merchants]}
+        category: {type: string, enum: [operations, live_quality, ai_quality, money, merchants, business]}
         availability: {type: string, enum: [available, unknown, unsupported]}
         value: {type: number, nullable: true}
         unit: {type: string}
@@ -68,7 +375,7 @@ components:
         reason: {type: string, enum: [operator_configured_estimate_not_observed_spend, cost_input_not_configured]}
     Dashboard:
       type: object
-      required: [generated_at, measurement_scope, window, metrics, merchants, cost_inputs]
+      required: [generated_at, measurement_scope, window, metrics, merchants, cost_inputs, business_top_merchants]
       properties:
         generated_at: {type: string, format: date-time}
         measurement_scope: {type: string, enum: [local, dev, real]}
@@ -91,3 +398,13 @@ components:
             limit: {type: integer}
             offset: {type: integer}
             has_more: {type: boolean}
+        business_top_merchants:
+          type: array
+          maxItems: 5
+          description: Top five merchants by booked usage-debit minutes in the window (descending, then merchant_id)
+          items:
+            type: object
+            required: [merchant_id, minutes]
+            properties:
+              merchant_id: {type: string, format: uuid}
+              minutes: {type: number, minimum: 0}

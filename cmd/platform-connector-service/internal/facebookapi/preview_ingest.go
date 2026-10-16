@@ -19,13 +19,13 @@ import (
 // audio and a growing last-video-frame time. When stream_health is absent that manifest is the evidence
 // that media is arriving; a reported stream_health (even one this code does not understand) is never
 // overridden by it. A frozen or cached manifest must never pass, so the evidence is two reads a moment
-// apart whose last video frame has advanced. The whole check stays under the 3 s that remain of the
-// stream-service call deadline (5 s, of which the Graph read takes about 1 s): when it cannot finish there is
-// simply no evidence this round and the next poll tries again.
+// apart whose last video frame has advanced. The whole check stays within 2.5 s so that, after the two Graph
+// reads that precede it (ownership check and health, about 1-2.5 s) it still fits the 5 s stream-service call
+// deadline: when it cannot finish there is simply no evidence this round and the next poll tries again.
 const (
 	maxPreviewManifestSize = 256 << 10
-	previewFetchTimeout    = 2 * time.Second
-	previewTotalTimeout    = 3 * time.Second
+	previewFetchTimeout    = 1 * time.Second
+	previewTotalTimeout    = 2500 * time.Millisecond
 	previewProgressGap     = 1000 * time.Millisecond
 	// previewMinVideoMs is the least video that must already have arrived; previewMaxStaleMs how far the
 	// last video frame may trail Facebook's own clock, previewMaxFutureMs how far it may lead it; the
@@ -33,7 +33,7 @@ const (
 	previewMinVideoMs   = 2000
 	previewMaxStaleMs   = 15000
 	previewMaxFutureMs  = 30000
-	previewMinAdvanceMs = 500
+	previewMinAdvanceMs = 300
 	// previewMaxMs bounds every manifest number so no arithmetic can overflow.
 	previewMaxMs = int64(1) << 50
 )
@@ -89,6 +89,9 @@ func publicOnlyControl(_, address string, _ syscall.RawConn) error {
 // the signed preview URL as a span attribute) and no Authorization header ever reaches the CDN.
 func newPreviewHTTPClient(strict bool) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// No environment proxy: the dial control below validates the address actually connected to, which with a
+	// proxy would be the proxy and not the CDN.
+	transport.Proxy = nil
 	if strict {
 		transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, Control: publicOnlyControl}).DialContext
 	}

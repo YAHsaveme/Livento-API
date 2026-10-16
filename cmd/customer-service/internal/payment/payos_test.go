@@ -202,3 +202,38 @@ func TestPayOSLookupDecidesPaidFromTheAmounts(t *testing.T) {
 		t.Fatal("a non-success lookup is an error")
 	}
 }
+
+func TestPayOSWebhookNeedsASignedVNDCurrencyAndPaymentLinkID(t *testing.T) {
+	p := newTestPayOS("https://payos.example")
+	sign := func(raw string) string { return signPayOS(canonicalPayOSData(mustMap(t, raw)), testChecksumKey) }
+	for name, mutated := range map[string]string{
+		"no currency":    strings.Replace(testWebhookData, `"currency":"VND",`, ``, 1),
+		"other currency": strings.Replace(testWebhookData, `"currency":"VND"`, `"currency":"USD"`, 1),
+		"no link id":     strings.Replace(testWebhookData, `"paymentLinkId":"124c33293c43417ab7879e14c8d9eb18",`, ``, 1),
+	} {
+		if _, err := p.ParseAndVerifyCallback(webhook("00", true, mutated, sign(mutated))); !errors.Is(err, domain.ErrInvalidInput) {
+			t.Fatalf("%s must be refused even when correctly signed: %v", name, err)
+		}
+	}
+}
+
+func TestPayOSClientNeverFollowsRedirects(t *testing.T) {
+	var leaked bool
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("x-api-key") != ""
+	}))
+	defer other.Close()
+	redirecting := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redirecting.Close()
+	p := newTestPayOS(redirecting.URL)
+	tr := redirecting.Client().Transport
+	p.client = &http.Client{Transport: tr, CheckRedirect: noRedirect, Timeout: 2 * time.Second}
+	if _, err := p.LookupPayment(context.Background(), "123"); err == nil {
+		t.Fatal("a redirect answer is an error, not something to follow")
+	}
+	if leaked {
+		t.Fatal("the credential headers must never reach another host")
+	}
+}

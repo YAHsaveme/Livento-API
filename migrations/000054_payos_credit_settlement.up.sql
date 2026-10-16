@@ -41,7 +41,25 @@ WHERE status = 'paid' AND settled_at IS NULL;
 -- 4. PayOS orderCode is an integer: a sequence is the single source of unique codes.
 CREATE SEQUENCE payos_order_code_seq START WITH 100000000 INCREMENT BY 1 NO CYCLE;
 
--- 5. Workers.
+-- 5. Append-only trail of the money-relevant steps (who/what/when), including operator retries.
+CREATE TABLE payment_order_events (
+    id BIGSERIAL PRIMARY KEY,
+    order_id UUID NOT NULL REFERENCES payment_orders(id) ON DELETE RESTRICT,
+    at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    actor TEXT NOT NULL CHECK (char_length(actor) BETWEEN 1 AND 100),
+    event TEXT NOT NULL CHECK (event IN ('settled', 'credit_granted', 'credit_grant_parked', 'credit_grant_retry_requested')),
+    detail TEXT CHECK (detail IS NULL OR char_length(detail) <= 200)
+);
+CREATE INDEX idx_payment_order_events_order ON payment_order_events (order_id, id);
+CREATE OR REPLACE FUNCTION payment_order_events_append_only() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'payment order events are append-only'; END; $$;
+CREATE TRIGGER payment_order_events_no_edit BEFORE UPDATE OR DELETE ON payment_order_events
+    FOR EACH ROW EXECUTE FUNCTION payment_order_events_append_only();
+CREATE TRIGGER payment_order_events_no_truncate BEFORE TRUNCATE ON payment_order_events
+    FOR EACH STATEMENT EXECUTE FUNCTION payment_order_events_append_only();
+
+-- 6. Workers.
 CREATE INDEX idx_payment_orders_unsettled
     ON payment_orders (created_at)
     WHERE settled_at IS NULL AND provider = 'payos';

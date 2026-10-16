@@ -53,7 +53,7 @@ func NewPayOS(config PayOSConfig) *PayOS {
 		config.Timeout = 10 * time.Second
 	}
 	config.Endpoint = strings.TrimRight(strings.TrimSpace(config.Endpoint), "/")
-	return &PayOS{config: config, client: &http.Client{Timeout: config.Timeout}}
+	return &PayOS{config: config, client: &http.Client{Timeout: config.Timeout, CheckRedirect: noRedirect}}
 }
 
 func (p *PayOS) Enabled() bool {
@@ -163,8 +163,13 @@ func (p *PayOS) ParseAndVerifyCallback(payload []byte) (*domain.PaymentCallback,
 	if !okOrder || !okAmount || orderCode < 1 || amount < 1 || dataCode == "" {
 		return nil, fmt.Errorf("%w: incomplete callback data", domain.ErrInvalidInput)
 	}
-	if currency, ok := data["currency"].(string); ok && currency != "" && currency != "VND" {
-		return nil, fmt.Errorf("%w: unsupported currency", domain.ErrInvalidInput)
+	// The signed currency must be present and VND; the signed payment link id must be present so it can
+	// be compared with the one saved at checkout and the one the lookup reports.
+	if currency, _ := data["currency"].(string); currency != "VND" {
+		return nil, fmt.Errorf("%w: currency must be VND", domain.ErrInvalidInput)
+	}
+	if id, _ := data["paymentLinkId"].(string); id == "" {
+		return nil, fmt.Errorf("%w: missing payment link id", domain.ErrInvalidInput)
 	}
 	result := 1
 	// Success needs the signed inner code AND an agreeing outer envelope.
@@ -314,6 +319,10 @@ func intField(data map[string]any, key string) (int64, bool) {
 	value, err := strconv.ParseInt(number.String(), 10, 64)
 	return value, err == nil
 }
+
+// noRedirect refuses every redirect: the x-client-id / x-api-key headers must never follow a
+// redirect to another host (or from HTTPS to HTTP).
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func mac(raw, secret string) []byte {
 	h := hmac.New(sha256.New, []byte(secret))

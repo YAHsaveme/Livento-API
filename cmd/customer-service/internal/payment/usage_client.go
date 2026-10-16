@@ -27,7 +27,7 @@ func NewUsageCreditClient(baseURL, secret string, timeout time.Duration) *UsageC
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	return &UsageCreditClient{baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), secret: strings.TrimSpace(secret), client: &http.Client{Timeout: timeout}}
+	return &UsageCreditClient{baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), secret: strings.TrimSpace(secret), client: &http.Client{Timeout: timeout, CheckRedirect: noRedirect}}
 }
 
 // Configured reports whether the client can be used (URL and secret present).

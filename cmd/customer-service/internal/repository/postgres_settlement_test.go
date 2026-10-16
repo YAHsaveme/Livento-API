@@ -341,7 +341,7 @@ func TestCreditGrantClaimRetryAndOperatorResume(t *testing.T) {
 			t.Fatal("the worker never retries a parked grant on its own")
 		}
 	}
-	if err := e.repo.ResetCreditGrantForRetry(ctx, o.ID); err != nil {
+	if err := e.repo.ResetCreditGrantForRetry(ctx, o.ID, "ops:anh"); err != nil {
 		t.Fatal(err)
 	}
 	re, err := e.repo.ClaimCreditGrant(ctx, o.ID, time.Minute)
@@ -361,7 +361,7 @@ func TestCreditGrantClaimRetryAndOperatorResume(t *testing.T) {
 	if got.CreditGrantStatus != domain.CreditGrantGranted || got.CreditGrantedAt == nil {
 		t.Fatalf("granted: %+v", got)
 	}
-	if err := e.repo.ResetCreditGrantForRetry(ctx, o.ID); !errors.Is(err, domain.ErrNotFound) {
+	if err := e.repo.ResetCreditGrantForRetry(ctx, o.ID, "ops:anh"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("only a failed grant can be resumed: %v", err)
 	}
 }
@@ -428,5 +428,244 @@ func TestReconciliationFindsUnsettledOrdersIncludingExpiredOnes(t *testing.T) {
 		if o.ID == pending.ID || o.ID == expired.ID {
 			t.Fatal("an order checked a moment ago is not checked again inside the minimum gap")
 		}
+	}
+}
+
+func (e *settleEnv) subscriptionEnd() time.Time {
+	e.t.Helper()
+	var end time.Time
+	if err := e.pool.QueryRow(context.Background(), `SELECT current_period_end FROM customer_subscriptions WHERE tenant_id = $1`, e.tenant).Scan(&end); err != nil {
+		e.t.Fatal(err)
+	}
+	return end
+}
+
+func (e *settleEnv) count(sql string, args ...any) int {
+	e.t.Helper()
+	var n int
+	if err := e.pool.QueryRow(context.Background(), sql, args...).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+func TestPaidTimeAccumulatesAcrossPurchasesAndLateOlderOrdersStillAddTime(t *testing.T) {
+	e := newSettleEnv(t)
+	basic := e.plan("basic", 100_000, nil)
+	pro := e.plan("pro", 300_000, nil)
+
+	first := e.order(basic, "payos", "1100000"+uuid.NewString()[:6], 100_000, 0, time.Now().Add(-3*time.Hour))
+	e.apply(cb(first, "a1", 0))
+	_, start1, _ := e.subscription()
+	end1 := e.subscriptionEnd()
+	if d := end1.Sub(start1); d < 27*24*time.Hour || d > 32*24*time.Hour {
+		t.Fatalf("one purchase buys about one month: %v", d)
+	}
+
+	second := e.order(pro, "payos", "1110000"+uuid.NewString()[:6], 300_000, 0, time.Now().Add(-2*time.Hour))
+	e.apply(cb(second, "a2", 0))
+	planID, start2, _ := e.subscription()
+	end2 := e.subscriptionEnd()
+	if planID != pro || !start2.Equal(start1) || end2.Sub(end1) < 27*24*time.Hour {
+		t.Fatalf("buying again mid-period keeps the paid time and adds a month (plan %s start %v end %v->%v)", planID, start2, end1, end2)
+	}
+
+	// An OLDER order that is confirmed late adds its time but never replaces the newer plan.
+	older := e.order(basic, "payos", "1120000"+uuid.NewString()[:6], 100_000, 0, time.Now().Add(-5*time.Hour))
+	e.apply(cb(older, "a3", 0))
+	planID, _, _ = e.subscription()
+	end3 := e.subscriptionEnd()
+	if planID != pro || end3.Sub(end2) < 27*24*time.Hour {
+		t.Fatalf("a late older payment contributes time and keeps the newer plan: plan %s end %v->%v", planID, end2, end3)
+	}
+}
+
+func TestConcurrentSettlementsOfOneTenantKeepTheNewestPlanAndAllTheTime(t *testing.T) {
+	for round := 0; round < 12; round++ {
+		e := newSettleEnv(t)
+		older := e.plan("older", 100_000, nil)
+		newer := e.plan("newer", 200_000, nil)
+		o1 := e.order(older, "payos", "1200000"+uuid.NewString()[:6], 100_000, 0, time.Now().Add(-2*time.Hour))
+		o2 := e.order(newer, "payos", "1210000"+uuid.NewString()[:6], 200_000, 0, time.Now().Add(-1*time.Hour))
+		var wg sync.WaitGroup
+		for _, o := range []*domain.PaymentOrder{o1, o2} {
+			wg.Add(1)
+			go func(o *domain.PaymentOrder) {
+				defer wg.Done()
+				if _, err := e.repo.ApplyPaymentCallback(context.Background(), cb(o, "c-"+o.ID, 0)); err != nil {
+					t.Error(err)
+				}
+			}(o)
+		}
+		wg.Wait()
+		planID, start, _ := e.subscription()
+		if planID != newer {
+			t.Fatalf("round %d: the newer order's plan must win whatever the commit order, got %s", round, planID)
+		}
+		if d := e.subscriptionEnd().Sub(start); d < 55*24*time.Hour {
+			t.Fatalf("round %d: both purchases add their month: %v", round, d)
+		}
+	}
+}
+
+func TestEqualCreationTimesAreOrderedByOrderId(t *testing.T) {
+	for round := 0; round < 8; round++ {
+		e := newSettleEnv(t)
+		pa := e.plan("pa", 100_000, nil)
+		pb := e.plan("pb", 200_000, nil)
+		same := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
+		o1 := e.order(pa, "payos", "1300000"+uuid.NewString()[:6], 100_000, 0, same)
+		o2 := e.order(pb, "payos", "1310000"+uuid.NewString()[:6], 200_000, 0, same)
+		winner := pa
+		if o2.ID > o1.ID { // the tie-break is the larger order id
+			winner = pb
+		}
+		var wg sync.WaitGroup
+		for _, o := range []*domain.PaymentOrder{o1, o2} {
+			wg.Add(1)
+			go func(o *domain.PaymentOrder) {
+				defer wg.Done()
+				if _, err := e.repo.ApplyPaymentCallback(context.Background(), cb(o, "t-"+o.ID, 0)); err != nil {
+					t.Error(err)
+				}
+			}(o)
+		}
+		wg.Wait()
+		if planID, _, _ := e.subscription(); planID != winner {
+			t.Fatalf("round %d: equal timestamps must resolve deterministically to the larger order id", round)
+		}
+	}
+}
+
+func TestACallbackForAnotherPaymentLinkIsRefusedAndTheSavedLinkIsKept(t *testing.T) {
+	e := newSettleEnv(t)
+	plan := e.plan("credit", 100_000, intp(5))
+	o := e.order(plan, "payos", "1400000"+uuid.NewString()[:6], 100_000, 5, time.Now())
+	if err := e.repo.SetPaymentCheckout(context.Background(), o.ID, "https://pay.example/x", "saved-link"); err != nil {
+		t.Fatal(err)
+	}
+	wrong := cb(o, "l1", 0)
+	wrong.PaymentLinkID = "other-link"
+	if _, err := e.repo.ApplyPaymentCallback(context.Background(), wrong); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("another payment link is refused: %v", err)
+	}
+	right := cb(o, "l2", 0)
+	right.PaymentLinkID = "saved-link"
+	if r := e.apply(right); !r.Settled || r.Order.ProviderPaymentLinkID != "saved-link" {
+		t.Fatalf("the matching link settles and the saved identity is unchanged: %+v", r.Order)
+	}
+	found, err := e.repo.FindPaymentOrderByProvider(context.Background(), "payos", o.ProviderOrderID)
+	if err != nil || found.ID != o.ID {
+		t.Fatalf("lookup by provider id: %+v %v", found, err)
+	}
+	if _, err := e.repo.FindPaymentOrderByProvider(context.Background(), "payos", "nope"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestMoneyTrailRecordsSettlementGrantAndWhoRetried(t *testing.T) {
+	e := newSettleEnv(t)
+	plan := e.plan("credit", 100_000, intp(5))
+	o := e.order(plan, "payos", "1500000"+uuid.NewString()[:6], 100_000, 5, time.Now())
+	e.apply(cb(o, "ev1", 0))
+	ctx := context.Background()
+	if err := e.repo.MarkCreditGrantAttempt(ctx, o.ID, true, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.ResetCreditGrantForRetry(ctx, o.ID, "ops:anh"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.repo.ClaimCreditGrant(ctx, o.ID, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.MarkCreditGranted(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	for event, actor := range map[string]string{"settled": "system", "credit_grant_parked": "system", "credit_grant_retry_requested": "ops:anh", "credit_granted": "system"} {
+		if n := e.count(`SELECT count(*) FROM payment_order_events WHERE order_id = $1 AND event = $2 AND actor = $3`, o.ID, event, actor); n != 1 {
+			t.Fatalf("event %s by %s recorded %d times, want 1", event, actor, n)
+		}
+	}
+	if _, err := e.pool.Exec(ctx, `UPDATE payment_order_events SET actor = 'x' WHERE order_id = $1`, o.ID); err == nil {
+		t.Fatal("the money trail is append-only")
+	}
+	if _, err := e.pool.Exec(ctx, `DELETE FROM payment_order_events WHERE order_id = $1`, o.ID); err == nil {
+		t.Fatal("the money trail cannot be deleted")
+	}
+}
+
+func TestAClaimLapsesAndTheGrantIsReclaimedByAnotherWorker(t *testing.T) {
+	e := newSettleEnv(t)
+	plan := e.plan("credit", 100_000, intp(5))
+	o := e.order(plan, "payos", "1600000"+uuid.NewString()[:6], 100_000, 5, time.Now())
+	e.apply(cb(o, "ls", 0))
+	ctx := context.Background()
+	if _, err := e.repo.ClaimCreditGrant(ctx, o.ID, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.repo.ClaimCreditGrant(ctx, o.ID, time.Second); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("a live claim blocks another worker: %v", err)
+	}
+	time.Sleep(1300 * time.Millisecond) // the first worker crashed: its lease lapses
+	if _, err := e.repo.ClaimCreditGrant(ctx, o.ID, time.Minute); err != nil {
+		t.Fatalf("after the lease lapses the grant is claimed again (the grant key makes the repeat harmless): %v", err)
+	}
+}
+
+func TestMarkingGrantedRollsBackWhenTheNotificationCannotBeWritten(t *testing.T) {
+	e := newSettleEnv(t)
+	plan := e.plan("credit", 100_000, intp(5))
+	o := e.order(plan, "payos", "1700000"+uuid.NewString()[:6], 100_000, 5, time.Now())
+	e.apply(cb(o, "nm", 0))
+	ctx := context.Background()
+	if _, err := e.repo.ClaimCreditGrant(ctx, o.ID, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	e.notifier.err = errors.New("outbox unavailable")
+	if err := e.repo.MarkCreditGranted(ctx, o.ID); err == nil {
+		t.Fatal("a granted mark without its notification intent must fail")
+	}
+	got, _ := e.repo.GetPaymentOrder(ctx, e.tenant, o.ID)
+	if got.CreditGrantStatus != domain.CreditGrantPending || got.CreditGrantedAt != nil {
+		t.Fatalf("the order stays pending so the replay can record it later: %+v", got)
+	}
+	if n := e.count(`SELECT count(*) FROM payment_order_events WHERE order_id = $1 AND event = 'credit_granted'`, o.ID); n != 0 {
+		t.Fatal("no event for a rolled back mark")
+	}
+	e.notifier.err = nil
+	if err := e.repo.MarkCreditGranted(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The race: the older order decides "I am the newest" before the newer one has committed, then the
+// newer one settles completely, then the older one writes. Without per-tenant serialization the older
+// plan would overwrite the newer one.
+func TestAnOlderSettlementThatDecidedEarlyCannotOverwriteTheNewerPlan(t *testing.T) {
+	e := newSettleEnv(t)
+	olderPlan := e.plan("older", 100_000, nil)
+	newerPlan := e.plan("newer", 200_000, nil)
+	older := e.order(olderPlan, "payos", "1800000"+uuid.NewString()[:6], 100_000, 0, time.Now().Add(-2*time.Hour))
+	newer := e.order(newerPlan, "payos", "1810000"+uuid.NewString()[:6], 200_000, 0, time.Now().Add(-1*time.Hour))
+	e.repo.afterLatestCheck = func(id string) {
+		if id == older.ID {
+			time.Sleep(600 * time.Millisecond) // the newer settlement gets all the time it needs
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := e.repo.ApplyPaymentCallback(context.Background(), cb(older, "race-old", 0)); err != nil {
+			t.Error(err)
+		}
+	}()
+	time.Sleep(150 * time.Millisecond) // the older order is now past its decision and waiting
+	if _, err := e.repo.ApplyPaymentCallback(context.Background(), cb(newer, "race-new", 0)); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if planID, _, _ := e.subscription(); planID != newerPlan {
+		t.Fatalf("the newer plan must survive an older settlement that decided earlier, got %s", planID)
 	}
 }

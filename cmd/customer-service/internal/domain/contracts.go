@@ -37,6 +37,8 @@ type Repository interface {
 	SetPaymentCheckout(ctx context.Context, orderID, checkoutURL, paymentLinkID string) error
 	SetPaymentFailed(ctx context.Context, orderID string) error
 	GetPaymentOrder(ctx context.Context, tenantID, orderID string) (*PaymentOrder, error)
+	// FindPaymentOrderByProvider finds an order by the provider-side id (ErrNotFound when none).
+	FindPaymentOrderByProvider(ctx context.Context, provider, providerOrderID string) (*PaymentOrder, error)
 	// ApplyPaymentCallback applies one verified provider callback. A successful payment settles
 	// the ORDER exactly once (see SettlementResult); events after that never act again.
 	ApplyPaymentCallback(ctx context.Context, callback PaymentCallback) (*SettlementResult, error)
@@ -49,8 +51,9 @@ type Repository interface {
 	ClaimDueCreditGrants(ctx context.Context, limit int, lease time.Duration) ([]PaymentOrder, error)
 	MarkCreditGranted(ctx context.Context, orderID string) error
 	MarkCreditGrantAttempt(ctx context.Context, orderID string, failed bool, next time.Time) error
-	// ResetCreditGrantForRetry lets an operator resume a failed grant: same key, same payload.
-	ResetCreditGrantForRetry(ctx context.Context, orderID string) error
+	// ResetCreditGrantForRetry lets an operator resume a failed grant (same key, same payload) and
+	// records WHO asked, atomically with the reset.
+	ResetCreditGrantForRetry(ctx context.Context, orderID, operator string) error
 
 	// Expiry and reconciliation of orders whose webhook never arrived.
 	ExpirePendingOrders(ctx context.Context, now time.Time) (int64, error)

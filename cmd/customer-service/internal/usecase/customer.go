@@ -352,6 +352,15 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	return checkoutFromOrder(order), nil
 }
 
+// samePaymentLink requires the signed webhook link id and the provider's lookup link id to be present
+// and equal, and equal to the link saved at checkout when one was saved.
+func samePaymentLink(saved, webhook, lookup string) bool {
+	if webhook == "" || lookup == "" || webhook != lookup {
+		return false
+	}
+	return saved == "" || saved == webhook
+}
+
 func (u *CustomerUsecase) checkoutAllowed(provider string) bool {
 	if u.config.CheckoutProviders == nil {
 		return true
@@ -384,19 +393,28 @@ func (u *CustomerUsecase) HandleCallback(ctx context.Context, providerName strin
 	if err != nil {
 		return nil, err
 	}
+	// Identify the order FIRST: a correctly signed callback for no known order (the provider's
+	// registration probe) is acknowledged without asking the provider anything.
+	existing, err := u.repository.FindPaymentOrderByProvider(ctx, providerName, callback.ProviderOrderID)
+	if errors.Is(err, domain.ErrNotFound) {
+		if providerName == domain.PaymentProviderPayOS {
+			return nil, domain.ErrIgnoredCallback
+		}
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
 	if callback.ResultCode == 0 {
 		if lookup, ok := provider.(domain.PaymentLookup); ok {
 			confirmed, err := lookup.LookupPayment(ctx, callback.ProviderOrderID)
-			if err != nil || confirmed == nil || !confirmed.Paid || confirmed.AmountVND != callback.AmountVND {
+			if err != nil || confirmed == nil || !confirmed.Paid || confirmed.AmountVND != callback.AmountVND ||
+				!samePaymentLink(existing.ProviderPaymentLinkID, callback.PaymentLinkID, confirmed.PaymentLinkID) {
 				return nil, domain.ErrPaymentUnconfirmed
 			}
 		}
 	}
 	result, err := u.repository.ApplyPaymentCallback(ctx, *callback)
-	if errors.Is(err, domain.ErrNotFound) && providerName == domain.PaymentProviderPayOS {
-		// A correctly signed callback for no known order is the provider's webhook probe.
-		return nil, domain.ErrIgnoredCallback
-	}
 	if err != nil {
 		return nil, err
 	}

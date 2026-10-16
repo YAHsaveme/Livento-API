@@ -131,6 +131,7 @@ paths:
       description: Private service-network endpoint. The public gateway does not expose it.
       parameters:
         - { in: header, name: X-Livento-Internal-Secret, required: true, schema: { type: string } }
+        - { in: header, name: X-Livento-Operator, required: true, description: Who asks for the retry; recorded in the order event trail, schema: { type: string, maxLength: 100 } }
         - { in: path, name: orderID, required: true, schema: { type: string, format: uuid } }
       responses:
         '202': { description: Retry scheduled }

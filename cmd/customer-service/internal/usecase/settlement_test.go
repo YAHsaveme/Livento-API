@@ -16,6 +16,10 @@ type fakeRepo struct {
 
 	plan           *domain.ServicePlan
 	existing       *domain.PaymentOrder
+	found          *domain.PaymentOrder // FindPaymentOrderByProvider (default: an order without a saved link)
+	findErr        error
+	markGrantedErr error
+	resetOperator  string
 	created        *domain.PaymentOrder
 	setCheckout    [2]string
 	applyResult    *domain.SettlementResult
@@ -57,6 +61,15 @@ func (f *fakeRepo) CreatePaymentOrder(_ context.Context, o *domain.PaymentOrder)
 	f.created = &copy
 	return nil
 }
+func (f *fakeRepo) FindPaymentOrderByProvider(context.Context, string, string) (*domain.PaymentOrder, error) {
+	if f.findErr != nil {
+		return nil, f.findErr
+	}
+	if f.found != nil {
+		return f.found, nil
+	}
+	return &domain.PaymentOrder{ID: uuid.NewString()}, nil
+}
 func (f *fakeRepo) SetPaymentFailed(context.Context, string) error { return nil }
 func (f *fakeRepo) SetPaymentCheckout(_ context.Context, _ string, url, link string) error {
 	f.setCheckout = [2]string{url, link}
@@ -70,6 +83,9 @@ func (f *fakeRepo) ClaimCreditGrant(context.Context, string, time.Duration) (*do
 	return f.claim, f.claimErr
 }
 func (f *fakeRepo) MarkCreditGranted(_ context.Context, id string) error {
+	if f.markGrantedErr != nil {
+		return f.markGrantedErr
+	}
 	f.granted = append(f.granted, id)
 	return nil
 }
@@ -77,8 +93,9 @@ func (f *fakeRepo) MarkCreditGrantAttempt(_ context.Context, _ string, failed bo
 	f.attempts = append(f.attempts, attempt{failed, next})
 	return nil
 }
-func (f *fakeRepo) ResetCreditGrantForRetry(context.Context, string) error {
+func (f *fakeRepo) ResetCreditGrantForRetry(_ context.Context, _, operator string) error {
 	f.resetCalls++
+	f.resetOperator = operator
 	return f.resetErr
 }
 func (f *fakeRepo) ExpirePendingOrders(context.Context, time.Time) (int64, error) {
@@ -187,8 +204,8 @@ func TestDisablingAProviderStopsNewCheckoutsButNotItsCallbacks(t *testing.T) {
 	order := &domain.PaymentOrder{ID: uuid.NewString(), CreditGrantStatus: domain.CreditGrantNone}
 	repo := &fakeRepo{plan: checkoutPlan(minutes(5)), applyResult: &domain.SettlementResult{Order: order, Settled: true}}
 	payos := &fakeProvider{enabled: true,
-		callback: &domain.PaymentCallback{Provider: "payos", ProviderOrderID: "1", AmountVND: 100_000},
-		lookup:   &domain.PaymentLookupResult{Paid: true, AmountVND: 100_000}}
+		callback: &domain.PaymentCallback{Provider: "payos", ProviderOrderID: "1", AmountVND: 100_000, PaymentLinkID: "link-1"},
+		lookup:   &domain.PaymentLookupResult{Paid: true, AmountVND: 100_000, PaymentLinkID: "link-1"}}
 	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderPayOS: payos}, Config{
 		CheckoutProviders: map[string]bool{domain.PaymentProviderPayOS: false}, // PAYOS_ENABLED=false
 	})
@@ -201,14 +218,16 @@ func TestDisablingAProviderStopsNewCheckoutsButNotItsCallbacks(t *testing.T) {
 }
 
 func TestASuccessCallbackIsConfirmedWithTheProviderBeforeItSettles(t *testing.T) {
-	cbk := &domain.PaymentCallback{Provider: "payos", ProviderOrderID: "7", AmountVND: 100_000, ResultCode: 0}
+	cbk := &domain.PaymentCallback{Provider: "payos", ProviderOrderID: "7", AmountVND: 100_000, ResultCode: 0, PaymentLinkID: "link-1"}
 	for name, tc := range map[string]struct {
 		lookup *domain.PaymentLookupResult
 		err    error
 	}{
-		"provider says not paid":  {lookup: &domain.PaymentLookupResult{Paid: false, AmountVND: 100_000}},
-		"provider says other sum": {lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 5_000}},
-		"lookup fails":            {err: errors.New("network")},
+		"provider says not paid":   {lookup: &domain.PaymentLookupResult{Paid: false, AmountVND: 100_000, PaymentLinkID: "link-1"}},
+		"provider says other sum":  {lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 5_000, PaymentLinkID: "link-1"}},
+		"provider says other link": {lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 100_000, PaymentLinkID: "link-2"}},
+		"provider reports no link": {lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 100_000}},
+		"lookup fails":             {err: errors.New("network")},
 	} {
 		repo := &fakeRepo{applyResult: &domain.SettlementResult{Order: &domain.PaymentOrder{}}}
 		u := newTestUsecase(repo, map[string]domain.PaymentProvider{"payos": &fakeProvider{enabled: true, callback: cbk, lookup: tc.lookup, lookupErr: tc.err}}, Config{})
@@ -226,9 +245,9 @@ func TestASuccessCallbackIsConfirmedWithTheProviderBeforeItSettles(t *testing.T)
 }
 
 func TestACallbackForNoOrderIsIgnoredForPayOSButNotFoundForMoMo(t *testing.T) {
-	good := &domain.PaymentLookupResult{Paid: true, AmountVND: 100_000}
-	cbk := &domain.PaymentCallback{ProviderOrderID: "123", AmountVND: 100_000}
-	repo := &fakeRepo{applyErr: domain.ErrNotFound}
+	good := &domain.PaymentLookupResult{Paid: true, AmountVND: 100_000, PaymentLinkID: "l"}
+	cbk := &domain.PaymentCallback{ProviderOrderID: "123", AmountVND: 100_000, PaymentLinkID: "l"}
+	repo := &fakeRepo{findErr: domain.ErrNotFound}
 	u := newTestUsecase(repo, map[string]domain.PaymentProvider{
 		"payos": &fakeProvider{enabled: true, callback: cbk, lookup: good},
 		"momo":  &momoLike{enabled: true, callback: cbk},
@@ -254,7 +273,7 @@ func TestSettlementDeliversTheFrozenGrantAndMarksIt(t *testing.T) {
 	order := pendingOrder(0)
 	repo := &fakeRepo{claim: order, applyResult: &domain.SettlementResult{Order: order, Settled: true}}
 	granter := &fakeGranter{}
-	prov := &fakeProvider{enabled: true, callback: &domain.PaymentCallback{AmountVND: 1}, lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 1}}
+	prov := &fakeProvider{enabled: true, callback: &domain.PaymentCallback{AmountVND: 1, PaymentLinkID: "l"}, lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 1, PaymentLinkID: "l"}}
 	u := newTestUsecase(repo, map[string]domain.PaymentProvider{"payos": prov}, Config{}).WithCreditGranter(granter)
 	if _, err := u.HandleCallback(context.Background(), "payos", nil); err != nil {
 		t.Fatal(err)
@@ -272,7 +291,7 @@ func TestEventsAfterSettlementNeverGrantAgain(t *testing.T) {
 	order := pendingOrder(0)
 	repo := &fakeRepo{claim: order, applyResult: &domain.SettlementResult{Order: order, Settled: false}}
 	granter := &fakeGranter{}
-	prov := &fakeProvider{enabled: true, callback: &domain.PaymentCallback{AmountVND: 1}, lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 1}}
+	prov := &fakeProvider{enabled: true, callback: &domain.PaymentCallback{AmountVND: 1, PaymentLinkID: "l"}, lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 1, PaymentLinkID: "l"}}
 	u := newTestUsecase(repo, map[string]domain.PaymentProvider{"payos": prov}, Config{}).WithCreditGranter(granter)
 	if _, err := u.HandleCallback(context.Background(), "payos", nil); err != nil || len(granter.requests) != 0 {
 		t.Fatalf("only the call that settled the order delivers credit: %v %v", err, granter.requests)
@@ -313,15 +332,18 @@ func TestOperatorRetryResumesTheSameGrant(t *testing.T) {
 	repo := &fakeRepo{claim: order}
 	granter := &fakeGranter{}
 	u := newTestUsecase(repo, nil, Config{}).WithCreditGranter(granter)
-	if err := u.RetryCreditGrant(context.Background(), "not-a-uuid"); !errors.Is(err, domain.ErrInvalidInput) {
+	if err := u.RetryCreditGrant(context.Background(), "not-a-uuid", "ops:anh"); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("%v", err)
 	}
-	if err := u.RetryCreditGrant(context.Background(), order.ID); err != nil || repo.resetCalls != 1 ||
+	if err := u.RetryCreditGrant(context.Background(), order.ID, "  "); !errors.Is(err, domain.ErrInvalidInput) || repo.resetCalls != 0 {
+		t.Fatalf("a retry must name the operator: %v", err)
+	}
+	if err := u.RetryCreditGrant(context.Background(), order.ID, "ops:anh"); err != nil || repo.resetCalls != 1 || repo.resetOperator != "ops:anh" ||
 		len(granter.requests) != 1 || granter.requests[0].Key != order.GrantKey {
-		t.Fatalf("the operator retry re-delivers the frozen grant under the same key: %v %+v", err, granter.requests)
+		t.Fatalf("the operator retry re-delivers the frozen grant under the same key and records who asked: %v %+v", err, granter.requests)
 	}
 	repo.resetErr = domain.ErrNotFound
-	if err := u.RetryCreditGrant(context.Background(), order.ID); !errors.Is(err, domain.ErrNotFound) {
+	if err := u.RetryCreditGrant(context.Background(), order.ID, "ops:anh"); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("only a parked grant can be resumed: %v", err)
 	}
 }
@@ -344,5 +366,85 @@ func TestReplayOfAnExpiredOrderDoesNotReturnItsDeadLink(t *testing.T) {
 	repo.existing.Status = domain.PaymentPending
 	if err := checkout(t, u, "payos"); err != nil {
 		t.Fatalf("a pending order replays its live link: %v", err)
+	}
+}
+
+func TestAnUnknownSignedProbeIsAcknowledgedWithoutAskingTheProvider(t *testing.T) {
+	repo := &fakeRepo{findErr: domain.ErrNotFound}
+	prov := &fakeProvider{enabled: true, callback: &domain.PaymentCallback{ProviderOrderID: "123", AmountVND: 3000, PaymentLinkID: "l"},
+		lookupErr: errors.New("PayOS does not know the sample order")}
+	u := newTestUsecase(repo, map[string]domain.PaymentProvider{"payos": prov}, Config{})
+	if _, err := u.HandleCallback(context.Background(), "payos", nil); !errors.Is(err, domain.ErrIgnoredCallback) || repo.applyCalls != 0 {
+		t.Fatalf("the registration probe must reach the 200 acknowledgement, not a 503: %v", err)
+	}
+}
+
+func TestAWebhookForAnotherPaymentLinkThanTheSavedOneIsNotConfirmed(t *testing.T) {
+	repo := &fakeRepo{found: &domain.PaymentOrder{ID: uuid.NewString(), ProviderPaymentLinkID: "saved-link"}}
+	prov := &fakeProvider{enabled: true, callback: &domain.PaymentCallback{ProviderOrderID: "9", AmountVND: 100_000, PaymentLinkID: "other-link"},
+		lookup: &domain.PaymentLookupResult{Paid: true, AmountVND: 100_000, PaymentLinkID: "other-link"}}
+	u := newTestUsecase(repo, map[string]domain.PaymentProvider{"payos": prov}, Config{})
+	if _, err := u.HandleCallback(context.Background(), "payos", nil); !errors.Is(err, domain.ErrPaymentUnconfirmed) || repo.applyCalls != 0 {
+		t.Fatalf("the link saved at checkout is the order's identity: %v calls=%d", err, repo.applyCalls)
+	}
+}
+
+// ledgerGranter models usage-service: idempotent by key, and able to COMMIT a grant and still fail
+// the caller (a timeout after the commit).
+type ledgerGranter struct {
+	balance     int64
+	byKey       map[string]int64
+	failNextAck bool
+}
+
+func (g *ledgerGranter) Grant(_ context.Context, r domain.CreditGrantRequest) (bool, error) {
+	if g.byKey == nil {
+		g.byKey = map[string]int64{}
+	}
+	replayed := false
+	if _, ok := g.byKey[r.Key]; ok {
+		replayed = true
+	} else {
+		g.byKey[r.Key] = r.AmountMS
+		g.balance += r.AmountMS
+	}
+	if g.failNextAck {
+		g.failNextAck = false
+		return replayed, context.DeadlineExceeded // committed, but the caller never learns it
+	}
+	return replayed, nil
+}
+
+func TestACommittedGrantWhoseReplyTimedOutIsNotCreditedTwice(t *testing.T) {
+	order := pendingOrder(0)
+	ledger := &ledgerGranter{failNextAck: true}
+	repo := &fakeRepo{}
+	u := newTestUsecase(repo, nil, Config{}).WithCreditGranter(ledger)
+
+	u.deliverCredit(context.Background(), *order) // commits, then times out
+	if len(repo.granted) != 0 || len(repo.attempts) != 1 || repo.attempts[0].failed {
+		t.Fatalf("a timed-out call is a retryable attempt, not a success: %v %v", repo.granted, repo.attempts)
+	}
+	retried := *order
+	retried.CreditGrantAttempts = 1
+	u.deliverCredit(context.Background(), retried) // the retry replays the same key
+	if ledger.balance != order.CreditGrantMS || len(repo.granted) != 1 {
+		t.Fatalf("the credit exists exactly once and is now recorded: balance=%d granted=%v", ledger.balance, repo.granted)
+	}
+}
+
+func TestACrashBeforeRecordingTheGrantIsRepairedByAReplay(t *testing.T) {
+	order := pendingOrder(0)
+	ledger := &ledgerGranter{}
+	repo := &fakeRepo{markGrantedErr: errors.New("database unavailable")}
+	u := newTestUsecase(repo, nil, Config{}).WithCreditGranter(ledger)
+	u.deliverCredit(context.Background(), *order) // credit committed, MarkCreditGranted fails
+	if ledger.balance != order.CreditGrantMS || len(repo.granted) != 0 {
+		t.Fatalf("%d %v", ledger.balance, repo.granted)
+	}
+	repo.markGrantedErr = nil
+	u.deliverCredit(context.Background(), *order) // the worker retries later: replay, then record
+	if ledger.balance != order.CreditGrantMS || len(repo.granted) != 1 {
+		t.Fatalf("no second credit, and the grant is finally recorded: balance=%d granted=%v", ledger.balance, repo.granted)
 	}
 }

@@ -1,6 +1,10 @@
 -- Development rollback only. Do NOT run this in an environment that has PayOS orders, settled
 -- orders or credit grants: it discards the settlement and grant records. In production roll the
 -- application back (the schema is additive and backward compatible) and repair forward.
+DROP TRIGGER IF EXISTS payment_order_events_no_truncate ON payment_order_events;
+DROP TRIGGER IF EXISTS payment_order_events_no_edit ON payment_order_events;
+DROP TABLE IF EXISTS payment_order_events;
+DROP FUNCTION IF EXISTS payment_order_events_append_only();
 DROP INDEX IF EXISTS uq_payment_orders_grant_key;
 DROP INDEX IF EXISTS idx_payment_orders_credit_grant_due;
 DROP INDEX IF EXISTS idx_payment_orders_unsettled;

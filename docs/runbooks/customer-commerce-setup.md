@@ -114,7 +114,9 @@ UPDATE service_plans SET live_credit_minutes = 60 WHERE code = 'approved_code';
 * A successful payment settles the **order** exactly once (any earlier status: pending, expired, cancelled, failed). It then applies the subscription and queues the credit grant. Later events for the same order change nothing.
 * A late payment (after expiry or cancellation) is still recorded and flagged `paid_after_expiry`.
 * The worker retries pending grants with backoff (same key, same payload, so a retry after a timeout that actually committed is a replay). After `GrantMaxAttempts` the grant is `failed`; list them with `SELECT id, tenant_id, credit_grant_ms, credit_grant_attempts FROM payment_orders WHERE credit_grant_status = 'failed'`.
-* Resume a failed grant (same key): `POST /internal/v1/payments/orders/{orderId}/retry-credit` with the `X-Livento-Internal-Secret` header (not exposed by the gateway).
+* Resume a failed grant (same key): `POST /internal/v1/payments/orders/{orderId}/retry-credit` with the `X-Livento-Internal-Secret` header and an `X-Livento-Operator` header naming who asks (not exposed by the gateway). The request is recorded in the append-only `payment_order_events` trail together with `settled`, `credit_granted` and `credit_grant_parked`.
+* Subscription time accumulates: every settled order adds its purchased period from the later of the current expiry and now; the plan changes only when the order is the newest settled one (ties resolved by order id), and settlements of one tenant are serialized by an advisory lock.
+* Known limitation (pre-existing): customer-service does not set `app.current_tenant`, so it must connect with a role that bypasses the payment row-level-security policies; the new workers inherit that. Hardening is tracked in module M7.
 * Orders whose webhook never arrived are found by reconciliation (PayOS lookup) for `ReconcileWindow` (7 days).
 * Rollback: the schema change is additive. Do not run `000054` down once PayOS orders or credit grants exist; roll the application back and repair forward.
 

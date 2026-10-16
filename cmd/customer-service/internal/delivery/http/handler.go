@@ -58,7 +58,9 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 
 // RetryCreditGrant resumes a parked Live Credit grant with the order's frozen key and payload.
 func (h *Handler) RetryCreditGrant(w http.ResponseWriter, r *http.Request) {
-	if err := h.usecase.RetryCreditGrant(r.Context(), chi.URLParam(r, "orderID")); err != nil {
+	// The caller names the operator it acts for; the retry request is recorded with that name.
+	operator := strings.TrimSpace(r.Header.Get("X-Livento-Operator"))
+	if err := h.usecase.RetryCreditGrant(r.Context(), chi.URLParam(r, "orderID"), operator); err != nil {
 		h.handleError(w, r, err)
 		return
 	}

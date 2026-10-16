@@ -65,11 +65,12 @@ func (u *CustomerUsecase) grantBackoff(attempts int) time.Duration {
 
 // RetryCreditGrant lets an operator resume a parked grant. It is the SAME grant: the frozen key and
 // payload are reused, so retrying can never produce a second credit.
-func (u *CustomerUsecase) RetryCreditGrant(ctx context.Context, orderID string) error {
-	if !validUUIDs(clean(orderID)) {
+func (u *CustomerUsecase) RetryCreditGrant(ctx context.Context, orderID, operator string) error {
+	operator = clean(operator)
+	if !validUUIDs(clean(orderID)) || operator == "" || len(operator) > 100 {
 		return domain.ErrInvalidInput
 	}
-	if err := u.repository.ResetCreditGrantForRetry(ctx, clean(orderID)); err != nil {
+	if err := u.repository.ResetCreditGrantForRetry(ctx, clean(orderID), operator); err != nil {
 		return err
 	}
 	claimed, err := u.repository.ClaimCreditGrant(ctx, clean(orderID), u.config.GrantClaimTimeout)
@@ -133,8 +134,9 @@ func (u *CustomerUsecase) reconcileOnce(ctx context.Context) {
 		}
 		for _, order := range orders {
 			result, err := lookup.LookupPayment(ctx, order.ProviderOrderID)
-			if err != nil || result == nil || !result.Paid || result.AmountVND != order.AmountVND {
-				continue
+			if err != nil || result == nil || !result.Paid || result.AmountVND != order.AmountVND ||
+				(order.ProviderPaymentLinkID != "" && result.PaymentLinkID != order.ProviderPaymentLinkID) {
+				continue // not paid, another amount, or another payment link than the one saved at checkout
 			}
 			applied, err := u.repository.ApplyPaymentCallback(ctx, domain.PaymentCallback{
 				Provider: name, EventKey: "reconcile:" + order.ID, ProviderOrderID: order.ProviderOrderID,

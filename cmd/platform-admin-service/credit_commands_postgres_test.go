@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,12 +25,29 @@ type m4Env struct {
 	tenant string
 }
 
-func newM4Env(t *testing.T) *m4Env {
+// m4TestURL returns the target database URL and refuses anything but a local disposable database: the
+// suite runs superuser DDL, creates cluster roles with a fixed password and GRANTs/REVOKEs on tables.
+func m4TestURL(t *testing.T) string {
 	t.Helper()
 	raw := os.Getenv("LIVENTO_M4_TEST_DATABASE_URL")
 	if raw == "" {
 		t.Skip("set LIVENTO_M4_TEST_DATABASE_URL for the M4 credit command Postgres suite")
 	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := u.Hostname()
+	db := strings.TrimPrefix(u.Path, "/")
+	if (host != "127.0.0.1" && host != "localhost" && host != "::1") || (db != "livento_028_verify" && db != "livento_m4_test") {
+		t.Fatalf("refusing to run the M4 suite against %s/%s: only a local disposable database (livento_028_verify or livento_m4_test) is allowed", host, db)
+	}
+	return raw
+}
+
+func newM4Env(t *testing.T) *m4Env {
+	t.Helper()
+	raw := m4TestURL(t)
 	admin, err := pgxpool.New(context.Background(), raw)
 	if err != nil {
 		t.Fatal(err)
@@ -181,9 +199,10 @@ func TestTheEventLogIsAppendOnlyAndCommandsCannotBeForged(t *testing.T) {
 		t.Fatal("a command whose key is not admin:<its id> must be refused")
 	}
 	for name, sql := range map[string]string{
-		"zero amount":  `INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by) VALUES ('77777777-7777-4777-8777-777777777771', $1::uuid, 0, 'zero', 'admin:77777777-7777-4777-8777-777777777771', 'x')`,
-		"short reason": `INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by) VALUES ('77777777-7777-4777-8777-777777777772', $1::uuid, 1000, 'no', 'admin:77777777-7777-4777-8777-777777777772', 'x')`,
-		"bad status":   `INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by, status) VALUES ('77777777-7777-4777-8777-777777777773', $1::uuid, 1000, 'bad status', 'admin:77777777-7777-4777-8777-777777777773', 'x', 'weird')`,
+		"zero amount":                     `INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by) VALUES ('77777777-7777-4777-8777-777777777771', $1::uuid, 0, 'zero', 'admin:77777777-7777-4777-8777-777777777771', 'x')`,
+		"short reason":                    `INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by) VALUES ('77777777-7777-4777-8777-777777777772', $1::uuid, 1000, 'no', 'admin:77777777-7777-4777-8777-777777777772', 'x')`,
+		"reason beyond the ledger column": `INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by) VALUES ('77777777-7777-4777-8777-777777777774', $1::uuid, 1000, repeat('x', 65), 'admin:77777777-7777-4777-8777-777777777774', 'x')`,
+		"bad status":                      `INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by, status) VALUES ('77777777-7777-4777-8777-777777777773', $1::uuid, 1000, 'bad status', 'admin:77777777-7777-4777-8777-777777777773', 'x', 'weird')`,
 	} {
 		if _, err := e.admin.Exec(ctx, sql, e.tenant); err == nil {
 			t.Fatalf("%s must be refused by a constraint", name)
@@ -207,7 +226,7 @@ func TestTheRestrictedLoginCanRunTheWorkflowAndNothingElse(t *testing.T) {
 	END $$`)
 	t.Cleanup(func() { _, _ = e.admin.Exec(context.Background(), `REVOKE `+group+` FROM m4_cmd_login`) })
 
-	u, err := url.Parse(os.Getenv("LIVENTO_M4_TEST_DATABASE_URL"))
+	u, err := url.Parse(m4TestURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,9 +334,6 @@ func TestTheDatabaseGuardsThePayloadAndTheTransitions(t *testing.T) {
 			t.Fatalf("a granted command cannot move to %s", to)
 		}
 	}
-	if _, err := e.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET reason = repeat('x', 65) WHERE id = $1::uuid`, cmd.ID); err == nil {
-		t.Fatal("a reason beyond the ledger column is refused")
-	}
 }
 
 func TestTheRoleValidatorRequiresEveryPrivilegeNotJustOne(t *testing.T) {
@@ -335,7 +351,7 @@ func TestTheRoleValidatorRequiresEveryPrivilegeNotJustOne(t *testing.T) {
 		_, _ = e.admin.Exec(context.Background(), `GRANT INSERT ON platform_admin_credit_commands TO `+group)
 		_, _ = e.admin.Exec(context.Background(), `REVOKE `+group+` FROM m4_cmd_login2`)
 	})
-	u, _ := url.Parse(os.Getenv("LIVENTO_M4_TEST_DATABASE_URL"))
+	u, _ := url.Parse(m4TestURL(t))
 	u.User = url.UserPassword("m4_cmd_login2", "pw")
 	login, err := pgxpool.New(ctx, u.String())
 	if err != nil {
@@ -348,5 +364,33 @@ func TestTheRoleValidatorRequiresEveryPrivilegeNotJustOne(t *testing.T) {
 	e.exec(`REVOKE INSERT ON platform_admin_credit_commands FROM ` + group)
 	if err := validateCommandsRole(ctx, login); err == nil {
 		t.Fatal("a login that lacks INSERT must fail the validation (it would fail at runtime with a 503)")
+	}
+}
+
+// rejected must still be possible where it is safe, and refused where it is not.
+func TestRejectionIsAllowedForAFirstDispatchAndRefusedForAPendingReconciliation(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	a, _, _ := e.repo.CreateCreditCommand(ctx, e.tenant, 60_000, "first dispatch refused", operatorSubject)
+	if _, err := e.repo.BeginDispatch(ctx, a.ID, operatorSubject); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.FinishCreditCommand(ctx, a.ID, operatorSubject, cmdRejected, "rejected", 400, ""); err != nil {
+		t.Fatalf("a clear refusal of a first dispatch is rejected: %v", err)
+	}
+	if got, _ := e.repo.GetCreditCommand(ctx, a.ID); got.Status != cmdRejected {
+		t.Fatalf("%s", got.Status)
+	}
+	if n := e.count(`SELECT count(*) FROM platform_admin_credit_command_events WHERE command_id = $1::uuid AND event = 'rejected'`, a.ID); n != 1 {
+		t.Fatalf("exactly one rejected event: %d", n)
+	}
+	e2 := newM4Env(t)
+	b, _, _ := e2.repo.CreateCreditCommand(ctx, e2.tenant, 60_000, "pending cannot be rejected", operatorSubject)
+	e2.repo.BeginDispatch(ctx, b.ID, operatorSubject)
+	if err := e2.repo.FinishCreditCommand(ctx, b.ID, operatorSubject, cmdPendingReconc, "ambiguous", 500, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e2.repo.FinishCreditCommand(ctx, b.ID, operatorSubject, cmdRejected, "rejected", 400, ""); !errors.Is(err, errCommandState) {
+		t.Fatalf("a pending_reconciliation command is never closed as rejected by an outcome write: %v", err)
 	}
 }

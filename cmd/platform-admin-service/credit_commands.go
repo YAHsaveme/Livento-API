@@ -125,7 +125,8 @@ func canonicalUUID(s string) (string, bool) {
 func validReason(reason string) bool {
 	n := 0
 	for _, r := range reason {
-		if unicode.IsControl(r) {
+		// Printable characters and plain spaces only: no control, zero-width, bidi-override or line/paragraph separators.
+		if r != ' ' && !unicode.IsPrint(r) {
 			return false
 		}
 		n++
@@ -671,6 +672,15 @@ func (p *pgRepository) FinishCreditCommand(ctx context.Context, id, operator, st
 	if detail != "" {
 		detailArg = detail
 	}
+	// Lock the row first: under READ COMMITTED the guarded UPDATE below then gets a fresh snapshot and
+	// sees any reconcile_requested event committed while it waited.
+	var locked string
+	if err := tx.QueryRow(ctx, `SELECT status FROM platform_admin_credit_commands WHERE id = $1::uuid FOR UPDATE`, id).Scan(&locked); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errCommandNotFound
+		}
+		return err
+	}
 	// Guarded: only an unresolved command can be resolved, so a late outcome never overwrites a resolved
 	// one. `rejected` (final, unblocks the tenant) is additionally only allowed for a command that was
 	// never reconciled: once a reconcile ran, the first attempt may have committed.
@@ -712,6 +722,7 @@ func validateCommandsRole(ctx context.Context, p *pgxpool.Pool) error {
  AND has_table_privilege(current_user,'platform_admin_credit_commands','UPDATE')
  AND has_table_privilege(current_user,'platform_admin_credit_command_events','SELECT')
  AND has_table_privilege(current_user,'platform_admin_credit_command_events','INSERT')
+ AND has_sequence_privilege(current_user,'platform_admin_credit_command_events_id_seq','USAGE')
  AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
   WHERE n.nspname='public' AND c.relkind IN ('r','v','m','p','f','S') AND (
    c.relowner=r.oid OR has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')

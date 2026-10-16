@@ -549,6 +549,8 @@ func TestReasonAndIdentifiersAreValidatedStrictly(t *testing.T) {
 	for name, body := range map[string]string{
 		"reason longer than the ledger column": createBody(tenantA, 5, long),
 		"control character in the reason":      `{"tenant_id":"` + tenantA + `","minutes":5,"reason":"bad\u0000reason"}`,
+		"zero-width characters only":           `{"tenant_id":"` + tenantA + `","minutes":5,"reason":"\u200b\u200b\u200b"}`,
+		"bidi override in the reason":          `{"tenant_id":"` + tenantA + `","minutes":5,"reason":"ok\u202ereason"}`,
 		"urn form of the tenant id":            createBody("urn:uuid:"+tenantA, 5, "reason ok"),
 		"braced tenant id":                     createBody("{"+tenantA+"}", 5, "reason ok"),
 		"compact (32 hex) tenant id":           createBody(strings.ReplaceAll(tenantA, "-", ""), 5, "reason ok"),

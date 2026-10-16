@@ -27,7 +27,9 @@ CREATE UNIQUE INDEX uq_platform_admin_credit_commands_open
 CREATE INDEX idx_platform_admin_credit_commands_tenant ON platform_admin_credit_commands (tenant_id, created_at DESC);
 
 -- The payload is immutable at the database level and a resolved command never changes state again
--- (the application role has table-wide UPDATE, so the guard lives here).
+-- (the application role has table-wide UPDATE, so the guard lives here). Note: the transition list is a
+-- floor, not the whole rule: the application additionally refuses `rejected` for a command that was ever
+-- reconciled (a first attempt may have committed); the database does not know about reconcile events.
 CREATE OR REPLACE FUNCTION platform_admin_credit_commands_guard() RETURNS trigger
  LANGUAGE plpgsql AS $$
 BEGIN

@@ -60,7 +60,18 @@ start otherwise. The usage secret stays server side.
   never closed automatically as "no credit": a refusal during reconcile proves nothing about the ledger. Fix the
   cause and reconcile again. To close it by hand, first check the ledger as the database owner:
   `SELECT amount_ms FROM live_credit_ledger_entries WHERE idempotency_key = 'grant:admin:<command id>'`.
-  A row means the credit exists (set the command to `granted`); no row means nothing was granted (set `rejected`).
-  Record the change; commands are never deleted.
+  A row means the credit exists; no row means nothing was granted. Then close the command and write the
+  evidence in ONE transaction (the event log is the audit trail; the operator is you, the detail is fixed):
+
+  ```sql
+  BEGIN;
+  UPDATE platform_admin_credit_commands SET status = 'granted' /* or 'rejected' */, updated_at = now()
+   WHERE id = '<command id>' AND status IN ('pending_reconciliation','dispatching');
+  INSERT INTO platform_admin_credit_command_events (command_id, operator, event, detail)
+   VALUES ('<command id>', '<your name>', 'granted' /* or 'rejected' */, 'manual_closure');
+  COMMIT;
+  ```
+
+  Commands are never deleted. The trigger refuses any other transition.
 * Rollback: the schema is additive. Do not run migration `000055` down once commands exist (it discards the
   evidence); switch the feature off instead.

@@ -339,6 +339,16 @@ func (j *P0MediaJoin) observePlatform(ctx context.Context, row *domain.P0MediaSe
 		_ = j.repo.MarkMediaObservedOK(ctx, row.MediaIdentity, domain.MediaSourcePlatform, now)
 		return
 	}
+	// Facebook no longer reports stream_health for API-created Lives, and the preview manifest that
+	// stands in for it before publish is not available once the Live is published. A published Live
+	// with NO reported health is unknown: it neither refreshes a failure nor marks the platform healthy.
+	// An explicit non-good value, or a Live that is no longer LIVE, is still unhealthy.
+	if strings.TrimSpace(health.StreamHealth) == "" {
+		switch strings.ToUpper(strings.TrimSpace(health.ProviderStatus)) {
+		case "LIVE", "LIVE_NOW":
+			return
+		}
+	}
 	_ = j.repo.OpenMediaInterval(ctx, row.MediaIdentity, domain.MediaSourcePlatform, "ingest_unhealthy", now, now)
 }
 

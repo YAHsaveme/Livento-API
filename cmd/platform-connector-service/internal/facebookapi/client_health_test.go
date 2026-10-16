@@ -314,3 +314,11 @@ func TestPreviewOnlyFetchesFacebookCDNHostsOnPublicAddresses(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviewErrorClassNeverCarriesTheURL(t *testing.T) {
+	_, err := http.Get("http://127.0.0.1:1/secret-path?token=abc")
+	got := previewErrorClass(err)
+	if strings.Contains(got, "secret-path") || strings.Contains(got, "token=abc") || !strings.HasPrefix(got, "cause=") {
+		t.Fatalf("cause leaks the request URL or is malformed: %s", got)
+	}
+}

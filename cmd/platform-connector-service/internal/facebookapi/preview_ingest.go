@@ -115,7 +115,7 @@ func (c *Client) fetchPreviewManifest(ctx context.Context, u *url.URL) (previewM
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return manifest, "preview=fetch_failed"
+		return manifest, "preview=fetch_failed " + previewErrorClass(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -203,4 +203,18 @@ func judgePreviewManifest(m previewManifest) (string, string) {
 		return "", fmt.Sprintf("preview=future_ms=%d", -stale)
 	}
 	return "good", fmt.Sprintf("preview=good video_ms=%d stale_ms=%d", m.LastVideoFrameTs, stale)
+}
+
+// previewErrorClass is the log-only cause of a failed preview fetch. A url.Error carries the request URL (a
+// signed preview link), so only its inner error is reported, cut to 100 bytes at a character boundary.
+func previewErrorClass(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		err = urlErr.Err
+	}
+	text := strings.ToValidUTF8(err.Error(), "")
+	if len(text) > 100 {
+		text = strings.ToValidUTF8(text[:100], "")
+	}
+	return "cause=" + strings.ReplaceAll(text, " ", "_")
 }

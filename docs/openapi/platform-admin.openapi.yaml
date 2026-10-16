@@ -33,6 +33,72 @@ paths:
         '404': {description: Feature disabled or unknown route}
         '429': {description: PLATFORM_ADMIN_RATE_LIMITED (30 requests/minute/operator; Retry-After)}
         '503': {description: PLATFORM_ADMIN_AUDIT_UNAVAILABLE or PLATFORM_ADMIN_DATA_UNAVAILABLE}
+  /api/v1/platform-admin/credit-commands:
+    post:
+      operationId: createCreditCommand
+      summary: Record the intent to grant Live Credit to a tenant (no credit moves yet)
+      description: >-
+        Default off (LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED). Returns the tenant's single unresolved
+        command (200, created=false) if one exists, otherwise creates one (201). The grant key is
+        `admin:<command id>`; the payload (tenant, amount, reason, key, creating admin as actor) is immutable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, minutes, reason]
+              additionalProperties: false
+              properties:
+                tenant_id: {type: string, format: uuid}
+                minutes: {type: integer, minimum: 1, description: At most LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES (default 600)}
+                reason: {type: string, minLength: 3, maxLength: 500}
+      responses:
+        '200': {description: The existing unresolved command}
+        '201': {description: Command created}
+        '400': {description: CREDIT_COMMAND_INVALID}
+        '404': {description: CREDIT_TENANT_NOT_FOUND or the feature is off}
+        '429': {description: Write rate limit (10 per minute per operator)}
+        '503': {description: Audit or command store unavailable (nothing was done)}
+    get:
+      operationId: listCreditCommands
+      summary: List credit commands (optional tenant_id and status filters)
+      responses:
+        '200': {description: Commands}
+  /api/v1/platform-admin/credit-commands/{id}/dispatch:
+    post:
+      operationId: dispatchCreditCommand
+      summary: Send the grant of a draft command to usage-service
+      description: >-
+        One transaction records dispatch_requested and moves the command to dispatching BEFORE the call
+        (no durable record, no call). 200 granted/replayed/rejected; 202 pending_reconciliation when the
+        outcome is ambiguous (the credit may already exist).
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Outcome recorded}
+        '202': {description: pending_reconciliation}
+        '409': {description: CREDIT_COMMAND_STATE}
+        '503': {description: Nothing was sent, or CREDIT_COMMAND_STATE_NOT_SAVED (reconcile it)}
+  /api/v1/platform-admin/credit-commands/{id}/reconcile:
+    post:
+      operationId: reconcileCreditCommand
+      summary: Re-send the identical grant (same key and actor) of a dispatching or pending_reconciliation command
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Resolved (granted/replayed/rejected)}
+        '202': {description: Still ambiguous}
+        '409': {description: CREDIT_COMMAND_STATE}
+  /api/v1/platform-admin/tenants/{tenantId}/credit-summary:
+    get:
+      operationId: getTenantCreditSummary
+      summary: Read one tenant's credit balance (audited; admin credentials carry no tenant claim)
+      parameters:
+        - {in: path, name: tenantId, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: balance_ms, granted_ms, used_ms, outstanding_lease_ms}
+        '503': {description: CREDIT_SUMMARY_UNAVAILABLE}
 components:
   securitySchemes:
     operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT, description: 'Issuer livento-platform-admin, aud array [livento-platform-admin-api], role/token_type platform_admin, max 15 minutes'}

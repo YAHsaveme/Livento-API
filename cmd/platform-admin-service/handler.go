@@ -50,12 +50,16 @@ type handler struct {
 	mu        sync.Mutex
 	rateStart time.Time
 	rates     map[string]int
-	adm       admission
-	denySem   chan struct{} // reserves audit connections for authenticated reads
-	loginMu   sync.Mutex
-	loginMin  time.Time
-	loginFail int // failed + in-flight attempts in the current minute
-	dummy     []byte
+	// Credit grants (M4): a tighter per-subject budget for writes, and the usage-service client.
+	writeStart time.Time
+	writes     map[string]int
+	granter    creditGranter
+	adm        admission
+	denySem    chan struct{} // reserves audit connections for authenticated reads
+	loginMu    sync.Mutex
+	loginMin   time.Time
+	loginFail  int // failed + in-flight attempts in the current minute
+	dummy      []byte
 }
 
 // Bounded evidence for denied/unauthenticated/rate-limited traffic. These rows are
@@ -141,7 +145,7 @@ func b2i(b bool) int {
 }
 
 func newHandler(c adminConfig, r repository, now func() time.Time) *handler {
-	h := &handler{cfg: c, repo: r, now: now, rates: map[string]int{}, denySem: make(chan struct{}, denyConcurrentDB)}
+	h := &handler{cfg: c, repo: r, now: now, rates: map[string]int{}, writes: map[string]int{}, denySem: make(chan struct{}, denyConcurrentDB)}
 	if c.LoginEmail != "" {
 		h.dummy = newDummyHash(c.LoginHash)
 	}
@@ -270,6 +274,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == adminPrefix+"authoring-settings" {
 		route = "authoring-settings"
 	}
+	if cr := creditRouteOf(r.URL.Path); cr != "" {
+		route = cr
+	}
 	if r.URL.Path == adminPrefix+"login" {
 		h.login(w, r)
 		return
@@ -295,6 +302,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == "authoring-settings" {
 		h.authoringSettings(w, r, subject)
+		return
+	}
+	if route == creditCommandsRoute || route == creditSummaryRoute {
+		h.creditAPI(w, r, subject, route)
 		return
 	}
 	if route == "unknown" || r.Method != http.MethodGet {

@@ -152,6 +152,20 @@ func (h *LiveCreditHandler) GetSummary(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusForbidden, "TENANT_ACCESS_DENIED", "You do not have access to this workspace.")
 		return
 	}
+	h.writeSummary(w, r, tenantID)
+}
+
+// GetTenantSummaryInternal serves the platform administrator's read of one tenant's credit (the
+// merchant route needs tenant membership, which a platform-admin credential must not carry). It is
+// protected by the internal secret like the lease and grant routes.
+func (h *LiveCreditHandler) GetTenantSummaryInternal(w http.ResponseWriter, r *http.Request) {
+	if !h.authorizeInternal(w, r) {
+		return
+	}
+	h.writeSummary(w, r, strings.TrimSpace(chi.URLParam(r, "tenantID")))
+}
+
+func (h *LiveCreditHandler) writeSummary(w http.ResponseWriter, r *http.Request, tenantID string) {
 	summary, err := h.service.Summary(r.Context(), tenantID)
 	if err != nil {
 		h.writeError(w, r, err)

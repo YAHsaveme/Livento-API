@@ -197,3 +197,27 @@ func TestLiveCreditsDisabledSummaryIsExplicitAndTenantScoped(t *testing.T) {
 		t.Fatalf("outage must be distinguishable from disabled: %d %s", outage.Code, outage.Body)
 	}
 }
+
+func TestInternalTenantSummaryRequiresTheSecretAndNeedsNoTenantMembership(t *testing.T) {
+	h := NewLiveCreditHandler(&liveCreditStub{}, "s3cret")
+	call := func(secret string) *httptest.ResponseRecorder {
+		router := chi.NewRouter()
+		router.Get("/internal/v1/live-credits/tenants/{tenantID}/summary", h.GetTenantSummaryInternal)
+		req := httptest.NewRequest(http.MethodGet, "/internal/v1/live-credits/tenants/11111111-1111-4111-8111-111111111111/summary", nil)
+		if secret != "" {
+			req.Header.Set("X-Livento-Internal-Secret", secret)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call(""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no secret: %d", rec.Code)
+	}
+	if rec := call("wrong"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", rec.Code)
+	}
+	if rec := call("s3cret"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"balance_ms":7`) {
+		t.Fatalf("a valid internal call returns the summary without tenant claims: %d %s", rec.Code, rec.Body)
+	}
+}

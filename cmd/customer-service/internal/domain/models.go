@@ -3,10 +3,20 @@ package domain
 import "time"
 
 const (
-	PaymentProviderMoMo = "momo"
-	PaymentPending      = "pending"
-	PaymentPaid         = "paid"
-	PaymentFailed       = "failed"
+	PaymentProviderMoMo  = "momo"
+	PaymentProviderPayOS = "payos"
+	PaymentPending       = "pending"
+	PaymentPaid          = "paid"
+	PaymentFailed        = "failed"
+	PaymentExpired       = "expired"
+	PaymentCancelled     = "cancelled"
+
+	// CreditGrantStatus values. none = the order carries no credit; pending/failed are retried by
+	// the worker (failed after too many attempts, resumable by an operator with the SAME key).
+	CreditGrantNone    = "none"
+	CreditGrantPending = "pending"
+	CreditGrantGranted = "granted"
+	CreditGrantFailed  = "failed"
 )
 
 type ServicePlan struct {
@@ -29,8 +39,10 @@ type ServicePlan struct {
 	ValueNote            string                 `json:"value_note"`
 	CTALabel             string                 `json:"cta_label"`
 	CatalogVersion       int                    `json:"catalog_version"`
-	Featured             bool                   `json:"featured"`
-	CheckoutEnabled      bool                   `json:"checkout_enabled"`
+	// LiveCreditMinutes is the Live Credit a purchase delivers; nil = the plan carries none.
+	LiveCreditMinutes *int `json:"live_credit_minutes,omitempty"`
+	Featured          bool `json:"featured"`
+	CheckoutEnabled   bool `json:"checkout_enabled"`
 }
 
 type BenefitGroup struct {
@@ -126,6 +138,28 @@ type PaymentOrder struct {
 	ExpiresAt             time.Time  `json:"expires_at"`
 	PaidAt                *time.Time `json:"paid_at,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
+
+	// Frozen at checkout: the credit an order delivers never follows later plan edits.
+	CreditGrantMS      int64      `json:"credit_grant_ms"`
+	PlanCatalogVersion int        `json:"plan_catalog_version,omitempty"`
+	GrantKey           string     `json:"-"`
+	GrantReason        string     `json:"-"`
+	CreditGrantStatus  string     `json:"credit_grant_status"`
+	CreditGrantedAt    *time.Time `json:"credit_granted_at,omitempty"`
+	SettledAt          *time.Time `json:"settled_at,omitempty"`
+	PaidAfterExpiry    bool       `json:"paid_after_expiry,omitempty"`
+
+	ProviderPaymentLinkID string `json:"-"`
+	CreditGrantAttempts   int    `json:"-"`
+}
+
+// SettlementResult is the outcome of applying one verified provider callback.
+type SettlementResult struct {
+	Order *PaymentOrder
+	// Settled is true only for the call that performed the order's one-time settlement. Later
+	// events for the same order (other event keys, late failures, duplicates) report false and
+	// change neither the subscription nor the credit.
+	Settled bool
 }
 
 type Subscription struct {
@@ -152,18 +186,29 @@ type CheckoutSession struct {
 }
 
 type PaymentRequest struct {
+	// OrderID is the provider-side id: the MoMo orderId or the PayOS orderCode (decimal string).
 	OrderID     string
 	RequestID   string
 	AmountVND   int64
 	OrderInfo   string
 	RedirectURL string
+	CancelURL   string
 	IPNURL      string
+	ExpiresAt   time.Time
+}
+
+// CheckoutLink is what a provider returns when it creates a payment link.
+type CheckoutLink struct {
+	URL           string
+	PaymentLinkID string
 }
 
 type PaymentCallback struct {
+	Provider              string
 	EventKey              string
 	ProviderOrderID       string
 	ProviderTransactionID string
+	PaymentLinkID         string
 	AmountVND             int64
 	ResultCode            int
 	Payload               []byte

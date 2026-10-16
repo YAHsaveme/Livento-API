@@ -21,11 +21,36 @@ type DBExecutor interface {
 }
 
 type PostgresRepository struct {
-	db DBExecutor
+	db       DBExecutor
+	notifier SettlementNotifier
+	// afterLatestCheck is a test seam: it runs between the "is this the newest order" decision and the
+	// subscription write, so a test can interleave a second settlement exactly there.
+	afterLatestCheck func(orderID string)
 }
 
+// SettlementNotifier is the transactional port for notifications that must not be lost (email,
+// M5). Implementations write into the SAME transaction as the state change, so a settlement or a
+// credit grant can never exist without its notification intent. The default does nothing.
+type SettlementNotifier interface {
+	PaymentSettled(ctx context.Context, tx pgx.Tx, order domain.PaymentOrder) error
+	CreditGranted(ctx context.Context, tx pgx.Tx, order domain.PaymentOrder) error
+}
+
+type noopNotifier struct{}
+
+func (noopNotifier) PaymentSettled(context.Context, pgx.Tx, domain.PaymentOrder) error { return nil }
+func (noopNotifier) CreditGranted(context.Context, pgx.Tx, domain.PaymentOrder) error  { return nil }
+
 func NewPostgresRepository(db DBExecutor) *PostgresRepository {
-	return &PostgresRepository{db: db}
+	return &PostgresRepository{db: db, notifier: noopNotifier{}}
+}
+
+// WithNotifier installs the transactional notification port.
+func (r *PostgresRepository) WithNotifier(notifier SettlementNotifier) *PostgresRepository {
+	if notifier != nil {
+		r.notifier = notifier
+	}
+	return r
 }
 
 func (r *PostgresRepository) ListActivePlans(ctx context.Context) ([]domain.ServicePlan, error) {
@@ -33,7 +58,7 @@ func (r *PostgresRepository) ListActivePlans(ctx context.Context) ([]domain.Serv
 		SELECT id, code, name, description, amount_vnd, original_amount_vnd,
 		       monthly_equivalent_vnd, billing_period_months, billing_period_unit,
 		       billing_period_count, features, benefit_groups, entitlements, badge,
-		       value_note, cta_label, catalog_version, is_featured, checkout_enabled
+		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes
 		FROM service_plans
 		WHERE is_active = TRUE
 		ORDER BY sort_order, amount_vnd, code`)
@@ -83,7 +108,7 @@ func (r *PostgresRepository) GetActivePlanByCode(ctx context.Context, code strin
 		SELECT id, code, name, description, amount_vnd, original_amount_vnd,
 		       monthly_equivalent_vnd, billing_period_months, billing_period_unit,
 		       billing_period_count, features, benefit_groups, entitlements, badge,
-		       value_note, cta_label, catalog_version, is_featured, checkout_enabled
+		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes
 		FROM service_plans
 		WHERE code = $1 AND is_active = TRUE`, code)
 	plan, err := scanPlan(row)
@@ -105,7 +130,7 @@ func scanPlan(row rowScanner) (*domain.ServicePlan, error) {
 		&plan.OriginalAmountVND, &plan.MonthlyEquivalentVND, &plan.BillingPeriodMonths,
 		&plan.BillingPeriodUnit, &plan.BillingPeriodCount, &features, &benefitGroups,
 		&entitlements, &plan.Badge, &plan.ValueNote, &plan.CTALabel,
-		&plan.CatalogVersion, &plan.Featured, &plan.CheckoutEnabled,
+		&plan.CatalogVersion, &plan.Featured, &plan.CheckoutEnabled, &plan.LiveCreditMinutes,
 	); err != nil {
 		return nil, err
 	}
@@ -217,10 +242,7 @@ func (r *PostgresRepository) CheckTenantMembership(ctx context.Context, tenantID
 
 func (r *PostgresRepository) GetPaymentOrderByIdempotency(ctx context.Context, tenantID, key string) (*domain.PaymentOrder, error) {
 	return r.getPaymentOrder(ctx, `
-		SELECT po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.provider,
-		       po.provider_order_id, COALESCE(po.provider_transaction_id, ''),
-		       po.idempotency_key, po.amount_vnd, po.currency, po.status,
-		       COALESCE(po.checkout_url, ''), po.expires_at, po.paid_at, po.created_at
+		SELECT `+orderColumns+`
 		FROM payment_orders po JOIN service_plans sp ON sp.id = po.plan_id
 		WHERE po.tenant_id = $1 AND po.idempotency_key = $2`, tenantID, key)
 }
@@ -229,19 +251,30 @@ func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *doma
 	return r.db.QueryRow(ctx, `
 		INSERT INTO payment_orders
 			(tenant_id, user_id, plan_id, provider, provider_order_id, idempotency_key,
-			 amount_vnd, currency, status, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'VND', 'pending', $8)
-		RETURNING id, currency, status, created_at`,
+			 amount_vnd, currency, status, expires_at,
+			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'VND', 'pending', $8,
+		        $9, NULLIF($10::int, 0), NULLIF($11::text, ''), NULLIF($12::text, ''),
+		        COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()))
+		RETURNING id, currency, status, created_at, credit_grant_status`,
 		order.TenantID, order.UserID, order.PlanID, order.Provider, order.ProviderOrderID,
 		order.IdempotencyKey, order.AmountVND, order.ExpiresAt,
-	).Scan(&order.ID, &order.Currency, &order.Status, &order.CreatedAt)
+		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID,
+	).Scan(&order.ID, &order.Currency, &order.Status, &order.CreatedAt, &order.CreditGrantStatus)
 }
 
-func (r *PostgresRepository) SetPaymentCheckout(ctx context.Context, orderID, checkoutURL string) error {
+func (r *PostgresRepository) SetPaymentCheckout(ctx context.Context, orderID, checkoutURL, paymentLinkID string) error {
 	_, err := r.db.Exec(ctx, `
-		UPDATE payment_orders SET checkout_url = $2, updated_at = CURRENT_TIMESTAMP
-		WHERE id = $1 AND status = 'pending'`, orderID, checkoutURL)
+		UPDATE payment_orders
+		SET checkout_url = $2, provider_payment_link_id = NULLIF($3::text, ''), updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND status = 'pending'`, orderID, checkoutURL, paymentLinkID)
 	return err
+}
+
+func (r *PostgresRepository) NextPayOSOrderCode(ctx context.Context) (int64, error) {
+	var code int64
+	err := r.db.QueryRow(ctx, `SELECT nextval('payos_order_code_seq')`).Scan(&code)
+	return code, err
 }
 
 func (r *PostgresRepository) SetPaymentFailed(ctx context.Context, orderID string) error {
@@ -253,44 +286,72 @@ func (r *PostgresRepository) SetPaymentFailed(ctx context.Context, orderID strin
 
 func (r *PostgresRepository) GetPaymentOrder(ctx context.Context, tenantID, orderID string) (*domain.PaymentOrder, error) {
 	return r.getPaymentOrder(ctx, `
-		SELECT po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.provider,
-		       po.provider_order_id, COALESCE(po.provider_transaction_id, ''),
-		       po.idempotency_key, po.amount_vnd, po.currency, po.status,
-		       COALESCE(po.checkout_url, ''), po.expires_at, po.paid_at, po.created_at
+		SELECT `+orderColumns+`
 		FROM payment_orders po JOIN service_plans sp ON sp.id = po.plan_id
 		WHERE po.tenant_id = $1 AND po.id = $2`, tenantID, orderID)
 }
 
 func (r *PostgresRepository) getPaymentOrder(ctx context.Context, query string, args ...any) (*domain.PaymentOrder, error) {
+	order, err := scanOrder(r.db.QueryRow(ctx, query, args...))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	return order, err
+}
+
+// orderColumns is the single column list every order read uses (alias po = payment_orders,
+// sp = service_plans), in the order scanOrder expects.
+const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.provider,
+	       po.provider_order_id, COALESCE(po.provider_transaction_id, ''),
+	       po.idempotency_key, po.amount_vnd, po.currency, po.status,
+	       COALESCE(po.checkout_url, ''), po.expires_at, po.paid_at, po.created_at,
+	       po.credit_grant_ms, COALESCE(po.plan_catalog_version, 0), COALESCE(po.grant_key, ''),
+	       COALESCE(po.grant_reason, ''), po.credit_grant_status, po.credit_granted_at,
+	       po.settled_at, po.paid_after_expiry, COALESCE(po.provider_payment_link_id, ''),
+	       po.credit_grant_attempts`
+
+func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 	var order domain.PaymentOrder
-	err := r.db.QueryRow(ctx, query, args...).Scan(
+	dest := []any{
 		&order.ID, &order.TenantID, &order.UserID, &order.PlanID, &order.PlanCode,
 		&order.Provider, &order.ProviderOrderID, &order.ProviderTransactionID,
 		&order.IdempotencyKey, &order.AmountVND, &order.Currency, &order.Status,
 		&order.CheckoutURL, &order.ExpiresAt, &order.PaidAt, &order.CreatedAt,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, domain.ErrNotFound
+		&order.CreditGrantMS, &order.PlanCatalogVersion, &order.GrantKey,
+		&order.GrantReason, &order.CreditGrantStatus, &order.CreditGrantedAt,
+		&order.SettledAt, &order.PaidAfterExpiry, &order.ProviderPaymentLinkID,
+		&order.CreditGrantAttempts,
 	}
-	return &order, err
+	if err := row.Scan(append(dest, extra...)...); err != nil {
+		return nil, err
+	}
+	return &order, nil
 }
 
-func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback domain.PaymentCallback) (*domain.PaymentOrder, error) {
+// ApplyPaymentCallback applies one VERIFIED provider callback inside a single transaction.
+//
+//   - The order row is locked, the amount must match, and the webhook event is deduplicated.
+//   - A failed payment only moves an unsettled pending order to failed.
+//   - A successful payment settles the ORDER exactly once, whatever its previous status (pending,
+//     expired, cancelled or failed): one guarded UPDATE (settled_at IS NULL) decides; only the call
+//     that wins applies the subscription and records the credit grant obligation and the
+//     notification intent. Any other event for the same order changes nothing.
+func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback domain.PaymentCallback) (*domain.SettlementResult, error) {
+	provider := callback.Provider
+	if provider == "" {
+		provider = domain.PaymentProviderMoMo
+	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
 
-	var order domain.PaymentOrder
 	var periodUnit string
 	var periodCount int
 	var planSnapshot, entitlementsSnapshot []byte
-	err = tx.QueryRow(ctx, `
-		SELECT po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.provider,
-		       po.provider_order_id, COALESCE(po.provider_transaction_id, ''),
-		       po.idempotency_key, po.amount_vnd, po.currency, po.status,
-		       COALESCE(po.checkout_url, ''), po.expires_at, po.paid_at, po.created_at,
+	order, err := scanOrder(tx.QueryRow(ctx, `
+		SELECT `+orderColumns+`,
 		       sp.billing_period_unit, sp.billing_period_count,
 		       jsonb_build_object(
 		           'code', sp.code,
@@ -304,14 +365,9 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		       ),
 		       sp.entitlements
 		FROM payment_orders po JOIN service_plans sp ON sp.id = po.plan_id
-		WHERE po.provider = 'momo' AND po.provider_order_id = $1
-		FOR UPDATE`, callback.ProviderOrderID).Scan(
-		&order.ID, &order.TenantID, &order.UserID, &order.PlanID, &order.PlanCode,
-		&order.Provider, &order.ProviderOrderID, &order.ProviderTransactionID,
-		&order.IdempotencyKey, &order.AmountVND, &order.Currency, &order.Status,
-		&order.CheckoutURL, &order.ExpiresAt, &order.PaidAt, &order.CreatedAt,
-		&periodUnit, &periodCount, &planSnapshot, &entitlementsSnapshot,
-	)
+		WHERE po.provider = $1 AND po.provider_order_id = $2
+		FOR UPDATE OF po`, provider, callback.ProviderOrderID),
+		&periodUnit, &periodCount, &planSnapshot, &entitlementsSnapshot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -321,12 +377,17 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 	if order.AmountVND != callback.AmountVND {
 		return nil, domain.ErrInvalidInput
 	}
+	// The payment link saved at checkout is the identity of this order: a callback for another link
+	// is refused and never replaces the saved one.
+	if callback.PaymentLinkID != "" && order.ProviderPaymentLinkID != "" && callback.PaymentLinkID != order.ProviderPaymentLinkID {
+		return nil, domain.ErrInvalidInput
+	}
 
 	command, err := tx.Exec(ctx, `
 		INSERT INTO payment_webhook_events (provider, event_key, provider_order_id, payload)
-		VALUES ('momo', $1, $2, $3::jsonb)
+		VALUES ($1, $2, $3, $4::jsonb)
 		ON CONFLICT (provider, event_key) DO NOTHING`,
-		callback.EventKey, callback.ProviderOrderID, string(callback.Payload),
+		provider, callback.EventKey, callback.ProviderOrderID, string(callback.Payload),
 	)
 	if err != nil {
 		return nil, err
@@ -335,67 +396,322 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		if err := tx.Commit(ctx); err != nil {
 			return nil, err
 		}
-		return &order, nil
+		return &domain.SettlementResult{Order: order}, nil
 	}
 
-	status := domain.PaymentFailed
-	if callback.ResultCode == 0 {
-		status = domain.PaymentPaid
-	}
-	err = tx.QueryRow(ctx, `
-		UPDATE payment_orders
-		SET status = CASE WHEN status = 'paid' THEN status ELSE $2 END,
-		    provider_transaction_id = CASE WHEN $2 = 'paid' THEN $3 ELSE provider_transaction_id END,
-		    paid_at = CASE WHEN $2 = 'paid' AND paid_at IS NULL THEN CURRENT_TIMESTAMP ELSE paid_at END,
-		    updated_at = CURRENT_TIMESTAMP
-		WHERE id = $1
-		RETURNING status, provider_transaction_id, paid_at`,
-		order.ID, status, callback.ProviderTransactionID,
-	).Scan(&order.Status, &order.ProviderTransactionID, &order.PaidAt)
-	if err != nil {
-		return nil, err
-	}
-
-	if order.Status == domain.PaymentPaid {
-		_, err = tx.Exec(ctx, `
-			INSERT INTO customer_subscriptions
-				(tenant_id, plan_id, status, provider, current_period_start, current_period_end,
-				 plan_code_snapshot, plan_catalog_version, plan_snapshot, entitlements_snapshot)
-			VALUES ($1, $2, 'active', 'momo', CURRENT_TIMESTAMP,
-			        CURRENT_TIMESTAMP + CASE
-			            WHEN $3 = 'day' THEN make_interval(days => $4)
-			            ELSE make_interval(months => $4)
-			        END,
-			        $5, (SELECT catalog_version FROM service_plans WHERE id = $2),
-			        $6::jsonb, $7::jsonb)
-			ON CONFLICT (tenant_id) DO UPDATE SET
-				plan_id = EXCLUDED.plan_id,
-				status = 'active',
-				provider = EXCLUDED.provider,
-				current_period_start = EXCLUDED.current_period_start,
-				current_period_end = EXCLUDED.current_period_end,
-				plan_code_snapshot = EXCLUDED.plan_code_snapshot,
-				plan_catalog_version = EXCLUDED.plan_catalog_version,
-				plan_snapshot = EXCLUDED.plan_snapshot,
-				entitlements_snapshot = EXCLUDED.entitlements_snapshot,
-				updated_at = CURRENT_TIMESTAMP`,
-			order.TenantID, order.PlanID, periodUnit, periodCount, order.PlanCode,
-			string(planSnapshot), string(entitlementsSnapshot),
-		)
+	settled := false
+	if callback.ResultCode != 0 {
+		if _, err := tx.Exec(ctx, `
+			UPDATE payment_orders SET status = 'failed', updated_at = CURRENT_TIMESTAMP
+			WHERE id = $1 AND status = 'pending' AND settled_at IS NULL`, order.ID); err != nil {
+			return nil, err
+		}
+	} else {
+		command, err := tx.Exec(ctx, `
+			UPDATE payment_orders
+			SET paid_after_expiry = (status IN ('expired', 'cancelled')),
+			    status = 'paid',
+			    provider_transaction_id = NULLIF($2, ''),
+			    provider_payment_link_id = COALESCE(provider_payment_link_id, NULLIF($3, '')),
+			    paid_at = CURRENT_TIMESTAMP,
+			    settled_at = CURRENT_TIMESTAMP,
+			    credit_grant_status = CASE WHEN credit_grant_ms > 0 THEN 'pending' ELSE 'none' END,
+			    credit_grant_next_at = CASE WHEN credit_grant_ms > 0 THEN CURRENT_TIMESTAMP END,
+			    updated_at = CURRENT_TIMESTAMP
+			WHERE id = $1 AND settled_at IS NULL`,
+			order.ID, callback.ProviderTransactionID, callback.PaymentLinkID)
 		if err != nil {
+			return nil, err
+		}
+		settled = command.RowsAffected() == 1
+	}
+
+	if settled {
+		if err := r.applySubscription(ctx, tx, order, provider, periodUnit, periodCount, planSnapshot, entitlementsSnapshot); err != nil {
+			return nil, err
+		}
+		if err := insertOrderEvent(ctx, tx, order.ID, "system", "settled", provider); err != nil {
 			return nil, err
 		}
 	}
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE payment_webhook_events SET processed_at = CURRENT_TIMESTAMP
-		WHERE provider = 'momo' AND event_key = $1`, callback.EventKey); err != nil {
+		WHERE provider = $1 AND event_key = $2`, provider, callback.EventKey); err != nil {
 		return nil, err
+	}
+	fresh, err := scanOrder(tx.QueryRow(ctx, `
+		SELECT `+orderColumns+`
+		FROM payment_orders po JOIN service_plans sp ON sp.id = po.plan_id WHERE po.id = $1`, order.ID))
+	if err != nil {
+		return nil, err
+	}
+	if settled {
+		if err := r.notifier.PaymentSettled(ctx, tx, *fresh); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return &order, nil
+	return &domain.SettlementResult{Order: fresh, Settled: settled}, nil
+}
+
+// applySubscription adds the purchased period of a just-settled order to the tenant's subscription.
+//
+//   - Settlements of one tenant are serialized by a transaction-scoped advisory lock, taken AFTER the
+//     order's own settlement write so that, under READ COMMITTED, each settlement sees the others that
+//     committed before it.
+//   - The purchased duration is always added, from the later of the current expiry and now, so buying
+//     again mid-period never discards paid time and an older order settling late still contributes.
+//   - The plan changes only when this order is the latest-created settled order of the tenant
+//     (deterministic tie-break on the order id), so a late older payment never replaces a newer plan.
+func (r *PostgresRepository) applySubscription(ctx context.Context, tx pgx.Tx, order *domain.PaymentOrder, provider, periodUnit string, periodCount int, planSnapshot, entitlementsSnapshot []byte) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('customer_subscription:' || $1::text, 0))`, order.TenantID); err != nil {
+		return err
+	}
+	var latest bool
+	if err := tx.QueryRow(ctx, `
+		SELECT NOT EXISTS (
+			SELECT 1 FROM payment_orders later
+			WHERE later.tenant_id = $1::uuid AND later.settled_at IS NOT NULL AND later.id <> $2::uuid
+			  AND (later.created_at, later.id) > ($3::timestamptz, $2::uuid))`,
+		order.TenantID, order.ID, order.CreatedAt).Scan(&latest); err != nil {
+		return err
+	}
+	if r.afterLatestCheck != nil {
+		r.afterLatestCheck(order.ID)
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO customer_subscriptions
+			(tenant_id, plan_id, status, provider, current_period_start, current_period_end,
+			 plan_code_snapshot, plan_catalog_version, plan_snapshot, entitlements_snapshot)
+		VALUES ($1::uuid, $2::uuid, 'active', $3::text, CURRENT_TIMESTAMP,
+		        CURRENT_TIMESTAMP + CASE WHEN $4::text = 'day' THEN make_interval(days => $5::int) ELSE make_interval(months => $5::int) END,
+		        $6::text, (SELECT catalog_version FROM service_plans WHERE id = $2::uuid), $7::jsonb, $8::jsonb)
+		ON CONFLICT (tenant_id) DO UPDATE SET
+			current_period_start = CASE
+				WHEN customer_subscriptions.status = 'active' AND customer_subscriptions.current_period_end > CURRENT_TIMESTAMP
+				THEN customer_subscriptions.current_period_start ELSE CURRENT_TIMESTAMP END,
+			current_period_end = GREATEST(
+				CASE WHEN customer_subscriptions.status = 'active' THEN customer_subscriptions.current_period_end END,
+				CURRENT_TIMESTAMP)
+				+ CASE WHEN $4::text = 'day' THEN make_interval(days => $5::int) ELSE make_interval(months => $5::int) END,
+			status = 'active',
+			plan_id = CASE WHEN $9::boolean THEN EXCLUDED.plan_id ELSE customer_subscriptions.plan_id END,
+			provider = CASE WHEN $9::boolean THEN EXCLUDED.provider ELSE customer_subscriptions.provider END,
+			plan_code_snapshot = CASE WHEN $9::boolean THEN EXCLUDED.plan_code_snapshot ELSE customer_subscriptions.plan_code_snapshot END,
+			plan_catalog_version = CASE WHEN $9::boolean THEN EXCLUDED.plan_catalog_version ELSE customer_subscriptions.plan_catalog_version END,
+			plan_snapshot = CASE WHEN $9::boolean THEN EXCLUDED.plan_snapshot ELSE customer_subscriptions.plan_snapshot END,
+			entitlements_snapshot = CASE WHEN $9::boolean THEN EXCLUDED.entitlements_snapshot ELSE customer_subscriptions.entitlements_snapshot END,
+			updated_at = CURRENT_TIMESTAMP`,
+		order.TenantID, order.PlanID, provider, periodUnit, periodCount, order.PlanCode,
+		string(planSnapshot), string(entitlementsSnapshot), latest)
+	return err
+}
+
+type execer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+// insertOrderEvent appends to the money trail inside the caller's transaction.
+func insertOrderEvent(ctx context.Context, tx execer, orderID, actor, event, detail string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO payment_order_events (order_id, actor, event, detail) VALUES ($1::uuid, $2, $3, NULLIF($4, ''))`,
+		orderID, actor, event, detail)
+	return err
+}
+
+// FindPaymentOrderByProvider looks an order up by the provider-side id.
+func (r *PostgresRepository) FindPaymentOrderByProvider(ctx context.Context, provider, providerOrderID string) (*domain.PaymentOrder, error) {
+	return r.getPaymentOrder(ctx, `
+		SELECT `+orderColumns+`
+		FROM payment_orders po JOIN service_plans sp ON sp.id = po.plan_id
+		WHERE po.provider = $1 AND po.provider_order_id = $2`, provider, providerOrderID)
+}
+
+// ClaimCreditGrant takes the grant of ONE order for `lease` (used right after settlement and by the
+// operator retry); it returns ErrNotFound when the order is not pending or is held by another claim.
+func (r *PostgresRepository) ClaimCreditGrant(ctx context.Context, orderID string, lease time.Duration) (*domain.PaymentOrder, error) {
+	order, err := scanOrder(r.db.QueryRow(ctx, `
+		WITH claimed AS (
+			UPDATE payment_orders
+			SET credit_grant_next_at = CURRENT_TIMESTAMP + make_interval(secs => $2)
+			WHERE id = $1 AND credit_grant_status = 'pending' AND credit_grant_ms > 0
+			  AND settled_at IS NOT NULL
+			  AND (credit_grant_next_at IS NULL OR credit_grant_next_at <= CURRENT_TIMESTAMP)
+			RETURNING *
+		)
+		SELECT `+orderColumns+`
+		FROM claimed po JOIN service_plans sp ON sp.id = po.plan_id`, orderID, lease.Seconds()))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	return order, err
+}
+
+// ClaimDueCreditGrants claims due pending grants for the worker. Rows are skipped while another
+// worker holds them; a crashed worker's claim simply lapses and the grant is retried (idempotent).
+func (r *PostgresRepository) ClaimDueCreditGrants(ctx context.Context, limit int, lease time.Duration) ([]domain.PaymentOrder, error) {
+	rows, err := r.db.Query(ctx, `
+		WITH due AS (
+			SELECT id FROM payment_orders
+			WHERE credit_grant_status = 'pending' AND credit_grant_ms > 0 AND settled_at IS NOT NULL
+			  AND credit_grant_next_at <= CURRENT_TIMESTAMP
+			ORDER BY credit_grant_next_at
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED
+		), claimed AS (
+			UPDATE payment_orders
+			SET credit_grant_next_at = CURRENT_TIMESTAMP + make_interval(secs => $2)
+			WHERE id IN (SELECT id FROM due)
+			RETURNING *
+		)
+		SELECT `+orderColumns+`
+		FROM claimed po JOIN service_plans sp ON sp.id = po.plan_id`, limit, lease.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectOrders(rows)
+}
+
+func collectOrders(rows pgx.Rows) ([]domain.PaymentOrder, error) {
+	orders := make([]domain.PaymentOrder, 0)
+	for rows.Next() {
+		order, err := scanOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		orders = append(orders, *order)
+	}
+	return orders, rows.Err()
+}
+
+// MarkCreditGranted records the delivered grant and, in the same transaction, the notification
+// intent. Calling it again for an already granted order is a no-op.
+func (r *PostgresRepository) MarkCreditGranted(ctx context.Context, orderID string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	command, err := tx.Exec(ctx, `
+		UPDATE payment_orders
+		SET credit_grant_status = 'granted', credit_granted_at = CURRENT_TIMESTAMP,
+		    credit_grant_next_at = NULL, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND credit_grant_status IN ('pending', 'failed')`, orderID)
+	if err != nil {
+		return err
+	}
+	if command.RowsAffected() == 1 {
+		order, err := scanOrder(tx.QueryRow(ctx, `
+			SELECT `+orderColumns+`
+			FROM payment_orders po JOIN service_plans sp ON sp.id = po.plan_id WHERE po.id = $1`, orderID))
+		if err != nil {
+			return err
+		}
+		if err := r.notifier.CreditGranted(ctx, tx, *order); err != nil {
+			return err
+		}
+		if err := insertOrderEvent(ctx, tx, orderID, "system", "credit_granted", order.GrantKey); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// MarkCreditGrantAttempt counts a failed attempt and schedules the next one; failed=true parks the
+// order as 'failed' (an operator resumes it with ResetCreditGrantForRetry) and records the event.
+func (r *PostgresRepository) MarkCreditGrantAttempt(ctx context.Context, orderID string, failed bool, next time.Time) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	command, err := tx.Exec(ctx, `
+		UPDATE payment_orders
+		SET credit_grant_attempts = credit_grant_attempts + 1,
+		    credit_grant_status = CASE WHEN $2 THEN 'failed' ELSE credit_grant_status END,
+		    credit_grant_next_at = $3, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND credit_grant_status = 'pending'`, orderID, failed, next)
+	if err != nil {
+		return err
+	}
+	if failed && command.RowsAffected() == 1 {
+		if err := insertOrderEvent(ctx, tx, orderID, "system", "credit_grant_parked", ""); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// ResetCreditGrantForRetry resumes a failed grant. The frozen payload and key are untouched, so the
+// retry is the SAME grant (idempotent), never a new one. The operator and the request are recorded
+// atomically with the reset.
+func (r *PostgresRepository) ResetCreditGrantForRetry(ctx context.Context, orderID, operator string) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	command, err := tx.Exec(ctx, `
+		UPDATE payment_orders
+		SET credit_grant_status = 'pending', credit_grant_attempts = 0,
+		    credit_grant_next_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $1 AND credit_grant_status = 'failed' AND settled_at IS NOT NULL`, orderID)
+	if err != nil {
+		return err
+	}
+	if command.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	if err := insertOrderEvent(ctx, tx, orderID, operator, "credit_grant_retry_requested", ""); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// ExpirePendingOrders marks unpaid, unsettled orders past their expiry as expired. A late payment
+// still settles them (expired -> paid, flagged paid_after_expiry).
+func (r *PostgresRepository) ExpirePendingOrders(ctx context.Context, now time.Time) (int64, error) {
+	command, err := r.db.Exec(ctx, `
+		UPDATE payment_orders SET status = 'expired', updated_at = CURRENT_TIMESTAMP
+		WHERE status = 'pending' AND settled_at IS NULL AND expires_at < $1`, now)
+	if err != nil {
+		return 0, err
+	}
+	return command.RowsAffected(), nil
+}
+
+// ClaimOrdersToReconcile returns unsettled orders of a provider (pending, expired, cancelled or
+// failed-after-checkout) created within `window`, not checked during the last `minGap`, so a lost
+// webhook is found by asking the provider.
+func (r *PostgresRepository) ClaimOrdersToReconcile(ctx context.Context, provider string, window, minGap time.Duration, limit int) ([]domain.PaymentOrder, error) {
+	rows, err := r.db.Query(ctx, `
+		WITH due AS (
+			SELECT id FROM payment_orders
+			WHERE provider = $1 AND settled_at IS NULL
+			  AND status IN ('pending', 'expired', 'cancelled', 'failed')
+			  AND COALESCE(checkout_url, '') <> ''
+			  AND created_at > CURRENT_TIMESTAMP - make_interval(secs => $2)
+			  AND (last_reconciled_at IS NULL
+			       OR last_reconciled_at < CURRENT_TIMESTAMP - make_interval(secs => $3))
+			ORDER BY created_at
+			LIMIT $4
+			FOR UPDATE SKIP LOCKED
+		), claimed AS (
+			UPDATE payment_orders SET last_reconciled_at = CURRENT_TIMESTAMP
+			WHERE id IN (SELECT id FROM due)
+			RETURNING *
+		)
+		SELECT `+orderColumns+`
+		FROM claimed po JOIN service_plans sp ON sp.id = po.plan_id`,
+		provider, window.Seconds(), minGap.Seconds(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return collectOrders(rows)
 }
 
 func (r *PostgresRepository) GetSubscription(ctx context.Context, tenantID string) (*domain.Subscription, error) {

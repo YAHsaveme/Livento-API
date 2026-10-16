@@ -40,6 +40,7 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 		router.With(httprate.LimitByIP(12, time.Minute)).Post("/support/conversations", h.StartConversation)
 		router.With(httprate.LimitByIP(20, time.Minute)).Post("/support/conversations/{conversationID}/messages", h.ReplyConversation)
 		router.With(httprate.LimitByIP(120, time.Minute)).Post("/payments/momo/ipn", h.MoMoIPN)
+		router.With(httprate.LimitByIP(120, time.Minute)).Post("/payments/payos/webhook", h.PayOSWebhook)
 	})
 
 	router.Route("/api/v1/workspaces/{tenantID}/billing", func(router chi.Router) {
@@ -52,6 +53,18 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 	})
 
 	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
+	router.With(h.requireInternal).Post("/internal/v1/payments/orders/{orderID}/retry-credit", h.RetryCreditGrant)
+}
+
+// RetryCreditGrant resumes a parked Live Credit grant with the order's frozen key and payload.
+func (h *Handler) RetryCreditGrant(w http.ResponseWriter, r *http.Request) {
+	// The caller names the operator it acts for; the retry request is recorded with that name.
+	operator := strings.TrimSpace(r.Header.Get("X-Livento-Operator"))
+	if err := h.usecase.RetryCreditGrant(r.Context(), chi.URLParam(r, "orderID"), operator); err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusAccepted, map[string]string{"status": "retry_scheduled"})
 }
 
 func (h *Handler) ConsumeEntitlement(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +206,25 @@ func (h *Handler) MoMoIPN(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// PayOSWebhook receives PayOS payment notifications. A correctly signed callback that matches no
+// order (the provider's registration probe) is acknowledged with 200 and has no effect.
+func (h *Handler) PayOSWebhook(w http.ResponseWriter, r *http.Request) {
+	payload, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil {
+		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Invalid callback")
+		return
+	}
+	if _, err := h.usecase.HandleCallback(r.Context(), domain.PaymentProviderPayOS, payload); err != nil {
+		if errors.Is(err, domain.ErrIgnoredCallback) {
+			response.JSON(w, r, http.StatusOK, map[string]string{"status": "ignored"})
+			return
+		}
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, domain.ErrInvalidInput):
@@ -203,6 +235,8 @@ func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error)
 		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Không tìm thấy dữ liệu")
 	case errors.Is(err, domain.ErrProviderDisabled):
 		response.Error(w, r, http.StatusServiceUnavailable, "PAYMENT_NOT_CONFIGURED", "Kênh thanh toán chưa được cấu hình")
+	case errors.Is(err, domain.ErrPaymentUnconfirmed):
+		response.Error(w, r, http.StatusServiceUnavailable, "PAYMENT_UNCONFIRMED", "Payment could not be confirmed yet")
 	case errors.Is(err, domain.ErrInvalidSignature):
 		response.Error(w, r, http.StatusUnauthorized, "INVALID_SIGNATURE", "Invalid callback signature")
 	default:

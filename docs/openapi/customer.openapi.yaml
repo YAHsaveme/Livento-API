@@ -53,7 +53,7 @@ paths:
   /api/v1/workspaces/{tenantID}/billing/checkout:
     post:
       security: [{ bearerAuth: [] }]
-      summary: Create an idempotent MoMo checkout using the current promotional amount
+      summary: Create an idempotent MoMo or PayOS checkout using the current promotional amount. The Live Credit a plan delivers is frozen on the order at this point.
       parameters:
         - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
@@ -67,7 +67,7 @@ paths:
               required: [plan_code, provider]
               properties:
                 plan_code: { type: string, pattern: '^[a-z][a-z0-9_-]{1,49}$' }
-                provider: { type: string, enum: [momo] }
+                provider: { type: string, enum: [momo, payos] }
       responses:
         '201': { description: Trusted provider checkout URL }
         '403': { description: User is not a tenant member }
@@ -113,6 +113,30 @@ paths:
       responses:
         '204': { description: Verified event processed or deduplicated }
         '401': { description: Invalid signature }
+  /api/v1/customer/payments/payos/webhook:
+    post:
+      summary: Receive a PayOS payment notification
+      description: >
+        PayOS signs only the `data` object (HMAC-SHA256, checksum key). A payment is accepted only when
+        the signed data.code is success, the order code, amount and currency match the stored order and
+        the PayOS lookup confirms the full amount was received. A correctly signed callback for no known
+        order (PayOS registration probe) is acknowledged without effect.
+      responses:
+        '200': { description: Processed, deduplicated or ignored }
+        '401': { description: Invalid signature }
+        '503': { description: Payment could not be confirmed with the provider yet (PayOS may retry) }
+  /internal/v1/payments/orders/{orderID}/retry-credit:
+    post:
+      summary: Resume a parked Live Credit grant of a settled order (same key, same payload)
+      description: Private service-network endpoint. The public gateway does not expose it.
+      parameters:
+        - { in: header, name: X-Livento-Internal-Secret, required: true, schema: { type: string } }
+        - { in: header, name: X-Livento-Operator, required: true, description: Who asks for the retry; recorded in the order event trail, schema: { type: string, maxLength: 100 } }
+        - { in: path, name: orderID, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '202': { description: Retry scheduled }
+        '401': { description: Internal authentication failed }
+        '404': { description: The order has no failed grant }
   /internal/v1/entitlements/consume:
     post:
       summary: Atomically and idempotently consume an integer plan quota
@@ -219,6 +243,7 @@ components:
         value_note: { type: string }
         cta_label: { type: string }
         catalog_version: { type: integer, minimum: 1 }
+        live_credit_minutes: { type: integer, minimum: 1, description: Live Credit a purchase delivers; absent when the plan carries none }
         featured: { type: boolean }
         checkout_enabled: { type: boolean }
     BenefitGroup:

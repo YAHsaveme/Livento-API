@@ -13,6 +13,7 @@ import (
 
 	"github.com/livento/livento/cmd/customer-service/internal/assistant"
 	httpdelivery "github.com/livento/livento/cmd/customer-service/internal/delivery/http"
+	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/cmd/customer-service/internal/notification"
 	"github.com/livento/livento/cmd/customer-service/internal/payment"
 	"github.com/livento/livento/cmd/customer-service/internal/repository"
@@ -82,12 +83,41 @@ func main() {
 		Timeout: config.GetEnvDuration("MOMO_TIMEOUT", 10*time.Second),
 	})
 
-	repo := repository.NewPostgresRepository(db)
-	customerUsecase := usecase.NewCustomerUsecase(repo, chatAssistant, momoProvider, emailNotifier, usecase.Config{
-		PublicWebURL: strings.TrimRight(config.GetEnv("PUBLIC_WEB_URL", "http://localhost:5173"), "/"),
-		PublicAPIURL: strings.TrimRight(config.GetEnv("PUBLIC_API_URL", config.GetEnv("PUBLIC_BASE_URL", "http://localhost:8080")), "/"),
-		CheckoutTTL:  config.GetEnvDuration("PAYMENT_CHECKOUT_TTL", 15*time.Minute),
+	// PayOS is always constructed from its credentials: webhooks and reconciliation for links that
+	// are already issued keep working. PAYOS_ENABLED only controls NEW checkouts.
+	payosProvider := payment.NewPayOS(payment.PayOSConfig{
+		Endpoint:    config.GetEnv("PAYOS_ENDPOINT", "https://api-merchant.payos.vn"),
+		ClientID:    config.GetEnv("PAYOS_CLIENT_ID", ""),
+		APIKey:      config.GetEnv("PAYOS_API_KEY", ""),
+		ChecksumKey: config.GetEnv("PAYOS_CHECKSUM_KEY", ""),
+		Timeout:     config.GetEnvDuration("PAYOS_TIMEOUT", 10*time.Second),
 	})
+	usageCredits := payment.NewUsageCreditClient(
+		config.GetEnv("USAGE_SERVICE_URL", ""), config.GetEnv("LIVE_CREDIT_INTERNAL_SECRET", ""),
+		config.GetEnvDuration("USAGE_SERVICE_TIMEOUT", 5*time.Second),
+	)
+
+	repo := repository.NewPostgresRepository(db)
+	customerUsecase := usecase.NewCustomerUsecase(repo, chatAssistant,
+		map[string]domain.PaymentProvider{
+			domain.PaymentProviderMoMo:  momoProvider,
+			domain.PaymentProviderPayOS: payosProvider,
+		}, emailNotifier, usecase.Config{
+			PublicWebURL: strings.TrimRight(config.GetEnv("PUBLIC_WEB_URL", "http://localhost:5173"), "/"),
+			PublicAPIURL: strings.TrimRight(config.GetEnv("PUBLIC_API_URL", config.GetEnv("PUBLIC_BASE_URL", "http://localhost:8080")), "/"),
+			CheckoutTTL:  config.GetEnvDuration("PAYMENT_CHECKOUT_TTL", 15*time.Minute),
+			CheckoutProviders: map[string]bool{
+				domain.PaymentProviderMoMo:  true,
+				domain.PaymentProviderPayOS: config.GetEnv("PAYOS_ENABLED", "false") == "true",
+			},
+		})
+	if usageCredits.Configured() {
+		customerUsecase.WithCreditGranter(usageCredits)
+	} else {
+		logger.Warn("USAGE_SERVICE_URL / LIVE_CREDIT_INTERNAL_SECRET not set: purchased credit stays pending until configured")
+	}
+	// Retries credit grants, expires unpaid orders and reconciles lost webhooks (all idempotent).
+	go customerUsecase.RunWorkers(rootCtx)
 
 	httpConfig := config.LoadHTTPServerConfig()
 	internalSecret := strings.TrimSpace(config.GetEnv("CUSTOMER_INTERNAL_SECRET", ""))

@@ -425,6 +425,36 @@ VALUES ($1, 'vendor-1', 'ai.usage.reported', repeat('c', 64), now()) RETURNING i
 
 // ---- S4: leases, grants, summary --------------------------------------------------------------
 
+func TestGrantWithBasisIsIdempotentPerBasisAndConflictsOnADifferentOne(t *testing.T) {
+	e := newLCEnv(t, nil)
+	s := e.seedSession()
+	ctx := context.Background()
+	in := usecase.GrantInput{TenantID: s.TenantID, AmountMS: 60_000, Actor: "system:payment", Reason: "plan purchase",
+		Key: "order:o1", BasisSource: usecase.GrantSourcePurchase, BasisRef: "o1"}
+	bal, replayed, err := e.leases.GrantWithBasis(ctx, in)
+	if err != nil || bal != 60_000 || replayed {
+		t.Fatalf("%d %v %v", bal, replayed, err)
+	}
+	bal, replayed, err = e.leases.GrantWithBasis(ctx, in)
+	if err != nil || bal != 60_000 || !replayed {
+		t.Fatalf("a retry must not grant twice: %d %v %v", bal, replayed, err)
+	}
+	other := in
+	other.BasisRef = "o2"
+	if _, _, err = e.leases.GrantWithBasis(ctx, other); !errors.Is(err, usecase.ErrLiveCreditConflict) {
+		t.Fatalf("the same key with another basis reference conflicts: %v", err)
+	}
+	asTest := in
+	asTest.BasisSource, asTest.BasisRef = usecase.GrantSourceTest, ""
+	if _, _, err = e.leases.GrantWithBasis(ctx, asTest); !errors.Is(err, usecase.ErrLiveCreditInvalid) {
+		t.Fatalf("a test grant cannot reuse a purchase key namespace: %v", err)
+	}
+	if bal, _, err = e.leases.GrantWithBasis(ctx, usecase.GrantInput{TenantID: s.TenantID, AmountMS: 30_000, Actor: "ops:anh", Reason: "tester",
+		Key: "admin:c1", BasisSource: usecase.GrantSourceAdmin, BasisRef: "c1"}); err != nil || bal != 90_000 {
+		t.Fatalf("an admin grant is a separate key namespace: %d %v", bal, err)
+	}
+}
+
 func TestGrantIsAuditableAndIdempotent(t *testing.T) {
 	e := newLCEnv(t, nil)
 	s := e.seedSession()

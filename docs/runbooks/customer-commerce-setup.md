@@ -79,6 +79,48 @@ Register this IPN URL with MoMo:
 https://api.your-domain.com/api/v1/customer/payments/momo/ipn
 ```
 
+## 7. Configure PayOS and the Live Credit that a plan delivers
+
+PayOS is the second provider. Keep the credentials outside Git (server env file only):
+
+```dotenv
+PAYOS_ENABLED=true            # false = no NEW checkout; webhooks/reconciliation keep settling issued links
+PAYOS_ENDPOINT=https://api-merchant.payos.vn
+PAYOS_CLIENT_ID=
+PAYOS_API_KEY=
+PAYOS_CHECKSUM_KEY=
+USAGE_SERVICE_URL=http://usage-service:8008
+LIVE_CREDIT_INTERNAL_SECRET=  # same value as usage-service
+```
+
+Register this webhook URL in the PayOS payment channel:
+
+```text
+https://api.your-domain.com/api/v1/customer/payments/payos/webhook
+```
+
+PayOS signs only the webhook `data` object (HMAC-SHA256 with the checksum key). The service accepts a payment only when the signed `data.code` is success, the order code, amount and currency match the stored order, and the PayOS lookup API confirms the full amount was received.
+
+### Credit per plan
+
+A plan delivers Live Credit when `service_plans.live_credit_minutes` is set (NULL = no credit; no value is seeded). It is read **once, at checkout**, and frozen on the order (`credit_grant_ms`, `grant_key = order:<order id>`, `grant_reason`); editing the plan later never changes an order that already exists.
+
+```sql
+UPDATE service_plans SET live_credit_minutes = 60 WHERE code = 'approved_code';
+```
+
+### Settlement, retries and operations
+
+* A successful payment settles the **order** exactly once (any earlier status: pending, expired, cancelled, failed). It then applies the subscription and queues the credit grant. Later events for the same order change nothing.
+* A late payment (after expiry or cancellation) is still recorded and flagged `paid_after_expiry`.
+* The worker retries pending grants with backoff (same key, same payload, so a retry after a timeout that actually committed is a replay). After `GrantMaxAttempts` the grant is `failed`; list them with `SELECT id, tenant_id, credit_grant_ms, credit_grant_attempts FROM payment_orders WHERE credit_grant_status = 'failed'`.
+* Resume a failed grant (same key): `POST /internal/v1/payments/orders/{orderId}/retry-credit` with the `X-Livento-Internal-Secret` header and an `X-Livento-Operator` header naming who asks (not exposed by the gateway). The request is recorded in the append-only `payment_order_events` trail together with `settled`, `credit_granted` and `credit_grant_parked`.
+* Subscription time accumulates: every settled order adds its purchased period from the later of the current expiry and now; the plan changes only when the order is the newest settled one (ties resolved by order id), and settlements of one tenant are serialized by an advisory lock.
+* Known limitation (pre-existing): customer-service does not set `app.current_tenant`, so it must connect with a role that bypasses the payment row-level-security policies; the new workers inherit that. Hardening is tracked in module M7.
+* Orders whose webhook never arrived are found by reconciliation (PayOS lookup) for `ReconcileWindow` (7 days).
+* Rollback: the schema change is additive. Do not run `000054` down once PayOS orders or credit grants exist; roll the application back and repair forward.
+
+
 Test success, cancellation, invalid signature, wrong amount, duplicate IPN and delayed IPN before enabling checkout.
 
 ## 7. Configure Vercel

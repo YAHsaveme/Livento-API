@@ -815,7 +815,7 @@ func TestMediaBlockerNamesAnIngestFacebookCannotSee(t *testing.T) {
 // Facebook no longer reports stream_health, so ingest is proven by progress between polls; a READY session
 // that is not polled would reach go-live with an expired baseline. READY therefore keeps reading health.
 func TestReadySessionKeepsReadingIngestHealthBeforePublish(t *testing.T) {
-	h := newJoinHarness(t)
+	h := newJoinHarness(t, func(h *joinHarness) { h.cfg.WarmIngestEvidence = true })
 	h.toReady()
 	h.platform.mu.Lock()
 	before := h.platform.healthCalls

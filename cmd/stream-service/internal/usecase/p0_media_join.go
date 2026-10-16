@@ -48,6 +48,10 @@ type P0MediaJoinConfig struct {
 	// definitive "the Live ended outside Livento" answer as an open platform interval. Off, a platform
 	// read error is ignored exactly as before.
 	LiveGoneDetection bool
+	// WarmIngestEvidence makes a READY session keep reading its ingest health in the background, so the
+	// connector's remembered preview progress (the stand-in for the stream_health Facebook no longer
+	// reports) is fresh when go-live re-checks it. Set by the service, off in unit tests.
+	WarmIngestEvidence bool
 }
 
 func (c P0MediaJoinConfig) withDefaults() P0MediaJoinConfig {
@@ -356,7 +360,7 @@ func (j *P0MediaJoin) advance(ctx context.Context, session *domain.StreamSession
 			// Keep the ingest evidence warm: Facebook no longer reports stream_health, so the connector proves
 			// ingest by progress BETWEEN polls and a READY session that is not polled would reach go-live
 			// with an expired baseline. The reading itself is discarded.
-			if row.PublishRequestedAt == nil {
+			if row.PublishRequestedAt == nil && j.cfg.WarmIngestEvidence {
 				j.warmIngestEvidence(row.TenantID, row.StreamSessionID)
 			}
 			return j.hold(ctx, row, nil)

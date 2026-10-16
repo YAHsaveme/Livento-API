@@ -32,6 +32,7 @@ type adminConfig struct {
 	MerchantJWT                                        config.JWTConfig
 	LoginEmail, LoginHash, LoginSubject                string                  // optional single operator login; empty LoginEmail = login route off
 	ContactSubjects                                    map[string]bool         // operators granted contacts:read; empty = deny contact routes
+	ContactRevealSubjects                              map[string]bool         // operators granted admin.contacts.reveal; empty = no raw reveal
 	Profiles                                           map[string]adminProfile // optional configured display identity; absent = role fallback
 	ProfilesError                                      error
 	FXProviderURL                                      string // Frankfurter v2 compatible base URL; empty = FX unknown
@@ -64,10 +65,15 @@ func loadConfig() adminConfig {
 			c.Subjects[s] = true
 		}
 	}
-	c.ContactSubjects = map[string]bool{}
+	c.ContactSubjects, c.ContactRevealSubjects = map[string]bool{}, map[string]bool{}
 	for _, s := range strings.Split(os.Getenv("LIVENTO_PLATFORM_ADMIN_CONTACT_SUBJECTS"), ",") {
 		if s = strings.TrimSpace(s); s != "" {
 			c.ContactSubjects[s] = true
+		}
+	}
+	for _, s := range strings.Split(os.Getenv("LIVENTO_PLATFORM_ADMIN_CONTACT_REVEAL_SUBJECTS"), ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			c.ContactRevealSubjects[s] = true
 		}
 	}
 	c.Profiles, c.ProfilesError = parseProfiles(os.Getenv("LIVENTO_PLATFORM_ADMIN_PROFILES_JSON"), c.Subjects)
@@ -109,6 +115,11 @@ func (c adminConfig) validate() error {
 	for s := range c.ContactSubjects {
 		if !safeSubject(s) || !c.Subjects[s] {
 			return errors.New("contact-scope subjects must be allowlisted operator subjects")
+		}
+	}
+	for s := range c.ContactRevealSubjects {
+		if !safeSubject(s) || !c.ContactSubjects[s] {
+			return errors.New("contact-reveal subjects must be allowlisted operators that also hold contacts:read")
 		}
 	}
 	if c.ProfilesError != nil {
@@ -270,6 +281,18 @@ func main() {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
+	// Only the explicit, audited contactRevealResponse can disclose a raw
+	// contact. Default customer-bearing DTOs also redact incidental contact text.
+	switch value.(type) {
+	case AdminUsersResult, *AdminUsersResult, FeedbackPageResult, *FeedbackPageResult,
+		SurveyContactPage, *SurveyContactPage, AdminMerchantsResult, *AdminMerchantsResult:
+		data, err := privateDirectoryJSON(value)
+		if err != nil {
+			writeError(w, 503, "PLATFORM_ADMIN_DATA_UNAVAILABLE")
+			return
+		}
+		value = json.RawMessage(data)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

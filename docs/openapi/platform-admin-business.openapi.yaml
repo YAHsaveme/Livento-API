@@ -255,7 +255,7 @@ paths:
           x-required-scope: analytics:read
   /api/v1/platform-admin/users:
       get:
-          description: Explicit contacts:read allowlist required. Canonical first-party customer/account details, consent/source state and bounded workspaces/subscriptions (at most 100 each, overflow flags). Account-active flag is not product activity. Auth-provider identifiers are unsupported. Survey outreach still requires channel consent. Unknown last activity is explicit. Literal name/email search; current account and subscription filters, never historical snapshots.
+          description: Explicit contacts:read allowlist required. Masked first-party customer/account details (email_masked and phone_masked, with contact text redacted in labels), consent/source state and bounded workspaces/subscriptions (at most 100 each, overflow flags). Account-active flag is not product activity. Auth-provider identifiers are unsupported. Survey outreach still requires channel consent. Unknown last activity is explicit. Literal name/email search; current account and subscription filters, never historical snapshots.
           operationId: getPlatformAdminUsers
           parameters:
               - description: 'Inclusive UTC instant; default to minus 24 hours (analytics: seven days). Window at most 366 days.'
@@ -572,7 +572,9 @@ components:
                 format: date-time
                 nullable: true
                 type: string
-            email:
+            email_masked:
+                nullable: true
+                description: Masked email only; null when absent. Raw contact requires audited reveal.
                 type: string
             email_consent:
                 type: string
@@ -587,7 +589,8 @@ components:
             name:
                 nullable: true
                 type: string
-            phone:
+            phone_masked:
+                description: Masked phone only; null when absent or not selected for this channel.
                 nullable: true
                 type: string
             phone_consent:
@@ -610,10 +613,10 @@ components:
         required:
             - id
             - name
-            - email
+            - email_masked
             - active
             - signup_at
-            - phone
+            - phone_masked
             - phone_verified_at
             - email_consent
             - phone_consent

@@ -53,8 +53,8 @@ type FeedbackItem struct {
 	Source        string                 `json:"source"`
 	CustomerID    string                 `json:"customer_id"`
 	CustomerName  *string                `json:"customer_name"`
-	Email         string                 `json:"email"`
-	Phone         *string                `json:"phone"`
+	EmailMasked   *string                `json:"email_masked"`
+	PhoneMasked   *string                `json:"phone_masked"`
 	WorkspaceID   string                 `json:"workspace_id"`
 	WorkspaceName *string                `json:"workspace_name"`
 	PlanSummary   []CustomerSubscription `json:"plan_summary"`
@@ -80,8 +80,8 @@ type surveyQuery struct {
 type SurveyContact struct {
 	UserID               string                 `json:"user_id"`
 	Name                 *string                `json:"name"`
-	Email                *string                `json:"email"`
-	Phone                *string                `json:"phone"`
+	EmailMasked          *string                `json:"email_masked"`
+	PhoneMasked          *string                `json:"phone_masked"`
 	SignupAt             time.Time              `json:"signup_at"`
 	ConsentUpdatedAt     *time.Time             `json:"consent_updated_at"`
 	CurrentSubscriptions []CustomerSubscription `json:"current_subscriptions"`

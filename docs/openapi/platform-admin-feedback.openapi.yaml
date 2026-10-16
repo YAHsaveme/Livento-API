@@ -10,7 +10,7 @@ security:
 paths:
   /api/v1/platform-admin/feedback:
       get:
-          description: Requires explicit contact-subject allowlist. First-party submissions with provenance and follow-up permission; includes message and business contact fields for authorized operators. A submission or directory read never grants survey consent. Stable order submitted_at DESC, feedback_id DESC; plan summary at most 20. No buyer records or platform comment payloads.
+          description: Requires explicit contact-subject allowlist. First-party submissions with provenance and follow-up permission; includes contact-redacted message and masked business contacts for authorized operators. Raw contact requires the separately scoped audited reveal POST. A submission or directory read never grants survey consent. Stable order submitted_at DESC, feedback_id DESC; plan summary at most 20. No buyer records or platform comment payloads.
           operationId: getPlatformAdminFeedback
           parameters:
               - description: 'Inclusive UTC instant; default to minus 24 hours (analytics: seven days). Window at most 366 days.'
@@ -181,7 +181,7 @@ paths:
           x-required-scope: analytics:read
   /api/v1/platform-admin/survey-contacts:
       get:
-          description: Both channel and cohort are required. Only channel-consented contacts; phone also requires verified phone evidence. Consent is rechecked after cohort selection. active_studio requires recorded analytics activity; an unavailable source remains explicit. Limit/offset apply to evaluated candidates, not guaranteed returned contacts; use evaluated_candidates and has_more_candidates to continue. No send/export action.
+          description: Both channel and cohort are required. Only masked channel-consented contacts; phone also requires verified phone evidence. Raw contact requires the separately scoped audited reveal POST. Consent is rechecked after cohort selection. active_studio requires recorded analytics activity; an unavailable source remains explicit. Limit/offset apply to evaluated candidates, not guaranteed returned contacts; use evaluated_candidates and has_more_candidates to continue. No send/export action.
           operationId: getPlatformAdminSurveyContacts
           parameters:
               - description: 'Inclusive UTC instant; default to minus 24 hours (analytics: seven days). Window at most 366 days.'
@@ -329,13 +329,16 @@ components:
             customer_name:
                 nullable: true
                 type: string
-            email:
+            email_masked:
+                nullable: true
+                description: Masked email only; null when absent. Raw contact requires audited reveal.
                 type: string
             id:
                 type: string
             message:
                 type: string
-            phone:
+            phone_masked:
+                description: Masked phone only; null when absent or not selected for this channel.
                 nullable: true
                 type: string
             plan_summary:
@@ -369,8 +372,8 @@ components:
             - source
             - customer_id
             - customer_name
-            - email
-            - phone
+            - email_masked
+            - phone_masked
             - workspace_id
             - workspace_name
             - plan_summary
@@ -498,7 +501,7 @@ components:
                 items:
                     $ref: '#/components/schemas/CustomerSubscription'
                 type: array
-            email:
+            email_masked:
                 nullable: true
                 type: string
             last_paid_at:
@@ -508,7 +511,8 @@ components:
             name:
                 nullable: true
                 type: string
-            phone:
+            phone_masked:
+                description: Masked phone only; null when absent or not selected for this channel.
                 nullable: true
                 type: string
             signup_at:
@@ -519,8 +523,8 @@ components:
         required:
             - user_id
             - name
-            - email
-            - phone
+            - email_masked
+            - phone_masked
             - signup_at
             - consent_updated_at
             - current_subscriptions

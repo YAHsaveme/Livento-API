@@ -357,12 +357,15 @@ func readFeedbackList(ctx context.Context, tx pgx.Tx, q feedbackQuery) (Feedback
 	defer rows.Close()
 	for rows.Next() {
 		var item FeedbackItem
+		var email string
+		var phone *string
 		var planJSON []byte
 		if err := rows.Scan(&item.ID, &item.SubmittedAt, &item.Category, &item.Rating, &item.Message, &item.AllowFollowUp,
-			&item.Status, &item.Source, &item.CustomerID, &item.CustomerName, &item.Email, &item.Phone,
+			&item.Status, &item.Source, &item.CustomerID, &item.CustomerName, &email, &phone,
 			&item.WorkspaceID, &item.WorkspaceName, &planJSON); err != nil {
 			return out, err
 		}
+		item.EmailMasked, item.PhoneMasked = maskedContacts(&email, phone)
 		item.PlanSummary = []CustomerSubscription{}
 		if err := json.Unmarshal(planJSON, &item.PlanSummary); err != nil {
 			return out, err
@@ -603,10 +606,12 @@ func readSurveyCandidates(ctx context.Context, tx pgx.Tx, q surveyQuery) (Survey
 	defer rows.Close()
 	for rows.Next() {
 		var item SurveyContact
+		var email, phone *string
 		var subscriptions []byte
-		if err := rows.Scan(&item.UserID, &item.Name, &item.Email, &item.Phone, &item.SignupAt, &item.ConsentUpdatedAt, &subscriptions, &item.LastPaidAt); err != nil {
+		if err := rows.Scan(&item.UserID, &item.Name, &email, &phone, &item.SignupAt, &item.ConsentUpdatedAt, &subscriptions, &item.LastPaidAt); err != nil {
 			return out, err
 		}
+		item.EmailMasked, item.PhoneMasked = maskedContacts(email, phone)
 		item.CurrentSubscriptions = []CustomerSubscription{}
 		if err := json.Unmarshal(subscriptions, &item.CurrentSubscriptions); err != nil {
 			return out, err

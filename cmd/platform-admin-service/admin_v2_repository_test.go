@@ -109,8 +109,9 @@ func TestA3PostgresRepository(t *testing.T) {
 		t.Fatalf("literal email search: %+v", out)
 	}
 	u := out.Items[0]
-	if u.Email != email || u.Phone != nil || u.EmailConsent != "unknown" || u.PhoneConsent != "unknown" || len(u.Workspaces) != 2 {
-		t.Fatalf("canonical missing-contact/multi-workspace: %+v", u)
+	// Raw email search still matches, but the row carries only the masked form.
+	if u.EmailMasked == nil || *u.EmailMasked != "a***@i***.test" || u.PhoneMasked != nil || u.EmailConsent != "unknown" || u.PhoneConsent != "unknown" || len(u.Workspaces) != 2 {
+		t.Fatalf("canonical masked/missing-contact/multi-workspace: %+v", u)
 	}
 	if u.LastActivity.Availability != "unknown" || u.LastActivity.Reason == "" || u.AuthProvider.Availability != "unknown" {
 		t.Fatalf("unverified activity/provider: %+v", u)
@@ -122,7 +123,7 @@ func TestA3PostgresRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"password_hash", "google_id", "refresh_token", "checkout_url", "webhook_payload"} {
+	for _, secret := range []string{"password_hash", "google_id", "refresh_token", "checkout_url", "webhook_payload", email, user + "@"} {
 		if strings.Contains(string(encoded), secret) {
 			t.Fatalf("secret DTO field %s", secret)
 		}

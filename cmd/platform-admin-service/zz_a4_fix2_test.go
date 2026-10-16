@@ -78,7 +78,7 @@ func TestGatewayPlatformAdminQuerySafeAccessLogs(t *testing.T) {
 	locationRE := regexp.MustCompile(`(?s)location\s+\^~\s+/api/v1/platform-admin/\s*\{([^{}]*)\}`)
 	formatRE := regexp.MustCompile(`(?s)log_format\s+platform_admin_safe\s+escape=json\s+(.*?);`)
 	variableRE := regexp.MustCompile(`\$[a-zA-Z_][a-zA-Z0-9_]*`)
-	allowed := map[string]bool{"$time_iso8601": true, "$request_method": true, "$uri": true, "$status": true, "$body_bytes_sent": true, "$request_time": true, "$upstream_response_time": true, "$request_id": true}
+	allowed := map[string]bool{"$time_iso8601": true, "$request_method": true, "$platform_admin_route": true, "$status": true, "$body_bytes_sent": true, "$request_time": true, "$upstream_response_time": true, "$request_id": true}
 	for _, path := range []string{"deployments/nginx/nginx.conf", "deployments/free-preview/gateway.conf"} {
 		t.Run(path, func(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(path)))
@@ -106,7 +106,7 @@ func TestGatewayPlatformAdminQuerySafeAccessLogs(t *testing.T) {
 				}
 				seen[v] = true
 			}
-			for _, required := range []string{"$request_method", "$uri", "$status", "$request_id", "$request_time"} {
+			for _, required := range []string{"$request_method", "$platform_admin_route", "$status", "$request_id", "$request_time"} {
 				if !seen[required] {
 					t.Errorf("missing operational log field %s", required)
 				}

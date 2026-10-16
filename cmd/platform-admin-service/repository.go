@@ -47,7 +47,7 @@ AND NOT EXISTS (
             OR (c.relname='platform_admin_sessions' AND (has_table_privilege(current_user,c.oid,'UPDATE,TRUNCATE,REFERENCES,TRIGGER')
                 OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attname<>'revoked_at'
                     AND has_column_privilege(current_user,c.oid,a.attnum,'UPDATE'))))
-            OR (c.relname NOT IN ('platform_admin_audit','platform_admin_sessions') AND (has_table_privilege(current_user,c.oid,'INSERT') OR has_any_column_privilege(current_user,c.oid,'INSERT')))))
+            OR (c.relname NOT IN ('platform_admin_audit','platform_admin_sessions','platform_admin_contact_disclosure_audit') AND (has_table_privilege(current_user,c.oid,'INSERT') OR has_any_column_privilege(current_user,c.oid,'INSERT')))))
     )
 )
 AND NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname='public' AND f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE'))
@@ -69,7 +69,8 @@ FROM pg_class c JOIN pg_roles o ON o.oid=c.relowner WHERE c.oid=to_regclass($1)`
 		}
 	} else {
 		var granted bool
-		if err := p.QueryRow(ctx, `SELECT has_table_privilege(current_user,'public.platform_admin_audit','INSERT')`).Scan(&granted); err != nil || !granted {
+		if err := p.QueryRow(ctx, `SELECT has_table_privilege(current_user,'public.platform_admin_audit','INSERT')
+AND has_table_privilege(current_user,'public.platform_admin_contact_disclosure_audit','INSERT')`).Scan(&granted); err != nil || !granted {
 			return errors.New("append-only audit INSERT grant required")
 		}
 		// has_table_privilege with a list is true for ANY listed privilege, so each is checked alone.
@@ -102,6 +103,22 @@ func (p *pgRepository) Audit(ctx context.Context, a auditRecord) error {
 		count = 1
 	}
 	_, err := p.audit.Exec(ctx, `INSERT INTO public.platform_admin_audit (subject_id,route,outcome,window_from,window_to,page_limit,page_offset,event_count) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, subject, a.Route, a.Outcome, from, to, limit, offset, count)
+	return err
+}
+
+// AuditContactDisclosure appends one disclosure evidence row (migration 000063)
+// through the INSERT-only audit connection. Only opaque ids and enums are written.
+func (p *pgRepository) AuditContactDisclosure(ctx context.Context, d contactDisclosureAudit) error {
+	if p.audit == nil {
+		return errors.New("disclosure audit unavailable")
+	}
+	var caseID any
+	if d.CaseID != "" {
+		caseID = d.CaseID
+	}
+	_, err := p.audit.Exec(ctx, `INSERT INTO public.platform_admin_contact_disclosure_audit
+(disclosure_id,operator_subject_id,session_jti,customer_id,contact_field,purpose,case_id,outcome) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		d.RequestID, d.Subject, d.SessionJTI, d.CustomerID, d.Field, d.Purpose, caseID, d.Outcome)
 	return err
 }
 func (p *pgRepository) Dashboard(ctx context.Context, q query, scope string, now time.Time) (dashboard, error) {

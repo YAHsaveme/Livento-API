@@ -123,7 +123,7 @@ func TestActiveStudioSurveyFiltersOnlyEvaluatedCandidatePage(t *testing.T) {
 	active, inactive := true, false
 	repo := &surveyRouteRepo{page: SurveyContactPage{
 		Availability: "available", Channel: "email", Cohort: "active_studio", Limit: 2,
-		Items:             []SurveyContact{{UserID: id1, Email: surveyEmail("one@invalid.test")}, {UserID: id2, Email: surveyEmail("two@invalid.test")}},
+		Items:             []SurveyContact{{UserID: id1, EmailMasked: maskEmail("one@invalid.test")}, {UserID: id2, EmailMasked: maskEmail("two@invalid.test")}},
 		HasMoreCandidates: true,
 	}}
 	analytics := &surveyAnalyticsStub{activity: AnalyticsUserActivityReport{
@@ -160,7 +160,7 @@ func TestActiveStudioSurveyUnavailableAndIncompleteStayUnknown(t *testing.T) {
 		{"incomplete", &surveyAnalyticsStub{activity: AnalyticsUserActivityReport{Availability: "available", Items: []AnalyticsUserActivity{{UserID: id}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			repo := &surveyRouteRepo{page: SurveyContactPage{Availability: "available", Channel: "email", Cohort: "active_studio", Items: []SurveyContact{{UserID: id, Email: surveyEmail("one@invalid.test")}}, Limit: 25}}
+			repo := &surveyRouteRepo{page: SurveyContactPage{Availability: "available", Channel: "email", Cohort: "active_studio", Items: []SurveyContact{{UserID: id, EmailMasked: maskEmail("one@invalid.test")}}, Limit: 25}}
 			h := newHandler(c, repo, func() time.Time { return now }, withAnalytics(tc.analytics))
 			w := request(h, http.MethodGet, adminPrefix+"survey-contacts?channel=email&cohort=active_studio", adminToken(t, c))
 			if w.Code != http.StatusOK {
@@ -291,7 +291,7 @@ func TestActiveStudioSurveyRequiresExactAnalyticsWindow(t *testing.T) {
 	now := time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC)
 	id := "11111111-1111-4111-8111-111111111111"
 	active := true
-	repo := &surveyRouteRepo{page: SurveyContactPage{Availability: "available", Channel: "email", Cohort: "active_studio", Items: []SurveyContact{{UserID: id, Email: surveyEmail("one@invalid.test")}}, Limit: 25}}
+	repo := &surveyRouteRepo{page: SurveyContactPage{Availability: "available", Channel: "email", Cohort: "active_studio", Items: []SurveyContact{{UserID: id, EmailMasked: maskEmail("one@invalid.test")}}, Limit: 25}}
 	analytics := &surveyAnalyticsStub{activity: AnalyticsUserActivityReport{Availability: "available", Items: []AnalyticsUserActivity{{UserID: id, ActiveInWindow: &active}}}}
 	h := newHandler(c, repo, func() time.Time { return now }, withAnalytics(analytics))
 	w := request(h, http.MethodGet, adminPrefix+"survey-contacts?channel=email&cohort=active_studio", adminToken(t, c))

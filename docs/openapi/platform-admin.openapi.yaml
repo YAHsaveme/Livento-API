@@ -1,9 +1,9 @@
 openapi: 3.0.3
 info:
   title: Livento Platform Administrator Dashboard
-  version: 1.3.0
+  version: 1.4.0
   description: >-
-    Read-only cross-tenant system dashboard for allowlisted platform operators (P0-FB-028).
+    Cross-tenant system dashboard with explicit audited contact reveal for allowlisted platform operators (P0-FB-028).
     Default off: when LIVENTO_PLATFORM_ADMIN_ENABLED is false every path returns a plain-text 404.
     Uses a dedicated short-lived operator JWT; merchant tokens are rejected with 403.
     Unknown/unsupported metrics are null with a fixed reason, never zero.
@@ -18,8 +18,13 @@ info:
     allowlisted operator holds analytics:read; contacts:read is granted only to subjects listed
     in LIVENTO_PLATFORM_ADMIN_CONTACT_SUBJECTS and is required by the contact-bearing routes
     users, feedback and survey-contacts. Each operation declares its scope in x-required-scope.
-    The only state-changing operations are POST login (issues a session) and POST logout
-    (revokes one). All responses carry Cache-Control no-store. Error bodies are
+    Default users, feedback and survey-contacts responses contain email_masked/phone_masked
+    only; incidental contact text in customer-controlled display fields is also redacted.
+    Raw contact requires POST customers/{id}/contacts/reveal with the separate server-side
+    admin.contacts.reveal grant from LIVENTO_PLATFORM_ADMIN_CONTACT_REVEAL_SUBJECTS (a subset
+    of contact readers), approved field/purpose, and durable audit before disclosure.
+    State-changing operations are POST login (issues a session), POST logout (revokes one),
+    and POST contact reveal (appends disclosure evidence). JSON responses carry Cache-Control no-store. Error bodies are
     {"error": {"code", "message"}} with a fixed localized message; 401 responses for reads and
     logout use code PLATFORM_ADMIN_FORBIDDEN.
 servers:
@@ -205,6 +210,8 @@ paths:
     $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1feedback'
   /api/v1/platform-admin/survey-contacts:
     $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1survey-contacts'
+  /api/v1/platform-admin/customers/{id}/contacts/reveal:
+    $ref: './platform-admin-contacts.openapi.yaml#/paths/~1api~1v1~1platform-admin~1customers~1{id}~1contacts~1reveal'
 components:
   securitySchemes:
     operatorBearer:

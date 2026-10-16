@@ -123,6 +123,16 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			continue
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "contactRevealTarget" {
+					// Dynamic route is recognized by this runtime matcher, not a
+					// literal switch case. Prove its template before inventorying it.
+					if id, ok := contactRevealTarget(revealPath(revealCustomer)); !ok || id != revealCustomer {
+						t.Fatal("runtime reveal matcher does not match the documented template")
+					}
+					live[adminPrefix+"customers/{id}/contacts/reveal"] = true
+				}
+			}
 			b, ok := n.(*ast.BinaryExpr)
 			if !ok || b.Op != token.ADD {
 				return true
@@ -140,7 +150,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 	for path := range live {
 		t.Run(strings.TrimPrefix(path, adminPrefix), func(t *testing.T) {
 			method := "get"
-			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") {
+			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") || strings.HasSuffix(path, "/contacts/reveal") {
 				method = "post"
 			}
 			op := paths.at(t, path, method)
@@ -156,6 +166,9 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 				if contactRoutes[route] {
 					want = scopeContactsRead
 				}
+				if strings.HasSuffix(path, "/contacts/reveal") {
+					want = scopeContactsReveal
+				}
 				if op.value["x-required-scope"] != want {
 					t.Fatalf("route scope: got %v want %s", op.value["x-required-scope"], want)
 				}
@@ -167,7 +180,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 18 {
+	if len(live) != 19 {
 		t.Fatalf("review changed route inventory: %d", len(live))
 	}
 }
@@ -182,6 +195,7 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 		"analytics/realtime": AnalyticsRealtimeReport{}, "analytics/geography": AnalyticsGeographyReport{},
 		"data-quality": foundationQualityReport{}, "feedback/summary": FeedbackSummaryResult{},
 		"feedback": FeedbackPageResult{}, "survey-contacts": SurveyContactPage{}, "me": meResponse{}, "fx": fxResponse{},
+		"customers/{id}/contacts/reveal": contactRevealResponse{},
 	}
 	var check func(*testing.T, adminAPINode, reflect.Type, string)
 	var properties func(adminAPINode) map[string]adminAPINode
@@ -253,7 +267,11 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 	paths := adminAPIRoot(t).at(t, "paths")
 	for path, value := range responses {
 		t.Run(path, func(t *testing.T) {
-			check(t, paths.at(t, adminPrefix+path, "get", "responses", "200", "content", "application/json", "schema"), reflect.TypeOf(value), path)
+			method := "get"
+			if path == "customers/{id}/contacts/reveal" {
+				method = "post"
+			}
+			check(t, paths.at(t, adminPrefix+path, method, "responses", "200", "content", "application/json", "schema"), reflect.TypeOf(value), path)
 		})
 	}
 }

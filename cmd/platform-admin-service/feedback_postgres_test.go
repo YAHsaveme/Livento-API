@@ -220,7 +220,7 @@ func TestFeedbackSummaryAndListPostgresSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.Availability != "available" || page.Total == nil || *page.Total != 1 || len(page.Items) != 1 || page.Items[0].Message != "<script>alert(1)</script>" || page.Items[0].Email != "feedback-summary@invalid.test" || len(page.Items[0].PlanSummary) != 0 {
+	if page.Availability != "available" || page.Total == nil || *page.Total != 1 || len(page.Items) != 1 || page.Items[0].Message != "<script>alert(1)</script>" || *page.Items[0].EmailMasked != *maskEmail("feedback-summary@invalid.test") || len(page.Items[0].PlanSummary) != 0 {
 		t.Fatalf("unexpected feedback page: %+v", page)
 	}
 

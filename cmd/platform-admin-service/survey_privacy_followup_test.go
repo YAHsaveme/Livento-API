@@ -100,8 +100,8 @@ func TestSurveyDualConsentRemainsChannelMinimizedAtRepository(t *testing.T) {
 		if found == nil {
 			t.Fatalf("dual-consent user missing from %s cohort", tc.channel)
 		}
-		if (found.Email != nil) != tc.wantEmail || (found.Phone != nil) != tc.wantPhone {
-			t.Fatalf("%s cohort leaked opposite contact: email=%v phone=%v", tc.channel, found.Email, found.Phone)
+		if (found.EmailMasked != nil) != tc.wantEmail || (found.PhoneMasked != nil) != tc.wantPhone {
+			t.Fatalf("%s cohort leaked opposite contact: email=%v phone=%v", tc.channel, found.EmailMasked, found.PhoneMasked)
 		}
 	}
 }

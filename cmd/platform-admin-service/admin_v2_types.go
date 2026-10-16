@@ -62,13 +62,16 @@ type CustomerWorkspace struct {
 	JoinedAt      time.Time              `json:"joined_at"`
 	Subscriptions []CustomerSubscription `json:"subscriptions"`
 }
+
+// AdminCustomer has no raw contact field: email/phone exist only as masked
+// forms (null = channel absent). Raw values require the audited reveal route.
 type AdminCustomer struct {
 	ID                   string              `json:"id"`
 	Name                 *string             `json:"name"`
-	Email                string              `json:"email"`
+	EmailMasked          *string             `json:"email_masked"`
 	Active               bool                `json:"active"`
 	SignupAt             time.Time           `json:"signup_at"`
-	Phone                *string             `json:"phone"`
+	PhoneMasked          *string             `json:"phone_masked"`
 	PhoneVerifiedAt      *time.Time          `json:"phone_verified_at"`
 	EmailConsent         string              `json:"email_consent"`
 	PhoneConsent         string              `json:"phone_consent"`

@@ -298,6 +298,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route = "survey-contacts"
 	case adminPrefix + "me", adminPrefix + "logout", adminPrefix + "fx":
 		route = strings.TrimPrefix(r.URL.Path, adminPrefix)
+	default:
+		if _, ok := contactRevealTarget(r.URL.Path); ok {
+			route = routeContactsReveal
+		}
 	}
 	if r.URL.Path == adminPrefix+"login" {
 		h.login(w, r)
@@ -343,7 +347,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, "PLATFORM_ADMIN_FORBIDDEN")
 		return
 	}
-	if route == "unknown" || route == "logout" || r.Method != http.MethodGet {
+	// Reads are GET; the contact reveal is the one POST action behind a session.
+	method := http.MethodGet
+	if route == routeContactsReveal {
+		method = http.MethodPost
+	}
+	if route == "unknown" || route == "logout" || r.Method != method {
 		if err := h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "invalid_request"}); err != nil {
 			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
 			return
@@ -363,6 +372,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch route {
 	case "me":
 		h.serveMe(w, r, subject, session)
+		return
+	case routeContactsReveal:
+		h.serveContactReveal(w, r, subject, session, now)
 		return
 	case "fx":
 		h.serveFX(w, r, subject, now)

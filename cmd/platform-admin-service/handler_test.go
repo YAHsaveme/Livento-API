@@ -97,7 +97,9 @@ func (s *stubRepository) AdminOverview(c context.Context, q businessQuery) (Admi
 	return AdminOverviewResult{RegisteredUsers: 7, Window: window{q.From, q.To}, Bucket: q.Bucket, SignupSeries: []AdminSignupBucket{}}, s.businessRead(c, "overview", q)
 }
 func (s *stubRepository) AdminUsers(c context.Context, q businessQuery) (AdminUsersResult, error) {
-	return AdminUsersResult{Items: []AdminCustomer{{ID: operatorSubject, Email: "a4@invalid.test", Workspaces: []CustomerWorkspace{{ID: merchantSubject, Subscriptions: []CustomerSubscription{{PlanCode: "test"}}}}}}, Total: 7, Limit: q.Limit, Offset: q.Offset}, s.businessRead(c, "users", q)
+	u := AdminCustomer{ID: operatorSubject, Workspaces: []CustomerWorkspace{{ID: merchantSubject, Subscriptions: []CustomerSubscription{{PlanCode: "test"}}}}}
+	u.applyContact("a4@invalid.test", nil)
+	return AdminUsersResult{Items: []AdminCustomer{u}, Total: 7, Limit: q.Limit, Offset: q.Offset}, s.businessRead(c, "users", q)
 }
 func (s *stubRepository) AdminRevenue(c context.Context, q businessQuery) (AdminRevenueResult, error) {
 	return AdminRevenueResult{Transactions: 7, Window: window{q.From, q.To}, Limit: q.Limit, Offset: q.Offset, Series: []AdminRevenueBucket{}, ByPlan: []AdminRevenueGroup{}, ByMerchant: []AdminRevenueGroup{}}, s.businessRead(c, "revenue", q)

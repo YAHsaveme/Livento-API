@@ -78,10 +78,14 @@ func adminUsers(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminUsersResu
 	}
 	for rows.Next() {
 		u := AdminCustomer{Workspaces: []CustomerWorkspace{}, LastActivity: adminTimestampValue{Availability: "unknown", Reason: "verified_product_activity_unavailable"}, AuthProvider: unavailableField{"unknown", "reviewed non-secret auth provider producer unavailable"}}
-		if err := rows.Scan(&u.ID, &u.Name, &u.Email, &u.Active, &u.SignupAt, &u.Phone, &u.PhoneVerifiedAt, &u.EmailConsent, &u.PhoneConsent, &u.ConsentUpdatedAt, &u.LastPaidAt); err != nil {
+		var email string
+		var phone *string
+		if err := rows.Scan(&u.ID, &u.Name, &email, &u.Active, &u.SignupAt, &phone, &u.PhoneVerifiedAt, &u.EmailConsent, &u.PhoneConsent, &u.ConsentUpdatedAt, &u.LastPaidAt); err != nil {
 			rows.Close()
 			return out, err
 		}
+		// Masked at projection: the raw values never enter the response DTO.
+		u.applyContact(email, phone)
 		out.Items = append(out.Items, u)
 	}
 	err = rows.Err()
@@ -173,6 +177,30 @@ func adminUsers(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminUsersResu
 	}
 	return out, nil
 }
+
+// contactColumns maps the allow-listed reveal field to its single view column.
+// The column name is a constant from this map, never caller input.
+var contactColumns = map[string]string{"email": "nullif(btrim(c.email),'')", "phone": "c.phone_e164"}
+
+// CustomerContact reads exactly one contact channel of one customer through the
+// reviewed security-barrier view on the read-only connection. No other column,
+// credential or token is selected.
+func (p *pgRepository) CustomerContact(ctx context.Context, customerID, field string) (string, bool, error) {
+	column, ok := contactColumns[field]
+	if !ok || !safeSubject(customerID) {
+		return "", false, errors.New("unsupported contact field")
+	}
+	var value *string
+	err := p.read.QueryRow(ctx, `SELECT `+column+` FROM public.platform_admin_customers_v1 c WHERE c.user_id=$1::uuid`, customerID).Scan(&value)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && value == nil) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return *value, true, nil
+}
+
 func adminOverview(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminOverviewResult, error) {
 	q.ObservedAt = businessObservedAt(q)
 	out := AdminOverviewResult{Window: window{q.From, q.To}, Bucket: q.Bucket, TimeZone: businessTimeZone, ObservedAt: q.ObservedAt, AccountStateSemantics: "current_account_flags_not_product_activity_or_historical_account_state", SignupSeries: []AdminSignupBucket{}}

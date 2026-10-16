@@ -317,6 +317,7 @@ func TestA4PostgresMigration(t *testing.T) {
 	unwindAuditRoutes := func() {
 		t.Helper()
 		for _, name := range []string{
+			"000063_platform_admin_contact_disclosure_audit.down.sql",
 			"000062_platform_admin_sessions.down.sql",
 			"000060_platform_admin_survey_route_audit.down.sql",
 			"000059_platform_admin_feedback_routes_audit.down.sql",

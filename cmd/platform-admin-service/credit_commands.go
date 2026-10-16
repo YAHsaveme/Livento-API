@@ -326,7 +326,7 @@ func (h *handler) runCommand(w http.ResponseWriter, r *http.Request, repo credit
 	httpStatus, replayed, grantErr := granter.Grant(callCtx, grantRequest{TenantID: cmd.TenantID, AmountMS: cmd.AmountMS,
 		Actor: cmd.CreatedBy, Reason: cmd.Reason, Key: cmd.GrantKey, Ref: cmd.ID})
 	cancelCall()
-	status, event := classifyGrant(httpStatus, replayed, grantErr)
+	status, event := classifyGrant(httpStatus, replayed, grantErr, reconcile)
 
 	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancelFinish()
@@ -347,15 +347,29 @@ func (h *handler) runCommand(w http.ResponseWriter, r *http.Request, repo credit
 	writeJSON(w, out, map[string]any{"command": cmd, "outcome": event})
 }
 
-// classifyGrant maps what usage-service answered to the command state. Only a clear, uncommitted
-// refusal is `rejected`; anything that may have committed (timeout, 5xx, no answer) is ambiguous.
-func classifyGrant(httpStatus int, replayed bool, err error) (status, event string) {
+// classifyGrant maps what usage-service answered to the command state.
+//
+// `rejected` is final (the tenant may then get a NEW command with a new key), so it is only safe when the
+// grant provably did not commit: a clear 4xx on the FIRST dispatch. It is never produced when it would be a
+// guess:
+//   - a RECONCILE answers about a grant that may already have committed (the first attempt was
+//     ambiguous). A refusal now (bad secret, a validation change, a missing route) proves nothing about the
+//     ledger, so the command stays pending_reconciliation (event `failed`) until an operator checks the ledger;
+//   - 409 means the key already exists with other content, i.e. a credit exists.
+//
+// Anything that may have committed (timeout, 5xx, 408/429, no answer) is ambiguous.
+func classifyGrant(httpStatus int, replayed bool, err error, reconcile bool) (status, event string) {
 	switch {
 	case err == nil && httpStatus == http.StatusOK && replayed:
 		return cmdReplayed, "replayed"
 	case err == nil && httpStatus == http.StatusOK:
 		return cmdGranted, "granted"
+	case httpStatus == http.StatusConflict:
+		return cmdPendingReconc, "ambiguous"
 	case httpStatus >= 400 && httpStatus < 500 && httpStatus != http.StatusRequestTimeout && httpStatus != http.StatusTooManyRequests:
+		if reconcile {
+			return cmdPendingReconc, "failed"
+		}
 		return cmdRejected, "rejected"
 	default:
 		return cmdPendingReconc, "ambiguous"

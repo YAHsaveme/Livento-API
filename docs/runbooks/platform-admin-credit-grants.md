@@ -56,5 +56,11 @@ start otherwise. The usage secret stays server side.
 * Commands that need attention: `SELECT id, tenant_id, status, created_by, updated_at FROM
   platform_admin_credit_commands WHERE status IN ('dispatching','pending_reconciliation')`.
 * Evidence of who did what: `SELECT * FROM platform_admin_credit_command_events WHERE command_id = '<id>' ORDER BY id`.
+* A command stuck in `pending_reconciliation` (reconcile keeps failing, for example a wrong usage secret) is
+  never closed automatically as "no credit": a refusal during reconcile proves nothing about the ledger. Fix the
+  cause and reconcile again. To close it by hand, first check the ledger as the database owner:
+  `SELECT amount_ms FROM live_credit_ledger_entries WHERE idempotency_key = 'grant:admin:<command id>'`.
+  A row means the credit exists (set the command to `granted`); no row means nothing was granted (set `rejected`).
+  Record the change; commands are never deleted.
 * Rollback: the schema is additive. Do not run migration `000055` down once commands exist (it discards the
   evidence); switch the feature off instead.

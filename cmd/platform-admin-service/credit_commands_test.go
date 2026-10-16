@@ -431,20 +431,58 @@ func TestCreditWritesHaveATighterRateLimit(t *testing.T) {
 
 func TestClassifyGrant(t *testing.T) {
 	for _, tc := range []struct {
-		status   int
-		replayed bool
-		err      error
-		want     string
+		status    int
+		replayed  bool
+		err       error
+		reconcile bool
+		want      string
 	}{
-		{200, false, nil, cmdGranted}, {200, true, nil, cmdReplayed},
-		{400, false, nil, cmdRejected}, {409, false, nil, cmdRejected}, {401, false, nil, cmdRejected},
-		{408, false, nil, cmdPendingReconc}, {429, false, nil, cmdPendingReconc},
-		{500, false, nil, cmdPendingReconc}, {503, false, nil, cmdPendingReconc},
-		{0, false, context.DeadlineExceeded, cmdPendingReconc}, {200, false, errors.New("x"), cmdPendingReconc},
+		{200, false, nil, false, cmdGranted}, {200, true, nil, false, cmdReplayed}, {200, true, nil, true, cmdReplayed},
+		// first dispatch: a clear 4xx proves nothing committed
+		{400, false, nil, false, cmdRejected}, {401, false, nil, false, cmdRejected}, {404, false, nil, false, cmdRejected},
+		// 409 = the key already exists with other content: a credit exists
+		{409, false, nil, false, cmdPendingReconc}, {409, false, nil, true, cmdPendingReconc},
+		// reconcile: a refusal proves nothing about a grant that may already have committed
+		{400, false, nil, true, cmdPendingReconc}, {401, false, nil, true, cmdPendingReconc}, {404, false, nil, true, cmdPendingReconc},
+		{408, false, nil, false, cmdPendingReconc}, {429, false, nil, false, cmdPendingReconc},
+		{500, false, nil, false, cmdPendingReconc}, {503, false, nil, true, cmdPendingReconc},
+		{0, false, context.DeadlineExceeded, false, cmdPendingReconc}, {200, false, errors.New("x"), false, cmdPendingReconc},
 	} {
-		if got, _ := classifyGrant(tc.status, tc.replayed, tc.err); got != tc.want {
+		if got, _ := classifyGrant(tc.status, tc.replayed, tc.err, tc.reconcile); got != tc.want {
 			t.Fatalf("%+v -> %s, want %s", tc, got, tc.want)
 		}
+	}
+}
+
+// The double-credit scenario: the first dispatch committed but its reply was lost; the reconcile then
+// gets a refusal (for example the usage secret was rotated). The command must NOT become `rejected`
+// (which would unblock the tenant and invite a second grant under a new key).
+func TestAReconcileRefusalNeverMarksACommittedGrantRejected(t *testing.T) {
+	h, repo, usage, c := creditHandler(t)
+	cmd := createCommandVia(t, h, c, operatorSubject, tenantA, 5)
+	usage.answers = []usageAnswer{{status: 0, err: context.DeadlineExceeded, commit: true}, {status: 401}}
+	if w := send(h, "POST", creditPrefix+"/"+cmd.ID+"/dispatch", tokenFor(t, c, operatorSubject), ""); w.Code != 202 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	w := send(h, "POST", creditPrefix+"/"+cmd.ID+"/reconcile", tokenFor(t, c, secondSubject), "")
+	got := decodeCommand(t, w)
+	if w.Code != 202 || got.Status != cmdPendingReconc {
+		t.Fatalf("a refused reconcile keeps the command pending: %d %s", w.Code, w.Body)
+	}
+	if again := createCommandVia(t, h, c, operatorSubject, tenantA, 5); again.ID != cmd.ID {
+		t.Fatalf("the tenant is still blocked by the unresolved command, so no second key can be created: %s vs %s", again.ID, cmd.ID)
+	}
+	if len(usage.ledger) != 1 {
+		t.Fatalf("one credit exists: %v", usage.ledger)
+	}
+	last := repo.eventsFor(cmd.ID)
+	if last[len(last)-1].event != "failed" {
+		t.Fatalf("the refusal is recorded as a failed reconcile: %+v", last)
+	}
+	usage.answers = nil // the secret is fixed: the next reconcile resolves it
+	w = send(h, "POST", creditPrefix+"/"+cmd.ID+"/reconcile", tokenFor(t, c, secondSubject), "")
+	if decodeCommand(t, w).Status != cmdReplayed || len(usage.ledger) != 1 {
+		t.Fatalf("%d %s ledger=%v", w.Code, w.Body, usage.ledger)
 	}
 }
 

@@ -336,6 +336,14 @@ func (j *P0MediaJoin) advance(ctx context.Context, session *domain.StreamSession
 			j.stepIngest(ctx, row)
 		case domain.MediaStateReadinessSubmitted:
 			j.stepReady(ctx, session, rt, row)
+		case domain.MediaStateReady:
+			// Keep the ingest evidence warm: Facebook no longer reports stream_health, so the connector proves
+			// ingest by progress BETWEEN polls and a READY session that is not polled would reach go-live
+			// with an expired baseline. The reading itself is discarded.
+			if row.PublishRequestedAt == nil {
+				_, _ = j.platform.LiveHealth(ctx, row.TenantID, row.StreamSessionID)
+			}
+			return j.hold(ctx, row, nil)
 		default:
 			return j.hold(ctx, row, nil)
 		}

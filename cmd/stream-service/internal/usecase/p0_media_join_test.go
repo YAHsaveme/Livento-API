@@ -811,3 +811,16 @@ func TestMediaBlockerNamesAnIngestFacebookCannotSee(t *testing.T) {
 		t.Fatalf("blocker %q, want facebook_ingest_not_received", got)
 	}
 }
+
+// Facebook no longer reports stream_health, so ingest is proven by progress between polls; a READY session
+// that is not polled would reach go-live with an expired baseline. READY therefore keeps reading health.
+func TestReadySessionKeepsReadingIngestHealthBeforePublish(t *testing.T) {
+	h := newJoinHarness(t)
+	h.toReady()
+	before := h.platform.healthCalls
+	h.tick()
+	h.tick()
+	if got := h.platform.healthCalls - before; got < 2 {
+		t.Fatalf("READY made %d health reads over two ticks, want one per tick", got)
+	}
+}

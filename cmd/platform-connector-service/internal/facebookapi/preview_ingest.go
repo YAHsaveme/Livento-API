@@ -142,7 +142,7 @@ func (c *Client) fetchPreviewManifest(ctx context.Context, u *url.URL) (previewM
 type previewObservation struct {
 	at          time.Time
 	firstAvMs   int64
-	lastFrameMs int64
+	lastFrameMs int64  // the largest last-frame time seen in this epoch (never lowered by an older snapshot)
 	verdict     string // "good" or ""
 }
 
@@ -177,19 +177,21 @@ func (c *Client) previewIngestHealth(ctx context.Context, liveVideoID, raw strin
 	prev, ok := c.previewSeen[liveVideoID]
 	gap := now.Sub(prev.at)
 	switch {
-	case ok && gap >= 0 && gap < previewMinPollGap:
-		// A second read right behind the first: no new information, repeat the last verdict.
-		return prev.verdict, "preview=reused " + why
 	case !ok || gap < 0 || gap > previewMaxPollGap || prev.firstAvMs != manifest.FirstAvTimeMs:
+		// No baseline, a stale one, or a new stream epoch: progress must be shown again in the new epoch.
 		c.previewSeen[liveVideoID] = previewObservation{at: now, firstAvMs: manifest.FirstAvTimeMs, lastFrameMs: manifest.LastVideoFrameTs}
 		return "", "preview=baseline " + why
+	case gap < previewMinPollGap:
+		// A second read right behind the first: no new information, repeat the last verdict.
+		return prev.verdict, "preview=reused " + why
 	}
+	// Compared with the largest frame time seen so far, so an older cached snapshot cannot lower the bar.
 	advance := manifest.LastVideoFrameTs - prev.lastFrameMs
 	verdict := ""
 	if advance >= previewMinAdvanceMs {
 		verdict = "good"
 	}
-	c.previewSeen[liveVideoID] = previewObservation{at: now, firstAvMs: manifest.FirstAvTimeMs, lastFrameMs: manifest.LastVideoFrameTs, verdict: verdict}
+	c.previewSeen[liveVideoID] = previewObservation{at: now, firstAvMs: manifest.FirstAvTimeMs, lastFrameMs: max(prev.lastFrameMs, manifest.LastVideoFrameTs), verdict: verdict}
 	if verdict == "" {
 		return "", fmt.Sprintf("preview=frozen advance_ms=%d gap_ms=%d", advance, gap.Milliseconds())
 	}

@@ -402,3 +402,39 @@ func TestPreviewErrorClassDoesNotLeakAMalformedRedirectLocation(t *testing.T) {
 		t.Fatalf("log value %q", got)
 	}
 }
+
+func TestPreviewReplayedOlderSnapshotsNeverPass(t *testing.T) {
+	// 158000 -> 156000 -> 158000 never exceeds the largest frame time seen, so it must never pass.
+	got := pollSeq(t, "dynamic", previewAudioSet, []int64{158000, 156000, 158000, 158000}, 5*time.Second)
+	if fmt.Sprint(got) != fmt.Sprint([]string{"", "", "", ""}) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestPreviewNewEpochNeedsItsOwnProgress(t *testing.T) {
+	const graph = `{"id":"live-a","status":"UNPUBLISHED","ingest_streams":[{"id":"1"}],"dash_preview_url":"PREVIEW_URL"}`
+	epoch := func(first int64, last int64) string {
+		return fmt.Sprintf(previewManifestFixture, "dynamic", last, first+last+500, previewAudioSet)
+	}
+	client := previewTestClient(t, func(n int) string {
+		switch n {
+		case 0:
+			return epoch(1000000, 156000)
+		case 1:
+			return epoch(1000000, 158000)
+		default:
+			return epoch(2000000, 160000) // a new stream epoch, read right after a good poll
+		}
+	}, graph)
+	clock := time.Unix(1_800_000_000, 0)
+	client.now = func() time.Time { return clock }
+	var got []string
+	for _, step := range []time.Duration{5 * time.Second, 1 * time.Second, 0} {
+		health, _ := client.GetLiveVideoHealth(context.Background(), "page-token", "live-a")
+		got = append(got, health.StreamHealth)
+		clock = clock.Add(step)
+	}
+	if fmt.Sprint(got) != fmt.Sprint([]string{"", "good", ""}) {
+		t.Fatalf("got %q: a new epoch must not inherit the previous 'good'", got)
+	}
+}

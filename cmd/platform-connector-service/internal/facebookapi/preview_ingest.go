@@ -2,6 +2,8 @@ package facebookapi
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -115,7 +117,7 @@ func (c *Client) fetchPreviewManifest(ctx context.Context, u *url.URL) (previewM
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return manifest, "preview=fetch_failed"
+		return manifest, "preview=fetch_failed " + previewErrorClass(err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -203,4 +205,34 @@ func judgePreviewManifest(m previewManifest) (string, string) {
 		return "", fmt.Sprintf("preview=future_ms=%d", -stale)
 	}
 	return "good", fmt.Sprintf("preview=good video_ms=%d stale_ms=%d", m.LastVideoFrameTs, stale)
+}
+
+// previewErrorClass is the log-only cause of a failed preview fetch: one word from a fixed list, never error
+// text, because Go's HTTP errors can embed the signed request URL, a redirect Location or certificate names.
+func previewErrorClass(err error) string {
+	var (
+		netErr  net.Error
+		dnsErr  *net.DNSError
+		unknown x509.UnknownAuthorityError
+		invalid x509.CertificateInvalidError
+		host    x509.HostnameError
+		record  tls.RecordHeaderError
+	)
+	switch {
+	case errors.Is(err, errNonPublicAddress):
+		return "cause=non_public_address"
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+		return "cause=timeout"
+	case errors.As(err, &dnsErr):
+		return "cause=dns"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "cause=refused"
+	case errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH):
+		return "cause=unreachable"
+	case errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		return "cause=reset"
+	case errors.As(err, &unknown) || errors.As(err, &invalid) || errors.As(err, &host) || errors.As(err, &record):
+		return "cause=tls"
+	}
+	return "cause=other"
 }

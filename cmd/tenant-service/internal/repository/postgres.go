@@ -119,7 +119,7 @@ func (r *postgresTenantRepo) GetTenantsByUserID(ctx context.Context, userID stri
 func (r *postgresTenantRepo) UpdateTenant(ctx context.Context, tenant *domain.Tenant) error {
 	query := `
 		UPDATE tenants SET name = $1, slug = $2, config = $3, updated_at = $4
-		WHERE id = $5`
+		WHERE id = $5 AND (name IS DISTINCT FROM $1 OR slug IS DISTINCT FROM $2 OR config IS DISTINCT FROM $3)`
 
 	return r.audited(ctx, func(q queryer) error {
 		tag, err := q.Exec(ctx, query, tenant.Name, tenant.Slug, tenant.Config, time.Now().UTC(), tenant.ID)
@@ -216,7 +216,8 @@ func noEffectIfNoRows(tag pgconn.CommandTag, err error) error {
 }
 
 func (r *postgresTenantRepo) UpdateMemberRole(ctx context.Context, tenantID, userID, role string) error {
-	query := `UPDATE tenant_members SET role = $1 WHERE tenant_id = $2 AND user_id = $3`
+	// role <> $1: re-applying the current role changes nothing and must not be audited
+	query := `UPDATE tenant_members SET role = $1 WHERE tenant_id = $2 AND user_id = $3 AND role <> $1`
 	return r.audited(ctx, func(q queryer) error {
 		tag, err := q.Exec(ctx, query, role, tenantID, userID)
 		return noEffectIfNoRows(tag, err)

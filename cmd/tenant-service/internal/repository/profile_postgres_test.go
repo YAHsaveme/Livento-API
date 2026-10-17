@@ -294,3 +294,49 @@ func TestRenamingAWorkspaceThatIsGoneWritesNoAuditEvent(t *testing.T) {
 		t.Fatalf("no event for a rename that changed nothing, got %d", n)
 	}
 }
+
+func TestReapplyingTheSameValueWritesNoAuditEvent(t *testing.T) {
+	e := newProfileEnv(t)
+	ctx := context.Background()
+	var other string
+	if err := e.db.QueryRow(ctx, `INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'N') RETURNING id`, uuid.NewString()+"@example.com").Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.AddMember(ctx, &domain.TenantMember{TenantID: e.tenant, UserID: other, Role: domain.RoleViewer, JoinedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	role := func(action string) context.Context {
+		return domain.WithAudit(ctx, &domain.AuditEvent{TenantID: e.tenant, ActorUserID: e.user, Action: action, TargetType: "user", TargetID: other, ChangedFields: []string{"role"}})
+	}
+	events := func() int {
+		return e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='member.role_update'`, e.tenant)
+	}
+	if err := e.repo.UpdateMemberRole(role("member.role_update"), e.tenant, other, domain.RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.UpdateMemberRole(role("member.role_update"), e.tenant, other, domain.RoleAdmin); err != nil { // already admin
+		t.Fatal(err)
+	}
+	if events() != 1 {
+		t.Fatalf("one real role change, one event, got %d", events())
+	}
+
+	tenant, err := e.repo.GetTenantByID(ctx, e.tenant)
+	if err != nil || tenant == nil {
+		t.Fatalf("%v %v", tenant, err)
+	}
+	rename := domain.WithAudit(ctx, &domain.AuditEvent{TenantID: e.tenant, ActorUserID: e.user, Action: "workspace.rename", TargetType: "tenant", TargetID: e.tenant, ChangedFields: []string{"name"}})
+	if err := e.repo.UpdateTenant(rename, tenant); err != nil { // same name/slug/config as stored
+		t.Fatal(err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='workspace.rename'`, e.tenant); n != 0 {
+		t.Fatalf("saving the stored name again is not a rename, got %d events", n)
+	}
+	tenant.Name = "Renamed"
+	if err := e.repo.UpdateTenant(rename, tenant); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='workspace.rename'`, e.tenant); n != 1 {
+		t.Fatalf("a real rename writes one event, got %d", n)
+	}
+}

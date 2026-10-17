@@ -16,7 +16,8 @@ behind `VITE_ACCOUNT_SETTINGS_ENABLED`.
 ## Behaviour changes
 * `forgot-password` always answers 200 with the same body: lookup, OTP-store and mail failures are logged
   (`error_kind`), never returned, and the mail is sent off the request path (no timing difference between an
-  existing and an unknown account). A deployment with a broken SMTP therefore looks healthy to the caller: watch the
+  existing and an unknown account: after the one account lookup the request ends, and OTP generation, storage and mail
+  run detached). A deployment with a broken SMTP therefore looks healthy to the caller: watch the
   `forgot-password mail failed` log line (M5 moves this to the outbox with retries and an operator view).
 * `reset-password`: the OTP is compared and deleted in ONE Redis step (a code works once, even under concurrent
   requests), wrong guesses are counted per code and the code is deleted after 5, and a successful reset signs the user
@@ -24,7 +25,9 @@ behind `VITE_ACCOUNT_SETTINGS_ENABLED`.
 * "Sign out everywhere" = Redis key `tokens_valid_after:<user id>` (TTL = refresh TTL + 1 h). `/refresh` refuses any
   refresh token issued before that instant (millisecond claim `iat_ms`; tokens issued before this release fall back to
   the second-precision `iat`). Access tokens stay valid until they expire (short TTL). If Redis is down, `/refresh`
-  fails closed (500), and a password change or reset fails before the password is written.
+  fails closed (500), and a password change or reset fails before the password is written. `/refresh` re-checks the
+  cutoff AFTER issuing the new token and revokes it if the cutoff appeared meanwhile, so a refresh racing with a
+  password change cannot mint a token that outlives the sign-out.
 * `/refresh` gets a per-IP limit of 60/min.
 
 ## Data
@@ -33,9 +36,10 @@ behind `VITE_ACCOUNT_SETTINGS_ENABLED`.
   the Web needs uploads).
 * `tenant_audit_events` is append-only (UPDATE, DELETE and TRUNCATE are refused by trigger) and has no FK to `tenants`,
   so it survives deleting a workspace. It stores field NAMES, never values (tax id and phone are personal data).
-  `profile.update` and `platform.disconnect` are written in the same transaction as the change; the other actions
-  (`workspace.rename`, `member.*`, `invitation.*`, `ownership.transfer`) are written right after the change and a failed
-  write is logged (`tenant audit write failed`) without undoing it.
+  Every action is written in the SAME transaction as the change (`profile.update`, `workspace.rename`,
+  `member.add/role_update/remove`, `invitation.create/revoke/accept`, `ownership.transfer`, `platform.disconnect`): a
+  change whose event cannot be written fails and rolls back, never the reverse. `invitation.create` stays in the trail
+  even when the invitation mail then fails and the invitation is revoked.
 * Both tables follow the `tenant_members` RLS convention (`app.current_tenant`), and every query also filters by
   `tenant_id`, so isolation does not depend on RLS: the services' database login may own the tables (and then RLS does
   not apply), exactly as for `tenant_members`.

@@ -30,9 +30,10 @@ psqlq -d livento_m2_verify < migrations/000057_tenant_profile_audit.up.sql
 docker exec "$container" createdb -U postgres livento_webhook_test
 export LIVENTO_M2_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_m2_verify?sslmode=disable"
 export LIVENTO_WEBHOOK_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_webhook_test?sslmode=disable"
-(cd cmd/tenant-service && go test -race -count=1 -v -run 'Profile|Audit' ./internal/repository) | tee "$log"
+(cd cmd/tenant-service && go test -race -count=1 -v -run 'Profile|Audit|TestMemberChanges|TestAcceptingAnInvitation' ./internal/repository) | tee "$log"
 for t in TestProfileSaveWritesOneAuditEventNamingOnlyChangedFields TestProfileAndAuditAreIsolatedPerTenant \
-  TestAuditTrailIsAppendOnlyAndPages TestProfileSaveIsAtomicWithItsAuditEvent TestConcurrentProfileSavesKeepOneRowAndOneEventPerRealChange; do
+  TestAuditTrailIsAppendOnlyAndPages TestProfileSaveIsAtomicWithItsAuditEvent TestConcurrentProfileSavesKeepOneRowAndOneEventPerRealChange \
+  TestMemberChangesAreAuditedInTheSameTransaction TestAcceptingAnInvitationAuditsWithTheTenantFoundInsideTheTransaction; do
   grep -q "^--- PASS: $t " "$log"
 done
 (cd cmd/platform-connector-service && go test -race -count=1 -v -run 'TestPostgresDisconnect' ./internal/repository) | tee -a "$log"

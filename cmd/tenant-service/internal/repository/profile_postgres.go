@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/livento/livento/cmd/tenant-service/internal/domain"
 )
 
@@ -97,7 +98,47 @@ func changedProfileFields(prev, next *domain.TenantProfile) []string {
 	return changed
 }
 
-func (r *postgresTenantRepo) RecordAudit(ctx context.Context, e *domain.AuditEvent) error {
+// queryer is what both the pool and a transaction offer.
+type queryer interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// audited runs the change and, when the context carries an audit event, writes the event in the same
+// transaction. Without an event it runs the change directly (used by callers that audit nothing).
+func (r *postgresTenantRepo) audited(ctx context.Context, change func(q queryer) error) error {
+	if domain.AuditFrom(ctx) == nil {
+		return change(r.db)
+	}
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := change(tx); err != nil {
+		return err
+	}
+	if err := writeAuditFromContext(ctx, tx, ""); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// writeAuditFromContext inserts the event attached to ctx (if any). tenantID fills an event that could not know
+// its tenant before the transaction (accepting an invitation).
+func writeAuditFromContext(ctx context.Context, q queryer, tenantID string) error {
+	event := domain.AuditFrom(ctx)
+	if event == nil {
+		return nil
+	}
+	e := *event
+	if e.TenantID == "" {
+		e.TenantID = tenantID
+	}
+	return insertAudit(ctx, q, &e)
+}
+
+func insertAudit(ctx context.Context, q queryer, e *domain.AuditEvent) error {
 	var actor any
 	if e.ActorUserID != "" {
 		actor = e.ActorUserID
@@ -106,10 +147,14 @@ func (r *postgresTenantRepo) RecordAudit(ctx context.Context, e *domain.AuditEve
 	if fields == nil {
 		fields = []string{}
 	}
-	_, err := r.db.Exec(ctx, `
+	_, err := q.Exec(ctx, `
 		INSERT INTO tenant_audit_events (tenant_id, actor_user_id, action, target_type, target_id, changed_fields)
 		VALUES ($1,$2,$3,$4,$5,$6)`, e.TenantID, actor, e.Action, e.TargetType, e.TargetID, fields)
 	return err
+}
+
+func (r *postgresTenantRepo) RecordAudit(ctx context.Context, e *domain.AuditEvent) error {
+	return insertAudit(ctx, r.db, e)
 }
 
 // ListAuditEvents pages newest first. `before` is the id of the last event of the previous page ("" for the first

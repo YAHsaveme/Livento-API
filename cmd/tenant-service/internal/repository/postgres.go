@@ -121,8 +121,10 @@ func (r *postgresTenantRepo) UpdateTenant(ctx context.Context, tenant *domain.Te
 		UPDATE tenants SET name = $1, slug = $2, config = $3, updated_at = $4
 		WHERE id = $5`
 
-	_, err := r.db.Exec(ctx, query, tenant.Name, tenant.Slug, tenant.Config, time.Now().UTC(), tenant.ID)
-	return err
+	return r.audited(ctx, func(q queryer) error {
+		_, err := q.Exec(ctx, query, tenant.Name, tenant.Slug, tenant.Config, time.Now().UTC(), tenant.ID)
+		return err
+	})
 }
 
 func (r *postgresTenantRepo) DeleteTenant(ctx context.Context, id string) error {
@@ -151,9 +153,11 @@ func (r *postgresTenantRepo) AddMember(ctx context.Context, member *domain.Tenan
 		VALUES ($1, $2, $3, $4)
 		RETURNING id`
 
-	return r.db.QueryRow(ctx, query,
-		member.TenantID, member.UserID, member.Role, member.JoinedAt,
-	).Scan(&member.ID)
+	return r.audited(ctx, func(q queryer) error {
+		return q.QueryRow(ctx, query,
+			member.TenantID, member.UserID, member.Role, member.JoinedAt,
+		).Scan(&member.ID)
+	})
 }
 
 func (r *postgresTenantRepo) GetMember(ctx context.Context, tenantID, userID string) (*domain.TenantMember, error) {
@@ -203,14 +207,18 @@ func (r *postgresTenantRepo) GetMembers(ctx context.Context, tenantID string) ([
 
 func (r *postgresTenantRepo) UpdateMemberRole(ctx context.Context, tenantID, userID, role string) error {
 	query := `UPDATE tenant_members SET role = $1 WHERE tenant_id = $2 AND user_id = $3`
-	_, err := r.db.Exec(ctx, query, role, tenantID, userID)
-	return err
+	return r.audited(ctx, func(q queryer) error {
+		_, err := q.Exec(ctx, query, role, tenantID, userID)
+		return err
+	})
 }
 
 func (r *postgresTenantRepo) RemoveMember(ctx context.Context, tenantID, userID string) error {
 	query := `DELETE FROM tenant_members WHERE tenant_id = $1 AND user_id = $2`
-	_, err := r.db.Exec(ctx, query, tenantID, userID)
-	return err
+	return r.audited(ctx, func(q queryer) error {
+		_, err := q.Exec(ctx, query, tenantID, userID)
+		return err
+	})
 }
 
 func (r *postgresTenantRepo) GetUserByEmail(ctx context.Context, email string) (*domain.DirectoryUser, error) {
@@ -249,6 +257,9 @@ func (r *postgresTenantRepo) CreateInvitation(ctx context.Context, invitation *d
 		invitation.InvitedBy, invitation.ExpiresAt, invitation.CreatedAt); err != nil {
 		return err
 	}
+	if err := writeAuditFromContext(ctx, tx, ""); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 
@@ -275,15 +286,13 @@ func (r *postgresTenantRepo) ListInvitations(ctx context.Context, tenantID strin
 }
 
 func (r *postgresTenantRepo) RevokeInvitation(ctx context.Context, tenantID, invitationID string) error {
-	tag, err := r.db.Exec(ctx, `
+	return r.audited(ctx, func(q queryer) error {
+		_, err := q.Exec(ctx, `
 		UPDATE tenant_invitations
 		SET status = 'revoked', updated_at = now()
 		WHERE id = $1 AND tenant_id = $2 AND status = 'pending'`, invitationID, tenantID)
-	if err != nil {
 		return err
-	}
-	_ = tag
-	return nil
+	})
 }
 
 func (r *postgresTenantRepo) AcceptInvitation(ctx context.Context, tokenHash []byte, email, userID string, now time.Time) (*domain.TenantMember, error) {
@@ -330,6 +339,9 @@ func (r *postgresTenantRepo) AcceptInvitation(ctx context.Context, tokenHash []b
 	if err != nil {
 		return nil, err
 	}
+	if err := writeAuditFromContext(ctx, tx, tenantID); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -361,6 +373,9 @@ func (r *postgresTenantRepo) TransferOwnership(ctx context.Context, tenantID, cu
 	}
 	if tag.RowsAffected() != 1 {
 		return pgx.ErrNoRows
+	}
+	if err := writeAuditFromContext(ctx, tx, ""); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

@@ -1272,8 +1272,8 @@ paths:
       tags: [Workspaces]
       summary: Tenant audit trail, newest first (owner or admin)
       description: |
-        Append-only. Records profile.update, workspace.rename, member.add/role_update/remove, invitation.create/revoke,
-        ownership.transfer and platform.disconnect. Fields are named, never their values.
+        Append-only. Records profile.update, workspace.rename, member.add/role_update/remove, invitation.create/revoke/accept,
+        ownership.transfer and platform.disconnect, each in the same transaction as the change. Fields are named, never their values.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: tenantID, in: path, required: true, schema: { type: string, format: uuid } }

@@ -31,6 +31,7 @@ type fakeAuthRepo struct {
 	storeOTPErr      error
 	getOTPErr        error
 	validAfterErr    error
+	onStoreRefresh   func()
 }
 
 type refreshTokenRecord struct {
@@ -115,6 +116,9 @@ func (r *fakeAuthRepo) StoreRefreshToken(_ context.Context, tokenID string, user
 		return r.storeRefreshErr
 	}
 	r.refreshTokens[tokenID] = refreshTokenRecord{userID: userID, expiresAt: expiresAt}
+	if r.onStoreRefresh != nil {
+		r.onStoreRefresh()
+	}
 	return nil
 }
 

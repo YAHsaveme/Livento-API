@@ -147,11 +147,11 @@ func (u *tenantUsecase) UpdateWorkspace(ctx context.Context, userID, tenantID st
 	if req.Slug != "" && req.Slug != before.Slug {
 		renamed = append(renamed, "slug")
 	}
+	if len(renamed) > 0 {
+		ctx = withAudit(ctx, tenantID, userID, "workspace.rename", "tenant", tenantID, renamed...)
+	}
 	if err := u.repo.UpdateTenant(ctx, tenant); err != nil {
 		return nil, err
-	}
-	if len(renamed) > 0 {
-		u.audit(ctx, tenantID, userID, "workspace.rename", "tenant", tenantID, renamed...)
 	}
 	return tenant, nil
 }
@@ -190,10 +190,9 @@ func (u *tenantUsecase) InviteMember(ctx context.Context, inviterID, tenantID st
 		JoinedAt: time.Now().UTC(),
 	}
 
-	if err := u.repo.AddMember(ctx, member); err != nil {
+	if err := u.repo.AddMember(withAudit(ctx, tenantID, inviterID, "member.add", "user", req.UserID, "role"), member); err != nil {
 		return nil, err
 	}
-	u.audit(ctx, tenantID, inviterID, "member.add", "user", req.UserID, "role")
 	return member, nil
 }
 
@@ -225,11 +224,7 @@ func (u *tenantUsecase) UpdateMemberRole(ctx context.Context, actorID, tenantID,
 		return ErrOwnershipTransfer
 	}
 
-	if err := u.repo.UpdateMemberRole(ctx, tenantID, targetUserID, req.Role); err != nil {
-		return err
-	}
-	u.audit(ctx, tenantID, actorID, "member.role_update", "user", targetUserID, "role")
-	return nil
+	return u.repo.UpdateMemberRole(withAudit(ctx, tenantID, actorID, "member.role_update", "user", targetUserID, "role"), tenantID, targetUserID, req.Role)
 }
 
 func (u *tenantUsecase) RemoveMember(ctx context.Context, actorID, tenantID, targetUserID string) error {
@@ -261,11 +256,7 @@ func (u *tenantUsecase) RemoveMember(ctx context.Context, actorID, tenantID, tar
 		return ErrPermissionDenied
 	}
 
-	if err := u.repo.RemoveMember(ctx, tenantID, targetUserID); err != nil {
-		return err
-	}
-	u.audit(ctx, tenantID, actorID, "member.remove", "user", targetUserID)
-	return nil
+	return u.repo.RemoveMember(withAudit(ctx, tenantID, actorID, "member.remove", "user", targetUserID), tenantID, targetUserID)
 }
 
 func (u *tenantUsecase) CreateInvitation(ctx context.Context, actorID, tenantID string, req *domain.CreateInvitationRequest) (*domain.WorkspaceInvitation, error) {
@@ -303,7 +294,7 @@ func (u *tenantUsecase) CreateInvitation(ctx context.Context, actorID, tenantID 
 		Role: strings.TrimSpace(req.Role), Status: "pending", InvitedBy: actorID,
 		ExpiresAt: now.Add(u.invitationTTL), CreatedAt: now, TokenHash: tokenHash,
 	}
-	if err := u.repo.CreateInvitation(ctx, invitation); err != nil {
+	if err := u.repo.CreateInvitation(withAudit(ctx, tenantID, actorID, "invitation.create", "invitation", invitation.ID, "role"), invitation); err != nil {
 		if strings.Contains(err.Error(), "23505") || strings.Contains(strings.ToLower(err.Error()), "duplicate") {
 			return nil, ErrInvitationExists
 		}
@@ -325,7 +316,6 @@ func (u *tenantUsecase) CreateInvitation(ctx context.Context, actorID, tenantID 
 		_ = u.repo.RevokeInvitation(ctx, tenantID, invitation.ID)
 		return nil, fmt.Errorf("%w: %v", ErrInvitationDelivery, err)
 	}
-	u.audit(ctx, tenantID, actorID, "invitation.create", "invitation", invitation.ID, "role")
 	return invitation, nil
 }
 
@@ -343,11 +333,7 @@ func (u *tenantUsecase) RevokeInvitation(ctx context.Context, actorID, tenantID,
 	if err := u.requireRole(ctx, tenantID, actorID, domain.RoleOwner, domain.RoleAdmin); err != nil {
 		return err
 	}
-	if err := u.repo.RevokeInvitation(ctx, tenantID, invitationID); err != nil {
-		return err
-	}
-	u.audit(ctx, tenantID, actorID, "invitation.revoke", "invitation", invitationID)
-	return nil
+	return u.repo.RevokeInvitation(withAudit(ctx, tenantID, actorID, "invitation.revoke", "invitation", invitationID), tenantID, invitationID)
 }
 
 func (u *tenantUsecase) AcceptInvitation(ctx context.Context, userID, userEmail, token string) (*domain.TenantMember, error) {
@@ -356,6 +342,8 @@ func (u *tenantUsecase) AcceptInvitation(ctx context.Context, userID, userEmail,
 		return nil, ErrInvalidInvitation
 	}
 	hash := sha256.Sum256([]byte(token))
+	// the tenant is only known inside the transaction: the repository fills it into the event
+	ctx = withAudit(ctx, "", userID, "invitation.accept", "user", userID)
 	member, err := u.repo.AcceptInvitation(ctx, hash[:], userEmail, userID, time.Now().UTC())
 	if err != nil {
 		return nil, err
@@ -380,11 +368,7 @@ func (u *tenantUsecase) TransferOwnership(ctx context.Context, actorID, tenantID
 	if target == nil || target.Role == domain.RoleOwner || !target.IsActive {
 		return ErrOwnershipTransfer
 	}
-	if err := u.repo.TransferOwnership(ctx, tenantID, actorID, target.UserID); err != nil {
-		return err
-	}
-	u.audit(ctx, tenantID, actorID, "ownership.transfer", "user", target.UserID)
-	return nil
+	return u.repo.TransferOwnership(withAudit(ctx, tenantID, actorID, "ownership.transfer", "user", target.UserID), tenantID, actorID, target.UserID)
 }
 
 func (u *tenantUsecase) CheckPermission(ctx context.Context, userID, tenantID, permission string) error {

@@ -128,7 +128,10 @@ func (r *fakeTenantRepo) GetTenantsByUserID(_ context.Context, userID string) ([
 	return tenants, nil
 }
 
-func (r *fakeTenantRepo) UpdateTenant(_ context.Context, tenant *domain.Tenant) error {
+func (r *fakeTenantRepo) UpdateTenant(ctx context.Context, tenant *domain.Tenant) error {
+	if err := r.ctxAudit(ctx); err != nil {
+		return err
+	}
 	if r.updateTenantErr != nil {
 		return r.updateTenantErr
 	}
@@ -145,7 +148,10 @@ func (r *fakeTenantRepo) DeleteTenant(_ context.Context, id string) error {
 	return nil
 }
 
-func (r *fakeTenantRepo) AddMember(_ context.Context, member *domain.TenantMember) error {
+func (r *fakeTenantRepo) AddMember(ctx context.Context, member *domain.TenantMember) error {
+	if err := r.ctxAudit(ctx); err != nil {
+		return err
+	}
 	if r.addMemberErr != nil {
 		return r.addMemberErr
 	}
@@ -181,7 +187,10 @@ func (r *fakeTenantRepo) GetMembers(_ context.Context, tenantID string) ([]*doma
 	return members, nil
 }
 
-func (r *fakeTenantRepo) UpdateMemberRole(_ context.Context, tenantID, userID, role string) error {
+func (r *fakeTenantRepo) UpdateMemberRole(ctx context.Context, tenantID, userID, role string) error {
+	if err := r.ctxAudit(ctx); err != nil {
+		return err
+	}
 	if r.updateRoleErr != nil {
 		return r.updateRoleErr
 	}
@@ -189,7 +198,10 @@ func (r *fakeTenantRepo) UpdateMemberRole(_ context.Context, tenantID, userID, r
 	return nil
 }
 
-func (r *fakeTenantRepo) RemoveMember(_ context.Context, tenantID, userID string) error {
+func (r *fakeTenantRepo) RemoveMember(ctx context.Context, tenantID, userID string) error {
+	if err := r.ctxAudit(ctx); err != nil {
+		return err
+	}
 	if r.removeMemberErr != nil {
 		return r.removeMemberErr
 	}
@@ -201,7 +213,10 @@ func (r *fakeTenantRepo) GetUserByEmail(_ context.Context, email string) (*domai
 	return r.users[email], nil
 }
 
-func (r *fakeTenantRepo) CreateInvitation(_ context.Context, invitation *domain.WorkspaceInvitation) error {
+func (r *fakeTenantRepo) CreateInvitation(ctx context.Context, invitation *domain.WorkspaceInvitation) error {
+	if err := r.ctxAudit(ctx); err != nil {
+		return err
+	}
 	for _, existing := range r.invitations {
 		if existing.TenantID == invitation.TenantID && existing.Email == invitation.Email && existing.Status == "pending" {
 			return errors.New("duplicate 23505")
@@ -221,14 +236,20 @@ func (r *fakeTenantRepo) ListInvitations(_ context.Context, tenantID string) ([]
 	return result, nil
 }
 
-func (r *fakeTenantRepo) RevokeInvitation(_ context.Context, tenantID, invitationID string) error {
+func (r *fakeTenantRepo) RevokeInvitation(ctx context.Context, tenantID, invitationID string) error {
+	if err := r.ctxAudit(ctx); err != nil {
+		return err
+	}
 	if invitation := r.invitations[invitationID]; invitation != nil && invitation.TenantID == tenantID {
 		invitation.Status = "revoked"
 	}
 	return nil
 }
 
-func (r *fakeTenantRepo) AcceptInvitation(_ context.Context, tokenHash []byte, email, userID string, now time.Time) (*domain.TenantMember, error) {
+func (r *fakeTenantRepo) AcceptInvitation(ctx context.Context, tokenHash []byte, email, userID string, now time.Time) (*domain.TenantMember, error) {
+	if err := r.ctxAudit(ctx); err != nil {
+		return nil, err
+	}
 	for _, invitation := range r.invitations {
 		if bytes.Equal(invitation.TokenHash, tokenHash) && invitation.Email == email && invitation.Status == "pending" && invitation.ExpiresAt.After(now) {
 			member := &domain.TenantMember{ID: "member-" + userID, TenantID: invitation.TenantID, UserID: userID, Email: email, Role: invitation.Role, IsActive: true, JoinedAt: now}
@@ -243,7 +264,10 @@ func (r *fakeTenantRepo) AcceptInvitation(_ context.Context, tokenHash []byte, e
 	return nil, nil
 }
 
-func (r *fakeTenantRepo) TransferOwnership(_ context.Context, tenantID, currentOwnerID, targetUserID string) error {
+func (r *fakeTenantRepo) TransferOwnership(ctx context.Context, tenantID, currentOwnerID, targetUserID string) error {
+	if err := r.ctxAudit(ctx); err != nil {
+		return err
+	}
 	r.members[tenantID][currentOwnerID].Role = domain.RoleAdmin
 	r.members[tenantID][targetUserID].Role = domain.RoleOwner
 	return nil
@@ -597,4 +621,18 @@ func tenantFixture(t *testing.T) (*fakeTenantRepo, domain.TenantUsecase, string)
 		t.Fatalf("CreateWorkspace fixture error = %v", err)
 	}
 	return repo, uc, tenant.ID
+}
+
+// ctxAudit mirrors the repository: the event attached to the context is written with the change, and a failing
+// audit store fails the change.
+func (r *fakeTenantRepo) ctxAudit(ctx context.Context) error {
+	event := domain.AuditFrom(ctx)
+	if event == nil {
+		return nil
+	}
+	if r.auditErr != nil {
+		return r.auditErr
+	}
+	r.audits = append(r.audits, event)
+	return nil
 }

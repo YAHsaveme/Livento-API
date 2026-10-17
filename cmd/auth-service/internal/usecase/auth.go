@@ -211,7 +211,33 @@ func (u *authUsecase) Refresh(ctx context.Context, refreshToken string) (*domain
 		return nil, ErrInvalidToken
 	}
 
-	return u.generateTokenPair(ctx, user)
+	pair, err := u.generateTokenPair(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	// A password change/reset may have set the cutoff between the check above and now. The new token was issued
+	// BEFORE this second read, so if the cutoff appears later it is later than the new token's iat_ms and the
+	// cutoff applies to it; if it is already there, refuse and revoke what was just issued.
+	if revoked, err := u.issuedBeforeSessionReset(ctx, claims); err != nil || revoked {
+		u.revokeIssued(ctx, pair.RefreshToken)
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrTokenRevoked
+	}
+	return pair, nil
+}
+
+// revokeIssued drops a refresh token that was issued and must not be handed out (best effort: the cutoff
+// covers it anyway).
+func (u *authUsecase) revokeIssued(ctx context.Context, refreshToken string) {
+	claims, err := u.parseToken(refreshToken)
+	if err != nil {
+		return
+	}
+	if id, _ := claims["jti"].(string); id != "" {
+		_ = u.tokenRepo.RevokeRefreshToken(ctx, id)
+	}
 }
 
 func (u *authUsecase) Revoke(ctx context.Context, refreshToken string) error {
@@ -377,7 +403,7 @@ func (u *authUsecase) signOutEverywhere(ctx context.Context, userID string) erro
 }
 
 // ForgotPassword never lets the caller tell whether the account exists: lookup, storage and send failures are
-// logged and swallowed, and the mail is sent off the request path.
+// logged and swallowed, and OTP generation, storage and mail run off the request path.
 func (u *authUsecase) ForgotPassword(ctx context.Context, req *domain.ForgotPasswordRequest) error {
 	if strings.TrimSpace(u.cfg.Secret) == "" {
 		return ErrSigningKeyMissing // configuration error, identical for every email
@@ -390,16 +416,23 @@ func (u *authUsecase) ForgotPassword(ctx context.Context, req *domain.ForgotPass
 	if user == nil {
 		return nil
 	}
+	// The caller's request ends here for an existing and an unknown account alike (one lookup, same time).
+	// Everything else runs detached from the request.
+	email := user.Email
+	u.async(func() { u.issueResetOTP(context.WithoutCancel(ctx), email) })
+	return nil
+}
 
+func (u *authUsecase) issueResetOTP(ctx context.Context, email string) {
 	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
 	if err != nil {
 		slog.Error("forgot-password otp generation failed", "error_kind", "otp_generation")
-		return nil
+		return
 	}
 	otp := fmt.Sprintf("%06d", n.Int64())
-	if err := u.tokenRepo.StoreOTP(ctx, user.Email, hashOTP(u.cfg.Secret, user.Email, otp), time.Now().Add(5*time.Minute)); err != nil {
+	if err := u.tokenRepo.StoreOTP(ctx, email, hashOTP(u.cfg.Secret, email, otp), time.Now().Add(5*time.Minute)); err != nil {
 		slog.Error("forgot-password otp store failed", "error_kind", "otp_store")
-		return nil
+		return
 	}
 
 	subject := "Livento - Quên mật khẩu"
@@ -410,13 +443,9 @@ func (u *authUsecase) ForgotPassword(ctx context.Context, req *domain.ForgotPass
 		<p>Mã này sẽ hết hạn sau 5 phút.</p>
 		<p>Nếu bạn không yêu cầu, vui lòng bỏ qua email này.</p>
 	`, otp)
-	to := []string{user.Email}
-	u.async(func() {
-		if err := u.mailer.SendEmail(to, subject, body); err != nil {
-			slog.Error("forgot-password mail failed", "error_kind", "mail_send")
-		}
-	})
-	return nil
+	if err := u.mailer.SendEmail([]string{email}, subject, body); err != nil {
+		slog.Error("forgot-password mail failed", "error_kind", "mail_send")
+	}
 }
 
 func (u *authUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswordRequest) error {

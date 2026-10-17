@@ -82,7 +82,7 @@ func TestProfileAccessFollowsRoles(t *testing.T) {
 	}
 }
 
-func TestAuditTrailCoversTenantChangesAndNeverBlocksThem(t *testing.T) {
+func TestAuditTrailCoversTenantChangesAtomically(t *testing.T) {
 	ctx := context.Background()
 	repo, uc, tenantID := tenantFixture(t)
 	repo.members[tenantID]["viewer-1"] = &domain.TenantMember{TenantID: tenantID, UserID: "viewer-1", Role: domain.RoleViewer, IsActive: true}
@@ -106,10 +106,10 @@ func TestAuditTrailCoversTenantChangesAndNeverBlocksThem(t *testing.T) {
 		t.Fatalf("remove event: %+v", last)
 	}
 
-	// a failing audit store never undoes or blocks the change
+	// the change and its event are one unit: a failing audit store fails the change
 	repo.auditErr = errors.New("db down")
-	if _, err := uc.UpdateWorkspace(ctx, "owner-1", tenantID, &domain.UpdateWorkspaceRequest{Name: "Studio 3"}); err != nil {
-		t.Fatalf("audit failure must not fail the change: %v", err)
+	if _, err := uc.UpdateWorkspace(ctx, "owner-1", tenantID, &domain.UpdateWorkspaceRequest{Name: "Studio 3"}); err == nil {
+		t.Fatal("a change whose audit event cannot be written must not succeed")
 	}
 	repo.auditErr = nil
 

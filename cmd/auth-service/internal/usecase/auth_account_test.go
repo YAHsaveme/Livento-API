@@ -194,3 +194,61 @@ func TestMeReadsAndUpdatesOnlyTheCallersAccount(t *testing.T) {
 		t.Fatalf("a disabled account: %v", err)
 	}
 }
+
+// The cutoff of a password change can appear AFTER Refresh checked it and BEFORE the new token is stored: the token
+// that was just issued must then be refused and revoked, not handed to the holder of the old one.
+func TestRefreshRacingWithSignOutEverywhereDoesNotSurvive(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeAuthRepo()
+	uc := newSyncUsecase(repo, &fakeMailer{})
+	old := registerAndLogin(t, uc, "user@example.com")
+	time.Sleep(3 * time.Millisecond)
+	repo.onStoreRefresh = func() { // the concurrent password change lands here
+		repo.validAfter[repo.usersByEmail["user@example.com"].ID] = time.Now()
+		repo.onStoreRefresh = nil
+	}
+	pair, err := uc.Refresh(ctx, old.RefreshToken)
+	if !errors.Is(err, ErrTokenRevoked) || pair != nil {
+		t.Fatalf("the racing refresh must be refused: %v", err)
+	}
+	live := 0
+	for _, rec := range repo.refreshTokens {
+		if !rec.revoked {
+			live++
+		}
+	}
+	if live != 0 {
+		// the login token was consumed by the rotation and the new one revoked
+		t.Fatalf("no refresh token may stay usable, live = %d", live)
+	}
+}
+
+func TestForgotPasswordDoesTheSameSynchronousWorkForEveryEmail(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeAuthRepo()
+	mail := &fakeMailer{}
+	uc := NewAuthUsecase(repo, repo, testJWTConfig(), nil, mail).(*authUsecase)
+	var deferred []func()
+	uc.async = func(f func()) { deferred = append(deferred, f) }
+	registerAndLogin(t, uc, "user@example.com")
+
+	if err := uc.ForgotPassword(ctx, &domain.ForgotPasswordRequest{Email: "user@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.otps) != 0 || len(mail.sentTo) != 0 {
+		t.Fatal("OTP generation, storage and mail must not run on the request path")
+	}
+	if len(deferred) != 1 {
+		t.Fatalf("an existing account schedules the detached work, got %d", len(deferred))
+	}
+	if err := uc.ForgotPassword(ctx, &domain.ForgotPasswordRequest{Email: "nobody@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(deferred) != 1 {
+		t.Fatal("an unknown account schedules nothing")
+	}
+	deferred[0]()
+	if len(repo.otps) != 1 || len(mail.sentTo) != 1 {
+		t.Fatalf("the detached work stores the OTP and sends the mail: %d %d", len(repo.otps), len(mail.sentTo))
+	}
+}

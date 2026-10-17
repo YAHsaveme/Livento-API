@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/mail"
 	"regexp"
 	"strings"
@@ -124,18 +123,14 @@ func (u *tenantUsecase) ListAuditEvents(ctx context.Context, userID, tenantID st
 	return u.repo.ListAuditEvents(ctx, tenantID, limit, before)
 }
 
-// audit records a tenant-level action after it succeeded. The profile update is audited atomically in the
-// repository; for the other actions a failed audit write is logged loudly but does not undo the change.
-// ponytail: after-commit audit, move into the same transaction per action if a regulator ever needs it.
-func (u *tenantUsecase) audit(ctx context.Context, tenantID, actorID, action, targetType, targetID string, fields ...string) {
+// withAudit attaches the audit event of an action to the context; the repository writes it in the same
+// transaction as the change, so the action and its event commit or fail together.
+func withAudit(ctx context.Context, tenantID, actorID, action, targetType, targetID string, fields ...string) context.Context {
 	if fields == nil {
 		fields = []string{}
 	}
-	err := u.repo.RecordAudit(ctx, &domain.AuditEvent{
+	return domain.WithAudit(ctx, &domain.AuditEvent{
 		TenantID: tenantID, ActorUserID: actorID, Action: action,
 		TargetType: targetType, TargetID: targetID, ChangedFields: fields,
 	})
-	if err != nil {
-		slog.Error("tenant audit write failed", "error_kind", "tenant_audit", "action", action)
-	}
 }

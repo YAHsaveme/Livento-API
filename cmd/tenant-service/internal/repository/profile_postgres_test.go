@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,7 +34,7 @@ func newProfileEnv(t *testing.T) *profileEnv {
 	}
 	t.Cleanup(db.Close)
 	e := &profileEnv{db: db, repo: NewPostgresTenantRepository(db), tenant: uuid.NewString()}
-	if err := db.QueryRow(context.Background(), `INSERT INTO users (email, password_hash) VALUES ($1, 'x') RETURNING id`, e.tenant+"@example.com").Scan(&e.user); err != nil {
+	if err := db.QueryRow(context.Background(), `INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'N') RETURNING id`, e.tenant+"@example.com").Scan(&e.user); err != nil {
 		t.Fatal(err)
 	}
 	e.newTenant(t, e.tenant)
@@ -188,5 +189,67 @@ func TestConcurrentProfileSavesKeepOneRowAndOneEventPerRealChange(t *testing.T) 
 	}
 	if n := e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='profile.update'`, e.tenant); n != 1 {
 		t.Fatalf("eight identical concurrent saves are one change, events = %d", n)
+	}
+}
+
+func auditCtx(tenant, actor, action, target string) context.Context {
+	return domain.WithAudit(context.Background(), &domain.AuditEvent{TenantID: tenant, ActorUserID: actor, Action: action, TargetType: "user", TargetID: target, ChangedFields: []string{}})
+}
+
+func TestMemberChangesAreAuditedInTheSameTransaction(t *testing.T) {
+	e := newProfileEnv(t)
+	var other string
+	if err := e.db.QueryRow(context.Background(), `INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'N') RETURNING id`, uuid.NewString()+"@example.com").Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	add := &domain.TenantMember{TenantID: e.tenant, UserID: other, Role: domain.RoleViewer, JoinedAt: time.Now().UTC()}
+	if err := e.repo.AddMember(auditCtx(e.tenant, e.user, "member.add", other), add); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='member.add' AND target_id=$2`, e.tenant, other); n != 1 {
+		t.Fatalf("member.add event = %d", n)
+	}
+	// an event the database refuses rolls the change back: the member is NOT removed
+	if err := e.repo.RemoveMember(auditCtx(e.tenant, e.user, "NOT-VALID", other), e.tenant, other); err == nil {
+		t.Fatal("the audit insert fails, so the change must fail")
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_members WHERE tenant_id=$1 AND user_id=$2`, e.tenant, other); n != 1 {
+		t.Fatal("a change whose event cannot be written must roll back")
+	}
+	if err := e.repo.RemoveMember(auditCtx(e.tenant, e.user, "member.remove", other), e.tenant, other); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_members WHERE tenant_id=$1 AND user_id=$2`, e.tenant, other); n != 0 {
+		t.Fatal("the member is removed")
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='member.remove'`, e.tenant); n != 1 {
+		t.Fatalf("member.remove event = %d", n)
+	}
+}
+
+func TestAcceptingAnInvitationAuditsWithTheTenantFoundInsideTheTransaction(t *testing.T) {
+	e := newProfileEnv(t)
+	ctx := context.Background()
+	var invitee string
+	email := uuid.NewString() + "@example.com"
+	if err := e.db.QueryRow(ctx, `INSERT INTO users (email, password_hash, full_name) VALUES ($1, 'x', 'N') RETURNING id`, email).Scan(&invitee); err != nil {
+		t.Fatal(err)
+	}
+	hash := []byte(strings.ReplaceAll(uuid.NewString(), "-", ""))
+	now := time.Now().UTC()
+	inv := &domain.WorkspaceInvitation{ID: uuid.NewString(), TenantID: e.tenant, Email: email, Role: domain.RoleViewer, InvitedBy: e.user, ExpiresAt: now.Add(time.Hour), CreatedAt: now, TokenHash: hash}
+	if err := e.repo.CreateInvitation(auditCtx(e.tenant, e.user, "invitation.create", inv.ID), inv); err != nil {
+		t.Fatal(err)
+	}
+	accept := domain.WithAudit(ctx, &domain.AuditEvent{ActorUserID: invitee, Action: "invitation.accept", TargetType: "user", TargetID: invitee})
+	member, err := e.repo.AcceptInvitation(accept, hash, email, invitee, now)
+	if err != nil || member == nil {
+		t.Fatalf("accept: %v %v", member, err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='invitation.accept' AND actor_user_id=$2`, e.tenant, invitee); n != 1 {
+		t.Fatalf("invitation.accept event with the resolved tenant = %d", n)
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='invitation.create'`, e.tenant); n != 1 {
+		t.Fatalf("invitation.create event = %d", n)
 	}
 }

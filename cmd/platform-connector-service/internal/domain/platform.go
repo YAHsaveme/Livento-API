@@ -49,6 +49,7 @@ const (
 
 var (
 	ErrConnectionNotFound            = errors.New("platform connection not found")
+	ErrConnectionInUse               = errors.New("platform connection is used by a live session in progress")
 	ErrOrderNotFound                 = errors.New("platform trade order not found")
 	ErrValidation                    = errors.New("validation error")
 	ErrOAuthStateUnavailable         = errors.New("OAuth request expired, already used or unavailable; start a new connection")

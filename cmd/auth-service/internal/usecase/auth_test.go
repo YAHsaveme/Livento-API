@@ -17,6 +17,8 @@ type fakeAuthRepo struct {
 	refreshTokens   map[string]refreshTokenRecord
 	otps            map[string]string
 	deletedOTPs     map[string]bool
+	otpAttempts     map[string]int
+	validAfter      map[string]time.Time
 	workspaceAccess map[string][]domain.WorkspaceAccess
 
 	createErr        error
@@ -28,7 +30,7 @@ type fakeAuthRepo struct {
 	isRevokedErr     error
 	storeOTPErr      error
 	getOTPErr        error
-	deleteOTPErr     error
+	validAfterErr    error
 }
 
 type refreshTokenRecord struct {
@@ -44,6 +46,8 @@ func newFakeAuthRepo() *fakeAuthRepo {
 		refreshTokens:   make(map[string]refreshTokenRecord),
 		otps:            make(map[string]string),
 		deletedOTPs:     make(map[string]bool),
+		otpAttempts:     make(map[string]int),
+		validAfter:      make(map[string]time.Time),
 		workspaceAccess: make(map[string][]domain.WorkspaceAccess),
 	}
 }
@@ -147,19 +151,45 @@ func (r *fakeAuthRepo) StoreOTP(_ context.Context, email string, otp string, _ t
 	return nil
 }
 
-func (r *fakeAuthRepo) GetOTP(_ context.Context, email string) (string, error) {
+// ConsumeOTP mirrors the Redis script: compare + delete on match, count wrong guesses, delete at the limit.
+func (r *fakeAuthRepo) ConsumeOTP(_ context.Context, email string, otpHash string, maxAttempts int) (bool, error) {
 	if r.getOTPErr != nil {
-		return "", r.getOTPErr
+		return false, r.getOTPErr
 	}
-	return r.otps[email], nil
+	stored, ok := r.otps[email]
+	if !ok {
+		return false, nil
+	}
+	if stored == otpHash {
+		delete(r.otps, email)
+		delete(r.otpAttempts, email)
+		r.deletedOTPs[email] = true
+		return true, nil
+	}
+	r.otpAttempts[email]++
+	if r.otpAttempts[email] >= maxAttempts {
+		delete(r.otps, email)
+		delete(r.otpAttempts, email)
+	}
+	return false, nil
 }
 
-func (r *fakeAuthRepo) DeleteOTP(_ context.Context, email string) error {
-	if r.deleteOTPErr != nil {
-		return r.deleteOTPErr
+func (r *fakeAuthRepo) SetTokensValidAfter(_ context.Context, userID string, after time.Time, _ time.Duration) error {
+	if r.validAfterErr != nil {
+		return r.validAfterErr
 	}
-	delete(r.otps, email)
-	r.deletedOTPs[email] = true
+	r.validAfter[userID] = after
+	return nil
+}
+
+func (r *fakeAuthRepo) TokensValidAfter(_ context.Context, userID string) (time.Time, error) {
+	return r.validAfter[userID], nil
+}
+
+func (r *fakeAuthRepo) UpdateFullName(_ context.Context, id string, fullName string) error {
+	if user := r.usersByID[id]; user != nil {
+		user.FullName = fullName
+	}
 	return nil
 }
 
@@ -376,7 +406,7 @@ func TestRevokeRejectsInvalidToken(t *testing.T) {
 func TestForgotPasswordStoresOTPAndSendsMailWithoutLeakingMissingUsers(t *testing.T) {
 	repo := newFakeAuthRepo()
 	mailer := &fakeMailer{}
-	uc := NewAuthUsecase(repo, repo, testJWTConfig(), nil, mailer)
+	uc := newSyncUsecase(repo, mailer)
 	_, _ = uc.Register(context.Background(), &domain.RegisterRequest{
 		Email:    "reset@example.com",
 		Password: "old-password",

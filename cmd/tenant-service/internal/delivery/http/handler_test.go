@@ -32,6 +32,21 @@ type fakeTenantUsecase struct {
 	revokeInvitationFn func(context.Context, string, string, string) error
 	acceptInvitationFn func(context.Context, string, string, string) (*domain.TenantMember, error)
 	transferOwnerFn    func(context.Context, string, string, *domain.TransferOwnershipRequest) error
+	getProfileFn       func(context.Context, string, string) (*domain.TenantProfile, error)
+	updateProfileFn    func(context.Context, string, string, *domain.UpdateProfileRequest) (*domain.TenantProfile, error)
+	listAuditFn        func(context.Context, string, string, int, string) ([]*domain.AuditEvent, error)
+}
+
+func (f *fakeTenantUsecase) GetProfile(ctx context.Context, userID, tenantID string) (*domain.TenantProfile, error) {
+	return f.getProfileFn(ctx, userID, tenantID)
+}
+
+func (f *fakeTenantUsecase) UpdateProfile(ctx context.Context, userID, tenantID string, req *domain.UpdateProfileRequest) (*domain.TenantProfile, error) {
+	return f.updateProfileFn(ctx, userID, tenantID, req)
+}
+
+func (f *fakeTenantUsecase) ListAuditEvents(ctx context.Context, userID, tenantID string, limit int, before string) ([]*domain.AuditEvent, error) {
+	return f.listAuditFn(ctx, userID, tenantID, limit, before)
 }
 
 func (f *fakeTenantUsecase) CreateWorkspace(ctx context.Context, userID string, req *domain.CreateWorkspaceRequest) (*domain.Tenant, error) {

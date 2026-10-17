@@ -132,6 +132,7 @@ func (u *tenantUsecase) UpdateWorkspace(ctx context.Context, userID, tenantID st
 		return nil, ErrTenantNotFound
 	}
 
+	before := *tenant
 	if req.Name != "" {
 		tenant.Name = req.Name
 	}
@@ -139,8 +140,18 @@ func (u *tenantUsecase) UpdateWorkspace(ctx context.Context, userID, tenantID st
 		tenant.Slug = req.Slug
 	}
 
+	var renamed []string
+	if req.Name != "" && req.Name != before.Name {
+		renamed = append(renamed, "name")
+	}
+	if req.Slug != "" && req.Slug != before.Slug {
+		renamed = append(renamed, "slug")
+	}
 	if err := u.repo.UpdateTenant(ctx, tenant); err != nil {
 		return nil, err
+	}
+	if len(renamed) > 0 {
+		u.audit(ctx, tenantID, userID, "workspace.rename", "tenant", tenantID, renamed...)
 	}
 	return tenant, nil
 }
@@ -182,6 +193,7 @@ func (u *tenantUsecase) InviteMember(ctx context.Context, inviterID, tenantID st
 	if err := u.repo.AddMember(ctx, member); err != nil {
 		return nil, err
 	}
+	u.audit(ctx, tenantID, inviterID, "member.add", "user", req.UserID, "role")
 	return member, nil
 }
 
@@ -213,7 +225,11 @@ func (u *tenantUsecase) UpdateMemberRole(ctx context.Context, actorID, tenantID,
 		return ErrOwnershipTransfer
 	}
 
-	return u.repo.UpdateMemberRole(ctx, tenantID, targetUserID, req.Role)
+	if err := u.repo.UpdateMemberRole(ctx, tenantID, targetUserID, req.Role); err != nil {
+		return err
+	}
+	u.audit(ctx, tenantID, actorID, "member.role_update", "user", targetUserID, "role")
+	return nil
 }
 
 func (u *tenantUsecase) RemoveMember(ctx context.Context, actorID, tenantID, targetUserID string) error {
@@ -245,7 +261,11 @@ func (u *tenantUsecase) RemoveMember(ctx context.Context, actorID, tenantID, tar
 		return ErrPermissionDenied
 	}
 
-	return u.repo.RemoveMember(ctx, tenantID, targetUserID)
+	if err := u.repo.RemoveMember(ctx, tenantID, targetUserID); err != nil {
+		return err
+	}
+	u.audit(ctx, tenantID, actorID, "member.remove", "user", targetUserID)
+	return nil
 }
 
 func (u *tenantUsecase) CreateInvitation(ctx context.Context, actorID, tenantID string, req *domain.CreateInvitationRequest) (*domain.WorkspaceInvitation, error) {
@@ -305,6 +325,7 @@ func (u *tenantUsecase) CreateInvitation(ctx context.Context, actorID, tenantID 
 		_ = u.repo.RevokeInvitation(ctx, tenantID, invitation.ID)
 		return nil, fmt.Errorf("%w: %v", ErrInvitationDelivery, err)
 	}
+	u.audit(ctx, tenantID, actorID, "invitation.create", "invitation", invitation.ID, "role")
 	return invitation, nil
 }
 
@@ -322,7 +343,11 @@ func (u *tenantUsecase) RevokeInvitation(ctx context.Context, actorID, tenantID,
 	if err := u.requireRole(ctx, tenantID, actorID, domain.RoleOwner, domain.RoleAdmin); err != nil {
 		return err
 	}
-	return u.repo.RevokeInvitation(ctx, tenantID, invitationID)
+	if err := u.repo.RevokeInvitation(ctx, tenantID, invitationID); err != nil {
+		return err
+	}
+	u.audit(ctx, tenantID, actorID, "invitation.revoke", "invitation", invitationID)
+	return nil
 }
 
 func (u *tenantUsecase) AcceptInvitation(ctx context.Context, userID, userEmail, token string) (*domain.TenantMember, error) {
@@ -355,7 +380,11 @@ func (u *tenantUsecase) TransferOwnership(ctx context.Context, actorID, tenantID
 	if target == nil || target.Role == domain.RoleOwner || !target.IsActive {
 		return ErrOwnershipTransfer
 	}
-	return u.repo.TransferOwnership(ctx, tenantID, actorID, target.UserID)
+	if err := u.repo.TransferOwnership(ctx, tenantID, actorID, target.UserID); err != nil {
+		return err
+	}
+	u.audit(ctx, tenantID, actorID, "ownership.transfer", "user", target.UserID)
+	return nil
 }
 
 func (u *tenantUsecase) CheckPermission(ctx context.Context, userID, tenantID, permission string) error {

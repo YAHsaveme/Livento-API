@@ -139,6 +139,17 @@ func (r *postgresAuthRepo) ListWorkspaceAccess(ctx context.Context, userID strin
 	return access, rows.Err()
 }
 
+func (r *postgresAuthRepo) UpdateFullName(ctx context.Context, id string, fullName string) error {
+	cmdTag, err := r.db.Exec(ctx, `UPDATE users SET full_name = $1, updated_at = $2 WHERE id = $3`, fullName, time.Now().UTC(), id)
+	if err != nil {
+		return err
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return errors.New("user not found or name not updated")
+	}
+	return nil
+}
+
 func (r *postgresAuthRepo) UpdatePassword(ctx context.Context, id string, newPasswordHash string) error {
 	query := `
 		UPDATE users

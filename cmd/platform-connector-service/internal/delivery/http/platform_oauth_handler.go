@@ -91,11 +91,11 @@ func (h *PlatformOAuthHandler) ListConnections(w http.ResponseWriter, r *http.Re
 }
 
 func (h *PlatformOAuthHandler) Disconnect(w http.ResponseWriter, r *http.Request) {
-	tenantID, _, ok := h.identity(w, r)
+	tenantID, actorID, ok := h.identity(w, r)
 	if !ok {
 		return
 	}
-	err := h.service.Disconnect(r.Context(), tenantID, chi.URLParam(r, "platform"), chi.URLParam(r, "connectionID"))
+	err := h.service.Disconnect(domain.WithActor(r.Context(), actorID), tenantID, chi.URLParam(r, "platform"), chi.URLParam(r, "connectionID"))
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -136,6 +136,8 @@ func (h *PlatformOAuthHandler) writeError(w http.ResponseWriter, r *http.Request
 		response.Error(w, r, http.StatusBadRequest, "OAUTH_STATE_UNAVAILABLE", "Yêu cầu kết nối đã hết hạn hoặc đã được sử dụng. Hãy bắt đầu lại từ Studio.")
 	case errors.Is(err, domain.ErrValidation):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+	case errors.Is(err, domain.ErrConnectionInUse):
+		response.Error(w, r, http.StatusConflict, "PAGE_IN_USE", "Page này đang được dùng cho một phiên live. Hãy kết thúc hoặc huỷ phiên trước khi ngắt kết nối.")
 	case errors.Is(err, domain.ErrConnectionNotFound):
 		response.Error(w, r, http.StatusNotFound, "CONNECTION_NOT_FOUND", "Không tìm thấy kết nối nền tảng")
 	case errors.Is(err, domain.ErrPlatformAuthorizationRequired):

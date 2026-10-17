@@ -54,28 +54,57 @@ func (r *redisTokenRepo) IsRefreshTokenRevoked(ctx context.Context, tokenID stri
 	return exists == 0, nil
 }
 
+func otpKey(email string) string         { return fmt.Sprintf("otp:%s", email) }
+func otpAttemptsKey(email string) string { return fmt.Sprintf("otp_attempts:%s", email) }
+
 func (r *redisTokenRepo) StoreOTP(ctx context.Context, email string, otp string, expiresAt time.Time) error {
-	key := fmt.Sprintf("otp:%s", email)
 	ttl := time.Until(expiresAt)
 	if ttl <= 0 {
 		return nil
 	}
-	return r.client.Set(ctx, key, otp, ttl).Err()
+	pipe := r.client.TxPipeline()
+	pipe.Set(ctx, otpKey(email), otp, ttl)
+	pipe.Del(ctx, otpAttemptsKey(email))
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
-func (r *redisTokenRepo) GetOTP(ctx context.Context, email string) (string, error) {
-	key := fmt.Sprintf("otp:%s", email)
-	otp, err := r.client.Get(ctx, key).Result()
+// consumeOTPScript compares and deletes in one step, so one OTP can never be used twice by concurrent requests,
+// and counts wrong guesses for the lifetime of the OTP.
+var consumeOTPScript = redis.NewScript(`
+local stored = redis.call('GET', KEYS[1])
+if not stored then return 0 end
+if stored == ARGV[1] then
+  redis.call('DEL', KEYS[1], KEYS[2])
+  return 1
+end
+local n = redis.call('INCR', KEYS[2])
+if n == 1 then redis.call('PEXPIRE', KEYS[2], redis.call('PTTL', KEYS[1])) end
+if n >= tonumber(ARGV[2]) then redis.call('DEL', KEYS[1], KEYS[2]) end
+return 0
+`)
+
+func (r *redisTokenRepo) ConsumeOTP(ctx context.Context, email string, otpHash string, maxAttempts int) (bool, error) {
+	n, err := consumeOTPScript.Run(ctx, r.client, []string{otpKey(email), otpAttemptsKey(email)}, otpHash, maxAttempts).Int()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
+func tokensValidAfterKey(userID string) string { return fmt.Sprintf("tokens_valid_after:%s", userID) }
+
+func (r *redisTokenRepo) SetTokensValidAfter(ctx context.Context, userID string, after time.Time, ttl time.Duration) error {
+	return r.client.Set(ctx, tokensValidAfterKey(userID), after.UnixMilli(), ttl).Err()
+}
+
+func (r *redisTokenRepo) TokensValidAfter(ctx context.Context, userID string) (time.Time, error) {
+	ms, err := r.client.Get(ctx, tokensValidAfterKey(userID)).Int64()
 	if err != nil {
 		if err == redis.Nil {
-			return "", nil
+			return time.Time{}, nil
 		}
-		return "", err
+		return time.Time{}, err
 	}
-	return otp, nil
-}
-
-func (r *redisTokenRepo) DeleteOTP(ctx context.Context, email string) error {
-	key := fmt.Sprintf("otp:%s", email)
-	return r.client.Del(ctx, key).Err()
+	return time.UnixMilli(ms), nil
 }

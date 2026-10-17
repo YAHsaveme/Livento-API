@@ -17,6 +17,9 @@ type fakeTenantRepo struct {
 	members     map[string]map[string]*domain.TenantMember
 	users       map[string]*domain.DirectoryUser
 	invitations map[string]*domain.WorkspaceInvitation
+	profiles    map[string]*domain.TenantProfile
+	audits      []*domain.AuditEvent
+	auditErr    error
 
 	createTenantErr     error
 	getTenantErr        error
@@ -46,7 +49,36 @@ func newFakeTenantRepo() *fakeTenantRepo {
 		members:     make(map[string]map[string]*domain.TenantMember),
 		users:       make(map[string]*domain.DirectoryUser),
 		invitations: make(map[string]*domain.WorkspaceInvitation),
+		profiles:    make(map[string]*domain.TenantProfile),
 	}
+}
+
+func (r *fakeTenantRepo) GetProfile(_ context.Context, tenantID string) (*domain.TenantProfile, error) {
+	return r.profiles[tenantID], nil
+}
+
+func (r *fakeTenantRepo) SaveProfileAudited(_ context.Context, p *domain.TenantProfile) (*domain.TenantProfile, error) {
+	r.profiles[p.TenantID] = p
+	r.audits = append(r.audits, &domain.AuditEvent{TenantID: p.TenantID, ActorUserID: p.UpdatedBy, Action: "profile.update"})
+	return p, nil
+}
+
+func (r *fakeTenantRepo) RecordAudit(_ context.Context, e *domain.AuditEvent) error {
+	if r.auditErr != nil {
+		return r.auditErr
+	}
+	r.audits = append(r.audits, e)
+	return nil
+}
+
+func (r *fakeTenantRepo) ListAuditEvents(_ context.Context, tenantID string, limit int, _ string) ([]*domain.AuditEvent, error) {
+	out := []*domain.AuditEvent{}
+	for _, e := range r.audits {
+		if e.TenantID == tenantID && len(out) < limit {
+			out = append(out, e)
+		}
+	}
+	return out, nil
 }
 
 func (r *fakeTenantRepo) CreateTenant(_ context.Context, tenant *domain.Tenant) error {

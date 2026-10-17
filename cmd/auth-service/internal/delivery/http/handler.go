@@ -39,9 +39,14 @@ func NewAuthHandler(r chi.Router, authUsecase domain.AuthUsecase, oauthCfg *oaut
 	// Login and register routes need strict rate limiting (e.g. 10 req/min/IP)
 	r.With(httprate.LimitByIP(10, 1*time.Minute)).Post("/register", handler.Register)
 	r.With(httprate.LimitByIP(10, 1*time.Minute)).Post("/login", handler.Login)
-	r.Post("/refresh", handler.Refresh)
+	r.With(httprate.LimitByIP(60, 1*time.Minute)).Post("/refresh", handler.Refresh)
 	r.Post("/revoke", handler.Revoke)
 	r.Post("/logout", handler.Logout)
+
+	// The signed-in user's own account (Bearer access token). Password change is the guessable one: tight limit.
+	r.With(httprate.LimitByIP(30, 1*time.Minute)).Get("/me", handler.GetMe)
+	r.With(httprate.LimitByIP(30, 1*time.Minute)).Patch("/me", handler.UpdateMe)
+	r.With(httprate.LimitByIP(5, 1*time.Minute)).Post("/me/password", handler.ChangePassword)
 
 	// Google OAuth2 endpoints
 	r.With(httprate.LimitByIP(10, 1*time.Minute)).Get("/google/login", handler.GoogleLogin)

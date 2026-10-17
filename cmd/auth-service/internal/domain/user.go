@@ -79,6 +79,7 @@ type UserRepository interface {
 	GetUserByID(ctx context.Context, id string) (*User, error)
 	ListWorkspaceAccess(ctx context.Context, userID string) ([]WorkspaceAccess, error)
 	UpdatePassword(ctx context.Context, id string, newPasswordHash string) error
+	UpdateFullName(ctx context.Context, id string, fullName string) error
 }
 
 // TokenRepository defines the data access contract for tokens.
@@ -87,9 +88,35 @@ type TokenRepository interface {
 	RevokeRefreshToken(ctx context.Context, tokenID string) error
 	IsRefreshTokenRevoked(ctx context.Context, tokenID string) (bool, error)
 
+	// StoreOTP replaces any pending OTP hash and resets its wrong-guess counter.
 	StoreOTP(ctx context.Context, email string, otp string, expiresAt time.Time) error
-	GetOTP(ctx context.Context, email string) (string, error)
-	DeleteOTP(ctx context.Context, email string) error
+	// ConsumeOTP atomically compares the stored hash and deletes it on a match. A mismatch counts as a wrong
+	// guess; after maxAttempts the OTP is deleted too. It never distinguishes "none" from "wrong" to the caller.
+	ConsumeOTP(ctx context.Context, email string, otpHash string, maxAttempts int) (bool, error)
+
+	// SetTokensValidAfter makes every refresh token issued before `after` unusable (all sessions of the user).
+	SetTokensValidAfter(ctx context.Context, userID string, after time.Time, ttl time.Duration) error
+	TokensValidAfter(ctx context.Context, userID string) (time.Time, error)
+}
+
+// MeResponse is the signed-in user's own account.
+type MeResponse struct {
+	ID          string    `json:"id"`
+	Email       string    `json:"email"`
+	FullName    string    `json:"full_name"`
+	HasPassword bool      `json:"has_password"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// ChangePasswordRequest is the payload of POST /me/password.
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// UpdateMeRequest is the payload of PATCH /me.
+type UpdateMeRequest struct {
+	FullName string `json:"full_name"`
 }
 
 // AuthUsecase defines the business logic contract for auth.
@@ -101,4 +128,8 @@ type AuthUsecase interface {
 	Revoke(ctx context.Context, refreshToken string) error
 	ForgotPassword(ctx context.Context, req *ForgotPasswordRequest) error
 	ResetPassword(ctx context.Context, req *ResetPasswordRequest) error
+	// Me* methods act on the user proven by a valid ACCESS token.
+	GetMe(ctx context.Context, accessToken string) (*MeResponse, error)
+	UpdateMe(ctx context.Context, accessToken string, req *UpdateMeRequest) (*MeResponse, error)
+	ChangePassword(ctx context.Context, accessToken string, req *ChangePasswordRequest) (*TokenResponse, error)
 }

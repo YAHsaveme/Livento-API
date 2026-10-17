@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"strings"
 	"time"
@@ -29,7 +30,12 @@ var (
 	ErrSigningKeyMissing  = errors.New("jwt signing key is not configured")
 	ErrInvalidOTP         = errors.New("invalid or expired OTP")
 	ErrUserNotFound       = errors.New("user not found")
+	ErrWrongPassword      = errors.New("current password is incorrect")
+	ErrPasswordUnchanged  = errors.New("new password must differ from the current one")
 )
+
+// maxOTPAttempts wrong guesses delete the OTP (the user must request a new one).
+const maxOTPAttempts = 5
 
 type authUsecase struct {
 	userRepo  domain.UserRepository
@@ -37,6 +43,9 @@ type authUsecase struct {
 	cfg       config.JWTConfig
 	oauthCfg  *oauth2.Config
 	mailer    mailer.Mailer
+	// async runs the mail send off the request path so the public forgot-password answer takes the same time
+	// whether or not the account exists (tests replace it with a synchronous call).
+	async func(func())
 }
 
 // NewAuthUsecase creates a new auth business logic layer.
@@ -47,6 +56,7 @@ func NewAuthUsecase(userRepo domain.UserRepository, tokenRepo domain.TokenReposi
 		cfg:       cfg,
 		oauthCfg:  oauthCfg,
 		mailer:    mailer,
+		async:     func(f func()) { go f() },
 	}
 }
 
@@ -177,6 +187,12 @@ func (u *authUsecase) Refresh(ctx context.Context, refreshToken string) (*domain
 		return nil, ErrInvalidToken
 	}
 
+	if revoked, err := u.issuedBeforeSessionReset(ctx, claims); err != nil {
+		return nil, err
+	} else if revoked {
+		return nil, ErrTokenRevoked
+	}
+
 	// Revoke the old refresh token (rotation)
 	if err := u.tokenRepo.RevokeRefreshToken(ctx, tokenID); err != nil {
 		if err.Error() == "token already revoked" {
@@ -270,6 +286,7 @@ func (u *authUsecase) generateTokenPair(ctx context.Context, user *domain.User) 
 		"sub":        user.ID,
 		"jti":        refreshID,
 		"iat":        now.Unix(),
+		"iat_ms":     now.UnixMilli(),
 		"exp":        refreshExp.Unix(),
 	}
 	u.addIdentityClaims(refreshClaims)
@@ -335,33 +352,56 @@ func (u *authUsecase) addIdentityClaims(claims jwt.MapClaims) {
 	}
 }
 
+// issuedBeforeSessionReset reports whether the refresh token predates the user's last "sign out everywhere"
+// (password change or reset). Tokens without iat_ms (issued before this existed) fall back to second precision.
+func (u *authUsecase) issuedBeforeSessionReset(ctx context.Context, claims jwt.MapClaims) (bool, error) {
+	userID, _ := claims["user_id"].(string)
+	validAfter, err := u.tokenRepo.TokensValidAfter(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	if validAfter.IsZero() {
+		return false, nil
+	}
+	issuedMs, ok := claims["iat_ms"].(float64)
+	if !ok {
+		iat, _ := claims["iat"].(float64)
+		issuedMs = iat * 1000
+	}
+	return int64(issuedMs) < validAfter.UnixMilli(), nil
+}
+
+// signOutEverywhere invalidates every refresh token issued before now.
+func (u *authUsecase) signOutEverywhere(ctx context.Context, userID string) error {
+	return u.tokenRepo.SetTokensValidAfter(ctx, userID, time.Now(), u.cfg.RefreshTTL+time.Hour)
+}
+
+// ForgotPassword never lets the caller tell whether the account exists: lookup, storage and send failures are
+// logged and swallowed, and the mail is sent off the request path.
 func (u *authUsecase) ForgotPassword(ctx context.Context, req *domain.ForgotPasswordRequest) error {
+	if strings.TrimSpace(u.cfg.Secret) == "" {
+		return ErrSigningKeyMissing // configuration error, identical for every email
+	}
 	user, err := u.userRepo.GetUserByEmail(ctx, req.Email)
 	if err != nil {
-		return err
+		slog.Error("forgot-password lookup failed", "error_kind", "user_lookup")
+		return nil
 	}
 	if user == nil {
-		// To prevent email enumeration, we do not return an error if the email is not found.
 		return nil
 	}
 
-	// Generate 6-digit OTP
-	max := big.NewInt(1000000)
-	n, err := rand.Int(rand.Reader, max)
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
 	if err != nil {
-		return err
+		slog.Error("forgot-password otp generation failed", "error_kind", "otp_generation")
+		return nil
 	}
 	otp := fmt.Sprintf("%06d", n.Int64())
-
-	// Store OTP in Redis with 5 minutes expiration
-	if strings.TrimSpace(u.cfg.Secret) == "" {
-		return ErrSigningKeyMissing
-	}
 	if err := u.tokenRepo.StoreOTP(ctx, user.Email, hashOTP(u.cfg.Secret, user.Email, otp), time.Now().Add(5*time.Minute)); err != nil {
-		return err
+		slog.Error("forgot-password otp store failed", "error_kind", "otp_store")
+		return nil
 	}
 
-	// Send Email
 	subject := "Livento - Quên mật khẩu"
 	body := fmt.Sprintf(`
 		<h2>Yêu cầu đặt lại mật khẩu</h2>
@@ -370,31 +410,32 @@ func (u *authUsecase) ForgotPassword(ctx context.Context, req *domain.ForgotPass
 		<p>Mã này sẽ hết hạn sau 5 phút.</p>
 		<p>Nếu bạn không yêu cầu, vui lòng bỏ qua email này.</p>
 	`, otp)
-
-	if err := u.mailer.SendEmail([]string{user.Email}, subject, body); err != nil {
-		return err
-	}
-
+	to := []string{user.Email}
+	u.async(func() {
+		if err := u.mailer.SendEmail(to, subject, body); err != nil {
+			slog.Error("forgot-password mail failed", "error_kind", "mail_send")
+		}
+	})
 	return nil
 }
 
 func (u *authUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswordRequest) error {
-	// Retrieve OTP from Redis
-	storedOTP, err := u.tokenRepo.GetOTP(ctx, req.Email)
+	if strings.TrimSpace(u.cfg.Secret) == "" {
+		return ErrSigningKeyMissing
+	}
+	// One atomic compare-and-delete: a code works once, and wrong guesses are counted per code.
+	ok, err := u.tokenRepo.ConsumeOTP(ctx, req.Email, hashOTP(u.cfg.Secret, req.Email, req.OTP), maxOTPAttempts)
 	if err != nil {
 		return err
 	}
-	if storedOTP == "" || !matchesOTP(storedOTP, u.cfg.Secret, req.Email, req.OTP) {
+	if !ok {
 		return ErrInvalidOTP
 	}
 
-	// Hash new password
 	hashed, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-
-	// Get user to update
 	user, err := u.userRepo.GetUserByEmail(ctx, req.Email)
 	if err != nil {
 		return err
@@ -402,14 +443,99 @@ func (u *authUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswo
 	if user == nil {
 		return ErrUserNotFound
 	}
-
-	// Update password
-	if err := u.userRepo.UpdatePassword(ctx, user.ID, string(hashed)); err != nil {
+	// Sessions first: if the password write then fails the user is only signed out, never left with old sessions.
+	if err := u.signOutEverywhere(ctx, user.ID); err != nil {
 		return err
 	}
+	return u.userRepo.UpdatePassword(ctx, user.ID, string(hashed))
+}
 
-	// Delete OTP after successful reset
-	_ = u.tokenRepo.DeleteOTP(ctx, req.Email)
+// accessUser returns the active user proven by a valid access token.
+func (u *authUsecase) accessUser(ctx context.Context, accessToken string) (*domain.User, error) {
+	if strings.TrimSpace(u.cfg.Secret) == "" {
+		return nil, ErrSigningKeyMissing
+	}
+	options := []jwt.ParserOption{jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()})}
+	if issuer := strings.TrimSpace(u.cfg.Issuer); issuer != "" {
+		options = append(options, jwt.WithIssuer(issuer))
+	}
+	if audience := strings.TrimSpace(u.cfg.Audience); audience != "" {
+		options = append(options, jwt.WithAudience(audience))
+	}
+	token, err := jwt.Parse(accessToken, func(*jwt.Token) (interface{}, error) { return []byte(u.cfg.Secret), nil }, options...)
+	if err != nil || !token.Valid {
+		return nil, ErrInvalidToken
+	}
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		return nil, ErrInvalidToken
+	}
+	if tokenType, _ := claims["token_type"].(string); tokenType != "access" {
+		return nil, ErrInvalidToken
+	}
+	userID, _ := claims["user_id"].(string)
+	user, err := u.userRepo.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, ErrInvalidToken
+	}
+	if !user.IsActive {
+		return nil, ErrAccountDisabled
+	}
+	return user, nil
+}
 
-	return nil
+func meOf(user *domain.User) *domain.MeResponse {
+	return &domain.MeResponse{
+		ID: user.ID, Email: user.Email, FullName: user.FullName,
+		HasPassword: user.PasswordHash != "", CreatedAt: user.CreatedAt,
+	}
+}
+
+func (u *authUsecase) GetMe(ctx context.Context, accessToken string) (*domain.MeResponse, error) {
+	user, err := u.accessUser(ctx, accessToken)
+	if err != nil {
+		return nil, err
+	}
+	return meOf(user), nil
+}
+
+func (u *authUsecase) UpdateMe(ctx context.Context, accessToken string, req *domain.UpdateMeRequest) (*domain.MeResponse, error) {
+	user, err := u.accessUser(ctx, accessToken)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.userRepo.UpdateFullName(ctx, user.ID, req.FullName); err != nil {
+		return nil, err
+	}
+	user.FullName = req.FullName
+	return meOf(user), nil
+}
+
+// ChangePassword needs the current password, signs every other session out, and returns a fresh token pair so
+// the caller's own session continues.
+func (u *authUsecase) ChangePassword(ctx context.Context, accessToken string, req *domain.ChangePasswordRequest) (*domain.TokenResponse, error) {
+	user, err := u.accessUser(ctx, accessToken)
+	if err != nil {
+		return nil, err
+	}
+	if user.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.CurrentPassword)) != nil {
+		return nil, ErrWrongPassword
+	}
+	if req.NewPassword == req.CurrentPassword {
+		return nil, ErrPasswordUnchanged
+	}
+	hashed, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.signOutEverywhere(ctx, user.ID); err != nil {
+		return nil, err
+	}
+	if err := u.userRepo.UpdatePassword(ctx, user.ID, string(hashed)); err != nil {
+		return nil, err
+	}
+	return u.generateTokenPair(ctx, user)
 }

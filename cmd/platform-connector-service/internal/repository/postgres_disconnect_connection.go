@@ -35,11 +35,28 @@ func (r *postgresPlatformRepo) disconnectConnection(ctx context.Context, tenantI
 	if err != nil {
 		return err
 	}
+	// A Page that a session is preparing or running on must not disappear under it. The connection row is locked
+	// above; a session that starts later sees the disconnected status.
+	var inUse bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM stream_sessions WHERE tenant_id=$1 AND platform_connection_id=$2
+ AND status IN ('preparing','ready','live','paused','ending'))`, tenantID, connectionID).Scan(&inUse)
+	if err != nil {
+		return err
+	}
+	if inUse {
+		return domain.ErrConnectionInUse
+	}
 	_, err = tx.Exec(ctx, `UPDATE platform_connections SET status='disconnected',tiktok_shop_seller_id=NULL,
  access_token=NULL,refresh_token=NULL,access_token_ciphertext=NULL,refresh_token_ciphertext=NULL,credential_key_id=NULL,updated_at=clock_timestamp()
  WHERE tenant_id=$1 AND id=$2`, tenantID, connectionID)
 	if err != nil {
 		return err
+	}
+	if actor := domain.ActorFrom(ctx); actor != "" {
+		if _, err = tx.Exec(ctx, `INSERT INTO tenant_audit_events (tenant_id, actor_user_id, action, target_type, target_id)
+ VALUES ($1,$2,'platform.disconnect','platform_connection',$3)`, tenantID, actor, connectionID); err != nil {
+			return err
+		}
 	}
 	if seller != "" {
 		_, err = tx.Exec(ctx, `DELETE FROM tiktok_shop_seller_grants g WHERE tenant_id=$1 AND seller_open_id=$2

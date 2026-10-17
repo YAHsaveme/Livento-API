@@ -21,6 +21,9 @@ type fakeAuthUsecase struct {
 	revokeFn         func(context.Context, string) error
 	forgotPasswordFn func(context.Context, *domain.ForgotPasswordRequest) error
 	resetPasswordFn  func(context.Context, *domain.ResetPasswordRequest) error
+	getMeFn          func(context.Context, string) (*domain.MeResponse, error)
+	updateMeFn       func(context.Context, string, *domain.UpdateMeRequest) (*domain.MeResponse, error)
+	changePasswordFn func(context.Context, string, *domain.ChangePasswordRequest) (*domain.TokenResponse, error)
 }
 
 func (f *fakeAuthUsecase) Register(ctx context.Context, req *domain.RegisterRequest) (*domain.User, error) {
@@ -49,6 +52,18 @@ func (f *fakeAuthUsecase) ForgotPassword(ctx context.Context, req *domain.Forgot
 
 func (f *fakeAuthUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswordRequest) error {
 	return f.resetPasswordFn(ctx, req)
+}
+
+func (f *fakeAuthUsecase) GetMe(ctx context.Context, token string) (*domain.MeResponse, error) {
+	return f.getMeFn(ctx, token)
+}
+
+func (f *fakeAuthUsecase) UpdateMe(ctx context.Context, token string, req *domain.UpdateMeRequest) (*domain.MeResponse, error) {
+	return f.updateMeFn(ctx, token, req)
+}
+
+func (f *fakeAuthUsecase) ChangePassword(ctx context.Context, token string, req *domain.ChangePasswordRequest) (*domain.TokenResponse, error) {
+	return f.changePasswordFn(ctx, token, req)
 }
 
 func TestRegisterHTTP(t *testing.T) {

@@ -94,8 +94,21 @@ func (r *redisTokenRepo) ConsumeOTP(ctx context.Context, email string, otpHash s
 
 func tokensValidAfterKey(userID string) string { return fmt.Sprintf("tokens_valid_after:%s", userID) }
 
+// setValidAfterScript only ever moves the cutoff forward: a slow request holding an older instant cannot lower it
+// after a later sign-out-everywhere was recorded.
+var setValidAfterScript = redis.NewScript(`
+local current = tonumber(redis.call('GET', KEYS[1]))
+local wanted = tonumber(ARGV[1])
+if current == nil or wanted > current then
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+  return 1
+end
+redis.call('PEXPIRE', KEYS[1], ARGV[2])
+return 0
+`)
+
 func (r *redisTokenRepo) SetTokensValidAfter(ctx context.Context, userID string, after time.Time, ttl time.Duration) error {
-	return r.client.Set(ctx, tokensValidAfterKey(userID), after.UnixMilli(), ttl).Err()
+	return setValidAfterScript.Run(ctx, r.client, []string{tokensValidAfterKey(userID)}, after.UnixMilli(), ttl.Milliseconds()).Err()
 }
 
 func (r *redisTokenRepo) TokensValidAfter(ctx context.Context, userID string) (time.Time, error) {

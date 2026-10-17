@@ -27,7 +27,11 @@ behind `VITE_ACCOUNT_SETTINGS_ENABLED`.
   the second-precision `iat`). Access tokens stay valid until they expire (short TTL). If Redis is down, `/refresh`
   fails closed (500), and a password change or reset fails before the password is written. `/refresh` re-checks the
   cutoff AFTER issuing the new token and revokes it if the cutoff appeared meanwhile, so a refresh racing with a
-  password change cannot mint a token that outlives the sign-out.
+  password change cannot mint a token that outlives the sign-out. The cutoff only moves forward (Redis script), is
+  inclusive (a token issued in the same millisecond is refused), is set before AND after the password write, and
+  `login` re-reads the password hash after minting, so a login that verified the old password while a reset landed
+  is refused and its token revoked. The caller of `POST /me/password` waits 2 ms so its fresh session is strictly
+  newer than the cutoff.
 * `/refresh` gets a per-IP limit of 60/min.
 
 ## Data

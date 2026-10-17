@@ -94,3 +94,18 @@ func TestTokensValidAfterRoundTrip(t *testing.T) {
 		t.Fatalf("round trip: %v != %v", got, at)
 	}
 }
+
+func TestTokensValidAfterNeverMovesBackwards(t *testing.T) {
+	ctx := context.Background()
+	repo, _ := newOTPRepo(t)
+	later := time.UnixMilli(2_000_000)
+	_ = repo.SetTokensValidAfter(ctx, "u1", later, time.Hour)
+	_ = repo.SetTokensValidAfter(ctx, "u1", later.Add(-5*time.Second), time.Hour)
+	if got, _ := repo.TokensValidAfter(ctx, "u1"); !got.Equal(later) {
+		t.Fatalf("a slower, older request lowered the cutoff: %v", got)
+	}
+	_ = repo.SetTokensValidAfter(ctx, "u1", later.Add(time.Second), time.Hour)
+	if got, _ := repo.TokensValidAfter(ctx, "u1"); !got.Equal(later.Add(time.Second)) {
+		t.Fatalf("a newer cutoff must replace it: %v", got)
+	}
+}

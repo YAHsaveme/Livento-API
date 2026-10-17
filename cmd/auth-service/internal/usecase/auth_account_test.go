@@ -252,3 +252,47 @@ func TestForgotPasswordDoesTheSameSynchronousWorkForEveryEmail(t *testing.T) {
 		t.Fatalf("the detached work stores the OTP and sends the mail: %d %d", len(repo.otps), len(mail.sentTo))
 	}
 }
+
+// A login that verified the OLD password while a reset landed must not leave a session behind.
+func TestLoginRacingWithAPasswordResetLeavesNoSession(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeAuthRepo()
+	uc := newSyncUsecase(repo, &fakeMailer{})
+	if _, err := uc.Register(ctx, &domain.RegisterRequest{Email: "user@example.com", Password: accountPassword}); err != nil {
+		t.Fatal(err)
+	}
+	id := repo.usersByEmail["user@example.com"].ID
+	repo.onStoreRefresh = func() { // the reset's password write lands while the token is being stored
+		changed := *repo.usersByID[id]
+		changed.PasswordHash = "new-hash"
+		repo.usersByID[id] = &changed
+		repo.onStoreRefresh = nil
+	}
+	pair, err := uc.Login(ctx, &domain.AuthRequest{Email: "user@example.com", Password: accountPassword})
+	if !errors.Is(err, ErrInvalidCredentials) || pair != nil {
+		t.Fatalf("a login overtaken by a password change must be refused: %v", err)
+	}
+	for id, rec := range repo.refreshTokens {
+		if !rec.revoked {
+			t.Fatalf("the token minted during the race must be revoked: %s", id)
+		}
+	}
+}
+
+func TestSessionCutoffIsInclusiveAndOnlyMovesForward(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeAuthRepo()
+	uc := newSyncUsecase(repo, &fakeMailer{})
+	at := time.UnixMilli(2_000_000)
+	_ = repo.SetTokensValidAfter(ctx, "u", at, time.Hour)
+	_ = repo.SetTokensValidAfter(ctx, "u", at.Add(-time.Second), time.Hour) // a slower, older request
+	if got, _ := repo.TokensValidAfter(ctx, "u"); !got.Equal(at) {
+		t.Fatalf("the cutoff moved backwards: %v", got)
+	}
+	for ms, wantRevoked := range map[float64]bool{1_999_999: true, 2_000_000: true, 2_000_001: false} {
+		got, err := uc.issuedBeforeSessionReset(ctx, map[string]any{"user_id": "u", "iat_ms": ms})
+		if err != nil || got != wantRevoked {
+			t.Fatalf("iat_ms=%v revoked=%v want %v (%v)", ms, got, wantRevoked, err)
+		}
+	}
+}

@@ -182,7 +182,9 @@ func (r *fakeAuthRepo) SetTokensValidAfter(_ context.Context, userID string, aft
 	if r.validAfterErr != nil {
 		return r.validAfterErr
 	}
-	r.validAfter[userID] = after
+	if after.After(r.validAfter[userID]) {
+		r.validAfter[userID] = after
+	}
 	return nil
 }
 

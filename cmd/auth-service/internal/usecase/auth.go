@@ -108,7 +108,22 @@ func (u *authUsecase) Login(ctx context.Context, req *domain.AuthRequest) (*doma
 		return nil, ErrInvalidCredentials
 	}
 
-	return u.generateTokenPair(ctx, user)
+	pair, err := u.generateTokenPair(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	// A reset/change that landed while this login was verifying the OLD password must not leave a session behind.
+	// The password is written before the final cutoff, so either this re-read sees the new hash (refuse and revoke),
+	// or the cutoff is set after this token's iat and covers it.
+	current, err := u.userRepo.GetUserByID(ctx, user.ID)
+	if err != nil || current == nil || current.PasswordHash != user.PasswordHash {
+		u.revokeIssued(ctx, pair.RefreshToken)
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrInvalidCredentials
+	}
+	return pair, nil
 }
 
 func (u *authUsecase) GoogleLogin(ctx context.Context, code string) (*domain.TokenResponse, error) {
@@ -394,12 +409,13 @@ func (u *authUsecase) issuedBeforeSessionReset(ctx context.Context, claims jwt.M
 		iat, _ := claims["iat"].(float64)
 		issuedMs = iat * 1000
 	}
-	return int64(issuedMs) < validAfter.UnixMilli(), nil
+	return int64(issuedMs) <= validAfter.UnixMilli(), nil
 }
 
-// signOutEverywhere invalidates every refresh token issued before now.
-func (u *authUsecase) signOutEverywhere(ctx context.Context, userID string) error {
-	return u.tokenRepo.SetTokensValidAfter(ctx, userID, time.Now(), u.cfg.RefreshTTL+time.Hour)
+// signOutEverywhere invalidates every refresh token issued up to and including now (the cutoff only moves forward).
+func (u *authUsecase) signOutEverywhere(ctx context.Context, userID string) (time.Time, error) {
+	at := time.Now()
+	return at, u.tokenRepo.SetTokensValidAfter(ctx, userID, at, u.cfg.RefreshTTL+time.Hour)
 }
 
 // ForgotPassword never lets the caller tell whether the account exists: lookup, storage and send failures are
@@ -473,10 +489,15 @@ func (u *authUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswo
 		return ErrUserNotFound
 	}
 	// Sessions first: if the password write then fails the user is only signed out, never left with old sessions.
-	if err := u.signOutEverywhere(ctx, user.ID); err != nil {
+	if _, err := u.signOutEverywhere(ctx, user.ID); err != nil {
 		return err
 	}
-	return u.userRepo.UpdatePassword(ctx, user.ID, string(hashed))
+	if err := u.userRepo.UpdatePassword(ctx, user.ID, string(hashed)); err != nil {
+		return err
+	}
+	// And again after the write, which also covers a login that verified the old password before it (see Login).
+	_, err = u.signOutEverywhere(ctx, user.ID)
+	return err
 }
 
 // accessUser returns the active user proven by a valid access token.
@@ -560,11 +581,17 @@ func (u *authUsecase) ChangePassword(ctx context.Context, accessToken string, re
 	if err != nil {
 		return nil, err
 	}
-	if err := u.signOutEverywhere(ctx, user.ID); err != nil {
+	if _, err := u.signOutEverywhere(ctx, user.ID); err != nil {
 		return nil, err
 	}
 	if err := u.userRepo.UpdatePassword(ctx, user.ID, string(hashed)); err != nil {
 		return nil, err
 	}
+	cutoff, err := u.signOutEverywhere(ctx, user.ID) // after the write, see ResetPassword
+	if err != nil {
+		return nil, err
+	}
+	// The caller's own fresh session must be issued strictly after the cutoff (the cutoff is inclusive).
+	time.Sleep(time.Until(cutoff.Add(2 * time.Millisecond)))
 	return u.generateTokenPair(ctx, user)
 }

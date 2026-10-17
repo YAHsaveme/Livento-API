@@ -282,3 +282,15 @@ func TestRevokingNothingWritesNoAuditEvent(t *testing.T) {
 		t.Fatalf("exactly one event for the one real revocation, got %d", events())
 	}
 }
+
+func TestRenamingAWorkspaceThatIsGoneWritesNoAuditEvent(t *testing.T) {
+	e := newProfileEnv(t)
+	gone := &domain.Tenant{ID: uuid.NewString(), Name: "X", Slug: "x-" + uuid.NewString(), Config: map[string]interface{}{}}
+	ctx := domain.WithAudit(context.Background(), &domain.AuditEvent{TenantID: gone.ID, ActorUserID: e.user, Action: "workspace.rename", TargetType: "tenant", TargetID: gone.ID, ChangedFields: []string{"name"}})
+	if err := e.repo.UpdateTenant(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1`, gone.ID); n != 0 {
+		t.Fatalf("no event for a rename that changed nothing, got %d", n)
+	}
+}

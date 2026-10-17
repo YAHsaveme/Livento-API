@@ -122,8 +122,8 @@ func (r *postgresTenantRepo) UpdateTenant(ctx context.Context, tenant *domain.Te
 		WHERE id = $5`
 
 	return r.audited(ctx, func(q queryer) error {
-		_, err := q.Exec(ctx, query, tenant.Name, tenant.Slug, tenant.Config, time.Now().UTC(), tenant.ID)
-		return err
+		tag, err := q.Exec(ctx, query, tenant.Name, tenant.Slug, tenant.Config, time.Now().UTC(), tenant.ID)
+		return noEffectIfNoRows(tag, err) // a workspace deleted meanwhile: nothing changed, so no rename event
 	})
 }
 

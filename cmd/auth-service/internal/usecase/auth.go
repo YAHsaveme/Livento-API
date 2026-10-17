@@ -584,8 +584,14 @@ func (u *authUsecase) ChangePassword(ctx context.Context, accessToken string, re
 	if _, err := u.signOutEverywhere(ctx, user.ID); err != nil {
 		return nil, err
 	}
-	if err := u.userRepo.UpdatePassword(ctx, user.ID, string(hashed)); err != nil {
+	// Compare-and-set against the hash that was just verified: if a reset completed meanwhile, this stale change
+	// must not overwrite it.
+	applied, err := u.userRepo.UpdatePasswordIf(ctx, user.ID, user.PasswordHash, string(hashed))
+	if err != nil {
 		return nil, err
+	}
+	if !applied {
+		return nil, ErrWrongPassword
 	}
 	cutoff, err := u.signOutEverywhere(ctx, user.ID) // after the write, see ResetPassword
 	if err != nil {

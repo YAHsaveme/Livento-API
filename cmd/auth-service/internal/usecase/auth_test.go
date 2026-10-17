@@ -21,17 +21,18 @@ type fakeAuthRepo struct {
 	validAfter      map[string]time.Time
 	workspaceAccess map[string][]domain.WorkspaceAccess
 
-	createErr        error
-	getByEmailErr    error
-	getByIDErr       error
-	updatePassErr    error
-	storeRefreshErr  error
-	revokeRefreshErr error
-	isRevokedErr     error
-	storeOTPErr      error
-	getOTPErr        error
-	validAfterErr    error
-	onStoreRefresh   func()
+	createErr            error
+	getByEmailErr        error
+	getByIDErr           error
+	updatePassErr        error
+	storeRefreshErr      error
+	revokeRefreshErr     error
+	isRevokedErr         error
+	storeOTPErr          error
+	getOTPErr            error
+	validAfterErr        error
+	onStoreRefresh       func()
+	beforeUpdatePassword func()
 }
 
 type refreshTokenRecord struct {
@@ -190,6 +191,22 @@ func (r *fakeAuthRepo) SetTokensValidAfter(_ context.Context, userID string, aft
 
 func (r *fakeAuthRepo) TokensValidAfter(_ context.Context, userID string) (time.Time, error) {
 	return r.validAfter[userID], nil
+}
+
+func (r *fakeAuthRepo) UpdatePasswordIf(_ context.Context, id string, oldHash, newHash string) (bool, error) {
+	if r.beforeUpdatePassword != nil {
+		r.beforeUpdatePassword()
+	}
+	if r.updatePassErr != nil {
+		return false, r.updatePassErr
+	}
+	user := r.usersByID[id]
+	if user == nil || user.PasswordHash != oldHash {
+		return false, nil
+	}
+	user.PasswordHash = newHash
+	user.UpdatedAt = time.Now().UTC()
+	return true, nil
 }
 
 func (r *fakeAuthRepo) UpdateFullName(_ context.Context, id string, fullName string) error {

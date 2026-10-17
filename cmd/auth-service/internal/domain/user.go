@@ -80,6 +80,9 @@ type UserRepository interface {
 	ListWorkspaceAccess(ctx context.Context, userID string) ([]WorkspaceAccess, error)
 	UpdatePassword(ctx context.Context, id string, newPasswordHash string) error
 	UpdateFullName(ctx context.Context, id string, fullName string) error
+	// UpdatePasswordIf is a compare-and-set: it writes only while the stored hash still equals oldHash, so a change
+	// verified against an old read can never overwrite a reset that completed meanwhile. false = not applied.
+	UpdatePasswordIf(ctx context.Context, id string, oldHash, newHash string) (bool, error)
 }
 
 // TokenRepository defines the data access contract for tokens.

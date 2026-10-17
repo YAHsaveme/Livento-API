@@ -296,3 +296,31 @@ func TestSessionCutoffIsInclusiveAndOnlyMovesForward(t *testing.T) {
 		}
 	}
 }
+
+// A change verified against an old read must not overwrite a reset that completed while its bcrypt was running.
+func TestStaleChangePasswordCannotOverwriteAReset(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeAuthRepo()
+	uc := newSyncUsecase(repo, &fakeMailer{})
+	tokens := registerAndLogin(t, uc, "user@example.com")
+	user := repo.usersByEmail["user@example.com"]
+	repo.otps["user@example.com"] = hashOTP(testJWTConfig().Secret, "user@example.com", "123456")
+	repo.onStoreRefresh = nil
+	// the victim's reset completes between the stale change's verification and its write: simulate by resetting
+	// right before the change reaches the database write
+	resetDone := false
+	repo.beforeUpdatePassword = func() {
+		if resetDone {
+			return
+		}
+		resetDone = true
+		user.PasswordHash = "hash-from-the-victims-reset"
+	}
+	_, err := uc.ChangePassword(ctx, tokens.AccessToken, &domain.ChangePasswordRequest{CurrentPassword: accountPassword, NewPassword: "Attacker-password-1"})
+	if !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("the stale change must be refused: %v", err)
+	}
+	if user.PasswordHash != "hash-from-the-victims-reset" {
+		t.Fatal("the victim's reset was overwritten")
+	}
+}

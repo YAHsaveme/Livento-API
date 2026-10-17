@@ -609,3 +609,20 @@ func TestTheReconcileFenceIsSetByBeginReconcileAndNeverCleared(t *testing.T) {
 		t.Fatalf("the application refuses rejected after a reconcile too: %v", err)
 	}
 }
+
+// A writer that only records the event (an old replica during a rolling deploy) still sets the fence.
+func TestARawReconcileEventSetsTheFenceAndBlocksRejection(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	cmd, _, _ := e.repo.CreateCreditCommand(ctx, e.tenant, 60_000, "raw event", operatorSubject)
+	if _, err := e.repo.BeginDispatch(ctx, cmd.ID, operatorSubject); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`INSERT INTO platform_admin_credit_command_events (command_id, operator, event) VALUES ($1::uuid, 'old-replica', 'reconcile_requested')`, cmd.ID)
+	if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE id = $1::uuid AND reconcile_requested_at IS NOT NULL`, cmd.ID); n != 1 {
+		t.Fatal("the event insert must set the fence")
+	}
+	if _, err := e.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = 'rejected' WHERE id = $1::uuid`, cmd.ID); err == nil {
+		t.Fatal("rejection must be refused after a raw reconcile event")
+	}
+}

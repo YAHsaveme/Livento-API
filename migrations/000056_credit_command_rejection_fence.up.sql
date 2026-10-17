@@ -50,3 +50,16 @@ BEGIN
  END IF;
  RETURN NEW;
 END; $$;
+
+-- Version-independent fence: whoever records a 'reconcile_requested' event (an old replica during a rolling
+-- deploy, a manual insert) sets the fence in the same transaction. The UPDATE takes the same row lock, so a
+-- blocked closing UPDATE is re-evaluated against it. BeginReconcile also sets it explicitly (same value rule).
+CREATE OR REPLACE FUNCTION platform_admin_credit_command_event_fence() RETURNS trigger
+ LANGUAGE plpgsql AS $$
+BEGIN
+ UPDATE platform_admin_credit_commands SET reconcile_requested_at = COALESCE(reconcile_requested_at, now())
+  WHERE id = NEW.command_id;
+ RETURN NULL;
+END; $$;
+CREATE TRIGGER platform_admin_credit_command_events_fence AFTER INSERT ON platform_admin_credit_command_events
+ FOR EACH ROW WHEN (NEW.event = 'reconcile_requested') EXECUTE FUNCTION platform_admin_credit_command_event_fence();

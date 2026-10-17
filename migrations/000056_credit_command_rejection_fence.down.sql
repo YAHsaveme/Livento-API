@@ -18,5 +18,7 @@ BEGIN
  END IF;
  RETURN NEW;
 END; $$;
+DROP TRIGGER IF EXISTS platform_admin_credit_command_events_fence ON platform_admin_credit_command_events;
+DROP FUNCTION IF EXISTS platform_admin_credit_command_event_fence();
 -- the trigger function above no longer refers to the column; drop it last
 ALTER TABLE platform_admin_credit_commands DROP COLUMN IF EXISTS reconcile_requested_at;

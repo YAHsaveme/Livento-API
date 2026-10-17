@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 305f4c2a8b3661d13b4dce6299a70a1df6c472db
+  CANDIDATE_SHA: 6d1548cb2bdd3d2eabfa8f084670298f2dc7b1b5
 
 jobs:
 
@@ -460,7 +460,7 @@ jobs:
 
 
   postgres-usage-suite:
-    name: PostgreSQL Suite (usage-service Live Credit) with migration chain 55 + customer-service settlement suite
+    name: PostgreSQL Suite (usage-service Live Credit) with migration chain 56 + customer-service settlement suite
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
@@ -533,7 +533,7 @@ jobs:
             printf 'LIVENTO_018_TEST_APP_DATABASE_URL=postgres://l018_app:%s@127.0.0.1:%s/livento_018_test?sslmode=disable\n' "$a18pw" "$port"
           } >> "$GITHUB_ENV"
 
-      - name: Apply the full migration chain to version 55 (up, down 1 -> 54, up 1 -> 55) and the runbook grants
+      - name: Apply the full migration chain to version 56 (up, down 1 -> 55, up 1 -> 56) and the runbook grants
         shell: bash
         run: |
           set -euo pipefail
@@ -543,11 +543,11 @@ jobs:
           check() {
             url="$1"
             "$m" -path ./migrations -database "$url" up
-            test "$(ver "$url")" = "55"
+            test "$(ver "$url")" = "56"
             "$m" -path ./migrations -database "$url" down 1
-            test "$(ver "$url")" = "54"
-            "$m" -path ./migrations -database "$url" up 1
             test "$(ver "$url")" = "55"
+            "$m" -path ./migrations -database "$url" up 1
+            test "$(ver "$url")" = "56"
           }
           check "${P0_FB_018_BASE_URL}/livento_018_chain?sslmode=disable"
           check "${P0_FB_018_BASE_URL}/livento_m3_test?sslmode=disable"

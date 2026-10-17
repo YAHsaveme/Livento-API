@@ -66,11 +66,12 @@ func isolatedTikTokRepository(t *testing.T) *postgresPlatformRepo {
    access_token TEXT, refresh_token TEXT, access_token_ciphertext BYTEA, refresh_token_ciphertext BYTEA,
    credential_key_id TEXT, credential_version INTEGER DEFAULT 1, token_expires_at TIMESTAMPTZ, refresh_expires_at TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
    UNIQUE(tenant_id, id), UNIQUE(tenant_id,platform,external_account_id));
+  CREATE TABLE stream_sessions (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID NOT NULL, platform_connection_id UUID, status TEXT NOT NULL);
   CREATE FUNCTION set_updated_at() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at = CURRENT_TIMESTAMP; RETURN NEW; END $$;`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"000006_tiktok_oauth_webhooks.up.sql", "000033_platform_webhook_durable_processing.up.sql", "000035_platform_oauth_one_time_states.up.sql", "000036_tiktok_publication_ledger.up.sql", "000037_tiktok_publication_webhooks.up.sql", "000038_tiktok_publication_reconciliation.up.sql", "000039_tiktok_shop_seller_grants.up.sql"} {
+	for _, name := range []string{"000006_tiktok_oauth_webhooks.up.sql", "000033_platform_webhook_durable_processing.up.sql", "000035_platform_oauth_one_time_states.up.sql", "000036_tiktok_publication_ledger.up.sql", "000037_tiktok_publication_webhooks.up.sql", "000038_tiktok_publication_reconciliation.up.sql", "000039_tiktok_shop_seller_grants.up.sql", "000057_tenant_profile_audit.up.sql"} {
 		sql, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "migrations", name))
 		if err != nil {
 			t.Fatal(err)

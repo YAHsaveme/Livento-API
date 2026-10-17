@@ -1115,7 +1115,9 @@ paths:
     post:
       tags: [Auth]
       summary: Request password reset OTP
-      description: Requires SMTP configuration for successful mail delivery.
+      description: |
+        Always answers 200 with the same body, whether or not the account exists, and even when the mail provider or
+        the OTP store fails (the failure is logged, never returned). Requires SMTP configuration for delivery.
       requestBody:
         required: true
         content:
@@ -1125,8 +1127,6 @@ paths:
       responses:
         "200":
           description: Request accepted
-        "500":
-          description: Mailer or OTP store error
   /api/v1/auth/reset-password:
     post:
       tags: [Auth]
@@ -1139,9 +1139,181 @@ paths:
               $ref: "#/components/schemas/ResetPasswordRequest"
       responses:
         "200":
-          description: Password reset
+          description: Password reset. Every session of the user is signed out (refresh tokens issued before are refused).
+        "401":
+          description: Invalid, expired or already used OTP. A code is deleted after 5 wrong guesses or one success.
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: The signed-in user's own account
+      security: [{ bearerAuth: [] }]
+      responses:
+        "200":
+          description: Account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
+        "401":
+          description: Missing, invalid or expired access token (a refresh token is not accepted)
+    patch:
+      tags: [Auth]
+      summary: Change the display name
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [full_name]
+              properties:
+                full_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+      responses:
+        "200":
+          description: Updated account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeResponse"
         "400":
-          description: Invalid or expired OTP
+          description: Invalid name or unknown field
+        "401":
+          description: Missing or invalid access token
+  /api/v1/auth/me/password:
+    post:
+      tags: [Auth]
+      summary: Change the password while signed in
+      description: |
+        Needs the current password (5 attempts per minute per IP). Signs every other session out: refresh tokens
+        issued before the change are refused. Returns a fresh token pair so the caller's own session continues
+        (web clients get the refresh token as the cookie, like login). An account without a password (Google only)
+        gets 401 WRONG_PASSWORD.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password, new_password]
+              properties:
+                current_password:
+                  type: string
+                new_password:
+                  type: string
+      responses:
+        "200":
+          description: Password changed, fresh tokens
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "400":
+          description: Weak new password, or the same as the current one
+        "401":
+          description: Invalid access token, or WRONG_PASSWORD
+        "429":
+          description: Rate limited
+  /api/v1/tenants/workspaces/{tenantID}/profile:
+    get:
+      tags: [Workspaces]
+      summary: Business profile of the workspace (any member)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: tenantID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Profile (all fields empty when never saved)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantProfile"
+        "403":
+          description: Not a member
+    put:
+      tags: [Workspaces]
+      summary: Replace the editable business fields (owner or admin)
+      description: Empty string clears a field. Unknown fields are refused. One audit event names only the fields that changed.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: tenantID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                legal_name: { type: string, maxLength: 200 }
+                tax_id: { type: string, description: "10 digits, or 10 digits-3 digits" }
+                phone: { type: string, description: "Vietnamese number: 0xxxxxxxxx or +84xxxxxxxxx" }
+                address: { type: string, maxLength: 500 }
+                contact_email: { type: string, format: email }
+      responses:
+        "200":
+          description: Saved profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantProfile"
+        "400":
+          description: Invalid field (message names the field)
+        "403":
+          description: Not an owner or admin
+  /api/v1/tenants/workspaces/{tenantID}/audit-events:
+    get:
+      tags: [Workspaces]
+      summary: Tenant audit trail, newest first (owner or admin)
+      description: |
+        Append-only. Records profile.update, workspace.rename, member.add/role_update/remove, invitation.create/revoke/accept,
+        ownership.transfer and platform.disconnect, each in the same transaction as the change. Fields are named, never their values.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: tenantID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 200 } }
+        - { name: before, in: query, description: "id of the last event of the previous page", schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  events:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TenantAuditEvent"
+        "400":
+          description: Malformed cursor
+        "403":
+          description: Not an owner or admin
+  /api/v1/workspaces/{tenantID}/platforms/{platform}/connections/{connectionID}:
+    delete:
+      tags: [Platforms]
+      summary: Disconnect a Page / account (owner or admin)
+      description: |
+        Refused with 409 PAGE_IN_USE while a session of the workspace on this connection is preparing, ready, live,
+        paused or ending. Reconnecting runs the OAuth flow again and reactivates the connection.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: tenantID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: platform, in: path, required: true, schema: { type: string } }
+        - { name: connectionID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204":
+          description: Disconnected (audited as platform.disconnect)
+        "404":
+          description: Connection not found
+        "409":
+          description: PAGE_IN_USE
   /api/v1/auth/google/login:
     get:
       tags: [Auth]
@@ -4943,6 +5115,37 @@ components:
           example: "123456"
         new_password:
           type: string
+    MeResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        full_name: { type: string }
+        has_password: { type: boolean }
+        created_at: { type: string, format: date-time }
+    TenantProfile:
+      type: object
+      properties:
+        tenant_id: { type: string, format: uuid }
+        legal_name: { type: string }
+        tax_id: { type: string }
+        phone: { type: string }
+        address: { type: string }
+        contact_email: { type: string }
+        logo_url: { type: string, nullable: true }
+        updated_by: { type: string }
+        updated_at: { type: string, format: date-time }
+    TenantAuditEvent:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        actor_user_id: { type: string }
+        action: { type: string, example: profile.update }
+        target_type: { type: string }
+        target_id: { type: string }
+        changed_fields: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
     TokenResponse:
       type: object
       properties:

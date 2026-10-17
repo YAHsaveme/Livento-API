@@ -44,6 +44,9 @@ func (h *TenantHandler) RegisterRoutes(r chi.Router) {
 			r.Put("/", h.UpdateWorkspace)
 			r.Delete("/", h.DeleteWorkspace)
 			r.Post("/ownership/transfer", h.TransferOwnership)
+			r.Get("/profile", h.GetProfile)
+			r.Put("/profile", h.UpdateProfile)
+			r.Get("/audit-events", h.ListAuditEvents)
 
 			// Member management
 			r.Route("/members", func(r chi.Router) {
@@ -304,6 +307,8 @@ func (h *TenantHandler) handleError(w http.ResponseWriter, r *http.Request, err 
 		response.Error(w, r, http.StatusConflict, "CONFLICT", err.Error())
 	case errors.Is(err, usecase.ErrCannotRemoveOwner):
 		response.Error(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
+	case errors.Is(err, usecase.ErrInvalidProfile):
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 	case errors.Is(err, usecase.ErrInvalidRole):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 	case errors.Is(err, usecase.ErrInvalidInvitation):

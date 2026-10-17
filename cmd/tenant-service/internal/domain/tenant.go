@@ -109,6 +109,40 @@ type TransferOwnershipRequest struct {
 	TargetUserID string `json:"target_user_id" validate:"required"`
 }
 
+// TenantProfile is the business profile of a tenant. Empty strings mean "not set".
+type TenantProfile struct {
+	TenantID     string    `json:"tenant_id"`
+	LegalName    string    `json:"legal_name"`
+	TaxID        string    `json:"tax_id"`
+	Phone        string    `json:"phone"`
+	Address      string    `json:"address"`
+	ContactEmail string    `json:"contact_email"`
+	LogoURL      *string   `json:"logo_url"`
+	UpdatedBy    string    `json:"updated_by,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// UpdateProfileRequest replaces the editable business fields (an empty value clears the field).
+type UpdateProfileRequest struct {
+	LegalName    string `json:"legal_name"`
+	TaxID        string `json:"tax_id"`
+	Phone        string `json:"phone"`
+	Address      string `json:"address"`
+	ContactEmail string `json:"contact_email"`
+}
+
+// AuditEvent is one append-only record of a tenant-level change. ChangedFields names fields, never values.
+type AuditEvent struct {
+	ID            string    `json:"id"`
+	TenantID      string    `json:"tenant_id"`
+	ActorUserID   string    `json:"actor_user_id,omitempty"`
+	Action        string    `json:"action"`
+	TargetType    string    `json:"target_type,omitempty"`
+	TargetID      string    `json:"target_id,omitempty"`
+	ChangedFields []string  `json:"changed_fields"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
 // TenantRepository defines the data access contract for tenants.
 type TenantRepository interface {
 	CreateTenant(ctx context.Context, tenant *Tenant) error
@@ -129,6 +163,11 @@ type TenantRepository interface {
 	RevokeInvitation(ctx context.Context, tenantID, invitationID string) error
 	AcceptInvitation(ctx context.Context, tokenHash []byte, email, userID string, now time.Time) (*TenantMember, error)
 	TransferOwnership(ctx context.Context, tenantID, currentOwnerID, targetUserID string) error
+
+	GetProfile(ctx context.Context, tenantID string) (*TenantProfile, error)
+	SaveProfileAudited(ctx context.Context, profile *TenantProfile) (*TenantProfile, error)
+	RecordAudit(ctx context.Context, event *AuditEvent) error
+	ListAuditEvents(ctx context.Context, tenantID string, limit int, before string) ([]*AuditEvent, error)
 }
 
 // TenantUsecase defines the business logic contract for tenants.
@@ -149,4 +188,8 @@ type TenantUsecase interface {
 	AcceptInvitation(ctx context.Context, userID, userEmail, token string) (*TenantMember, error)
 	TransferOwnership(ctx context.Context, actorID, tenantID string, req *TransferOwnershipRequest) error
 	CheckPermission(ctx context.Context, userID, tenantID, permission string) error
+
+	GetProfile(ctx context.Context, userID, tenantID string) (*TenantProfile, error)
+	UpdateProfile(ctx context.Context, userID, tenantID string, req *UpdateProfileRequest) (*TenantProfile, error)
+	ListAuditEvents(ctx context.Context, userID, tenantID string, limit int, before string) ([]*AuditEvent, error)
 }

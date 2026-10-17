@@ -489,3 +489,72 @@ func TestPostgresEnqueueRollsBackWithItsTransaction(t *testing.T) {
 		t.Fatal("a rolled back settlement must not leave a queued email")
 	}
 }
+
+// MarkAttempt on real PostgreSQL: with a matching token and dead=false, it must transition the row
+// back to pending, schedule next_attempt_at, and store multi-byte UTF-8 error reasons without truncation corruption.
+func TestPostgresMarkAttemptSchedulesRetryWithMatchingToken(t *testing.T) {
+	e := newOutboxEnv(t)
+	repo := e.repo()
+	ctx := context.Background()
+	id := e.seed(domain.TemplateBalanceLow, "owner@example.test", time.Now().Add(-time.Minute))
+	e.isolate(id)
+
+	claimed, err := repo.ClaimDueEmails(ctx, time.Now(), time.Minute, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim failed: %v", err)
+	}
+
+	next := time.Now().Add(5 * time.Minute)
+	vietnameseReason := "Lỗi kết nối máy chủ gửi thư: cổng không phản hồi (thử lại sau 5 phút)"
+	updated, err := repo.MarkAttempt(ctx, id, claimed[0].Attempts, false, next, vietnameseReason)
+	if err != nil {
+		t.Fatalf("MarkAttempt failed: %v", err)
+	}
+	if !updated {
+		t.Fatal("MarkAttempt with matching token must update the row")
+	}
+
+	row := e.row(id)
+	if row.Status != domain.SystemEmailPending {
+		t.Fatalf("row must return to pending for retry, got %q", row.Status)
+	}
+	if row.LockedUntil != nil {
+		t.Fatalf("locked_until must be cleared, got %v", row.LockedUntil)
+	}
+	if row.LastError != vietnameseReason {
+		t.Fatalf("UTF-8 error reason must be preserved, got %q", row.LastError)
+	}
+}
+
+// IsClaimValid checks that the row is still sending with the caller's attempt token.
+func TestPostgresIsClaimValidDetectsCancellation(t *testing.T) {
+	e := newOutboxEnv(t)
+	repo := e.repo()
+	ctx := context.Background()
+	id := e.seed(domain.TemplateBalanceLow, "owner@example.test", time.Now().Add(-time.Minute))
+	e.isolate(id)
+
+	claimed, err := repo.ClaimDueEmails(ctx, time.Now(), time.Minute, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim failed: %v", err)
+	}
+
+	valid, err := repo.IsClaimValid(ctx, id, claimed[0].Attempts)
+	if err != nil || !valid {
+		t.Fatalf("claimed row must be valid before cancellation: valid=%v err=%v", valid, err)
+	}
+
+	// User requests cancellation.
+	if _, err := repo.CancelForRecipient(ctx, e.user, "owner@example.test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now IsClaimValid must report false immediately, stopping the send before SMTP is called.
+	valid, err = repo.IsClaimValid(ctx, id, claimed[0].Attempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valid {
+		t.Fatal("a cancelled row must no longer be valid for send")
+	}
+}

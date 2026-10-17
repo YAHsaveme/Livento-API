@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,6 +25,9 @@ type EmailOutbox interface {
 	ReclaimExpiredLeases(ctx context.Context, now time.Time) (int64, error)
 	// ClaimDueEmails leases up to limit due rows to this worker.
 	ClaimDueEmails(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]domain.SystemEmail, error)
+	// IsClaimValid checks that the message is still leased to this worker before sending. If a
+	// cancellation occurred while the batch was in memory, this prevents the email from being sent.
+	IsClaimValid(ctx context.Context, id string, claimToken int) (bool, error)
 	// MarkSent and MarkAttempt take the claim token (the attempt count the claim returned) and report
 	// whether the row was still theirs. False means somebody else owns it now — most often a data
 	// deletion that cancelled it — and the caller must leave it alone.
@@ -138,6 +142,21 @@ func (r *PostgresRepository) ClaimDueEmails(ctx context.Context, now time.Time, 
 	return claimed, rows.Err()
 }
 
+// IsClaimValid checks that the row is still locked by this worker. If a recipient cancellation
+// occurred while a batch was held in memory, this check stops the message before SMTP is called.
+func (r *PostgresRepository) IsClaimValid(ctx context.Context, id string, claimToken int) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM email_outbox
+			WHERE id = $1 AND status = 'sending' AND attempts = $2
+		)`, id, claimToken).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
 // MarkSent resolves a claimed message. The attempt count is the lease token: a worker whose lease
 // lapsed, was reclaimed and re-claimed by somebody else no longer matches, so it cannot mark a row it
 // no longer owns as delivered.
@@ -216,13 +235,26 @@ func scanSystemEmail(row pgx.Row) (*domain.SystemEmail, error) {
 	return &email, nil
 }
 
-// truncate caps a stored error message. The column is VARCHAR(500); a longer value would fail the
-// write and lose the failure itself, which is worse than a shortened reason.
-func truncate(value string, max int) string {
-	if len(value) <= max {
+// truncate caps a stored error message by rune count, preserving valid UTF-8. Slicing raw bytes
+// could cut a multi-byte sequence and fail the PostgreSQL write with an invalid byte sequence error.
+func truncate(value string, limit int) string {
+	value = strings.ToValidUTF8(value, "�")
+	value = strings.ReplaceAll(value, "\x00", "")
+	value = strings.TrimSpace(value)
+	if limit <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(value) <= limit {
 		return value
 	}
-	return value[:max]
+	count := 0
+	for index := range value {
+		if count == limit {
+			return value[:index]
+		}
+		count++
+	}
+	return value
 }
 
 var _ EmailOutbox = (*PostgresRepository)(nil)

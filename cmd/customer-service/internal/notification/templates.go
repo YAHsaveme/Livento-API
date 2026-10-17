@@ -58,8 +58,8 @@ func renderPaymentReceived(payload map[string]any) (string, string, error) {
 }
 
 func renderCreditGranted(payload map[string]any) (string, string, error) {
-	minutes := duration(payload, "credit_minutes")
-	balance := duration(payload, "balance_minutes")
+	minutes := duration(payload, "credit_grant_ms", "credit_minutes")
+	balance := duration(payload, "balance_ms", "balance_minutes")
 	body := document("Đã nạp credit vào tài khoản",
 		paragraph("Tài khoản LIVENTO của bạn vừa được cộng thêm credit."),
 		definitionList(
@@ -73,8 +73,8 @@ func renderCreditGranted(payload map[string]any) (string, string, error) {
 }
 
 func renderBalanceLow(payload map[string]any) (string, string, error) {
-	balance := duration(payload, "balance_minutes")
-	threshold := duration(payload, "threshold_minutes")
+	balance := duration(payload, "balance_ms", "balance_minutes")
+	threshold := duration(payload, "threshold_ms", "threshold_minutes")
 	body := document("Credit sắp hết",
 		paragraph("Số dư credit của bạn đang ở mức thấp. Phiên live có thể dừng khi credit về 0."),
 		definitionList(
@@ -87,7 +87,7 @@ func renderBalanceLow(payload map[string]any) (string, string, error) {
 }
 
 func renderCreditExhausted(payload map[string]any) (string, string, error) {
-	balance := duration(payload, "balance_minutes")
+	balance := duration(payload, "balance_ms", "balance_minutes")
 	body := document("Credit đã hết",
 		paragraph("Tài khoản của bạn đã dùng hết credit. Phiên live sẽ không chạy được cho tới khi bạn nạp thêm."),
 		definitionList("số dư hiện tại", balance),
@@ -100,9 +100,9 @@ func renderSessionEnded(payload map[string]any) (string, string, error) {
 	body := document("Phiên live đã kết thúc",
 		paragraph("Phiên live của bạn đã kết thúc."),
 		definitionList(
-			"thời lượng", duration(payload, "duration_minutes"),
+			"thời lượng", duration(payload, "duration_ms", "duration_minutes"),
 			"lý do kết thúc", text(payload, "ended_reason"),
-			"credit đã dùng", duration(payload, "credit_used_minutes"),
+			"credit đã dùng", duration(payload, "credit_used_ms", "credit_used_minutes"),
 			"thời điểm", timeText(payload, "ended_at"),
 		),
 		paragraph(link("Xem lại phiên live trong Studio →")),
@@ -134,14 +134,22 @@ func money(payload map[string]any, key string) string {
 	return groupDigits(fmt.Sprintf("%d", value)) + " ₫"
 }
 
-// duration renders milliseconds as whole minutes. Live credit is stored in exact milliseconds
-// everywhere else; email is for humans, so it is rounded down to the nearest minute and labelled.
-func duration(payload map[string]any, key string) string {
-	value, ok := number(payload, key)
-	if !ok {
-		return domain.UnknownValue
+// duration renders durations as whole minutes. If the payload supplies a millisecond value
+// (ending in _ms), it converts to whole minutes; if already in minutes (ending in _minutes), it is
+// formatted directly without double-converting.
+func duration(payload map[string]any, keys ...string) string {
+	for _, key := range keys {
+		value, ok := number(payload, key)
+		if !ok {
+			continue
+		}
+		minutes := value
+		if strings.HasSuffix(key, "_ms") {
+			minutes = value / 60000
+		}
+		return groupDigits(fmt.Sprintf("%d", minutes)) + " phút"
 	}
-	return groupDigits(fmt.Sprintf("%d", value/60000)) + " phút"
+	return domain.UnknownValue
 }
 
 func timeText(payload map[string]any, key string) string {

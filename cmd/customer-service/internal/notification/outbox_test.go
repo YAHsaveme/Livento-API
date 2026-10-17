@@ -39,6 +39,9 @@ func (f *fakeQueue) ReclaimExpiredLeases(context.Context, time.Time) (int64, err
 func (f *fakeQueue) ClaimDueEmails(context.Context, time.Time, time.Duration, int) ([]domain.SystemEmail, error) {
 	return nil, nil
 }
+func (f *fakeQueue) IsClaimValid(context.Context, string, int) (bool, error) {
+	return true, nil
+}
 func (f *fakeQueue) MarkSent(context.Context, string, int, time.Time) (bool, error) {
 	return false, nil
 }
@@ -174,6 +177,19 @@ func TestCreditNoticeCarriesTheFrozenAmount(t *testing.T) {
 	minutes, ok := queue.queued[0].Payload["credit_minutes"].(int64)
 	if !ok || minutes != 90 {
 		t.Fatalf("the notice must carry the frozen grant in minutes, got %v", queue.queued[0].Payload["credit_minutes"])
+	}
+
+	// Integration assertion: rendering what CreditGranted actually produces must show the minutes,
+	// and never double-divide them down to zero.
+	_, body, err := Render(queue.queued[0].Template, queue.queued[0].Payload)
+	if err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	if !strings.Contains(body, "credit được cộng: 90 phút") {
+		t.Fatalf("rendered email must state 'credit được cộng: 90 phút', got:\n%s", body)
+	}
+	if strings.Contains(body, "credit được cộng: 0 phút") {
+		t.Fatalf("double-division defect detected: email rendered '0 phút':\n%s", body)
 	}
 }
 

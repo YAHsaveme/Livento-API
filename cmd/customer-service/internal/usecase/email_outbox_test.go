@@ -16,12 +16,15 @@ import (
 // safety: a result write only lands while the row is still 'sending' and still carries the attempt
 // count the claim returned.
 type fakeOutbox struct {
-	mu        sync.Mutex
-	rows      map[string]*domain.SystemEmail
-	reclaim   int64
-	cancelled map[string]bool
-	markErr   error
-	claimErr  error
+	mu           sync.Mutex
+	rows         map[string]*domain.SystemEmail
+	reclaim      int64
+	cancelled    map[string]bool
+	markErr      error
+	claimErr     error
+	reclaimCalls int
+	deleteCalls  int
+	lastCutoff   time.Time
 }
 
 func newFakeOutbox(rows ...domain.SystemEmail) *fakeOutbox {
@@ -53,7 +56,18 @@ func (f *fakeOutbox) LookupRecipients(context.Context, pgx.Tx, string, bool) ([]
 func (f *fakeOutbox) ReclaimExpiredLeases(context.Context, time.Time) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reclaimCalls++
 	return f.reclaim, nil
+}
+
+func (f *fakeOutbox) IsClaimValid(_ context.Context, id string, claimToken int) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row := f.rows[id]
+	if row == nil || row.Status != domain.SystemEmailSending || row.Attempts != claimToken {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (f *fakeOutbox) ClaimDueEmails(_ context.Context, now time.Time, lease time.Duration, limit int) ([]domain.SystemEmail, error) {
@@ -128,7 +142,13 @@ func (f *fakeOutbox) CancelForRecipient(_ context.Context, recipientUserID, toEm
 	return n, nil
 }
 
-func (f *fakeOutbox) DeleteTerminalBefore(context.Context, time.Time) (int64, error) { return 0, nil }
+func (f *fakeOutbox) DeleteTerminalBefore(_ context.Context, cutoff time.Time) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteCalls++
+	f.lastCutoff = cutoff
+	return 0, nil
+}
 
 func (f *fakeOutbox) statusOf(id string) domain.SystemEmailStatus {
 	f.mu.Lock()
@@ -203,6 +223,15 @@ func TestRunOnceSendsADueMessageAndMarksItSent(t *testing.T) {
 	}
 	if got := outbox.statusOf("e1"); got != domain.SystemEmailSent {
 		t.Fatalf("a delivered message is sent, got %q", got)
+	}
+	if outbox.reclaimCalls == 0 {
+		t.Fatal("every pass must sweep expired leases")
+	}
+	if outbox.deleteCalls == 0 {
+		t.Fatal("every pass must apply retention")
+	}
+	if expectedCutoff := time.Now().AddDate(0, 0, -30); outbox.lastCutoff.Before(expectedCutoff.Add(-time.Minute)) || outbox.lastCutoff.After(expectedCutoff.Add(time.Minute)) {
+		t.Fatalf("retention cutoff must be 30 days ago, got %v", outbox.lastCutoff)
 	}
 }
 
@@ -348,13 +377,35 @@ func TestBackoffScheduleMatchesTheBrief(t *testing.T) {
 	}
 }
 
-// A lease shorter than a send would let another worker claim a message still in flight.
+// A lease shorter than the batch processing window would let another worker claim a message still in flight.
 func TestLeaseIsNeverShorterThanTheSendDeadline(t *testing.T) {
 	worker := NewEmailOutboxWorker(newFakeOutbox(), &fakeSender{}, EmailOutboxConfig{
-		Lease: time.Second, SendTimeout: time.Minute,
+		MaxPerTick: 5, SendTimeout: 10 * time.Second, Lease: time.Second,
 	})
-	if worker.config.Lease < worker.config.SendTimeout {
-		t.Fatalf("lease %s must cover a send of %s", worker.config.Lease, worker.config.SendTimeout)
+	minExpected := 5*10*time.Second + 30*time.Second
+	if worker.config.Lease < minExpected {
+		t.Fatalf("lease %s must cover the whole batch window %s", worker.config.Lease, minExpected)
+	}
+}
+
+// A cancellation that occurs while a batch is waiting in memory must prevent SMTP transmission entirely.
+func TestCancellationBeforeSendStopsSMTPTransmission(t *testing.T) {
+	outbox := newFakeOutbox(dueEmail("e1"))
+	sender := &fakeSender{}
+	worker := newWorker(outbox, sender)
+
+	// Claim into memory, then cancel in outbox before send executes.
+	claimed, err := outbox.ClaimDueEmails(context.Background(), time.Now(), time.Minute, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim failed: %v", err)
+	}
+	outbox.mu.Lock()
+	outbox.rows["e1"].Status = domain.SystemEmailCancelled
+	outbox.mu.Unlock()
+
+	worker.send(context.Background(), claimed[0])
+	if sender.count() != 0 {
+		t.Fatalf("cancelled message must never be transmitted via SMTP, got %d sends", sender.count())
 	}
 }
 

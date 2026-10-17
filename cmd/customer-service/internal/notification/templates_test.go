@@ -132,12 +132,22 @@ func TestRenderFormatsMoneyAndDuration(t *testing.T) {
 		t.Fatalf("the plan name is the point of the message:\n%s", body)
 	}
 
-	_, body, err = Render(domain.TemplateCreditGranted, map[string]any{"credit_minutes": int64(90 * 60000)})
+	// Key ending in _ms divides by 60,000 to convert to minutes.
+	_, body, err = Render(domain.TemplateCreditGranted, map[string]any{"credit_grant_ms": int64(90 * 60000)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(body, "90 phút") {
-		t.Fatalf("credit is stored in milliseconds and shown in minutes:\n%s", body)
+		t.Fatalf("millisecond value must be divided by 60000 into minutes:\n%s", body)
+	}
+
+	// Key ending in _minutes is already in minutes: must not be double-divided down to 0.
+	_, body, err = Render(domain.TemplateCreditGranted, map[string]any{"credit_minutes": int64(90)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, "90 phút") {
+		t.Fatalf("minute value must be shown as 90 phút directly:\n%s", body)
 	}
 }
 

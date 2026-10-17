@@ -45,8 +45,9 @@ func (n *OutboxNotifier) PaymentSettled(ctx context.Context, tx pgx.Tx, order do
 // CreditGranted queues the credit_granted message with the frozen grant amount.
 func (n *OutboxNotifier) CreditGranted(ctx context.Context, tx pgx.Tx, order domain.PaymentOrder) error {
 	payload := map[string]any{
-		"credit_minutes": order.CreditGrantMS / 60000,
-		"plan_name":      order.PlanCode,
+		"credit_grant_ms": order.CreditGrantMS,
+		"credit_minutes":  order.CreditGrantMS / 60000,
+		"plan_name":       order.PlanCode,
 	}
 	if order.CreditGrantedAt != nil {
 		payload["granted_at"] = order.CreditGrantedAt.UTC().Format("2006-01-02T15:04:05Z07:00")

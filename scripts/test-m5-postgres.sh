@@ -35,7 +35,8 @@ export LIVENTO_M3_TEST_DATABASE_URL="$LIVENTO_M5_TEST_DATABASE_URL"
 for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwoWorkersNeverClaimTheSameMessage \
   TestPostgresExpiredLeaseIsReclaimedAndSentAgain TestPostgresStaleWorkerCannotResolveANewerClaim \
   TestPostgresCancellationDuringSendWinsAndIsNotResent TestPostgresRetentionDeletesEveryTerminalState \
-  TestPostgresRecipientLookupIsPerTenantAndRole TestPostgresEnqueueRollsBackWithItsTransaction; do
+  TestPostgresRecipientLookupIsPerTenantAndRole TestPostgresEnqueueRollsBackWithItsTransaction \
+  TestPostgresMarkAttemptSchedulesRetryWithMatchingToken TestPostgresIsClaimValidDetectsCancellation; do
   grep -q "^--- PASS: $t " "$log"
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'M5 proof must not skip tests' >&2; exit 1; fi

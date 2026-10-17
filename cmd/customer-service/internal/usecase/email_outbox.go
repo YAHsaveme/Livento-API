@@ -62,9 +62,11 @@ func NewEmailOutboxWorker(outbox repository.EmailOutbox, sender EmailSender, con
 	if config.RetentionDays <= 0 {
 		config.RetentionDays = 30
 	}
-	// A lease shorter than a send would let a second worker claim a message that is still being sent.
-	if config.Lease < config.SendTimeout {
-		config.Lease = config.SendTimeout
+	// A lease covering a sequential batch must cover all sends in the batch plus buffer,
+	// so items later in the batch do not expire before the worker reaches them.
+	minLease := time.Duration(config.MaxPerTick)*config.SendTimeout + 30*time.Second
+	if config.Lease < minLease {
+		config.Lease = minLease
 	}
 	return &EmailOutboxWorker{outbox: outbox, sender: sender, config: config, now: time.Now}
 }
@@ -114,6 +116,19 @@ func (w *EmailOutboxWorker) RunOnce(ctx context.Context) {
 // send delivers one claimed message and records the outcome. A failure here never reaches the caller:
 // a system email must not be able to break the business that queued it.
 func (w *EmailOutboxWorker) send(ctx context.Context, email domain.SystemEmail) {
+	// Re-verify that the message is still leased to us before transmitting over SMTP.
+	// If a user cancellation or data deletion occurred while earlier items in the batch
+	// were being processed, this prevents the email from being sent.
+	valid, err := w.outbox.IsClaimValid(ctx, email.ID, email.Attempts)
+	if err != nil {
+		slog.Warn("email outbox could not verify claim validity before send", "id", email.ID, "error", err)
+		return
+	}
+	if !valid {
+		slog.Info("email outbox skipped send for cancelled or reclaimed message", "id", email.ID)
+		return
+	}
+
 	subject, body, err := renderQueuedEmail(email)
 	if err != nil {
 		// A message that cannot be rendered will never render. Retrying wastes attempts and hides the
@@ -131,7 +146,8 @@ func (w *EmailOutboxWorker) send(ctx context.Context, email domain.SystemEmail) 
 
 	updated, err := w.outbox.MarkSent(ctx, email.ID, email.Attempts, w.now().UTC())
 	if err != nil {
-		slog.Warn("email outbox could not record a sent message", "id", email.ID, "error_kind", "mark_sent")
+		slog.Error("email outbox sent message via SMTP but failed to record status in database",
+			"id", email.ID, "error", err)
 		return
 	}
 	if !updated {
@@ -150,7 +166,7 @@ func (w *EmailOutboxWorker) recordAttempt(ctx context.Context, email domain.Syst
 	}
 	updated, err := w.outbox.MarkAttempt(ctx, email.ID, email.Attempts, dead, next, reason)
 	if err != nil {
-		slog.Warn("email outbox could not record a failed send", "id", email.ID, "error_kind", "mark_attempt")
+		slog.Warn("email outbox could not record a failed send", "id", email.ID, "error_kind", "mark_attempt", "error", err)
 		return
 	}
 	if !updated {

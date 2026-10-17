@@ -76,6 +76,7 @@
 - [LIVENTO Production Cutover Runbook](runbooks/production-cutover.md)
 - [Vận hành AI qua Livento](runbooks/runtime-operations.md)
 - [LIVENTO Studio Production E2E Gate](runbooks/studio-production-e2e.md)
+- [System email (transactional)](runbooks/system-email.md)
 - [TikTok Integration Runbook](runbooks/tiktok-livestream-integration.md)
 - [TikTok Shop seller authorization](runbooks/tiktok-shop-authorization.md)
 - [First-party Web Traffic Analytics](runbooks/web-traffic-analytics.md)

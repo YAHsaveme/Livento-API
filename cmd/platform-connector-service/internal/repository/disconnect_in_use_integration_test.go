@@ -45,6 +45,13 @@ func TestPostgresDisconnectRefusesAPageThatALiveSessionUsesAndAuditsTheDisconnec
 	if n := countRows(t, repo, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id = $1 AND action = 'platform.disconnect' AND actor_user_id = $2 AND target_id = $3`, tenant, actor, connection); n != 1 {
 		t.Fatalf("one disconnect event with the actor, got %d", n)
 	}
+	// a repeated (or concurrent, after the first commit) disconnect changes nothing and writes no second event
+	if err := repo.MarkConnectionDisconnected(ctx, tenant, connection); err != nil {
+		t.Fatalf("repeat: %v", err)
+	}
+	if n := countRows(t, repo, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id = $1 AND action = 'platform.disconnect'`, tenant); n != 1 {
+		t.Fatalf("a repeated disconnect must not add an audit event, got %d", n)
+	}
 }
 
 func TestPostgresDisconnectWithoutAnActorWritesNoAuditEvent(t *testing.T) {

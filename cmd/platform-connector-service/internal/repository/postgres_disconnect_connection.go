@@ -27,13 +27,16 @@ func (r *postgresPlatformRepo) disconnectConnection(ctx context.Context, tenantI
 			return err
 		}
 	}
-	var currentSeller string
-	err = tx.QueryRow(ctx, `SELECT COALESCE(tiktok_shop_seller_id,'') FROM platform_connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenantID, connectionID).Scan(&currentSeller)
+	var currentSeller, currentStatus string
+	err = tx.QueryRow(ctx, `SELECT COALESCE(tiktok_shop_seller_id,''), COALESCE(status,'') FROM platform_connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenantID, connectionID).Scan(&currentSeller, &currentStatus)
 	if errors.Is(err, pgx.ErrNoRows) || currentSeller != seller {
 		return domain.ErrConnectionNotFound
 	}
 	if err != nil {
 		return err
+	}
+	if currentStatus == domain.ConnectionStatusDisconnected {
+		return nil // a concurrent or repeated disconnect already did it: nothing changes, so no second audit event
 	}
 	// A Page that a session is preparing or running on must not disappear under it. The connection row is locked
 	// above; a session that starts later sees the disconnected status.

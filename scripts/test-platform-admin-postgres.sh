@@ -37,6 +37,7 @@ INSERT INTO platform_admin_audit (route,outcome) VALUES ('unknown','denied');
 SQL
 # Down/up cycle of everything after 000050, newest first, then back up in order (000054 and 000055 included:
 # a later route CHECK in 000055 must survive the cycle like the rest).
+docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000056_credit_command_rejection_fence.down.sql >/dev/null
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000055_platform_admin_credit_commands.down.sql >/dev/null
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000054_payos_credit_settlement.down.sql >/dev/null
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000053_authoring_policy.down.sql >/dev/null
@@ -47,6 +48,7 @@ docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERRO
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000053_authoring_policy.up.sql >/dev/null
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000054_payos_credit_settlement.up.sql >/dev/null
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000055_platform_admin_credit_commands.up.sql >/dev/null
+docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000056_credit_command_rejection_fence.up.sql >/dev/null
 retained=$(docker exec "$container" psql -X -U postgres -d livento_028_verify -Atc 'SELECT count(*) FROM platform_admin_audit')
 test "$retained" = 1
 export LIVENTO_028_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
@@ -60,6 +62,7 @@ grep -q '^--- PASS: TestPlatformAdminPostgres ' "$log"
 grep -q '^--- PASS: TestPlatformAdminGateway ' "$log"
 grep -q '^--- PASS: TestAuthoringSettingsPostgres ' "$log"
 grep -q '^--- PASS: TestTheRestrictedLoginCanRunTheWorkflowAndNothingElse ' "$log"
+grep -q '^--- PASS: TestTheDatabaseRefusesRejectionAfterAReconcile ' "$log"
 grep -q '^--- PASS: TestOnlyOneUnresolvedCommandExistsPerTenantEvenWhenCreatedConcurrently ' "$log"
 if grep -q -- '--- SKIP:' "$log"; then echo '028 proof must not skip tests' >&2; exit 1; fi
 echo 'PASS: real PostgreSQL two-tenant aggregates, restricted roles, audit, flag-off and both runtime gateways; migration down/up preserves audit'

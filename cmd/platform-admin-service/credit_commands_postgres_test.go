@@ -434,3 +434,86 @@ func TestTheRoleValidatorLooksAtEveryNonSystemSchema(t *testing.T) {
 		t.Fatal("CREATE on any non-system schema must fail the validation")
 	}
 }
+
+// The database itself refuses `rejected` once a reconcile was requested, and from pending_reconciliation,
+// whoever writes (the application role, a replica, the database owner doing a manual closure).
+func TestTheDatabaseRefusesRejectionAfterAReconcile(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	mk := func(env *m4Env, reason string) creditCommand {
+		c, _, err := env.repo.CreateCreditCommand(ctx, env.tenant, 60_000, reason, operatorSubject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.repo.BeginDispatch(ctx, c.ID, operatorSubject); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	// never reconciled: dispatching -> rejected is allowed (a clear first-dispatch refusal)
+	a := mk(e, "fence a")
+	if _, err := e.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = 'rejected' WHERE id = $1::uuid`, a.ID); err != nil {
+		t.Fatalf("a never-reconciled dispatching command can be rejected: %v", err)
+	}
+	// reconciled (the original grant may still commit): never rejected, not even by the owner
+	e2 := newM4Env(t)
+	b := mk(e2, "fence b")
+	e2.exec(`INSERT INTO platform_admin_credit_command_events (command_id, operator, event) VALUES ($1::uuid, 'ops', 'reconcile_requested')`, b.ID)
+	if _, err := e2.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = 'rejected' WHERE id = $1::uuid`, b.ID); err == nil {
+		t.Fatal("a dispatching command that was ever reconciled must not become rejected")
+	}
+	e2.exec(`UPDATE platform_admin_credit_commands SET status = 'pending_reconciliation' WHERE id = $1::uuid`, b.ID)
+	if _, err := e2.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = 'rejected' WHERE id = $1::uuid`, b.ID); err == nil {
+		t.Fatal("a pending_reconciliation command must never become rejected")
+	}
+	if _, err := e2.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = 'granted' WHERE id = $1::uuid`, b.ID); err != nil {
+		t.Fatalf("a pending_reconciliation command can still be closed as granted: %v", err)
+	}
+}
+
+func TestTheRoleValidatorRejectsCrossSchemaSequencesAndFunctions(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	var group string
+	e.admin.QueryRow(ctx, `SELECT 'platform_admin_commands_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)`).Scan(&group)
+	e.exec(`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'm4_cmd_login4') THEN
+			EXECUTE format('CREATE ROLE m4_cmd_login4 LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE', 'pw');
+		END IF;
+		EXECUTE format('GRANT %I TO m4_cmd_login4', '` + group + `');
+	END $$`)
+	e.exec(`DROP SCHEMA IF EXISTS m4_other2 CASCADE`)
+	e.exec(`CREATE SCHEMA m4_other2`)
+	e.exec(`CREATE SEQUENCE m4_other2.s`)
+	e.exec(`CREATE FUNCTION m4_other2.f() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'`)
+	e.exec(`REVOKE ALL ON FUNCTION m4_other2.f() FROM PUBLIC`)
+	t.Cleanup(func() {
+		_, _ = e.admin.Exec(context.Background(), `DROP SCHEMA IF EXISTS m4_other2 CASCADE`)
+		_, _ = e.admin.Exec(context.Background(), `REVOKE `+group+` FROM m4_cmd_login4`)
+	})
+	u, _ := url.Parse(m4TestURL(t))
+	u.User = url.UserPassword("m4_cmd_login4", "pw")
+	login, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(login.Close)
+	if err := validateCommandsRole(ctx, login); err != nil {
+		t.Fatalf("passes while the other schema grants nothing: %v", err)
+	}
+	e.exec(`GRANT USAGE ON SCHEMA m4_other2 TO m4_cmd_login4`)
+	e.exec(`GRANT USAGE ON SEQUENCE m4_other2.s TO m4_cmd_login4`)
+	if err := validateCommandsRole(ctx, login); err == nil {
+		t.Fatal("USAGE on a sequence in another schema must fail the validation")
+	}
+	e.exec(`REVOKE USAGE ON SEQUENCE m4_other2.s FROM m4_cmd_login4`)
+	e.exec(`GRANT EXECUTE ON FUNCTION m4_other2.f() TO m4_cmd_login4`)
+	if err := validateCommandsRole(ctx, login); err == nil {
+		t.Fatal("EXECUTE on a SECURITY DEFINER function in another schema must fail the validation")
+	}
+	e.exec(`REVOKE EXECUTE ON FUNCTION m4_other2.f() FROM m4_cmd_login4`)
+	e.exec(`ALTER FUNCTION m4_other2.f() OWNER TO m4_cmd_login4`)
+	if err := validateCommandsRole(ctx, login); err == nil {
+		t.Fatal("owning any function in a non-system schema must fail the validation")
+	}
+}

@@ -733,7 +733,7 @@ func validateCommandsRole(ctx context.Context, p *pgxpool.Pool) error {
    OR (c.relkind='S' AND (n.nspname<>'public' OR c.relname<>'platform_admin_credit_command_events_id_seq')
        AND has_sequence_privilege(current_user,c.oid,'USAGE,SELECT,UPDATE'))))
  AND NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
-  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%' AND f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE')) FROM r`).Scan(&safe)
+  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%' AND (f.proowner=r.oid OR (f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE')))) FROM r`).Scan(&safe)
 	if err != nil || !safe {
 		return errors.New("unsafe credit commands role")
 	}

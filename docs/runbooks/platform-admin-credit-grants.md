@@ -58,10 +58,21 @@ start otherwise. The usage secret stays server side.
 * Evidence of who did what: `SELECT * FROM platform_admin_credit_command_events WHERE command_id = '<id>' ORDER BY id`.
 * A command stuck in `pending_reconciliation` (reconcile keeps failing, for example a wrong usage secret) is
   never closed automatically as "no credit": a refusal during reconcile proves nothing about the ledger. Fix the
-  cause and reconcile again (the grant key makes it safe). **Prefer that over any manual closure.**
-* Manual closure as `granted` is always safe once the ledger shows the grant:
-  `SELECT amount_ms FROM live_credit_ledger_entries WHERE idempotency_key = 'grant:admin:<command id>'`
-  returns a row. Then, in ONE transaction, set the status and write the evidence:
+  cause and reconcile again (the grant key makes it safe, from any admin and any replica). **This is the only way
+  to resolve it unless the ledger already shows the grant.**
+* Manual closure as `granted` is allowed ONLY when the ledger proves the grant for THIS command. The ledger key is unique
+  per tenant, not globally, so scope the lookup to the command's tenant and compare the whole payload:
+
+  ```sql
+  SELECT l.amount_ms, l.actor_id, l.reason_code, l.basis
+    FROM live_credit_ledger_entries l
+    JOIN platform_admin_credit_commands c ON c.tenant_id = l.tenant_id AND l.idempotency_key = 'grant:' || c.grant_key
+   WHERE c.id = '<command id>'
+     AND l.amount_ms = c.amount_ms AND l.actor_id = c.created_by AND l.reason_code = c.reason
+     AND l.basis->>'source' = 'admin_grant' AND l.basis->>'ref' = c.id::text;
+  ```
+  Exactly one row means the grant is this command's. Any other result (no row, or a row that differs) is NOT proof:
+  leave the command pending and investigate. Then, in ONE transaction, close it and write the evidence:
 
   ```sql
   BEGIN;
@@ -71,13 +82,12 @@ start otherwise. The usage secret stays server side.
    VALUES ('<command id>', '<your name>', 'granted', 'manual_closure');
   COMMIT;
   ```
-* **Manual closure as `rejected` is dangerous and is NOT a routine step.** "No ledger row" at one instant does not prove
-  none will appear: a reconcile that already started can still commit the original grant, and a `rejected` command frees
-  the tenant, so a new command (new key) could then credit the same tenant a second time. Do it only after the writer is
-  QUIESCED: set `LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED=false`, restart platform-admin-service, wait at least one
-  minute (the usage call times out after 8 s and the outcome write after 5 s), re-check that the ledger query above
-  returns NO row, and only then run the same two statements with `'rejected'`. Re-enable the flag afterwards. Never
-  edit a command that is `granted` or `replayed`: the trigger refuses it.
+* **There is no manual `rejected`.** Migration `000056` makes the database refuse it: `rejected` is only possible for a
+  command that was never reconciled (a clear refusal of the first dispatch), and a `pending_reconciliation` command can
+  only become `granted` or `replayed`. A reconcile can still be running on any replica, so "no ledger row" at one instant
+  never proves that no credit will appear, and a rejected command would free the tenant for a second grant under a new key.
+  A command that can never be resolved is an incident for engineering (a new, time-fenced abandon procedure would need
+  its own migration), not a manual step.
 * Commands are never deleted. The trigger refuses any other transition.
 * Rollback: the schema is additive. Do not run migration `000055` down once commands exist (it discards the
   evidence); switch the feature off instead.

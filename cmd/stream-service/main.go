@@ -191,6 +191,7 @@ func main() {
 	assetUsecase := usecase.NewSessionAssetUsecase(streamRepo, assetRepo, publisher, timelineManager, nil)
 	studioMediaUsecase := usecase.NewStudioMediaUsecase(assetRepo, studioStorage, nil)
 	streamHandler := httpdelivery.NewStreamHandler(streamUsecase, jwtCfg)
+	streamHandler.WithHistory(repository.NewPostgresHistoryRepository(dbPool))
 	assetHandler := httpdelivery.NewSessionAssetHandler(assetUsecase, jwtCfg)
 	studioMediaHandler := httpdelivery.NewStudioMediaHandler(studioMediaUsecase, jwtCfg)
 	liveKitRuntimeHandler := httpdelivery.NewLiveKitRuntimeHandler(liveKitRuntimeUsecase, jwtCfg)

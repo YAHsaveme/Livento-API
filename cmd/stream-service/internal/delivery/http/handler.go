@@ -20,6 +20,7 @@ import (
 type StreamHandler struct {
 	usecase domain.StreamUsecase
 	jwtCfg  config.JWTConfig
+	history domain.HistoryRepository
 }
 
 func NewStreamHandler(usecase domain.StreamUsecase, jwtCfg config.JWTConfig) *StreamHandler {
@@ -36,6 +37,9 @@ func (h *StreamHandler) RegisterRoutes(r chi.Router) {
 
 		r.With(middleware.RequireRole("owner", "admin")).Post("/", h.CreateSession)
 		r.Get("/", h.ListSessions)
+		if h.history != nil {
+			r.Get("/history", h.ListHistory) // static segment: matched before /{sessionID}
+		}
 
 		r.Route("/{sessionID}", func(r chi.Router) {
 			r.Get("/", h.GetSession)

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -224,6 +225,7 @@ func TestTheRestrictedLoginCanRunTheWorkflowAndNothingElse(t *testing.T) {
 		END IF;
 		EXECUTE format('GRANT %I TO m4_cmd_login', '` + group + `');
 	END $$`)
+	dropRoleLast(t, e, "m4_cmd_login")
 	t.Cleanup(func() { _, _ = e.admin.Exec(context.Background(), `REVOKE `+group+` FROM m4_cmd_login`) })
 
 	u, err := url.Parse(m4TestURL(t))
@@ -347,6 +349,7 @@ func TestTheRoleValidatorRequiresEveryPrivilegeNotJustOne(t *testing.T) {
 		END IF;
 		EXECUTE format('GRANT %I TO m4_cmd_login2', '` + group + `');
 	END $$`)
+	dropRoleLast(t, e, "m4_cmd_login2")
 	t.Cleanup(func() {
 		_, _ = e.admin.Exec(context.Background(), `GRANT INSERT ON platform_admin_credit_commands TO `+group)
 		_, _ = e.admin.Exec(context.Background(), `REVOKE `+group+` FROM m4_cmd_login2`)
@@ -406,6 +409,7 @@ func TestTheRoleValidatorLooksAtEveryNonSystemSchema(t *testing.T) {
 		END IF;
 		EXECUTE format('GRANT %I TO m4_cmd_login3', '` + group + `');
 	END $$`)
+	dropRoleLast(t, e, "m4_cmd_login3")
 	e.exec(`DROP SCHEMA IF EXISTS m4_other CASCADE`)
 	e.exec(`CREATE SCHEMA m4_other`)
 	e.exec(`CREATE TABLE m4_other.secrets (v text)`)
@@ -458,7 +462,7 @@ func TestTheDatabaseRefusesRejectionAfterAReconcile(t *testing.T) {
 	// reconciled (the original grant may still commit): never rejected, not even by the owner
 	e2 := newM4Env(t)
 	b := mk(e2, "fence b")
-	e2.exec(`INSERT INTO platform_admin_credit_command_events (command_id, operator, event) VALUES ($1::uuid, 'ops', 'reconcile_requested')`, b.ID)
+	e2.exec(`UPDATE platform_admin_credit_commands SET reconcile_requested_at = now() WHERE id = $1::uuid`, b.ID)
 	if _, err := e2.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = 'rejected' WHERE id = $1::uuid`, b.ID); err == nil {
 		t.Fatal("a dispatching command that was ever reconciled must not become rejected")
 	}
@@ -482,6 +486,7 @@ func TestTheRoleValidatorRejectsCrossSchemaSequencesAndFunctions(t *testing.T) {
 		END IF;
 		EXECUTE format('GRANT %I TO m4_cmd_login4', '` + group + `');
 	END $$`)
+	dropRoleLast(t, e, "m4_cmd_login4")
 	e.exec(`DROP SCHEMA IF EXISTS m4_other2 CASCADE`)
 	e.exec(`CREATE SCHEMA m4_other2`)
 	e.exec(`CREATE SEQUENCE m4_other2.s`)
@@ -515,5 +520,92 @@ func TestTheRoleValidatorRejectsCrossSchemaSequencesAndFunctions(t *testing.T) {
 	e.exec(`ALTER FUNCTION m4_other2.f() OWNER TO m4_cmd_login4`)
 	if err := validateCommandsRole(ctx, login); err == nil {
 		t.Fatal("owning any function in a non-system schema must fail the validation")
+	}
+}
+
+// dropRoleLast registers the role drop FIRST so it runs LAST (t.Cleanup is LIFO): after the test's own
+// REVOKEs and after its connection pools are closed. Cluster roles must not outlive the suite.
+func dropRoleLast(t *testing.T, e *m4Env, role string) {
+	t.Helper()
+	t.Cleanup(func() {
+		_, _ = e.admin.Exec(context.Background(), `REASSIGN OWNED BY `+role+` TO CURRENT_USER`)
+		_, _ = e.admin.Exec(context.Background(), `DROP OWNED BY `+role)
+		_, _ = e.admin.Exec(context.Background(), `DROP ROLE IF EXISTS `+role)
+	})
+}
+
+// The race the guard must survive: a close UPDATE that STARTS before a reconcile commits (and therefore waits
+// on the row lock) is re-evaluated against the committed fence and refused.
+func TestARejectionBlockedOnTheRowLockIsRefusedWhenTheReconcileCommitsFirst(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	cmd, _, _ := e.repo.CreateCreditCommand(ctx, e.tenant, 60_000, "lock race", operatorSubject)
+	if _, err := e.repo.BeginDispatch(ctx, cmd.ID, operatorSubject); err != nil {
+		t.Fatal(err)
+	}
+	// A: the reconcile, holding the row lock, has recorded its event and the fence but not committed yet.
+	tx, err := e.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM platform_admin_credit_commands WHERE id = $1::uuid FOR UPDATE`, cmd.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO platform_admin_credit_command_events (command_id, operator, event) VALUES ($1::uuid, 'replica-a', 'reconcile_requested')`, cmd.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE platform_admin_credit_commands SET reconcile_requested_at = now() WHERE id = $1::uuid`, cmd.ID); err != nil {
+		t.Fatal(err)
+	}
+	// B: another writer closes the command as rejected; it starts now and blocks on A's row lock.
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = 'rejected' WHERE id = $1::uuid`, cmd.ID)
+		done <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for e.count(`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE platform_admin_credit_commands SET status = %'`) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the closing UPDATE never blocked on the row lock: the race was not set up")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := tx.Commit(ctx); err != nil { // the reconcile commits while B is waiting
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the closing UPDATE that waited on the lock must be refused once the reconcile fence committed")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the closing UPDATE did not finish")
+	}
+	if got, _ := e.repo.GetCreditCommand(ctx, cmd.ID); got.Status != cmdDispatching {
+		t.Fatalf("the command stays dispatching: %s", got.Status)
+	}
+}
+
+func TestTheReconcileFenceIsSetByBeginReconcileAndNeverCleared(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	cmd, _, _ := e.repo.CreateCreditCommand(ctx, e.tenant, 60_000, "fence set", operatorSubject)
+	e.repo.BeginDispatch(ctx, cmd.ID, operatorSubject)
+	e.exec(`UPDATE platform_admin_credit_commands SET updated_at = now() - interval '3 minutes' WHERE id = $1::uuid`, cmd.ID)
+	if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE id = $1::uuid AND reconcile_requested_at IS NULL`, cmd.ID); n != 1 {
+		t.Fatal("no fence before a reconcile")
+	}
+	if _, err := e.repo.BeginReconcile(ctx, cmd.ID, secondSubject); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE id = $1::uuid AND reconcile_requested_at IS NOT NULL`, cmd.ID); n != 1 {
+		t.Fatal("BeginReconcile sets the fence in the same transaction as its event")
+	}
+	if _, err := e.admin.Exec(ctx, `UPDATE platform_admin_credit_commands SET reconcile_requested_at = NULL WHERE id = $1::uuid`, cmd.ID); err == nil {
+		t.Fatal("the fence can never be cleared")
+	}
+	if err := e.repo.FinishCreditCommand(ctx, cmd.ID, operatorSubject, cmdRejected, "rejected", 400, ""); !errors.Is(err, errCommandState) {
+		t.Fatalf("the application refuses rejected after a reconcile too: %v", err)
 	}
 }

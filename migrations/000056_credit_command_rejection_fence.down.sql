@@ -1,5 +1,8 @@
 -- Restores the 000055 guard (which allowed `rejected` from pending_reconciliation and after a reconcile).
 -- Development rollback only: that is the weaker rule. In production keep 000056 and roll the application back.
+ALTER TABLE platform_admin_credit_commands DROP CONSTRAINT platform_admin_credit_commands_status_check;
+ALTER TABLE platform_admin_credit_commands ADD CONSTRAINT platform_admin_credit_commands_status_check
+ CHECK (status IN ('draft','dispatching','granted','replayed','rejected','failed','pending_reconciliation'));
 CREATE OR REPLACE FUNCTION platform_admin_credit_commands_guard() RETURNS trigger
  LANGUAGE plpgsql AS $$
 BEGIN
@@ -15,3 +18,5 @@ BEGIN
  END IF;
  RETURN NEW;
 END; $$;
+-- the trigger function above no longer refers to the column; drop it last
+ALTER TABLE platform_admin_credit_commands DROP COLUMN IF EXISTS reconcile_requested_at;

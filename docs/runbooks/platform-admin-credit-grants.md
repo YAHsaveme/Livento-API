@@ -60,28 +60,31 @@ start otherwise. The usage secret stays server side.
   never closed automatically as "no credit": a refusal during reconcile proves nothing about the ledger. Fix the
   cause and reconcile again (the grant key makes it safe, from any admin and any replica). **This is the only way
   to resolve it unless the ledger already shows the grant.**
-* Manual closure as `granted` is allowed ONLY when the ledger proves the grant for THIS command. The ledger key is unique
-  per tenant, not globally, so scope the lookup to the command's tenant and compare the whole payload:
+* Manual closure as `granted` is allowed ONLY when the ledger proves the grant for THIS command. The ledger key is
+  unique per tenant, not globally, so the proof is scoped to the command's tenant and compares the whole payload. Proof,
+  closure and evidence are ONE statement, so nothing is closed without the proof and no event is written for a command
+  that was not closed (replace the two placeholders):
 
   ```sql
-  SELECT l.amount_ms, l.actor_id, l.reason_code, l.basis
-    FROM live_credit_ledger_entries l
-    JOIN platform_admin_credit_commands c ON c.tenant_id = l.tenant_id AND l.idempotency_key = 'grant:' || c.grant_key
-   WHERE c.id = '<command id>'
-     AND l.amount_ms = c.amount_ms AND l.actor_id = c.created_by AND l.reason_code = c.reason
-     AND l.basis->>'source' = 'admin_grant' AND l.basis->>'ref' = c.id::text;
-  ```
-  Exactly one row means the grant is this command's. Any other result (no row, or a row that differs) is NOT proof:
-  leave the command pending and investigate. Then, in ONE transaction, close it and write the evidence:
-
-  ```sql
-  BEGIN;
-  UPDATE platform_admin_credit_commands SET status = 'granted', updated_at = now()
-   WHERE id = '<command id>' AND status IN ('pending_reconciliation','dispatching');
+  WITH proof AS (
+    SELECT c.id
+      FROM platform_admin_credit_commands c
+      JOIN live_credit_ledger_entries l
+        ON l.tenant_id = c.tenant_id AND l.idempotency_key = 'grant:' || c.grant_key
+     WHERE c.id = '<command id>'
+       AND l.entry_kind = 'grant' AND l.direction = 'credit'
+       AND l.amount_ms = c.amount_ms AND l.actor_id = c.created_by AND l.reason_code = c.reason
+       AND l.basis->>'source' = 'admin_grant' AND l.basis->>'ref' = c.id::text
+  ), closed AS (
+    UPDATE platform_admin_credit_commands SET status = 'granted', updated_at = now()
+     WHERE id IN (SELECT id FROM proof) AND status IN ('pending_reconciliation','dispatching')
+    RETURNING id
+  )
   INSERT INTO platform_admin_credit_command_events (command_id, operator, event, detail)
-   VALUES ('<command id>', '<your name>', 'granted', 'manual_closure');
-  COMMIT;
+  SELECT id, '<your name>', 'granted', 'manual_closure' FROM closed;
   ```
+  `INSERT 0 1` means it was proven and closed; `INSERT 0 0` means NOT proven (no row, or a row that differs): leave the
+  command pending and investigate.
 * **There is no manual `rejected`.** Migration `000056` makes the database refuse it: `rejected` is only possible for a
   command that was never reconciled (a clear refusal of the first dispatch), and a `pending_reconciliation` command can
   only become `granted` or `replayed`. A reconcile can still be running on any replica, so "no ledger row" at one instant

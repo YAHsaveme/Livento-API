@@ -638,6 +638,12 @@ func (p *pgRepository) transition(ctx context.Context, id, operator, event strin
 		}
 		cmd.Status = to
 	}
+	if event == "reconcile_requested" {
+		// The monotonic fence (see migration 000056): once set, the command can never be closed as rejected.
+		if _, err := tx.Exec(ctx, `UPDATE platform_admin_credit_commands SET reconcile_requested_at = COALESCE(reconcile_requested_at, now()) WHERE id = $1::uuid`, id); err != nil {
+			return cmd, err
+		}
+	}
 	// The durable record comes with the state change, in ONE transaction: no event, no call.
 	if _, err := tx.Exec(ctx, `INSERT INTO platform_admin_credit_command_events (command_id, operator, event) VALUES ($1::uuid, $2, $3)`, id, operator, event); err != nil {
 		return cmd, err
@@ -687,8 +693,7 @@ func (p *pgRepository) FinishCreditCommand(ctx context.Context, id, operator, st
 	command, err := tx.Exec(ctx, `
 		UPDATE platform_admin_credit_commands SET status = $2, last_http_status = $3, updated_at = now()
 		WHERE id = $1::uuid AND status IN ('dispatching','pending_reconciliation')
-		  AND ($2 <> 'rejected' OR (status = 'dispatching' AND NOT EXISTS (
-		        SELECT 1 FROM platform_admin_credit_command_events e WHERE e.command_id = $1::uuid AND e.event = 'reconcile_requested')))`,
+		  AND ($2 <> 'rejected' OR (status = 'dispatching' AND reconcile_requested_at IS NULL))`,
 		id, status, http)
 	if err != nil {
 		return err

@@ -195,41 +195,41 @@ paths:
                     properties:
                       data:
                         type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id: { type: string, format: uuid }
+                                title: { type: string }
+                                status: { type: string }
+                                platform_connection_id: { type: string }
+                                page_name: { type: string, nullable: true }
+                                started_at: { type: string, format: date-time, nullable: true }
+                                ended_at: { type: string, format: date-time, nullable: true }
+                                scheduled_start_at: { type: string, format: date-time }
+                                duration_ms: { type: integer, format: int64, nullable: true }
+                                went_live: { type: boolean }
+                                end_reason: { type: string }
+                                end_reason_label: { type: string }
+                                next_step: { type: string }
+                                credit_used_ms: { type: integer, format: int64, nullable: true }
+                          next_cursor: { type: string }
+                          from: { type: string, format: date-time }
+                          to: { type: string, format: date-time }
+                          summary:
+                            type: object
                             properties:
-                              items:
-                                type: array
-                                items:
-                                  type: object
-                                  properties:
-                                    id: { type: string, format: uuid }
-                                    title: { type: string }
-                                    status: { type: string }
-                                    platform_connection_id: { type: string }
-                                    page_name: { type: string, nullable: true }
-                                    started_at: { type: string, format: date-time, nullable: true }
-                                    ended_at: { type: string, format: date-time, nullable: true }
-                                    scheduled_start_at: { type: string, format: date-time }
-                                    duration_ms: { type: integer, format: int64, nullable: true }
-                                    went_live: { type: boolean }
-                                    end_reason: { type: string }
-                                    end_reason_label: { type: string }
-                                    next_step: { type: string }
-                                    credit_used_ms: { type: integer, format: int64, nullable: true }
-                              next_cursor: { type: string }
-                              from: { type: string, format: date-time }
-                              to: { type: string, format: date-time }
-                              summary:
-                                type: object
-                                properties:
-                                  sessions: { type: integer }
-                                  finished_sessions: { type: integer }
-                                  normal_end_sessions: { type: integer }
-                                  normal_end_rate: { type: number, nullable: true, description: "normal_end over finished sessions that have a terminal record, excluding cancels before going live" }
-                                  live_duration_ms: { type: integer, format: int64, nullable: true }
-                                  duration_unknown_sessions: { type: integer }
-                                  credit_used_ms: { type: integer, format: int64, nullable: true }
-                                  credit_unknown_sessions: { type: integer }
-                                  not_measured: { type: array, items: { type: string } }
+                              sessions: { type: integer }
+                              finished_sessions: { type: integer }
+                              normal_end_sessions: { type: integer }
+                              normal_end_rate: { type: number, nullable: true, description: "normal_end over finished sessions that have a terminal record, excluding cancels before going live" }
+                              live_duration_ms: { type: integer, format: int64, nullable: true }
+                              duration_unknown_sessions: { type: integer }
+                              credit_used_ms: { type: integer, format: int64, nullable: true }
+                              credit_unknown_sessions: { type: integer }
+                              not_measured: { type: array, items: { type: string } }
         "400":
           description: Invalid window, status, cursor or time format
         "403":

@@ -47,6 +47,16 @@
           "value": 100,
           "numerator": 1,
           "denominator": 1
+        },
+        "source": "platform_admin_customers_v1.signup_at",
+        "population": "canonical_user_id",
+        "availability": "available",
+        "drop_off": {
+          "availability": "unknown",
+          "reason": "cohort_entry_has_no_previous_stage",
+          "value": null,
+          "numerator": null,
+          "denominator": null
         }
       },
       {
@@ -57,6 +67,16 @@
           "reason": "converted_users_over_mature_signup_users",
           "value": 100,
           "numerator": 1,
+          "denominator": 1
+        },
+        "source": "platform_admin_revenue_v1+paidEvidence",
+        "population": "canonical_user_id",
+        "availability": "available",
+        "drop_off": {
+          "availability": "available",
+          "reason": "nonconverting_mature_users_over_mature_signup_users",
+          "value": 0,
+          "numerator": 0,
           "denominator": 1
         }
       }

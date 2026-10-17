@@ -19,8 +19,8 @@ func (r *ClickHouseRepository) WriteWebTrafficEvents(ctx context.Context, events
 	defer func() { _ = tx.Rollback() }()
 	statement, err := tx.PrepareContext(ctx, `INSERT INTO web_traffic_events (
 tenant_id,site_id,event_id,event_type,visitor_id_hash,session_id,path,target_key,referrer_host,device_class,
-occurred_at,received_at,ingestion_version
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+occurred_at,received_at,ingestion_version,utm_source,utm_medium,utm_campaign
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return fmt.Errorf("prepare web traffic batch: %w", err)
 	}
@@ -28,7 +28,8 @@ occurred_at,received_at,ingestion_version
 	for _, event := range events {
 		if _, err := statement.ExecContext(ctx, event.TenantID, event.SiteID, event.EventID, event.EventType,
 			event.VisitorIDHash, event.SessionID, event.Path, event.TargetKey, event.ReferrerHost,
-			event.DeviceClass, event.OccurredAt, event.ReceivedAt, event.IngestionVersion); err != nil {
+			event.DeviceClass, event.OccurredAt, event.ReceivedAt, event.IngestionVersion,
+			event.UTMSource, event.UTMMedium, event.UTMCampaign); err != nil {
 			return fmt.Errorf("write web traffic event: %w", err)
 		}
 	}
@@ -39,7 +40,11 @@ occurred_at,received_at,ingestion_version
 }
 
 func (r *ClickHouseRepository) WebTrafficReport(ctx context.Context, tenantID, siteID string, period domain.TimeRange) (domain.WebTrafficReport, error) {
-	result := domain.WebTrafficReport{}
+	bucket, expression, err := webTrafficBucketExpression(period.Bucket)
+	if err != nil || tenantID == "" || siteID == "" || period.From.IsZero() || !period.From.Before(period.To) {
+		return domain.WebTrafficReport{}, domain.ErrInvalidQuery
+	}
+	result := domain.WebTrafficReport{From: period.From, To: period.To, SiteID: siteID, TimeZone: "Asia/Ho_Chi_Minh", Bucket: bucket}
 	const filter = `tenant_id=? AND site_id=? AND occurred_at>=? AND occurred_at<?`
 	row := r.db.QueryRowContext(ctx, `SELECT
 countIf(event_type='page_view'), uniqExact(session_id), uniqExact(visitor_id_hash), countIf(event_type='click'),
@@ -61,10 +66,11 @@ GROUP BY visitor_id_hash HAVING uniqExact(session_id)>1)`, tenantID, siteID, per
 		result.Summary.EngagementRate = float64(result.Summary.EngagedSessions) * 100 / float64(result.Summary.Sessions)
 	}
 	if result.Summary.UniqueVisitors > 0 {
-		result.Summary.AverageSessionsPerVisitor = float64(result.Summary.Sessions) / float64(result.Summary.UniqueVisitors)
+		ratio := float64(result.Summary.Sessions) / float64(result.Summary.UniqueVisitors)
+		result.Summary.AverageSessionsPerVisitor = &ratio
 	}
 
-	points, err := r.queryWebTrafficPoints(ctx, tenantID, siteID, period)
+	points, err := r.queryWebTrafficPoints(ctx, tenantID, siteID, period, expression)
 	if err != nil {
 		return domain.WebTrafficReport{}, err
 	}
@@ -87,8 +93,30 @@ GROUP BY visitor_id_hash HAVING uniqExact(session_id)>1)`, tenantID, siteID, per
 	return result, nil
 }
 
-func (r *ClickHouseRepository) queryWebTrafficPoints(ctx context.Context, tenantID, siteID string, period domain.TimeRange) ([]domain.WebTrafficPoint, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT toStartOfDay(occurred_at) AS bucket,
+// Only fixed expressions enter SQL. Monday weeks and all other boundaries are
+// computed in HCM before converting the bucket label back to a UTC instant.
+func webTrafficBucketExpression(bucket string) (string, string, error) {
+	if bucket == "" {
+		bucket = "day"
+	}
+	var interval string
+	switch bucket {
+	case "day":
+		interval = "DAY"
+	case "week":
+		interval = "WEEK"
+	case "month":
+		interval = "MONTH"
+	case "year":
+		interval = "YEAR"
+	default:
+		return "", "", domain.ErrInvalidQuery
+	}
+	return bucket, "toTimeZone(toDateTime(toStartOfInterval(occurred_at, INTERVAL 1 " + interval + ", 'Asia/Ho_Chi_Minh'), 'Asia/Ho_Chi_Minh'), 'UTC')", nil
+}
+
+func (r *ClickHouseRepository) queryWebTrafficPoints(ctx context.Context, tenantID, siteID string, period domain.TimeRange, expression string) ([]domain.WebTrafficPoint, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT `+expression+` AS bucket,
 countIf(event_type='page_view'),uniqExact(session_id),uniqExact(visitor_id_hash),countIf(event_type='click')
 FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND occurred_at>=? AND occurred_at<?
 GROUP BY bucket ORDER BY bucket`, tenantID, siteID, period.From, period.To)

@@ -69,6 +69,13 @@ components:
         availability: {type: string, enum: [available, unknown, unavailable, unsupported]}
         value: {type: number, minimum: 0, nullable: true}
         reason: {type: string}
+        source: {type: string, description: Optional internal producer provenance; absent when no producer evidence exists}
+        population: {type: string, description: Optional population unit; consented_visitor_ids and consented_workspace_user_pairs are never summed or relabeled}
+        window_seconds: {type: integer, format: int64, minimum: 1, nullable: true}
+        source_freshness_seconds: {type: integer, format: int64, minimum: 0, maximum: 59, nullable: true}
+        covered_sessions: {type: integer, format: int64, minimum: 0, nullable: true}
+        total_sessions: {type: integer, format: int64, minimum: 0, nullable: true}
+        interval_cap_seconds: {type: integer, format: int64, minimum: 1, maximum: 45, nullable: true}
     AnalyticsTimestamp:
       type: object
       required: [availability, value]

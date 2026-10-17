@@ -189,13 +189,46 @@ func validateRanking(r AnalyticsRanking, limit int) error {
 }
 
 func validateSummary(s AnalyticsSummary, surface string, from, to time.Time) error {
-	if s.Surface != surface || !s.From.Equal(from) || !s.To.Equal(to) || s.Now.IsZero() {
+	if s.Surface != surface || analyticsPopulation(surface) == "" || s.Population != analyticsPopulation(surface) || !s.From.Equal(from) || !s.To.Equal(to) || s.Now.IsZero() || !validAnalyticsWindow(from, to) {
 		return errAnalyticsUnavailable
 	}
 	for _, m := range []AnalyticsMetric{s.Users, s.Sessions, s.SessionsPerUser, s.AverageEngagedSeconds, s.ActiveNow, s.Active30m, s.DAU, s.WAU, s.MAU} {
 		if err := validateMetric(m); err != nil {
 			return err
 		}
+	}
+	if surface == "website" {
+		// Legacy untagged metrics retain their named field semantics. Explicit
+		// metadata must agree with those units, even for unavailable metrics.
+		for _, item := range []struct {
+			metric     AnalyticsMetric
+			population string
+		}{
+			{s.Users, "consented_visitor_ids"},
+			{s.Sessions, "website_sessions"},
+			{s.SessionsPerUser, "sessions/consented_visitor_id"},
+			{s.DAU, "consented_visitor_ids"},
+			{s.WAU, "consented_visitor_ids"},
+			{s.MAU, "consented_visitor_ids"},
+		} {
+			if item.metric.Population != "" && item.metric.Population != item.population {
+				return errAnalyticsUnavailable
+			}
+		}
+	}
+	observed := time.Now().UTC()
+	if err := validateEngagement(s, observed); err != nil {
+		return err
+	}
+	ttl := int64(300)
+	if surface == "studio" {
+		ttl = 120
+	}
+	if err := validateActive(s.ActiveNow, surface, ttl, s.Now, observed); err != nil {
+		return err
+	}
+	if err := validateActive(s.Active30m, surface, 1800, s.Now, observed); err != nil {
+		return err
 	}
 	if err := validateRanking(s.TopRoutes, 8); err != nil {
 		return err
@@ -232,7 +265,7 @@ func (c *analyticsClient) Surface(ctx context.Context, surface string, from, to 
 	if surface == "web" {
 		expectedSurface = "website"
 	}
-	if envelope.Data.Bucket != bucket || envelope.Data.Series.Bucket != bucket || len(envelope.Data.Series.Points) > 367 || !validAvailability(envelope.Data.Series.Availability) {
+	if envelope.Data.TimeZone != businessTimeZone || envelope.Data.Bucket != bucket || envelope.Data.Series.Bucket != bucket || len(envelope.Data.Series.Points) > 367 || !validAvailability(envelope.Data.Series.Availability) || (envelope.Data.Series.Availability != "available" && len(envelope.Data.Series.Points) != 0) {
 		return AnalyticsSurfaceReport{}, errAnalyticsUnavailable
 	}
 	if err := validateSummary(envelope.Data.Summary, expectedSurface, from.UTC(), to.UTC()); err != nil {
@@ -242,7 +275,7 @@ func (c *analyticsClient) Surface(ctx context.Context, surface string, from, to 
 	for _, point := range envelope.Data.Series.Points {
 		// Calendar bucket labels are the start of the bucket containing the event,
 		// so the first label may precede `from` (for example midnight for a noon range).
-		if point.Timestamp.IsZero() || !point.Timestamp.Before(to) || point.Timestamp.Before(from.Add(-366*24*time.Hour)) || (!previous.IsZero() && !point.Timestamp.After(previous)) {
+		if point.Timestamp.IsZero() || !point.Timestamp.Equal(analyticsBucketStart(point.Timestamp, bucket)) || !point.Timestamp.Before(to) || point.Timestamp.Before(analyticsBucketStart(from, bucket)) || (!previous.IsZero() && !point.Timestamp.After(previous)) {
 			return AnalyticsSurfaceReport{}, errAnalyticsUnavailable
 		}
 		previous = point.Timestamp
@@ -255,8 +288,18 @@ func (c *analyticsClient) Realtime(ctx context.Context) (AnalyticsRealtimeReport
 	if err := c.request(ctx, http.MethodGet, analyticsInternalPrefix+"/realtime", nil, nil, &envelope); err != nil || !envelope.Success || envelope.Data.Now.IsZero() {
 		return AnalyticsRealtimeReport{}, errAnalyticsUnavailable
 	}
-	for _, m := range []AnalyticsMetric{envelope.Data.WebsiteActive5m, envelope.Data.WebsiteActive30m, envelope.Data.StudioOnline2m} {
-		if err := validateMetric(m); err != nil {
+	now := time.Now().UTC()
+	if envelope.Data.StudioPopulation != analyticsPopulation("studio") || envelope.Data.Now.After(now) || now.Sub(envelope.Data.Now) >= analyticsFreshnessLimit {
+		return AnalyticsRealtimeReport{}, errAnalyticsUnavailable
+	}
+	for _, item := range []struct {
+		metric  AnalyticsMetric
+		surface string
+		ttl     int64
+	}{
+		{envelope.Data.WebsiteActive5m, "website", 300}, {envelope.Data.WebsiteActive30m, "website", 1800}, {envelope.Data.StudioOnline2m, "studio", 120},
+	} {
+		if err := validateActive(item.metric, item.surface, item.ttl, envelope.Data.Now, now); err != nil {
 			return AnalyticsRealtimeReport{}, err
 		}
 	}
@@ -280,6 +323,9 @@ func validateGeoSurface(s AnalyticsGeographySurface, expected string, from, to t
 		return nil
 	}
 	if s.Total == nil || s.Covered == nil || *s.Covered > *s.Total {
+		return errAnalyticsUnavailable
+	}
+	if *s.Covered > 0 && s.Source != "trusted_server_coarse_geo" {
 		return errAnalyticsUnavailable
 	}
 	unknown := *s.Total - *s.Covered
@@ -307,7 +353,12 @@ func validateGeoSurface(s AnalyticsGeographySurface, expected string, from, to t
 		// The producer counts only resolved regions as covered; a country-only
 		// group remains Unknown for region coverage and must stay visible.
 		if region.RegionCode == "Unknown" {
+			if region.AccuracyClass != "unknown" && region.AccuracyClass != "country" {
+				return errAnalyticsUnavailable
+			}
 			remaining = &unknownRemaining
+		} else if region.RegionCode == "" || region.CountryCode == "" || region.CountryCode == "Unknown" || s.Source != "trusted_server_coarse_geo" || (region.AccuracyClass != "region" && region.AccuracyClass != "province") {
+			return errAnalyticsUnavailable
 		}
 		if region.Events > *remaining {
 			return errAnalyticsUnavailable

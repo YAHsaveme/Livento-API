@@ -34,8 +34,8 @@ func TestCanonicalAnalyticsCountUnits(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 				t.Fatal(err)
 			}
-			if out.TimeZone != "UTC" || out.Summary.Population != tc.population {
-				t.Fatalf("UTC analytics must expose actual calendar and count population: %+v", out)
+			if out.TimeZone != businessTimeZone || out.Summary.Population != tc.population {
+				t.Fatalf("M3 analytics must expose HCM business calendar and actual count population: %+v", out)
 			}
 		})
 	}

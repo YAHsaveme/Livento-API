@@ -132,7 +132,7 @@ paths:
           x-required-scope: analytics:read
   /api/v1/platform-admin/analytics/studio:
       get:
-          description: Dedicated platform_admin token and active durable session. Audit before read; all query keys are singular, nonempty and bounded. Unavailable metrics are null with an explicit reason. Analytics is consented event coverage, not complete population or provider-confirmed livestream activity. Default window seven days, UTC calendar buckets. Engagement uses visible heartbeat intervals capped at 45 seconds. Retention is repeat Studio activity, not signup or live retention.
+          description: Dedicated platform_admin token and active durable session. Audit before read; all query keys are singular, nonempty and bounded. Unavailable metrics are null with an explicit reason. Analytics is consented event coverage, not complete population or provider-confirmed livestream activity. Default window seven days, Asia/Ho_Chi_Minh calendar buckets with Monday weeks and half-open ranges. Engagement uses visible heartbeat intervals capped at 45 seconds. Retention is repeat Studio activity, not signup or live retention.
           operationId: getPlatformAdminAnalyticsStudio
           parameters:
               - description: 'Inclusive UTC instant; default to minus 24 hours (analytics: seven days). Window at most 366 days.'
@@ -204,7 +204,7 @@ paths:
           x-required-scope: analytics:read
   /api/v1/platform-admin/analytics/web:
       get:
-          description: Dedicated platform_admin token and active durable session. Audit before read; all query keys are singular, nonempty and bounded. Unavailable metrics are null with an explicit reason. Analytics is consented event coverage, not complete population or provider-confirmed livestream activity. Default window seven days, UTC calendar buckets. Engagement uses visible heartbeat intervals capped at 45 seconds. Retention is repeat Studio activity, not signup or live retention.
+          description: Dedicated platform_admin token and active durable session. Audit before read; all query keys are singular, nonempty and bounded. Unavailable metrics are null with an explicit reason. Analytics is consented event coverage, not complete population or provider-confirmed livestream activity. Default window seven days, Asia/Ho_Chi_Minh calendar buckets with Monday weeks and half-open ranges. Engagement uses visible heartbeat intervals capped at 45 seconds. Retention is repeat Studio activity, not signup or live retention.
           operationId: getPlatformAdminAnalyticsWeb
           parameters:
               - description: 'Inclusive UTC instant; default to minus 24 hours (analytics: seven days). Window at most 366 days.'
@@ -320,6 +320,9 @@ components:
         type: object
     AnalyticsGeographySurface:
         properties:
+            source:
+                type: string
+                description: Resolved region/province evidence requires trusted_server_coarse_geo from the authenticated internal producer. Without a resolver, preserve Unknown or unavailable.
             availability:
                 type: string
             coverage_scope:
@@ -367,6 +370,43 @@ components:
         type: object
     AnalyticsMetric:
         properties:
+            source:
+                type: string
+                description: Internal producer provenance. Active metrics require consented_website_heartbeat or consented_studio_heartbeat. Duration requires consented_visible_heartbeats or consented_studio_visible_heartbeats; intervals must be deduplicated before summing.
+            population:
+                type: string
+                description: Activity uses consented_visitor_ids or consented_workspace_user_pairs. Duration uses seconds/covered_website_session or seconds/covered_studio_session.
+            window_seconds:
+                type: integer
+                format: int64
+                nullable: true
+                minimum: 1
+                description: Active-now TTL is 300s website or 120s Studio; auxiliary active_30m is 1800s. Duration must match the selected report window.
+            source_freshness_seconds:
+                type: integer
+                format: int64
+                nullable: true
+                minimum: 0
+                maximum: 59
+                description: Active evidence age plus snapshot age must remain below 60s. Realtime snapshots are rejected when stale or future-dated.
+            covered_sessions:
+                type: integer
+                format: int64
+                nullable: true
+                minimum: 0
+            total_sessions:
+                type: integer
+                format: int64
+                nullable: true
+                minimum: 0
+                description: Numeric activity and duration require complete session coverage; duration also requires a positive denominator consistent with measured sessions.
+            interval_cap_seconds:
+                type: integer
+                format: int64
+                nullable: true
+                minimum: 1
+                maximum: 45
+                description: Required only for numeric duration; visible intervals are bounded and deduplicated by the producer. Without evidence duration stays null, including zero.
             availability:
                 type: string
             reason:
@@ -538,8 +578,8 @@ components:
         properties:
             time_zone:
                 type: string
-                enum: [UTC]
-                description: Existing analytics series use UTC calendar buckets; no HCM calendar rebucketing is implied.
+                enum: [Asia/Ho_Chi_Minh]
+                description: HCM day/month/year midnight and Monday week boundaries; ranges are half-open instants and the first label may precede from.
             bucket:
                 type: string
             series:

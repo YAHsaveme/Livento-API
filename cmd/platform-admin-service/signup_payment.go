@@ -12,6 +12,10 @@ type AdminFunnelStep struct {
 	ID             string         `json:"id"`
 	Count          int64          `json:"count"`
 	ConversionRate adminRateValue `json:"conversion_rate"`
+	Source         string         `json:"source"`
+	Population     string         `json:"population"`
+	Availability   string         `json:"availability"`
+	DropOff        adminRateValue `json:"drop_off"`
 }
 
 type AdminFunnelDropOff struct {
@@ -72,8 +76,12 @@ func signupPaymentMeasurements(eligible, converted, maturing int64, p50 *float64
 	out.Availability, out.Reason = "available", "recorded_signup_to_first_valid_payment_mature_user_cohort_not_marketing_or_trial_conversion"
 	out.OverallConversion = observedRate(converted, eligible, "converted_users_over_mature_signup_users")
 	out.Steps = []AdminFunnelStep{
-		{ID: "signup", Count: eligible, ConversionRate: observedRate(eligible, eligible, "eligible_mature_cohort_entry")},
-		{ID: "first_paid", Count: converted, ConversionRate: out.OverallConversion},
+		{ID: "signup", Count: eligible, ConversionRate: observedRate(eligible, eligible, "eligible_mature_cohort_entry"),
+			Source: "platform_admin_customers_v1.signup_at", Population: "canonical_user_id", Availability: "available",
+			DropOff: adminRateValue{adminMeasuredValue: unknownValue("cohort_entry_has_no_previous_stage")}},
+		{ID: "first_paid", Count: converted, ConversionRate: out.OverallConversion,
+			Source: "platform_admin_revenue_v1+paidEvidence", Population: "canonical_user_id", Availability: "available",
+			DropOff: observedRate(eligible-converted, eligible, "nonconverting_mature_users_over_mature_signup_users")},
 	}
 	out.DropOffCount = observedValue(float64(eligible-converted), "mature_signups_without_valid_first_payment_within_30_days")
 	out.DropOffRate = observedRate(eligible-converted, eligible, "nonconverting_mature_users_over_mature_signup_users")

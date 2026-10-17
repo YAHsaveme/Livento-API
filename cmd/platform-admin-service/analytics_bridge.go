@@ -127,17 +127,23 @@ func (h *handler) serveAnalytics(w http.ResponseWriter, r *http.Request, subject
 	case "analytics-web":
 		var report AnalyticsSurfaceReport
 		report, err = h.analytics.Surface(ctx, "web", aq.From, aq.To, aq.Bucket)
-		report.TimeZone, report.Summary.Population = "UTC", "consented_visitor_ids"
+		if report.TimeZone != businessTimeZone || report.Summary.Population != analyticsPopulation("website") {
+			err = errAnalyticsUnavailable
+		}
 		result = report
 	case "analytics-studio":
 		var report AnalyticsSurfaceReport
 		report, err = h.analytics.Surface(ctx, "studio", aq.From, aq.To, aq.Bucket)
-		report.TimeZone, report.Summary.Population = "UTC", "consented_workspace_user_pairs"
+		if report.TimeZone != businessTimeZone || report.Summary.Population != analyticsPopulation("studio") {
+			err = errAnalyticsUnavailable
+		}
 		result = report
 	case "analytics-realtime":
 		var report AnalyticsRealtimeReport
 		report, err = h.analytics.Realtime(ctx)
-		report.StudioPopulation = "consented_workspace_user_pairs"
+		if report.StudioPopulation != analyticsPopulation("studio") {
+			err = errAnalyticsUnavailable
+		}
 		result = report
 	case "analytics-geography":
 		result, err = h.analytics.Geography(ctx, aq.From, aq.To, aq.Bucket)

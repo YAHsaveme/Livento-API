@@ -18,11 +18,14 @@ type analyticsStub struct {
 
 func (a *analyticsStub) Surface(_ context.Context, surface string, _, _ time.Time, bucket string) (AnalyticsSurfaceReport, error) {
 	a.calls = append(a.calls, "surface:"+surface+":"+bucket)
-	return AnalyticsSurfaceReport{Bucket: bucket}, a.err
+	if surface == "web" {
+		surface = "website"
+	}
+	return AnalyticsSurfaceReport{Bucket: bucket, TimeZone: businessTimeZone, Summary: AnalyticsSummary{Population: analyticsPopulation(surface)}}, a.err
 }
 func (a *analyticsStub) Realtime(context.Context) (AnalyticsRealtimeReport, error) {
 	a.calls = append(a.calls, "realtime")
-	return AnalyticsRealtimeReport{}, a.err
+	return AnalyticsRealtimeReport{StudioPopulation: analyticsPopulation("studio")}, a.err
 }
 func (a *analyticsStub) Geography(_ context.Context, _, _ time.Time, _ string) (AnalyticsGeographyReport, error) {
 	a.calls = append(a.calls, "geography")

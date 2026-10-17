@@ -3,9 +3,16 @@ package main
 import "time"
 
 type AnalyticsMetric struct {
-	Availability string   `json:"availability"`
-	Value        *float64 `json:"value"`
-	Reason       string   `json:"reason,omitempty"`
+	Availability           string   `json:"availability"`
+	Value                  *float64 `json:"value"`
+	Reason                 string   `json:"reason,omitempty"`
+	Source                 string   `json:"source,omitempty"`
+	Population             string   `json:"population,omitempty"`
+	WindowSeconds          *int64   `json:"window_seconds,omitempty"`
+	SourceFreshnessSeconds *int64   `json:"source_freshness_seconds,omitempty"`
+	CoveredSessions        *uint64  `json:"covered_sessions,omitempty"`
+	TotalSessions          *uint64  `json:"total_sessions,omitempty"`
+	IntervalCapSeconds     *int64   `json:"interval_cap_seconds,omitempty"`
 }
 
 type AnalyticsBreakdown struct {
@@ -85,6 +92,7 @@ type AnalyticsGeoRegion struct {
 }
 
 type AnalyticsGeographySurface struct {
+	Source              string               `json:"source,omitempty"`
 	Surface             string               `json:"surface"`
 	From                time.Time            `json:"from"`
 	To                  time.Time            `json:"to"`

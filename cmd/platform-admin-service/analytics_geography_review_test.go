@@ -18,7 +18,7 @@ func reviewPercent(v float64) AnalyticsMetric {
 }
 
 func reviewGeoSurface(name string, from, to time.Time) AnalyticsGeographySurface {
-	return AnalyticsGeographySurface{Surface: name, From: from, To: to, Availability: "available", HistoryAvailability: "available", CoverageScope: "observed_events",
+	return AnalyticsGeographySurface{Source: "trusted_server_coarse_geo", Surface: name, From: from, To: to, Availability: "available", HistoryAvailability: "available", CoverageScope: "observed_events",
 		Total: reviewCount(10), Covered: reviewCount(6), Unknown: reviewCount(4), Coverage: reviewPercent(60),
 		Regions: []AnalyticsGeoRegion{
 			{CountryCode: "VN", RegionCode: "SG", AccuracyClass: "region", Events: 6},

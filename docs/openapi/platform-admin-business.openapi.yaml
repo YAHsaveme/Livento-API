@@ -498,11 +498,15 @@ components:
           maxItems: 2
           items:
             type: object
-            required: [id, count, conversion_rate]
+            required: [id, count, conversion_rate, source, population, availability, drop_off]
             properties:
               id: {type: string, enum: [signup, first_paid]}
               count: {type: integer, format: int64, minimum: 0}
               conversion_rate: {$ref: '#/components/schemas/Rate'}
+              source: {type: string, description: Canonical signup or paidEvidence projection; never independently aggregated website/Studio totals.}
+              population: {type: string, enum: [canonical_user_id]}
+              availability: {type: string, enum: [available, unknown, unavailable, unsupported]}
+              drop_off: {$ref: '#/components/schemas/Rate'}
         overall_conversion: {$ref: '#/components/schemas/Rate'}
         drop_off_count: {$ref: '#/components/schemas/Measured'}
         drop_off_rate: {$ref: '#/components/schemas/Rate'}

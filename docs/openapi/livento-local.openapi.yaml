@@ -161,6 +161,79 @@ paths:
         "400": { description: Invalid session or cast }
         "403": { description: Owner/admin role required }
         "409": { description: Idempotency key conflict }
+  /api/v1/workspaces/{tenantID}/streams/history:
+    get:
+      tags: [Streams]
+      summary: Merchant session history with an honest summary (any member, read-only)
+      description: |
+        Sessions of ONE workspace, newest first, keyset-paged. Window defaults to the last 90 days and never exceeds
+        366 days; `limit` defaults to 20 (max 100); `status` is one of ended, failed, canceled, live; `cursor` is the
+        opaque `next_cursor` of the previous page. Drafts are projects and are not listed. Every measure that has no
+        source is `null` (never 0): `duration_ms` needs both start and end, `credit_used_ms` needs a Live Credit meter,
+        `page_name` needs a connection. `end_reason` is a closed set (normal_end, merchant_emergency_end,
+        entitlement_exhausted, pre_live_cancel, system_error, platform_error, media_error, control_lost, safety_stop,
+        cleanup_error, unknown, not_ended) with a Vietnamese `end_reason_label` and, for failures, a `next_step`.
+        The payload is under `data` (the standard envelope). The summary covers the same window and filter as the list, not only the page; `*_unknown_sessions` count the
+        sessions that lacked the measure. Viewers, orders and revenue are not measured (`not_measured`) and are never returned.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: tenantID, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: status, in: query, schema: { type: string, enum: [ended, failed, canceled, live] } }
+        - { name: limit, in: query, schema: { type: integer, default: 20, maximum: 100 } }
+        - { name: cursor, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: History page and summary
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id: { type: string, format: uuid }
+                                title: { type: string }
+                                status: { type: string }
+                                platform_connection_id: { type: string }
+                                page_name: { type: string, nullable: true }
+                                started_at: { type: string, format: date-time, nullable: true }
+                                ended_at: { type: string, format: date-time, nullable: true }
+                                scheduled_start_at: { type: string, format: date-time }
+                                duration_ms: { type: integer, format: int64, nullable: true }
+                                went_live: { type: boolean }
+                                end_reason: { type: string }
+                                end_reason_label: { type: string }
+                                next_step: { type: string }
+                                credit_used_ms: { type: integer, format: int64, nullable: true }
+                          next_cursor: { type: string }
+                          from: { type: string, format: date-time }
+                          to: { type: string, format: date-time }
+                          summary:
+                            type: object
+                            properties:
+                              sessions: { type: integer }
+                              finished_sessions: { type: integer }
+                              normal_end_sessions: { type: integer }
+                              normal_end_rate: { type: number, nullable: true, description: "normal_end over finished sessions that have a terminal record, excluding cancels before going live" }
+                              live_duration_ms: { type: integer, format: int64, nullable: true }
+                              duration_unknown_sessions: { type: integer }
+                              credit_used_ms: { type: integer, format: int64, nullable: true }
+                              credit_unknown_sessions: { type: integer }
+                              not_measured: { type: array, items: { type: string } }
+        "400":
+          description: Invalid window, status, cursor or time format
+        "403":
+          description: Not a member of the workspace
   /api/v1/workspaces/{tenantID}/streams/{sessionID}/:
     get:
       tags: [Stream Sessions]

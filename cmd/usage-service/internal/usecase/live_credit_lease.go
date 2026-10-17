@@ -280,7 +280,7 @@ func validateGrant(in GrantInput) (GrantInput, error) {
 	if _, perr := uuid.Parse(in.TenantID); perr != nil || in.AmountMS <= 0 || in.AmountMS > maxGrantMS ||
 		strings.TrimSpace(in.Actor) == "" || strings.TrimSpace(in.Reason) == "" ||
 		strings.TrimSpace(in.Key) == "" || len(in.Key) > 200 ||
-		utf8.RuneCountInString(in.Reason) > 64 || utf8.RuneCountInString(in.Actor) > 100 { // reason_code VARCHAR(64), actor_id
+		utf8.RuneCountInString(in.Reason) > 64 || utf8.RuneCountInString(in.Actor) > 255 { // reason_code VARCHAR(64), actor_id
 		return in, ErrLiveCreditInvalid
 	}
 	in.TenantID = strings.ToLower(in.TenantID)

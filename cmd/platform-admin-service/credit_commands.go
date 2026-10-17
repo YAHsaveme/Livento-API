@@ -638,6 +638,12 @@ func (p *pgRepository) transition(ctx context.Context, id, operator, event strin
 		}
 		cmd.Status = to
 	}
+	if event == "reconcile_requested" {
+		// The monotonic fence (see migration 000056): once set, the command can never be closed as rejected.
+		if _, err := tx.Exec(ctx, `UPDATE platform_admin_credit_commands SET reconcile_requested_at = COALESCE(reconcile_requested_at, now()) WHERE id = $1::uuid`, id); err != nil {
+			return cmd, err
+		}
+	}
 	// The durable record comes with the state change, in ONE transaction: no event, no call.
 	if _, err := tx.Exec(ctx, `INSERT INTO platform_admin_credit_command_events (command_id, operator, event) VALUES ($1::uuid, $2, $3)`, id, operator, event); err != nil {
 		return cmd, err
@@ -687,8 +693,7 @@ func (p *pgRepository) FinishCreditCommand(ctx context.Context, id, operator, st
 	command, err := tx.Exec(ctx, `
 		UPDATE platform_admin_credit_commands SET status = $2, last_http_status = $3, updated_at = now()
 		WHERE id = $1::uuid AND status IN ('dispatching','pending_reconciliation')
-		  AND ($2 <> 'rejected' OR (status = 'dispatching' AND NOT EXISTS (
-		        SELECT 1 FROM platform_admin_credit_command_events e WHERE e.command_id = $1::uuid AND e.event = 'reconcile_requested')))`,
+		  AND ($2 <> 'rejected' OR (status = 'dispatching' AND reconcile_requested_at IS NULL))`,
 		id, status, http)
 	if err != nil {
 		return err
@@ -715,7 +720,8 @@ func validateCommandsRole(ctx context.Context, p *pgxpool.Pool) error {
  AND NOT EXISTS (SELECT 1 FROM pg_roles x WHERE x.oid<>r.oid
   AND x.rolname<>'platform_admin_commands_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)
   AND pg_has_role(current_user,x.oid,'MEMBER'))
- AND NOT has_schema_privilege(current_user,'public','CREATE')
+ AND NOT EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%'
+  AND (has_schema_privilege(current_user,n.oid,'CREATE') OR n.nspowner=r.oid))
  AND NOT has_database_privilege(current_user,current_database(),'CREATE')
  AND has_table_privilege(current_user,'platform_admin_credit_commands','SELECT')
  AND has_table_privilege(current_user,'platform_admin_credit_commands','INSERT')
@@ -724,15 +730,15 @@ func validateCommandsRole(ctx context.Context, p *pgxpool.Pool) error {
  AND has_table_privilege(current_user,'platform_admin_credit_command_events','INSERT')
  AND has_sequence_privilege(current_user,'platform_admin_credit_command_events_id_seq','USAGE')
  AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-  WHERE n.nspname='public' AND c.relkind IN ('r','v','m','p','f','S') AND (
-   c.relowner=r.oid OR has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER')
-   OR (c.relname NOT IN ('platform_admin_credit_commands','platform_admin_credit_command_events')
-       AND c.relkind IN ('r','v','m','p','f') AND has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE'))
-   OR (c.relname='platform_admin_credit_command_events' AND has_table_privilege(current_user,c.oid,'UPDATE'))
-   OR (c.relkind='S' AND c.relname<>'platform_admin_credit_command_events_id_seq'
+  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%' AND c.relkind IN ('r','v','m','p','f','S') AND (
+   c.relowner=r.oid OR (c.relkind<>'S' AND has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+   OR (c.relkind<>'S' AND (n.nspname<>'public' OR c.relname NOT IN ('platform_admin_credit_commands','platform_admin_credit_command_events'))
+       AND has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE'))
+   OR (n.nspname='public' AND c.relname='platform_admin_credit_command_events' AND has_table_privilege(current_user,c.oid,'UPDATE'))
+   OR (c.relkind='S' AND (n.nspname<>'public' OR c.relname<>'platform_admin_credit_command_events_id_seq')
        AND has_sequence_privilege(current_user,c.oid,'USAGE,SELECT,UPDATE'))))
  AND NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
-  WHERE n.nspname='public' AND f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE')) FROM r`).Scan(&safe)
+  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%' AND (f.proowner=r.oid OR (f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE')))) FROM r`).Scan(&safe)
 	if err != nil || !safe {
 		return errors.New("unsafe credit commands role")
 	}

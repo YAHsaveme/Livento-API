@@ -21,10 +21,13 @@ port=$(docker port "$container" 5432/tcp | awk -F: '{print $NF}')
 for migration in migrations/*.up.sql; do
   docker exec -i "$container" psql -X -U postgres -d livento_m6_verify -v ON_ERROR_STOP=1 --single-transaction < "$migration" >/dev/null
 done
+# 000058 (history index) must survive a down/up cycle
+docker exec -i "$container" psql -X -U postgres -d livento_m6_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000058_stream_sessions_history_index.down.sql >/dev/null
+docker exec -i "$container" psql -X -U postgres -d livento_m6_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000058_stream_sessions_history_index.up.sql >/dev/null
 export LIVENTO_M6_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_m6_verify?sslmode=disable"
 (cd cmd/stream-service && go test -race -count=1 -v -run 'TestHistory' ./internal/repository) | tee "$log"
 for t in TestHistoryListsTheOwnTenantOnlyWithReasonsCreditsAndMissingDataAsNil TestHistorySummaryIsNilNotZeroWhenNothingIsMeasured \
-  TestHistoryPagingIsStableWhileNewSessionsArrive TestHistoryStatusFilterAndWindowApplyToTheSummaryToo TestHistoryWorksForANonOwnerLoginUnderRowSecurity; do
+  TestHistoryPagingIsStableWhileNewSessionsArrive TestHistoryStatusFilterAndWindowApplyToTheSummaryToo TestHistoryWorksForANonOwnerLoginUnderRowSecurity \n  TestHistoryCountsAStartedSessionWithoutAnEndAsDurationUnknown TestHistoryPageQueryCanUseTheHistoryIndex; do
   grep -q "^--- PASS: $t " "$log"
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'M6 proof must not skip tests' >&2; exit 1; fi

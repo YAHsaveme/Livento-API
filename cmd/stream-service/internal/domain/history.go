@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // History window and page limits. The window is bounded so a request can never scan a tenant's whole history.
@@ -170,7 +172,10 @@ func DecodeHistoryCursor(raw string) (*HistoryCursor, error) {
 		return nil, fmt.Errorf("%w: cursor", ErrInvalidHistoryQuery)
 	}
 	parts := strings.SplitN(string(b), "|", 2)
-	if len(parts) != 2 || len(parts[1]) != 36 {
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("%w: cursor", ErrInvalidHistoryQuery)
+	}
+	if _, err := uuid.Parse(parts[1]); err != nil || len(parts[1]) != 36 {
 		return nil, fmt.Errorf("%w: cursor", ErrInvalidHistoryQuery)
 	}
 	at, err := time.Parse(time.RFC3339Nano, parts[0])

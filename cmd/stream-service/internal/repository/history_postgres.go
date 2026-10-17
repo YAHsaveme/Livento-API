@@ -56,8 +56,7 @@ SELECT count(*),
        count(*) FILTER (WHERE reason_code IS NOT NULL AND reason_code <> 'pre_live_cancel'),
        SUM((EXTRACT(EPOCH FROM (actual_end_at - actual_start_at)) * 1000)::bigint)
          FILTER (WHERE actual_start_at IS NOT NULL AND actual_end_at IS NOT NULL AND actual_end_at >= actual_start_at),
-       count(*) FILTER (WHERE actual_start_at IS NOT NULL AND status IN ('ended','canceled','failed')
-                          AND (actual_end_at IS NULL OR actual_end_at < actual_start_at)),
+       count(*) FILTER (WHERE actual_start_at IS NOT NULL AND (actual_end_at IS NULL OR actual_end_at < actual_start_at)),
        SUM(billed_ms),
        count(*) FILTER (WHERE actual_start_at IS NOT NULL AND billed_ms IS NULL)
   FROM joined`

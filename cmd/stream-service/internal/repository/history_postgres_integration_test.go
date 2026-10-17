@@ -290,3 +290,51 @@ func TestHistoryWorksForANonOwnerLoginUnderRowSecurity(t *testing.T) {
 		t.Fatalf("the other tenant's credit must not appear: %v", res.Summary.CreditUsedMS)
 	}
 }
+
+func TestHistoryCountsAStartedSessionWithoutAnEndAsDurationUnknown(t *testing.T) {
+	e := newHistoryEnv(t)
+	base := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Hour)
+	done := e.session(t, "xong", "ended", tp(base), tp(base.Add(time.Minute)), base)
+	e.terminal(t, done, "ended", "normal_end", "", "ENDED", base.Add(time.Minute))
+	e.session(t, "đang live", "live", tp(base.Add(time.Hour)), nil, base.Add(time.Hour)) // no end yet
+	res, err := e.repo.ListHistory(context.Background(), historyFilter(e.tenant, base.Add(-time.Hour), base.Add(3*time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := res.Summary
+	if s.LiveDurationMS == nil || *s.LiveDurationMS != 60_000 || s.DurationUnknown != 1 {
+		t.Fatalf("the live session has no duration yet and must be counted as unknown: total %v unknown %d", s.LiveDurationMS, s.DurationUnknown)
+	}
+}
+
+// With sequential scans disabled the planner must choose the history index for the page query: proves the index
+// matches the predicate and order (COALESCE(actual_start_at, scheduled_start_at) DESC, id DESC).
+func TestHistoryPageQueryCanUseTheHistoryIndex(t *testing.T) {
+	e := newHistoryEnv(t)
+	ctx := context.Background()
+	tx, err := e.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	rows, err := tx.Query(ctx, `EXPLAIN `+historyPageSQL, e.tenant, now.Add(-time.Hour), now, "", nil, nil, 21)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line + "\n")
+	}
+	rows.Close()
+	if !strings.Contains(plan.String(), "idx_stream_sessions_history") {
+		t.Fatalf("the page query does not use the history index:\n%s", plan.String())
+	}
+}

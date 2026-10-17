@@ -1,6 +1,6 @@
 # Merchant session history (M6, API part)
 
-Read-only and additive: one new route in stream-service, no migration, no flag (the Web page comes later behind
+Read-only and additive: one new route in stream-service, one index migration (`000058`, additive), no flag (the Web page comes later behind
 `VITE_SESSION_HISTORY_ENABLED`). Rolling the service back removes the route and nothing else.
 
 ## Route
@@ -28,12 +28,13 @@ internal codes or providers.
 ## Summary rules
 Same window and filter as the list. `normal_end_rate` = normal ends over finished sessions that have a terminal
 record, not counting cancels before going live; `null` when there are none. `live_duration_ms` and `credit_used_ms`
-sum only sessions that have the measure and are `null` when none do; `duration_unknown_sessions` and
+sum only sessions that have the measure and are `null` when none do; `duration_unknown_sessions` (a started session with no usable end, including one still live) and
 `credit_unknown_sessions` say how many started sessions lacked it, so a total is never shown as complete when it is not.
 
 ## Safety
 * Every query filters by `tenant_id`, and runs in a read-only transaction that also sets `app.current_tenant`, so
   row-security policies on the meter, terminal and connection tables apply and pass for a non-owner login (tested).
+* Migration `000058` adds `idx_stream_sessions_history (tenant_id, COALESCE(actual_start_at, scheduled_start_at) DESC, id DESC) WHERE status <> 'draft'`, which matches the page query's predicate and order (a test proves the planner can use it).
 * The window is capped at 366 days and a page at 100 rows; the cursor is keyset `(sort time, id)` so a session that
   starts while the merchant pages through never shifts or duplicates rows.
 

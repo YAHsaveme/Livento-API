@@ -21,6 +21,11 @@ UPDATE platform_admin_credit_commands c
 
 -- `failed` was never set by any code path and no transition reaches it: remove it so it cannot be used to
 -- free a tenant either (insert-only before).
+DO $$ BEGIN
+ IF EXISTS (SELECT 1 FROM platform_admin_credit_commands WHERE status = 'failed') THEN
+  RAISE EXCEPTION 'platform_admin_credit_commands has rows in status failed (no code path sets it): resolve them by hand before migrating';
+ END IF;
+END $$;
 ALTER TABLE platform_admin_credit_commands DROP CONSTRAINT platform_admin_credit_commands_status_check;
 ALTER TABLE platform_admin_credit_commands ADD CONSTRAINT platform_admin_credit_commands_status_check
  CHECK (status IN ('draft','dispatching','granted','replayed','rejected','pending_reconciliation'));

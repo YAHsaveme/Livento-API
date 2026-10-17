@@ -37,6 +37,7 @@ type adminConfig struct {
 	Profiles                                           map[string]adminProfile // optional configured display identity; absent = role fallback
 	ProfilesError                                      error
 	ProfileManageSubjects, UserManageSubjects          map[string]bool
+	SupportReadSubjects, SupportManageSubjects         map[string]bool
 	CustomerBaseURL, AuthBaseURL                       string
 	InternalServiceSecret                              string
 	FXProviderURL                                      string // Frankfurter v2 compatible base URL; empty = FX unknown
@@ -84,6 +85,8 @@ func loadConfig() adminConfig {
 	c.FXProviderURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_FX_PROVIDER_URL"))
 	c.ProfileManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_PROFILE_MANAGE_SUBJECTS"))
 	c.UserManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_USER_MANAGE_SUBJECTS"))
+	c.SupportReadSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_SUPPORT_READ_SUBJECTS"))
+	c.SupportManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_SUPPORT_MANAGE_SUBJECTS"))
 	c.CustomerBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_CUSTOMER_BASE_URL"))
 	c.AuthBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_AUTH_BASE_URL"))
 	c.InternalServiceSecret = strings.TrimSpace(os.Getenv("LIVENTO_INTERNAL_SERVICE_SECRET"))
@@ -94,10 +97,10 @@ func (c adminConfig) validate() error {
 	if !c.Enabled {
 		return nil
 	}
-	if c.Production && (c.CustomerBaseURL != "" || c.AuthBaseURL != "" || len(c.ProfileManageSubjects) > 0 || len(c.UserManageSubjects) > 0) && len(c.InternalServiceSecret) < 32 {
+	if c.Production && (c.CustomerBaseURL != "" || c.AuthBaseURL != "" || len(c.ProfileManageSubjects) > 0 || len(c.UserManageSubjects) > 0 || len(c.SupportManageSubjects) > 0) && len(c.InternalServiceSecret) < 32 {
 		return errors.New("owning service commands require an internal service secret of at least 32 characters")
 	}
-	for _, grants := range []map[string]bool{c.ProfileManageSubjects, c.UserManageSubjects} {
+	for _, grants := range []map[string]bool{c.ProfileManageSubjects, c.UserManageSubjects, c.SupportReadSubjects, c.SupportManageSubjects} {
 		for s := range grants {
 			if !safeSubject(s) || !c.Subjects[s] {
 				return errors.New("management grant requires allowlisted operator")

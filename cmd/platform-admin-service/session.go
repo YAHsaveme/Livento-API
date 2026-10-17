@@ -225,9 +225,21 @@ func (c adminConfig) scopesFor(subject string) []string {
 	if c.UserManageSubjects[subject] {
 		scopes = append(scopes, "admin.users.manage")
 	}
+	if c.SupportReadSubjects[subject] {
+		scopes = append(scopes, "admin.support.read")
+	}
+	if c.SupportManageSubjects[subject] {
+		scopes = append(scopes, "admin.support.manage")
+	}
 	return scopes
 }
 func (c adminConfig) routeAllowed(subject, route string) bool {
+	if route == "support-command" {
+		return c.SupportManageSubjects[subject]
+	}
+	if strings.HasPrefix(route, "support-") {
+		return c.SupportReadSubjects[subject]
+	}
 	if route == "customer-profile" {
 		return c.ProfileManageSubjects[subject]
 	}

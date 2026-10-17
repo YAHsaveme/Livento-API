@@ -1,0 +1,268 @@
+openapi: 3.0.3
+info: {title: LIVENTO Customer Care Lite, version: 1.0.0}
+security:
+  - operatorBearer: []
+paths:
+  /api/v1/platform-admin/support-cases:
+    get:
+      operationId: listPlatformAdminSupportCases
+      x-required-scope: admin.support.read
+      description: >-
+        Bounded metadata queue, ordered by updated_at descending then id. No message,
+        contact or free-text fields. Requires an active durable Admin session and
+        LIVENTO_PLATFORM_ADMIN_SUPPORT_READ_SUBJECTS. Query keys must be known,
+        single-valued and nonempty. Every read is audited without raw query text.
+      parameters:
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Offset'}
+        - {$ref: '#/components/parameters/Status'}
+        - {$ref: '#/components/parameters/Priority'}
+        - {$ref: '#/components/parameters/Assignee'}
+        - {$ref: '#/components/parameters/Requester'}
+        - {$ref: '#/components/parameters/Tenant'}
+      responses:
+        '200': {description: Metadata queue; Cache-Control no-store, content: {application/json: {schema: {$ref: '#/components/schemas/Page'}}}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/platform-admin/support-cases/summary:
+    get:
+      operationId: summarizePlatformAdminSupportCases
+      x-required-scope: admin.support.read
+      description: Counts from the same queue filters. No pagination, raw messages or contacts. Same durable session and read grant as the queue.
+      parameters:
+        - {$ref: '#/components/parameters/Status'}
+        - {$ref: '#/components/parameters/Priority'}
+        - {$ref: '#/components/parameters/Assignee'}
+        - {$ref: '#/components/parameters/Requester'}
+        - {$ref: '#/components/parameters/Tenant'}
+      responses:
+        '200': {description: Filtered counts; Cache-Control no-store, content: {application/json: {schema: {$ref: '#/components/schemas/Summary'}}}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/platform-admin/support-cases/{id}:
+    get:
+      operationId: getPlatformAdminSupportCase
+      x-required-scope: admin.support.read
+      description: >-
+        Explicit detail access to bounded plain-text case metadata. Incidental contacts
+        are masked; no source message or contact store is read. No query parameters.
+        Contact reveal requires the existing separate admin.contacts.reveal route/grant.
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+      responses:
+        '200': {description: Case detail; Cache-Control no-store, content: {application/json: {schema: {$ref: '#/components/schemas/Case'}}}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/platform-admin/support-cases/{id}/history:
+    get:
+      operationId: getPlatformAdminSupportHistory
+      x-required-scope: admin.support.read
+      description: Append-only event metadata ordered by version ascending. One event per successful mutation; no internal context, resolution text or session identifiers.
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Offset'}
+      responses:
+        '200': {description: Case events; Cache-Control no-store, content: {application/json: {schema: {$ref: '#/components/schemas/History'}}}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/platform-admin/support-cases/{id}/commands:
+    post:
+      operationId: commandPlatformAdminSupportCase
+      x-required-scope: admin.support.manage
+      description: >-
+        Audits before delegating to customer-service, which revalidates service secret,
+        dedicated Admin JWT, server-configured support management grant and active session.
+        Requires LIVENTO_PLATFORM_ADMIN_SUPPORT_MANAGE_SUBJECTS in both services.
+        Read permission and contact reveal are separate grants. No redirects are followed;
+        the bridge and owner each enforce a five-second command deadline.
+        Exactly one JSON object, at most 4096 bytes, no unknown fields or query parameters.
+        A canonical UUID Idempotency-Key binds operator, case id and the typed semantic
+        command, excluding session identity. Same-key retries return the original result;
+        conflicting reuse or stale expected_version returns 409. State, event and owner-private
+        replay snapshot commit atomically; events and Admin audit never include support text.
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+        - {$ref: './platform-admin-customers.openapi.yaml#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/Command'}}}
+      responses:
+        '200': {description: Committed or replayed metadata result; Cache-Control no-store, content: {application/json: {schema: {$ref: '#/components/schemas/CommandResult'}}}}
+        '400': {$ref: '#/components/responses/Invalid'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    ID: {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+    Limit: {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+    Offset: {in: query, name: offset, schema: {type: integer, minimum: 0, maximum: 10000, default: 0}}
+    Status: {in: query, name: status, schema: {$ref: '#/components/schemas/Status'}}
+    Priority: {in: query, name: priority, schema: {$ref: '#/components/schemas/Priority'}}
+    Assignee: {in: query, name: assignee, schema: {type: string, format: uuid}}
+    Requester: {in: query, name: requester_id, schema: {type: string, format: uuid}}
+    Tenant: {in: query, name: tenant_id, schema: {type: string, format: uuid}}
+  schemas:
+    Status: {type: string, enum: [new, open, pending, resolved, closed]}
+    Priority: {type: string, enum: [low, normal, high, urgent]}
+    ResolutionCode: {type: string, enum: ['', solved, duplicate, unable_to_reproduce, customer_confirmed, other]}
+    QueueItem:
+      type: object
+      additionalProperties: false
+      required: [id, requester_id, tenant_id, category, status, priority, assignee, version, created_at, updated_at, resolved_at]
+      properties:
+        id: {type: string, format: uuid}
+        requester_id: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid, nullable: true}
+        category: {type: string, enum: [product, livestream, ai_quality, billing, usability, support, other]}
+        status: {$ref: '#/components/schemas/Status'}
+        priority: {$ref: '#/components/schemas/Priority'}
+        assignee: {type: string, format: uuid, nullable: true}
+        version: {type: integer, format: int64, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        resolved_at: {type: string, format: date-time, nullable: true}
+    Case:
+      type: object
+      additionalProperties: false
+      required: [id, requester_id, category, priority, status, title, summary, internal_context, version, created_at, updated_at, resolved_at, resolution_code, resolution_summary]
+      properties:
+        id: {type: string, format: uuid}
+        requester_id: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        inquiry_id: {type: string, format: uuid}
+        conversation_id: {type: string, format: uuid}
+        feedback_id: {type: string, format: uuid}
+        category: {type: string, enum: [product, livestream, ai_quality, billing, usability, support, other]}
+        priority: {$ref: '#/components/schemas/Priority'}
+        status: {$ref: '#/components/schemas/Status'}
+        assignee: {type: string, format: uuid}
+        title: {type: string, maxLength: 160}
+        summary: {type: string, maxLength: 1000}
+        internal_context: {type: string, maxLength: 1000}
+        version: {type: integer, format: int64, minimum: 1}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        resolved_at: {type: string, format: date-time, nullable: true}
+        resolution_code: {$ref: '#/components/schemas/ResolutionCode'}
+        resolution_summary: {type: string, maxLength: 1000}
+    Event:
+      type: object
+      additionalProperties: false
+      required: [case_id, version, kind, operator_subject, status, priority, resolution_code, created_at]
+      properties:
+        case_id: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+        kind: {type: string, enum: [create, link, assign, priority, status]}
+        operator_subject: {type: string, format: uuid}
+        status: {$ref: '#/components/schemas/Status'}
+        priority: {$ref: '#/components/schemas/Priority'}
+        assignee: {type: string, format: uuid}
+        resolution_code: {$ref: '#/components/schemas/ResolutionCode'}
+        created_at: {type: string, format: date-time}
+    Page:
+      type: object
+      additionalProperties: false
+      required: [availability, items, limit, offset]
+      properties:
+        availability: {type: string, enum: [available]}
+        items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/QueueItem'}}
+        limit: {type: integer}
+        offset: {type: integer}
+    History:
+      type: object
+      additionalProperties: false
+      required: [availability, items, limit, offset]
+      properties:
+        availability: {type: string, enum: [available]}
+        items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Event'}}
+        limit: {type: integer}
+        offset: {type: integer}
+    Summary:
+      type: object
+      additionalProperties: false
+      required: [availability, total, new, open, pending, resolved, closed]
+      properties:
+        availability: {type: string, enum: [available]}
+        total: {type: integer, format: int64, minimum: 0}
+        new: {type: integer, format: int64, minimum: 0}
+        open: {type: integer, format: int64, minimum: 0}
+        pending: {type: integer, format: int64, minimum: 0}
+        resolved: {type: integer, format: int64, minimum: 0}
+        closed: {type: integer, format: int64, minimum: 0}
+    CommandResult:
+      type: object
+      additionalProperties: false
+      required: [id, version, status, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+        status: {$ref: '#/components/schemas/Status'}
+        updated_at: {type: string, format: date-time}
+    Command:
+      type: object
+      additionalProperties: false
+      required: [action, purpose]
+      description: >-
+        Plain, trimmed, single-line UTF-8 text only; controls, invisible formatting,
+        markup, literal contacts and common credential patterns are rejected.
+        create requires requester_id, category, priority, nonempty title/summary;
+        starts at new/version 1 and forbids expected_version/status/resolution fields.
+        At most one optional inquiry_id/conversation_id/feedback_id origin; origin
+        identity must match requester/workspace. Feedback create/link requires
+        allow_follow_up=true, otherwise 403. No source messages are copied.
+        Every later action requires expected_version. status follows only
+        new -> open -> pending -> resolved -> closed, with closed terminal.
+        Resolution requires a nonempty resolution_code and resolution_summary.
+        priority accepts only priority; assign accepts only assignee (omitted/empty
+        clears assignment), which must be a server-configured support operator.
+        link accepts exactly one origin and cannot replace an existing origin.
+        Unrelated action fields and no-op assignments/priorities are rejected.
+      properties:
+        action: {type: string, enum: [create, status, priority, assign, link]}
+        purpose: {type: string, enum: [support_request]}
+        requester_id: {type: string, format: uuid}
+        tenant_id: {type: string, format: uuid}
+        inquiry_id: {type: string, format: uuid}
+        conversation_id: {type: string, format: uuid}
+        feedback_id: {type: string, format: uuid}
+        category: {type: string, enum: [product, livestream, ai_quality, billing, usability, support, other]}
+        priority: {$ref: '#/components/schemas/Priority'}
+        status: {$ref: '#/components/schemas/Status'}
+        assignee: {type: string, description: Canonical nonzero UUID of configured support operator, or empty to unassign}
+        title: {type: string, maxLength: 160}
+        summary: {type: string, maxLength: 1000}
+        internal_context: {type: string, maxLength: 1000}
+        expected_version: {type: integer, format: int64, minimum: 0}
+        resolution_code: {$ref: '#/components/schemas/ResolutionCode'}
+        resolution_summary: {type: string, maxLength: 1000}
+  responses:
+    Invalid: {description: PLATFORM_ADMIN_INVALID_REQUEST or PLATFORM_ADMIN_INVALID_QUERY, content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}}
+    Unauthorized: {description: PLATFORM_ADMIN_FORBIDDEN, content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}}
+    Forbidden: {description: PLATFORM_ADMIN_INSUFFICIENT_SCOPE or PLATFORM_ADMIN_FORBIDDEN; includes denied feedback follow-up, content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}}
+    NotFound: {description: PLATFORM_ADMIN_CASE_UNAVAILABLE or PLATFORM_ADMIN_DATA_UNAVAILABLE; feature disabled is plain-text 404, content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}}
+    Conflict: {description: PLATFORM_ADMIN_COMMAND_CONFLICT, content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}}
+    RateLimited: {$ref: './platform-admin.openapi.yaml#/components/responses/RateLimited'}
+    Unavailable: {description: PLATFORM_ADMIN_DATA_UNAVAILABLE or PLATFORM_ADMIN_OWNER_UNAVAILABLE or PLATFORM_ADMIN_AUDIT_UNAVAILABLE or PLATFORM_ADMIN_SESSION_UNAVAILABLE, content: {application/json: {schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}}}}

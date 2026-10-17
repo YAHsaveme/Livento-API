@@ -34,6 +34,16 @@ servers:
 security:
   - operatorBearer: []
 paths:
+  /api/v1/platform-admin/support-cases:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases'
+  /api/v1/platform-admin/support-cases/summary:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases~1summary'
+  /api/v1/platform-admin/support-cases/{id}:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases~1{id}'
+  /api/v1/platform-admin/support-cases/{id}/history:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases~1{id}~1history'
+  /api/v1/platform-admin/support-cases/{id}/commands:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases~1{id}~1commands'
   /api/v1/platform-admin/customers/{id}:
     $ref: './platform-admin-customers.openapi.yaml#/paths/~1api~1v1~1platform-admin~1customers~1{id}'
   /api/v1/platform-admin/customers/{id}/state:

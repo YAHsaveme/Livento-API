@@ -124,6 +124,14 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "supportTarget" {
+					for template, route := range map[string]string{"support-cases": "support-list", "support-cases/summary": "support-summary", "support-cases/{id}": "support-detail", "support-cases/{id}/history": "support-history", "support-cases/{id}/commands": "support-command"} {
+						if _, kind, ok := supportTarget(adminPrefix + strings.ReplaceAll(template, "{id}", revealCase)); !ok || kind != route {
+							t.Fatal("runtime support route mismatch")
+						}
+						live[adminPrefix+template] = true
+					}
+				}
 				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "customerTarget" {
 					for template, route := range map[string]string{"customers/{id}": "customer-detail", "customers/{id}/state": "customer-state", "workspaces/{id}/business-profile": "customer-profile"} {
 						if target, kind, ok := customerTarget(adminPrefix + strings.ReplaceAll(template, "{id}", revealCustomer)); !ok || target != revealCustomer || kind != route {
@@ -158,7 +166,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 	for path := range live {
 		t.Run(strings.TrimPrefix(path, adminPrefix), func(t *testing.T) {
 			method := "get"
-			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") || strings.HasSuffix(path, "/contacts/reveal") || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") {
+			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") || strings.HasSuffix(path, "/contacts/reveal") || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") || strings.HasSuffix(path, "/commands") {
 				method = "post"
 			}
 			op := paths.at(t, path, method)
@@ -186,6 +194,12 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 				if strings.HasSuffix(path, "/business-profile") {
 					want = "admin.customers.manage_profile"
 				}
+				if strings.HasPrefix(route, "support-cases") {
+					want = "admin.support.read"
+					if strings.HasSuffix(path, "/commands") {
+						want = "admin.support.manage"
+					}
+				}
 				if op.value["x-required-scope"] != want {
 					t.Fatalf("route scope: got %v want %s", op.value["x-required-scope"], want)
 				}
@@ -197,7 +211,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 22 {
+	if len(live) != 27 {
 		t.Fatalf("review changed route inventory: %d", len(live))
 	}
 }
@@ -214,6 +228,7 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 		"feedback": FeedbackPageResult{}, "survey-contacts": SurveyContactPage{}, "me": meResponse{}, "fx": fxResponse{},
 		"customers/{id}/contacts/reveal": contactRevealResponse{},
 		"customers/{id}":                 AdminCustomerDetail{}, "customers/{id}/state": stateCommandResult{}, "workspaces/{id}/business-profile": businessProfile{},
+		"support-cases": supportPage{}, "support-cases/{id}": supportCase{}, "support-cases/{id}/history": supportHistory{}, "support-cases/summary": supportSummary{}, "support-cases/{id}/commands": supportCommandResult{},
 	}
 	var check func(*testing.T, adminAPINode, reflect.Type, string)
 	var properties func(adminAPINode) map[string]adminAPINode
@@ -286,7 +301,7 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 	for path, value := range responses {
 		t.Run(path, func(t *testing.T) {
 			method := "get"
-			if path == "customers/{id}/contacts/reveal" || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") {
+			if path == "customers/{id}/contacts/reveal" || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") || strings.HasSuffix(path, "/commands") {
 				method = "post"
 			}
 			check(t, paths.at(t, adminPrefix+path, method, "responses", "200", "content", "application/json", "schema"), reflect.TypeOf(value), path)
@@ -319,6 +334,7 @@ func TestAdminOpenAPIQueryParameters(t *testing.T) {
 		"analytics/geography": "from to bucket", "data-quality": "from to bucket", "me": "", "fx": "amount_usd",
 		"feedback/summary": "from to bucket", "feedback": "from to category rating follow_up limit offset",
 		"survey-contacts": "from to channel cohort limit offset",
+		"support-cases":   "limit offset status priority assignee requester_id tenant_id", "support-cases/{id}": "", "support-cases/{id}/history": "limit offset", "support-cases/summary": "status priority assignee requester_id tenant_id",
 	}
 	paths := adminAPIRoot(t).at(t, "paths")
 	for path, keys := range queries {

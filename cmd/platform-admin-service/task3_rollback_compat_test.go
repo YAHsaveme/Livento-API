@@ -35,6 +35,7 @@ var task3RestatedGrants = map[string][]string{
 // migration whose projections read A2-revoked sources is unwound first and
 // replayed after, so its views are absent, never broken, in between.
 var a2RoundTripDown = []string{
+	"000066_customer_support_cases.down.sql",
 	"000065_platform_admin_business_executions.down.sql",
 	"000064_customer_business_profiles.down.sql",
 	"000058_platform_admin_feedback_views.down.sql",
@@ -46,6 +47,7 @@ var a2RoundTripUp = []string{
 	"000061_platform_admin_survey_channel_privacy.up.sql",
 	"000064_customer_business_profiles.up.sql",
 	"000065_platform_admin_business_executions.up.sql",
+	"000066_customer_support_cases.up.sql",
 }
 
 var (

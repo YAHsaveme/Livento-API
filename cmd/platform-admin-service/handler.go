@@ -299,6 +299,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case adminPrefix + "me", adminPrefix + "logout", adminPrefix + "fx":
 		route = strings.TrimPrefix(r.URL.Path, adminPrefix)
 	default:
+		if _, kind, ok := supportTarget(r.URL.Path); ok {
+			route = kind
+		}
 		if _, kind, ok := customerTarget(r.URL.Path); ok {
 			route = kind
 		}
@@ -352,7 +355,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Reads are GET; the contact reveal is the one POST action behind a session.
 	method := http.MethodGet
-	if route == routeContactsReveal || route == "customer-profile" || route == "customer-state" {
+	if route == routeContactsReveal || route == "customer-profile" || route == "customer-state" || route == "support-command" {
 		method = http.MethodPost
 	}
 	if route == "unknown" || route == "logout" || r.Method != method {
@@ -373,6 +376,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch route {
+	case "support-list", "support-detail", "support-history", "support-summary", "support-command":
+		h.serveSupport(w, r, subject, route)
+		return
 	case "customer-detail":
 		h.serveCustomerDetail(w, r, subject, now)
 		return

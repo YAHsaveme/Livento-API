@@ -54,6 +54,7 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 
 	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
 	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/workspaces/{tenantID}/business-profile", h.changeBusinessProfile)
+	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/support-cases/{caseID}/commands", h.supportCaseCommand)
 }
 
 func (h *Handler) ConsumeEntitlement(w http.ResponseWriter, r *http.Request) {

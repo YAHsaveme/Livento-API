@@ -394,3 +394,43 @@ func TestRejectionIsAllowedForAFirstDispatchAndRefusedForAPendingReconciliation(
 		t.Fatalf("a pending_reconciliation command is never closed as rejected by an outcome write: %v", err)
 	}
 }
+
+func TestTheRoleValidatorLooksAtEveryNonSystemSchema(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	var group string
+	e.admin.QueryRow(ctx, `SELECT 'platform_admin_commands_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)`).Scan(&group)
+	e.exec(`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'm4_cmd_login3') THEN
+			EXECUTE format('CREATE ROLE m4_cmd_login3 LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE', 'pw');
+		END IF;
+		EXECUTE format('GRANT %I TO m4_cmd_login3', '` + group + `');
+	END $$`)
+	e.exec(`DROP SCHEMA IF EXISTS m4_other CASCADE`)
+	e.exec(`CREATE SCHEMA m4_other`)
+	e.exec(`CREATE TABLE m4_other.secrets (v text)`)
+	t.Cleanup(func() {
+		_, _ = e.admin.Exec(context.Background(), `DROP SCHEMA IF EXISTS m4_other CASCADE`)
+		_, _ = e.admin.Exec(context.Background(), `REVOKE `+group+` FROM m4_cmd_login3`)
+	})
+	u, _ := url.Parse(m4TestURL(t))
+	u.User = url.UserPassword("m4_cmd_login3", "pw")
+	login, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(login.Close)
+	if err := validateCommandsRole(ctx, login); err != nil {
+		t.Fatalf("the dedicated login passes while the other schema grants it nothing: %v", err)
+	}
+	e.exec(`GRANT USAGE ON SCHEMA m4_other TO m4_cmd_login3`)
+	e.exec(`GRANT SELECT ON m4_other.secrets TO m4_cmd_login3`)
+	if err := validateCommandsRole(ctx, login); err == nil {
+		t.Fatal("SELECT on a table in another schema must fail the validation (the 'no other table' guarantee)")
+	}
+	e.exec(`REVOKE SELECT ON m4_other.secrets FROM m4_cmd_login3`)
+	e.exec(`GRANT CREATE ON SCHEMA m4_other TO m4_cmd_login3`)
+	if err := validateCommandsRole(ctx, login); err == nil {
+		t.Fatal("CREATE on any non-system schema must fail the validation")
+	}
+}

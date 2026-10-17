@@ -58,20 +58,26 @@ start otherwise. The usage secret stays server side.
 * Evidence of who did what: `SELECT * FROM platform_admin_credit_command_events WHERE command_id = '<id>' ORDER BY id`.
 * A command stuck in `pending_reconciliation` (reconcile keeps failing, for example a wrong usage secret) is
   never closed automatically as "no credit": a refusal during reconcile proves nothing about the ledger. Fix the
-  cause and reconcile again. To close it by hand, first check the ledger as the database owner:
-  `SELECT amount_ms FROM live_credit_ledger_entries WHERE idempotency_key = 'grant:admin:<command id>'`.
-  A row means the credit exists; no row means nothing was granted. Then close the command and write the
-  evidence in ONE transaction (the event log is the audit trail; the operator is you, the detail is fixed):
+  cause and reconcile again (the grant key makes it safe). **Prefer that over any manual closure.**
+* Manual closure as `granted` is always safe once the ledger shows the grant:
+  `SELECT amount_ms FROM live_credit_ledger_entries WHERE idempotency_key = 'grant:admin:<command id>'`
+  returns a row. Then, in ONE transaction, set the status and write the evidence:
 
   ```sql
   BEGIN;
-  UPDATE platform_admin_credit_commands SET status = 'granted' /* or 'rejected' */, updated_at = now()
+  UPDATE platform_admin_credit_commands SET status = 'granted', updated_at = now()
    WHERE id = '<command id>' AND status IN ('pending_reconciliation','dispatching');
   INSERT INTO platform_admin_credit_command_events (command_id, operator, event, detail)
-   VALUES ('<command id>', '<your name>', 'granted' /* or 'rejected' */, 'manual_closure');
+   VALUES ('<command id>', '<your name>', 'granted', 'manual_closure');
   COMMIT;
   ```
-
-  Commands are never deleted. The trigger refuses any other transition.
+* **Manual closure as `rejected` is dangerous and is NOT a routine step.** "No ledger row" at one instant does not prove
+  none will appear: a reconcile that already started can still commit the original grant, and a `rejected` command frees
+  the tenant, so a new command (new key) could then credit the same tenant a second time. Do it only after the writer is
+  QUIESCED: set `LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED=false`, restart platform-admin-service, wait at least one
+  minute (the usage call times out after 8 s and the outcome write after 5 s), re-check that the ledger query above
+  returns NO row, and only then run the same two statements with `'rejected'`. Re-enable the flag afterwards. Never
+  edit a command that is `granted` or `replayed`: the trigger refuses it.
+* Commands are never deleted. The trigger refuses any other transition.
 * Rollback: the schema is additive. Do not run migration `000055` down once commands exist (it discards the
   evidence); switch the feature off instead.

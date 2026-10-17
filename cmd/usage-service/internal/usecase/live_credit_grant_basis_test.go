@@ -56,6 +56,17 @@ func TestAReasonLongerThanTheLedgerColumnIsInvalidNotAnInternalError(t *testing.
 	if _, err := validateGrant(long); err != nil {
 		t.Fatalf("64 characters fit: %v", err)
 	}
+	// the actor keeps the ledger column limit (actor_id VARCHAR(255)): an existing 101..255 character actor stays valid
+	long.Reason = "ok reason"
+	long.Actor = strings.Repeat("a", 255)
+	if _, err := validateGrant(long); err != nil {
+		t.Fatalf("a 255-character actor fits actor_id and must stay valid (idempotent retries of existing rows): %v", err)
+	}
+	long.Actor = strings.Repeat("a", 256)
+	if _, err := validateGrant(long); !errors.Is(err, ErrLiveCreditInvalid) {
+		t.Fatalf("256 characters exceed actor_id: %v", err)
+	}
+	long.Actor = "a"
 	long.Reason = strings.Repeat("ạ", 64) // runes, not bytes
 	if _, err := validateGrant(long); err != nil {
 		t.Fatalf("64 multi-byte characters fit: %v", err)

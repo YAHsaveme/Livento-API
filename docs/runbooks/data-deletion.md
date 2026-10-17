@@ -30,6 +30,10 @@ thông báo. Tài liệu này là quy trình để giữ đúng lời hứa đó
    - Tệp đa phương tiện đã tải lên (ảnh sản phẩm, mẫu giọng): kiểm tra kho lưu trữ và xóa theo tiền tố tenant. **Anh xác nhận kho này nằm ở đâu**
      (chưa có trong tài liệu này).
    - Redis: refresh token tự hết hạn; tài khoản đã bị vô hiệu nên không cấp được token mới.
+   - **ClickHouse (số liệu phân tích):** giữ sự kiện theo tenant (kể cả mã băm người xem) tới hết thời hạn lưu mặc định 730 ngày, **lâu hơn lời hứa 30 ngày**, nên phải xóa riêng:
+     `CLICKHOUSE_CLIENT='clickhouse-client ...' bash scripts/ops/erase-tenant-clickhouse.sh <tenant> <database>` (mặc định chỉ IN câu lệnh; đọc rồi thêm `--execute`).
+     Script này **chưa chạy thử với ClickHouse thật** (chỗ viết không có): lần đầu phải chạy khô, đọc, rồi chạy có người giám sát; theo dõi `system.mutations` tới khi xong.
+     Nếu production không có ClickHouse thì bỏ qua và ghi vào sổ.
 5. Kiểm tra: `SELECT action, created_at FROM tenant_audit_events WHERE tenant_id = '<id>' AND action = 'tenant.erase';` phải có đúng một dòng.
 
 ## 2. Loại B: người xem muốn xóa bình luận/hồ sơ của họ trong một tenant
@@ -40,12 +44,17 @@ psql -X -v ON_ERROR_STOP=1 -v tenant=<uuid> -v viewer=<author id> -v operator='<
 ```
 Xóa hồ sơ, tín hiệu, tin nhắn chat, bình luận bị cách ly; **ẩn** (giữ dòng, bỏ nội dung và mã người dùng) bình luận trong hộp thư bình luận
 và hàng đợi kiểm duyệt, và mọi yêu cầu/phản hồi AI có nhắc mã đó. Audit chỉ ghi 12 ký tự băm của mã, không ghi mã gốc.
-Người xem cùng bình luận ở nhiều tenant: chạy cho từng tenant.
+Người xem cùng bình luận ở nhiều tenant: chạy cho từng tenant. Mã người xem được so khớp **nguyên văn** (không hiểu `%`/`_` như ký tự đại diện).
+ClickHouse chỉ lưu **mã băm** người xem: `sha256(<ANALYTICS_VIEWER_HASH_SALT>:<tenant>:<viewer id>)` (muối nằm trong env của analytics-service, mặc định là `JWT_SECRET`);
+xóa theo băm này: `ALTER TABLE <db>.engagement_events DELETE WHERE tenant_id = '<tenant>' AND viewer_id_hash = '<băm>'` (cũng chưa chạy thử với ClickHouse thật).
 
 ## 3. Phần được giữ lại và lý do
 Giữ nguyên (không có dữ liệu cá nhân trực tiếp, chỉ mã, số tiền/mili giây, thời gian): đơn thanh toán và gói đăng ký, sổ Live Credit, bảng chi phí
 và ngân sách, lệnh cấp credit của admin, nhật ký audit của tenant. Đây là chứng từ giao dịch và nhật ký toàn vẹn. **Thời hạn giữ theo quy định kế toán
 hiện hành: Anh xác nhận với kế toán** rồi ghi vào Chính sách quyền riêng tư (hiện chỉ nói "phần pháp luật yêu cầu phải giữ lại").
+**Điều cần biết:** một người dùng thuộc cả tenant A và B, khi A bị xóa, vẫn là tài khoản đang dùng (vì còn B); các chứng từ giữ lại của A (đơn thanh toán, audit) còn trỏ tới mã tài khoản đó.
+Muốn người đó bị xóa hoàn toàn thì phải xóa **mọi** tenant của họ; khi đó tài khoản mới được ẩn danh và các chứng từ không còn trỏ được tới ai. Đây là lựa chọn có chủ đích (chứng từ giao dịch phải giữ), cần Anh xác nhận với kế toán/pháp lý.
+Bảng hỗ trợ không có `tenant_id` (hội thoại hỗ trợ và tin nhắn, yêu cầu liên hệ) được xóa theo mã tài khoản **và theo email** của tài khoản bị xóa.
 Dòng tenant được ẩn danh (tên "Đã xóa", slug `deleted-…`, cấu hình rỗng); tài khoản chỉ thuộc tenant này bị đổi email thành `deleted-<id>@deleted.invalid`,
 xóa tên/mật khẩu/Google id và vô hiệu hóa. Tài khoản còn thuộc tenant khác **không bị đụng**.
 
@@ -56,7 +65,7 @@ Bản sao lưu hằng đêm (S3, giữ 14 ngày; sao ngoài sang S4, giữ 30 ng
 chỉ cần với tenant chưa có tên "Đã xóa" trong bản khôi phục) và `erase-viewer.sql` theo sổ yêu cầu loại B.
 
 ## 5. Facebook gọi lại yêu cầu xóa (Data Deletion Request Callback)
-Chưa có. Ô "Data deletion instructions URL" trong console Meta đã từng từ chối mọi URL. Theo tài liệu Meta (kiểm ngày 17/10/2026): endpoint **HTTPS** nhận
+**Chưa có, và PR này không làm** (tách thành M8b, cần Anh đồng ý). Nghĩa là hiện **chưa nhận được yêu cầu xóa tự động từ phía Meta**: chỉ xử lý qua email. Ô "Data deletion instructions URL" trong console Meta đã từng từ chối mọi URL. Theo tài liệu Meta (kiểm ngày 17/10/2026): endpoint **HTTPS** nhận
 `POST` có `signed_request` (xác minh HMAC-SHA256 bằng App Secret, đọc `user_id` là mã theo ứng dụng), phải **bắt đầu xóa** dữ liệu của người đó và trả JSON
 `{ "url": "<trang trạng thái>", "confirmation_code": "<mã>" }`; trang trạng thái phải cho người dùng đọc được tiến độ; Meta nhắc định kỳ (~21 ngày) danh sách
 mã cần xóa. Đây là việc code nhỏ ở API (bảng yêu cầu + endpoint + trang trạng thái), **cần Anh đồng ý trước khi làm** (xem hồ sơ Meta, mục việc còn lại).

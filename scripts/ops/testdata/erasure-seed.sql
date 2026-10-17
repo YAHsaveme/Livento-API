@@ -17,6 +17,17 @@ INSERT INTO tenant_profiles (tenant_id, legal_name, tax_id, phone) VALUES
   ('aaaaaaaa-0000-4000-8000-00000000000a', 'Công ty A', '0312345678', '0901234567'),
   ('bbbbbbbb-0000-4000-8000-00000000000b', 'Công ty B', '0312345679', '0907654321');
 
+INSERT INTO support_conversations (user_id, guest_token_hash, full_name, email, status)
+  VALUES ('a0000000-0000-4000-8000-0000000000a1', '\x01', 'Người Dùng A', 'only_a@example.com', 'open'),
+         (NULL, '\x02', 'Khách Cũ', 'ONLY_A@example.com', 'open'),   -- same e-mail typed as a guest
+         ('a0000000-0000-4000-8000-0000000000a2', '\x03', 'Người Chung', 'shared@example.com', 'open');
+INSERT INTO support_messages (conversation_id, role, content)
+  SELECT id, 'customer', 'Tin nhắn hỗ trợ' FROM support_conversations;
+INSERT INTO customer_inquiries (user_id, full_name, email, phone, company, topic, message, source, status)
+  VALUES ('a0000000-0000-4000-8000-0000000000a1', 'Người Dùng A', 'only_a@example.com', '0901234567', 'Công ty A', 'general', 'Cần tư vấn', 'website', 'new'),
+         (NULL, 'Khách', 'only_a@example.com', '0900000000', 'X', 'general', 'Liên hệ khi chưa đăng nhập', 'website', 'new'),
+         ('a0000000-0000-4000-8000-0000000000a2', 'Người Chung', 'shared@example.com', '0902222222', 'Y', 'general', 'Của người chung', 'website', 'new');
+
 -- one set of business data per tenant (id prefix differs by tenant letter)
 DO $seed$
 DECLARE
@@ -56,6 +67,17 @@ BEGIN
         'xem' || t.tag, 'Bình luận ' || t.tag, 'binh luan ' || t.tag, '{"text":"x"}'::jsonb, now(), 'raw-' || t.tag);
     INSERT INTO moderation_queue_items (tenant_id, session_id, source_type, subject_type, content_hash, author_id, author_username, content_text)
       VALUES (t.tid, sess, 'chat_message', 'comment', repeat('f', 64), 'viewer-' || t.tag, 'xem' || t.tag, 'Bình luận ' || t.tag);
+    INSERT INTO ai_requests (tenant_id, request_id, idempotency_key, event_type, status, payload_hash, request_payload, response_payload)
+      VALUES (t.tid, 'r-' || t.tag, 'ik-' || t.tag, 'comment.reply', 'completed', repeat('a', 64),
+              jsonb_build_object('author', 'viewer-' || t.tag, 'text', 'xin chào'), jsonb_build_object('answer', 'chào viewer-' || t.tag));
+    INSERT INTO ai_responses (tenant_id, event_id, event_type, payload)
+      VALUES (t.tid, 'e-' || t.tag, 'reply', jsonb_build_object('to', 'viewer-' || t.tag));
+    INSERT INTO webhook_events (source, event_id, event_type, tenant_id, signature_valid, payload_hash, raw_payload, status)
+      VALUES ('facebook', 'w-' || t.tag, 'comment', t.tid, true, repeat('a', 64), jsonb_build_object('from', 'viewer-' || t.tag), 'processed');
+    -- a decoy: the viewer id with a wildcard must not widen the redaction
+    INSERT INTO ai_requests (tenant_id, request_id, idempotency_key, event_type, status, payload_hash, request_payload, response_payload)
+      VALUES (t.tid, 'decoy-' || t.tag, 'ikd-' || t.tag, 'comment.reply', 'completed', repeat('a', 64),
+              jsonb_build_object('author', 'someone-else'), jsonb_build_object('answer', 'ok'));
     INSERT INTO product_catalog_items (tenant_id, name) VALUES (t.tid, 'Sản phẩm ' || t.tag);
     INSERT INTO scripts (tenant_id, title, content) VALUES (t.tid, 'Kịch bản ' || t.tag, 'Nội dung ' || t.tag);
     INSERT INTO tenant_audit_events (tenant_id, actor_user_id, action, target_type, target_id) VALUES (t.tid, t.uid, 'profile.update', 'tenant_profile', t.tid::text);

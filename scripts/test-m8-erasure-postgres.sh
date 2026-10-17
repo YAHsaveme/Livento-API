@@ -60,6 +60,15 @@ run_sql scripts/ops/erase-viewer.sql -v tenant="$A" -v viewer=viewer-A -v operat
 [ "$(q "SELECT message FROM platform_comment_inbox WHERE tenant_id='$A'")" = '[đã xóa]' ]
 [ "$(q "SELECT author_id FROM moderation_queue_items WHERE tenant_id='$A'")" = erased ]
 [ "$(q "SELECT count(*) FROM platform_connections WHERE tenant_id='$A'")" = 1 ]   # the viewer script never touches the connection
+# AI payloads, stored webhook events: the viewer's are redacted, the decoy (no viewer id in it) is untouched
+[ "$(q "SELECT count(*) FROM ai_requests WHERE tenant_id='$A' AND request_payload = '{\"redacted\": true}'::jsonb")" = 1 ]
+[ "$(q "SELECT count(*) FROM ai_requests WHERE tenant_id='$A' AND request_payload->>'author' = 'someone-else'")" = 1 ]
+[ "$(q "SELECT count(*) FROM ai_responses WHERE tenant_id='$A' AND payload = '{\"redacted\": true}'::jsonb")" = 1 ]
+[ "$(q "SELECT count(*) FROM webhook_events WHERE tenant_id='$A' AND raw_payload = '{\"redacted\": true}'::jsonb")" = 1 ]
+# a wildcard viewer id matches literally: '%' must not redact the decoy or anything else
+run_sql scripts/ops/erase-viewer.sql -v tenant="$A" -v viewer='someone%' -v operator=test -v confirm=ERASE >/dev/null
+[ "$(q "SELECT count(*) FROM ai_requests WHERE tenant_id='$A' AND request_payload->>'author' = 'someone-else'")" = 1 ]
+
 
 echo "== tenant erasure"
 run_sql scripts/ops/erase-tenant.sql -v tenant="$A" -v operator=test -v confirm=ERASE >/dev/null

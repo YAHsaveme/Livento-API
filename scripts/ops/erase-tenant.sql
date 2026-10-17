@@ -13,7 +13,8 @@
 --     the Live Credit / billing / budget ledgers and meters, platform-admin credit commands, and the append-only
 --     tenant audit trail. These are accounting/audit records the law or the system's integrity requires.
 --   * ANONYMIZES the tenant row (name, slug, config) and every user that belonged to no other tenant (email, name,
---     password, Google id; the account is disabled, so no token can be issued again).
+--     password, Google id; the account is disabled, so no token can be issued again), and DELETES those users' support
+--     conversations and contact inquiries (tables without tenant_id, matched by user id or by their e-mail).
 --   * WRITES one `tenant.erase` event to the tenant audit trail (operator, time, confirmation code).
 --   * Fails (and rolls back) if any row of a non-retained table is still there at the end.
 --
@@ -74,7 +75,7 @@ BEGIN
 
   -- users that belong to this tenant ONLY (they are anonymized after the memberships are gone)
   CREATE TEMP TABLE erase_users ON COMMIT DROP AS
-    SELECT m.user_id FROM tenant_members m
+    SELECT m.user_id, lower(u.email) AS email FROM tenant_members m JOIN users u ON u.id = m.user_id
      WHERE m.tenant_id = tid
        AND NOT EXISTS (SELECT 1 FROM tenant_members o WHERE o.user_id = m.user_id AND o.tenant_id <> tid);
 
@@ -104,6 +105,15 @@ BEGIN
   IF pending IS NOT NULL AND cardinality(pending) > 0 THEN
     RAISE EXCEPTION 'could not erase (foreign keys from retained records?): %', pending;
   END IF;
+
+  -- support records of those accounts live in tables WITHOUT a tenant_id (keyed by user id or by the e-mail the person typed):
+  -- delete them, messages included (support_messages cascade from support_conversations)
+  DELETE FROM support_conversations WHERE user_id IN (SELECT user_id FROM erase_users) OR lower(email) IN (SELECT email FROM erase_users);
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n > 0 THEN RAISE NOTICE 'erased % support conversations', n; END IF;
+  DELETE FROM customer_inquiries WHERE user_id IN (SELECT user_id FROM erase_users) OR lower(email) IN (SELECT email FROM erase_users);
+  GET DIAGNOSTICS n = ROW_COUNT;
+  IF n > 0 THEN RAISE NOTICE 'erased % contact inquiries', n; END IF;
 
   -- anonymize accounts that belonged to this tenant only, then the tenant row itself
   UPDATE users SET email = 'deleted-' || id::text || '@deleted.invalid', full_name = '', google_id = NULL,

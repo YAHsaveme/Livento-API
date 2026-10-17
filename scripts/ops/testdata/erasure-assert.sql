@@ -40,6 +40,18 @@ BEGIN
   SELECT count(*) INTO n FROM tenant_audit_events WHERE tenant_id = a AND action = 'viewer.erase' AND target_id = 'viewer-A';
   IF n <> 0 THEN RAISE EXCEPTION 'the raw viewer id must not be written to the audit trail'; END IF;
 
+  -- support records of the erased A-only account are gone (by user id AND by the e-mail typed as a guest); the shared user's stay
+  SELECT count(*) INTO n FROM support_conversations WHERE lower(email) = 'only_a@example.com' OR user_id = 'a0000000-0000-4000-8000-0000000000a1';
+  IF n <> 0 THEN RAISE EXCEPTION 'support conversations of the erased account survived: %', n; END IF;
+  SELECT count(*) INTO n FROM customer_inquiries WHERE lower(email) = 'only_a@example.com' OR user_id = 'a0000000-0000-4000-8000-0000000000a1';
+  IF n <> 0 THEN RAISE EXCEPTION 'contact inquiries of the erased account survived: %', n; END IF;
+  SELECT count(*) INTO n FROM support_messages m WHERE NOT EXISTS (SELECT 1 FROM support_conversations c WHERE c.id = m.conversation_id);
+  IF n <> 0 THEN RAISE EXCEPTION 'orphan support messages: %', n; END IF;
+  SELECT count(*) INTO n FROM support_conversations WHERE user_id = 'a0000000-0000-4000-8000-0000000000a2';
+  IF n <> 1 THEN RAISE EXCEPTION 'the shared user support conversation must stay, got %', n; END IF;
+  SELECT count(*) INTO n FROM customer_inquiries WHERE user_id = 'a0000000-0000-4000-8000-0000000000a2';
+  IF n <> 1 THEN RAISE EXCEPTION 'the shared user inquiry must stay, got %', n; END IF;
+
   -- tenant B is completely untouched
   SELECT count(*) INTO n FROM platform_connections WHERE tenant_id = b AND access_token = 'SECRET-PAGE-TOKEN-B';
   IF n <> 1 THEN RAISE EXCEPTION 'tenant B connection changed'; END IF;
@@ -48,6 +60,12 @@ BEGIN
   IF n <> 1 THEN RAISE EXCEPTION 'tenant B sessions changed'; END IF;
   SELECT count(*) INTO n FROM platform_comment_inbox WHERE tenant_id = b AND author_id = 'viewer-B' AND message = 'Bình luận B';
   IF n <> 1 THEN RAISE EXCEPTION 'tenant B comment changed'; END IF;
+  SELECT count(*) INTO n FROM ai_requests WHERE tenant_id = b AND request_payload->>'author' = 'viewer-B';
+  IF n <> 1 THEN RAISE EXCEPTION 'tenant B ai request changed'; END IF;
+  SELECT count(*) INTO n FROM ai_responses WHERE tenant_id = b AND payload->>'to' = 'viewer-B';
+  IF n <> 1 THEN RAISE EXCEPTION 'tenant B ai response changed'; END IF;
+  SELECT count(*) INTO n FROM webhook_events WHERE tenant_id = b AND raw_payload->>'from' = 'viewer-B';
+  IF n <> 1 THEN RAISE EXCEPTION 'tenant B webhook event changed'; END IF;
   SELECT count(*) INTO n FROM viewer_profiles WHERE tenant_id = b;
   IF n <> 1 THEN RAISE EXCEPTION 'tenant B viewer changed'; END IF;
   SELECT count(*) INTO n FROM tenant_members WHERE tenant_id = b;

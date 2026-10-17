@@ -8,7 +8,8 @@
 --   * DELETES the viewer's profile and signals, chat events and quarantined comments.
 --   * REDACTS (keeps the row, because other records point at it): the viewer's comments in the comment inbox and the
 --     moderation queue (author id/name -> erased, text -> '[đã xóa]'), and any AI request/response payload that
---     mentions the viewer id (payload replaced by {"redacted": true}).
+--     mentions the viewer id, in ai_requests, ai_responses and the stored webhook events (payload replaced by
+--     {"redacted": true}; the match is literal, wildcard characters in the id do not widen it).
 --   * Writes a `viewer.erase` event to the tenant audit trail (the viewer id is NOT stored there, only a hash prefix).
 
 \set ON_ERROR_STOP on
@@ -61,8 +62,15 @@ BEGIN
   UPDATE moderation_queue_items SET author_id = 'erased', author_username = NULL, content_text = '[đã xóa]', metadata = '{}'::jsonb
    WHERE tenant_id = tid AND author_id = v;
   GET DIAGNOSTICS n = ROW_COUNT; total := total + n;
+  -- position(), not LIKE: a viewer id containing % or _ must match literally and never widen the redaction
   UPDATE ai_requests SET request_payload = '{"redacted": true}'::jsonb, response_payload = '{"redacted": true}'::jsonb
-   WHERE tenant_id = tid AND (request_payload::text LIKE '%' || v || '%' OR response_payload::text LIKE '%' || v || '%');
+   WHERE tenant_id = tid AND (position(v in request_payload::text) > 0 OR position(v in COALESCE(response_payload::text, '')) > 0);
+  GET DIAGNOSTICS n = ROW_COUNT; total := total + n;
+  UPDATE ai_responses SET payload = '{"redacted": true}'::jsonb
+   WHERE tenant_id = tid AND position(v in payload::text) > 0;
+  GET DIAGNOSTICS n = ROW_COUNT; total := total + n;
+  UPDATE webhook_events SET raw_payload = '{"redacted": true}'::jsonb, signature_header = NULL
+   WHERE tenant_id = tid AND position(v in raw_payload::text) > 0;
   GET DIAGNOSTICS n = ROW_COUNT; total := total + n;
 
   INSERT INTO tenant_audit_events (tenant_id, action, target_type, target_id, changed_fields)

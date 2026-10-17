@@ -155,7 +155,8 @@ func TestAdminV2SafeViews(t *testing.T) {
 	approved := map[string]bool{
 		"platform_admin_events_v1": true, "platform_admin_snapshot_v1": true, "platform_admin_merchants_v1": true,
 		"platform_admin_business_cohorts_v1": true, "platform_admin_business_lives_v1": true, "platform_admin_business_credits_v1": true,
-		"platform_admin_feedback_v1": true, "platform_admin_survey_eligible_v1": true,
+		"platform_admin_business_executions_v1": true, // MVP M2, migration 000065
+		"platform_admin_feedback_v1":            true, "platform_admin_survey_eligible_v1": true,
 		"platform_admin_business_profiles_v1": true, "platform_admin_workspace_context_v1": true, "platform_admin_customer_support_context_v1": true,
 	}
 	for view := range a2Columns {

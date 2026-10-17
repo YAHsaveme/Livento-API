@@ -25,6 +25,7 @@ func readBusiness(ctx context.Context, tx pgx.Tx, q query, now time.Time) ([]met
 		cutoff = now
 	}
 	var created, connected, sessions, live, immature, repeated, unmeasured float64
+	var firstLiveMedian *float64
 	err := tx.QueryRow(ctx, `WITH cohort AS (
         SELECT *, facebook_at >= cohort_at AND facebook_at < $3 AS connected,
             session_at >= facebook_at AND session_at < $3 AS session,
@@ -37,8 +38,10 @@ func readBusiness(ctx context.Context, tx pgx.Tx, q query, now time.Time) ([]met
         count(*) FILTER (WHERE connected AND session AND live AND first_live_at + interval '7 days' > $3)::double precision,
         count(*) FILTER (WHERE connected AND session AND live AND first_live_at + interval '7 days' <= $3
 			AND second_live_at <= first_live_at + interval '7 days' AND second_live_at < $3)::double precision,
-		count(*) FILTER (WHERE connected AND session AND unmeasured_live_at < $3)::double precision
-		FROM cohort`, q.From, q.To, cutoff).Scan(&created, &connected, &sessions, &live, &immature, &repeated, &unmeasured)
+		count(*) FILTER (WHERE connected AND session AND unmeasured_live_at < $3)::double precision,
+		percentile_cont(0.5) WITHIN GROUP (ORDER BY (extract(epoch FROM first_live_at - cohort_at) * 1000)::double precision)
+			FILTER (WHERE connected AND session AND live)
+		FROM cohort`, q.From, q.To, cutoff).Scan(&created, &connected, &sessions, &live, &immature, &repeated, &unmeasured, &firstLiveMedian)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -65,7 +68,12 @@ func readBusiness(ctx context.Context, tx pgx.Tx, q query, now time.Time) ([]met
 			repeat = businessValue(repeat.ID, repeat.Unit, "distinct_business_sessions_within_seven_days_of_first_live", repeated)
 		}
 	}
-	out = append(out, repeat)
+	out = append(out, repeat, firstLiveLatency(created, live, unmeasured, firstLiveMedian))
+	core, err := readLiveCore(ctx, tx, q.From, cutoff)
+	if err != nil {
+		return nil, nil, err
+	}
+	out = append(out, core...)
 
 	var total, success, failed, canceled, incidents, aired, exhausted, missingDuration float64
 	err = tx.QueryRow(ctx, `SELECT coalesce(sum(samples),0)::double precision,
@@ -208,6 +216,138 @@ func readBusiness(ctx context.Context, tx pgx.Tx, q query, now time.Time) ([]met
 }
 
 func strptr(s string) *string { return &s }
+
+// Latency runs from workspace creation (cohort_at), not account signup, to the
+// first evidenced broadcast. Workspaces not yet live are excluded from the
+// median and reported only in the breakdown; any coverage gap stays unknown.
+func firstLiveLatency(created, live, unmeasured float64, median *float64) metric {
+	m := missingMetric("time_to_first_live_ms", "live_quality", "ms", "unknown", "no_first_live_in_cohort")
+	if unmeasured > 0 {
+		m.Reason = strptr("cohort_first_broadcast_timestamp_coverage_incomplete")
+		return m
+	}
+	if live <= 0 || median == nil || math.IsNaN(*median) || math.IsInf(*median, 0) || *median < 0 {
+		return m
+	}
+	m = availableMetric(m.ID, m.Category, m.Unit, "median_workspace_creation_to_first_evidenced_broadcast_not_yet_live_excluded", *median)
+	m.Breakdown = []breakdown{{"first_live", live}, {"not_yet_live", created - live}}
+	return m
+}
+
+// MVP M2 live core, read only from the restricted per-execution projection
+// (migration 000065). Each execution carries its session's FINAL outcome, so a
+// failed earlier generation of a later-ended session, or any execution of a
+// still-open session, is OPEN. A session is counted once. On-air time is exact
+// generation evidence to terminal, never booked credit minutes. Any execution
+// that claims a broadcast without exact-generation evidence makes success,
+// on-air time and week-four retention unprovable (unknown, never zero).
+func readLiveCore(ctx context.Context, tx pgx.Tx, from, cutoff time.Time) ([]metric, error) {
+	classes := map[string]float64{}
+	rows, err := tx.Query(ctx, `SELECT CASE WHEN NOT bool_or(session_final) THEN 'not_final'
+            WHEN bool_or(outcome='ENDED' AND on_air_started_at IS NOT NULL) THEN 'successful'
+            WHEN bool_or(outcome='FAILED') THEN 'failed'
+            WHEN bool_or(outcome='CANCELED') THEN 'canceled'
+            WHEN bool_or(outcome='ENDED' AND NOT reached_live) THEN 'ended_without_broadcast'
+            ELSE 'unreconciled' END
+        FROM public.platform_admin_business_executions_v1 WHERE observed_at >= $1 AND observed_at < $2
+        GROUP BY merchant_id, business_session_id`, from, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var class string
+		if err := rows.Scan(&class); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		classes[class]++
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	var unevidenced, onAirMs, liveShops float64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE reached_live AND on_air_started_at IS NULL)::double precision,
+        coalesce(sum(on_air_ms) FILTER (WHERE on_air_started_at IS NOT NULL),0)::double precision,
+        count(DISTINCT merchant_id) FILTER (WHERE on_air_started_at IS NOT NULL)::double precision
+        FROM public.platform_admin_business_executions_v1 WHERE observed_at >= $1 AND observed_at < $2`, from, cutoff).
+		Scan(&unevidenced, &onAirMs, &liveShops); err != nil {
+		return nil, err
+	}
+	// Week four is [first + 21d, first + 28d) after the shop's first qualifying
+	// live; only cohorts whose whole week four precedes the cutoff are mature.
+	var cohort, mature, retained, unmeasured float64
+	if err := tx.QueryRow(ctx, `WITH cohort AS (
+            SELECT c.first_live_at + interval '28 days' <= $2 AS mature, c.unmeasured_live_at < $2 AS unmeasured,
+                EXISTS(SELECT 1 FROM public.platform_admin_business_executions_v1 e WHERE e.merchant_id=c.merchant_id
+                    AND e.on_air_started_at >= c.first_live_at + interval '21 days'
+                    AND e.on_air_started_at < c.first_live_at + interval '28 days') AS retained
+            FROM public.platform_admin_business_cohorts_v1 c WHERE c.first_live_at >= $1 AND c.first_live_at < $2
+        ) SELECT count(*)::double precision, count(*) FILTER (WHERE mature)::double precision,
+            count(*) FILTER (WHERE mature AND retained)::double precision, count(*) FILTER (WHERE unmeasured)::double precision
+        FROM cohort`, from, cutoff).Scan(&cohort, &mature, &retained, &unmeasured); err != nil {
+		return nil, err
+	}
+	sessions := 0.0
+	for _, n := range classes {
+		sessions += n
+	}
+	gap := "execution_broadcast_evidence_coverage_incomplete"
+	successful := missingMetric("successful_sessions_count", "operations", "count", "unknown", "no_business_session_execution_in_window")
+	failed := missingMetric("failed_sessions_count", "operations", "count", "unknown", "no_business_session_execution_in_window")
+	if sessions > 0 {
+		failed = availableMetric(failed.ID, failed.Category, failed.Unit, "distinct_final_business_sessions_last_execution_failed", classes["failed"])
+		if unevidenced > 0 {
+			successful.Reason = strptr(gap)
+		} else {
+			successful = availableMetric(successful.ID, successful.Category, successful.Unit, "distinct_final_business_sessions_last_execution_ended_after_evidenced_broadcast", classes["successful"])
+			successful.Breakdown = []breakdown{}
+			for _, class := range []string{"successful", "failed", "canceled", "ended_without_broadcast", "not_final", "unreconciled"} {
+				if classes[class] > 0 {
+					successful.Breakdown = append(successful.Breakdown, breakdown{class, classes[class]})
+				}
+			}
+		}
+	}
+	hours := missingMetric("ai_live_hours_per_shop_week", "live_quality", "hours/shop/week", "unknown", "no_evidenced_on_air_execution_in_window")
+	weeks := cutoff.Sub(from).Hours() / (24 * 7)
+	if unevidenced > 0 {
+		hours.Reason = strptr(gap)
+	} else if liveShops > 0 && weeks > 0 {
+		onAir := onAirMs / 3600000
+		hours = availableMetric(hours.ID, hours.Category, hours.Unit, "exact_generation_on_air_hours_over_live_shops_over_window_weeks_not_booked_credit", onAir/liveShops/weeks)
+		hours.Breakdown = []breakdown{{"on_air_hours", onAir}, {"live_shops", liveShops}}
+	}
+	shops := missingMetric("shops_live_week4", "merchants", "count", "unknown", "no_mature_first_live_cohort")
+	retention := missingMetric("live_retention_week4", "merchants", "percent", "unknown", "no_mature_first_live_cohort")
+	if unevidenced > 0 || unmeasured > 0 {
+		shops.Reason, retention.Reason = strptr(gap), strptr(gap)
+	} else if mature > 0 {
+		shops = availableMetric(shops.ID, shops.Category, shops.Unit, "mature_first_live_cohort_shops_with_evidenced_broadcast_21d_to_28d", retained)
+		retention = availableMetric(retention.ID, retention.Category, retention.Unit, "mature_first_live_cohort_share_with_evidenced_broadcast_21d_to_28d", 100*retained/mature)
+		retention.Breakdown = []breakdown{{"retained", retained}, {"not_retained", mature - retained}, {"immature", cohort - mature}}
+	}
+	return []metric{successful, failed, hours, shops, retention}, nil
+}
+
+// A measured metric replaces the catalog placeholder with the same ID in place;
+// IDs absent from the base are appended once, so each ID is emitted once.
+func mergeMetrics(base, measured []metric) []metric {
+	index := make(map[string]int, len(base))
+	for i, m := range base {
+		index[m.ID] = i
+	}
+	for _, m := range measured {
+		if i, ok := index[m.ID]; ok {
+			base[i] = m
+			continue
+		}
+		index[m.ID] = len(base)
+		base = append(base, m)
+	}
+	return base
+}
 
 // Estimates use configured rates and observed ledger units, never actual spend
 // or paid revenue. Missing inputs and non-finite derived values stay unknown.

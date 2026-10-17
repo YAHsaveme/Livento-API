@@ -335,34 +335,64 @@
     {
       "id": "successful_sessions_count",
       "category": "operations",
-      "availability": "unsupported",
-      "value": null,
+      "availability": "available",
+      "value": 2,
       "unit": "count",
-      "reason": "terminal_execution_aggregates_do_not_prove_distinct_successful_business_sessions"
+      "reason": "distinct_final_business_sessions_last_execution_ended_after_evidenced_broadcast",
+      "breakdown": [
+        {
+          "reason": "successful",
+          "value": 2
+        },
+        {
+          "reason": "unreconciled",
+          "value": 2
+        }
+      ]
     },
     {
       "id": "failed_sessions_count",
       "category": "operations",
-      "availability": "unsupported",
-      "value": null,
+      "availability": "available",
+      "value": 0,
       "unit": "count",
-      "reason": "terminal_execution_aggregates_do_not_prove_distinct_failed_business_sessions"
+      "reason": "distinct_final_business_sessions_last_execution_failed"
     },
     {
       "id": "ai_live_hours_per_shop_week",
       "category": "live_quality",
-      "availability": "unsupported",
-      "value": null,
+      "availability": "available",
+      "value": 0.01693548387096774,
       "unit": "hours/shop/week",
-      "reason": "booked_credit_usage_is_not_complete_on_air_duration_per_shop_week"
+      "reason": "exact_generation_on_air_hours_over_live_shops_over_window_weeks_not_booked_credit",
+      "breakdown": [
+        {
+          "reason": "on_air_hours",
+          "value": 0.15
+        },
+        {
+          "reason": "live_shops",
+          "value": 2
+        }
+      ]
     },
     {
       "id": "time_to_first_live_ms",
       "category": "live_quality",
-      "availability": "unknown",
-      "value": null,
+      "availability": "available",
+      "value": 216000000,
       "unit": "ms",
-      "reason": "ordered_first_live_cohort_latency_coverage_not_verified"
+      "reason": "median_workspace_creation_to_first_evidenced_broadcast_not_yet_live_excluded",
+      "breakdown": [
+        {
+          "reason": "first_live",
+          "value": 2
+        },
+        {
+          "reason": "not_yet_live",
+          "value": 4
+        }
+      ]
     },
     {
       "id": "comment_answer_correctness_rate",
@@ -375,18 +405,32 @@
     {
       "id": "shops_live_week4",
       "category": "merchants",
-      "availability": "unsupported",
-      "value": null,
+      "availability": "available",
+      "value": 0,
       "unit": "count",
-      "reason": "first_and_second_live_projection_cannot_observe_all_week_four_lives"
+      "reason": "mature_first_live_cohort_shops_with_evidenced_broadcast_21d_to_28d"
     },
     {
       "id": "live_retention_week4",
       "category": "merchants",
-      "availability": "unsupported",
-      "value": null,
+      "availability": "available",
+      "value": 0,
       "unit": "percent",
-      "reason": "no_complete_week_four_live_cohort_followup_not_product_user_retention"
+      "reason": "mature_first_live_cohort_share_with_evidenced_broadcast_21d_to_28d",
+      "breakdown": [
+        {
+          "reason": "retained",
+          "value": 0
+        },
+        {
+          "reason": "not_retained",
+          "value": 2
+        },
+        {
+          "reason": "immature",
+          "value": 0
+        }
+      ]
     },
     {
       "id": "trial_to_paid_conversion",

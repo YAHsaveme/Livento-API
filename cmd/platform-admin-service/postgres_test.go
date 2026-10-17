@@ -371,6 +371,7 @@ func TestPlatformAdminPostgres(t *testing.T) {
 			wantValue(t, out, id, 0)
 		}
 	})
+	t.Run("mvp_m2_live_metrics", func(t *testing.T) { verifyMVPM2LivePostgres(t, repo, admin) })
 }
 func requestCount(p *pgxpool.Pool, sql string, args ...any) (int, error) {
 	var n int

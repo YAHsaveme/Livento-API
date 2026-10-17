@@ -335,26 +335,26 @@
     {
       "id": "successful_sessions_count",
       "category": "operations",
-      "availability": "unsupported",
+      "availability": "unknown",
       "value": null,
       "unit": "count",
-      "reason": "terminal_execution_aggregates_do_not_prove_distinct_successful_business_sessions"
+      "reason": "execution_broadcast_evidence_coverage_incomplete"
     },
     {
       "id": "failed_sessions_count",
       "category": "operations",
-      "availability": "unsupported",
-      "value": null,
+      "availability": "available",
+      "value": 1,
       "unit": "count",
-      "reason": "terminal_execution_aggregates_do_not_prove_distinct_failed_business_sessions"
+      "reason": "distinct_final_business_sessions_last_execution_failed"
     },
     {
       "id": "ai_live_hours_per_shop_week",
       "category": "live_quality",
-      "availability": "unsupported",
+      "availability": "unknown",
       "value": null,
       "unit": "hours/shop/week",
-      "reason": "booked_credit_usage_is_not_complete_on_air_duration_per_shop_week"
+      "reason": "execution_broadcast_evidence_coverage_incomplete"
     },
     {
       "id": "time_to_first_live_ms",
@@ -362,7 +362,7 @@
       "availability": "unknown",
       "value": null,
       "unit": "ms",
-      "reason": "ordered_first_live_cohort_latency_coverage_not_verified"
+      "reason": "no_first_live_in_cohort"
     },
     {
       "id": "comment_answer_correctness_rate",
@@ -375,18 +375,18 @@
     {
       "id": "shops_live_week4",
       "category": "merchants",
-      "availability": "unsupported",
+      "availability": "unknown",
       "value": null,
       "unit": "count",
-      "reason": "first_and_second_live_projection_cannot_observe_all_week_four_lives"
+      "reason": "execution_broadcast_evidence_coverage_incomplete"
     },
     {
       "id": "live_retention_week4",
       "category": "merchants",
-      "availability": "unsupported",
+      "availability": "unknown",
       "value": null,
       "unit": "percent",
-      "reason": "no_complete_week_four_live_cohort_followup_not_product_user_retention"
+      "reason": "execution_broadcast_evidence_coverage_incomplete"
     },
     {
       "id": "trial_to_paid_conversion",

@@ -198,7 +198,7 @@ func TestFoundationsQualitySourceEvidenceAndCatalogOrder(t *testing.T) {
 	if users.Value != nil || users.Availability != "unknown" || users.LatestSourceEventAt.Value == nil || !users.LatestSourceEventAt.Value.Equal(at) || users.SourceFreshness.Value == nil {
 		t.Fatalf("freshness replaced history coverage: %+v", users)
 	}
-	for _, id := range []string{"successful_sessions_count", "comment_answer_correctness_rate", "provider_cost_per_live_minute", "llm_error_rate"} {
+	for _, id := range []string{"trial_to_paid_conversion", "comment_answer_correctness_rate", "provider_cost_per_live_minute", "llm_error_rate"} {
 		m := foundationByID(t, out, id)
 		if m.Value != nil || m.Availability != "unsupported" || m.SourceFreshness.Value != nil {
 			t.Fatalf("unrelated event freshness established missing producer: %+v", m)

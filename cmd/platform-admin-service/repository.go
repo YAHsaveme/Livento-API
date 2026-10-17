@@ -15,6 +15,7 @@ type pgRepository struct{ read, audit *pgxpool.Pool }
 var safeViews = []string{
 	"platform_admin_events_v1", "platform_admin_snapshot_v1", "platform_admin_merchants_v1",
 	"platform_admin_business_cohorts_v1", "platform_admin_business_lives_v1", "platform_admin_business_credits_v1",
+	"platform_admin_business_executions_v1",
 	"platform_admin_customers_v1", "platform_admin_customer_memberships_v1", "platform_admin_revenue_v1",
 	"platform_admin_revenue_by_plan_v1", "platform_admin_revenue_by_merchant_v1", "platform_admin_growth_v1",
 	"platform_admin_audit_summary_v1", platformAdminFeedbackView, platformAdminSurveyEligibleView,
@@ -245,7 +246,7 @@ func (p *pgRepository) Dashboard(ctx context.Context, q query, scope string, now
 	if err != nil {
 		return out, err
 	}
-	out.Metrics = append(out.Metrics, business...)
+	out.Metrics = mergeMetrics(out.Metrics, business)
 	out.TopMerchants = leaders
 	return out, tx.Commit(ctx)
 }

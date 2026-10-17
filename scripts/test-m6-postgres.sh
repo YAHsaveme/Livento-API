@@ -27,7 +27,8 @@ docker exec -i "$container" psql -X -U postgres -d livento_m6_verify -v ON_ERROR
 export LIVENTO_M6_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_m6_verify?sslmode=disable"
 (cd cmd/stream-service && go test -race -count=1 -v -run 'TestHistory' ./internal/repository) | tee "$log"
 for t in TestHistoryListsTheOwnTenantOnlyWithReasonsCreditsAndMissingDataAsNil TestHistorySummaryIsNilNotZeroWhenNothingIsMeasured \
-  TestHistoryPagingIsStableWhileNewSessionsArrive TestHistoryStatusFilterAndWindowApplyToTheSummaryToo TestHistoryWorksForANonOwnerLoginUnderRowSecurity \n  TestHistoryCountsAStartedSessionWithoutAnEndAsDurationUnknown TestHistoryPageQueryCanUseTheHistoryIndex; do
+  TestHistoryPagingIsStableWhileNewSessionsArrive TestHistoryStatusFilterAndWindowApplyToTheSummaryToo TestHistoryWorksForANonOwnerLoginUnderRowSecurity \
+  TestHistoryCountsAStartedSessionWithoutAnEndAsDurationUnknown TestHistoryPageQueryCanUseTheHistoryIndex; do
   grep -q "^--- PASS: $t " "$log"
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'M6 proof must not skip tests' >&2; exit 1; fi

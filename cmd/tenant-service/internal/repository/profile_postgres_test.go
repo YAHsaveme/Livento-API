@@ -253,3 +253,32 @@ func TestAcceptingAnInvitationAuditsWithTheTenantFoundInsideTheTransaction(t *te
 		t.Fatalf("invitation.create event = %d", n)
 	}
 }
+
+func TestRevokingNothingWritesNoAuditEvent(t *testing.T) {
+	e := newProfileEnv(t)
+	ctx := context.Background()
+	revoke := func(id string) {
+		t.Helper()
+		if err := e.repo.RevokeInvitation(domain.WithAudit(ctx, &domain.AuditEvent{TenantID: e.tenant, ActorUserID: e.user, Action: "invitation.revoke", TargetType: "invitation", TargetID: id}), e.tenant, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := func() int {
+		return e.count(t, `SELECT count(*) FROM tenant_audit_events WHERE tenant_id=$1 AND action='invitation.revoke'`, e.tenant)
+	}
+	revoke(uuid.NewString()) // no such invitation: still a successful (idempotent) call, but nothing happened
+	if events() != 0 {
+		t.Fatal("revoking an invitation that does not exist must not write an audit event")
+	}
+	email := uuid.NewString() + "@example.com"
+	now := time.Now().UTC()
+	inv := &domain.WorkspaceInvitation{ID: uuid.NewString(), TenantID: e.tenant, Email: email, Role: domain.RoleViewer, InvitedBy: e.user, ExpiresAt: now.Add(time.Hour), CreatedAt: now, TokenHash: []byte(strings.ReplaceAll(uuid.NewString(), "-", ""))}
+	if err := e.repo.CreateInvitation(ctx, inv); err != nil {
+		t.Fatal(err)
+	}
+	revoke(inv.ID)
+	revoke(inv.ID) // already revoked: nothing changes, no second event
+	if events() != 1 {
+		t.Fatalf("exactly one event for the one real revocation, got %d", events())
+	}
+}

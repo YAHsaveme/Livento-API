@@ -1220,7 +1220,7 @@ paths:
           description: Invalid access token, or WRONG_PASSWORD
         "429":
           description: Rate limited
-  /api/v1/workspaces/{tenantID}/profile:
+  /api/v1/tenants/workspaces/{tenantID}/profile:
     get:
       tags: [Workspaces]
       summary: Business profile of the workspace (any member)
@@ -1267,7 +1267,7 @@ paths:
           description: Invalid field (message names the field)
         "403":
           description: Not an owner or admin
-  /api/v1/workspaces/{tenantID}/audit-events:
+  /api/v1/tenants/workspaces/{tenantID}/audit-events:
     get:
       tags: [Workspaces]
       summary: Tenant audit trail, newest first (owner or admin)

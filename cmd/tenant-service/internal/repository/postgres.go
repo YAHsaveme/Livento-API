@@ -205,19 +205,29 @@ func (r *postgresTenantRepo) GetMembers(ctx context.Context, tenantID string) ([
 	return members, rows.Err()
 }
 
+func noEffectIfNoRows(tag pgconn.CommandTag, err error) error {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errNoEffect
+	}
+	return nil
+}
+
 func (r *postgresTenantRepo) UpdateMemberRole(ctx context.Context, tenantID, userID, role string) error {
 	query := `UPDATE tenant_members SET role = $1 WHERE tenant_id = $2 AND user_id = $3`
 	return r.audited(ctx, func(q queryer) error {
-		_, err := q.Exec(ctx, query, role, tenantID, userID)
-		return err
+		tag, err := q.Exec(ctx, query, role, tenantID, userID)
+		return noEffectIfNoRows(tag, err)
 	})
 }
 
 func (r *postgresTenantRepo) RemoveMember(ctx context.Context, tenantID, userID string) error {
 	query := `DELETE FROM tenant_members WHERE tenant_id = $1 AND user_id = $2`
 	return r.audited(ctx, func(q queryer) error {
-		_, err := q.Exec(ctx, query, tenantID, userID)
-		return err
+		tag, err := q.Exec(ctx, query, tenantID, userID)
+		return noEffectIfNoRows(tag, err)
 	})
 }
 
@@ -287,11 +297,11 @@ func (r *postgresTenantRepo) ListInvitations(ctx context.Context, tenantID strin
 
 func (r *postgresTenantRepo) RevokeInvitation(ctx context.Context, tenantID, invitationID string) error {
 	return r.audited(ctx, func(q queryer) error {
-		_, err := q.Exec(ctx, `
+		tag, err := q.Exec(ctx, `
 		UPDATE tenant_invitations
 		SET status = 'revoked', updated_at = now()
 		WHERE id = $1 AND tenant_id = $2 AND status = 'pending'`, invitationID, tenantID)
-		return err
+		return noEffectIfNoRows(tag, err)
 	})
 }
 

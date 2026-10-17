@@ -9,8 +9,8 @@ behind `VITE_ACCOUNT_SETTINGS_ENABLED`.
 |---|---|---|
 | auth | `GET/PATCH /api/v1/auth/me` | the signed-in user (Bearer access token) |
 | auth | `POST /api/v1/auth/me/password` | the signed-in user, current password required, 5/min/IP |
-| tenant | `GET/PUT /api/v1/workspaces/{tenantID}/profile` | read: any member; write: owner/admin |
-| tenant | `GET /api/v1/workspaces/{tenantID}/audit-events?limit=&before=` | owner/admin |
+| tenant | `GET/PUT /api/v1/tenants/workspaces/{tenantID}/profile` | read: any member; write: owner/admin |
+| tenant | `GET /api/v1/tenants/workspaces/{tenantID}/audit-events?limit=&before=` | owner/admin |
 | connector | `DELETE .../platforms/{platform}/connections/{id}` | owner/admin; now `409 PAGE_IN_USE` while a session uses the Page |
 
 ## Behaviour changes

@@ -98,6 +98,9 @@ func changedProfileFields(prev, next *domain.TenantProfile) []string {
 	return changed
 }
 
+// errNoEffect is returned by a change that matched no row: nothing is audited because nothing happened.
+var errNoEffect = errors.New("change matched no row")
+
 // queryer is what both the pool and a transaction offer.
 type queryer interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
@@ -108,7 +111,10 @@ type queryer interface {
 // transaction. Without an event it runs the change directly (used by callers that audit nothing).
 func (r *postgresTenantRepo) audited(ctx context.Context, change func(q queryer) error) error {
 	if domain.AuditFrom(ctx) == nil {
-		return change(r.db)
+		if err := change(r.db); err != nil && !errors.Is(err, errNoEffect) {
+			return err
+		}
+		return nil
 	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -116,6 +122,9 @@ func (r *postgresTenantRepo) audited(ctx context.Context, change func(q queryer)
 	}
 	defer tx.Rollback(ctx)
 	if err := change(tx); err != nil {
+		if errors.Is(err, errNoEffect) {
+			return nil // nothing changed (already gone / not pending): no event, the caller's request stays idempotent
+		}
 		return err
 	}
 	if err := writeAuditFromContext(ctx, tx, ""); err != nil {

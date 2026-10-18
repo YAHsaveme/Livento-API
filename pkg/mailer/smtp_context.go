@@ -1,0 +1,191 @@
+package mailer
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"net/mail"
+	"net/smtp"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/gomail.v2"
+)
+
+// defaultSendTimeout bounds a send whose context carries no deadline of its own.
+const defaultSendTimeout = 60 * time.Second
+
+type messageIDKey struct{}
+
+// WithMessageID makes SendEmailContext stamp the message with a stable Message-ID derived from id. A queue
+// worker passes the outbox row id, so a redelivery after an ambiguous failure carries the SAME Message-ID
+// and a mail client or server can recognize it as a duplicate.
+func WithMessageID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, messageIDKey{}, id)
+}
+
+// SendEmailContext sends the message and gives up when ctx is done: the connection itself is closed at that
+// moment, so an unresponsive server cannot hold a goroutine or a socket past the deadline.
+//
+// gomail's Dialer has no timeout and cannot be interrupted, so this path speaks SMTP itself (net/smtp over a
+// connection we own) and reuses gomail only to build the message. The behaviour mirrors gomail.Dialer: implicit
+// TLS on port 465, STARTTLS when offered, AUTH CRAM-MD5 / LOGIN / PLAIN chosen from what the server advertises.
+// The inline SendEmail used by the OTP and invitation mail is NOT changed.
+func (m *smtpMailer) SendEmailContext(ctx context.Context, to []string, subject string, body string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(to) == 0 {
+		return errors.New("failed to send email: no recipient")
+	}
+	for _, recipient := range to {
+		parsed, err := mail.ParseAddress(recipient)
+		if err != nil || parsed.Address != recipient {
+			return errors.New("failed to send email: invalid recipient address")
+		}
+	}
+	if strings.ContainsAny(subject, "\r\n") {
+		return errors.New("failed to send email: invalid subject")
+	}
+	from, err := mail.ParseAddress(m.sender)
+	if err != nil {
+		return errors.New("failed to send email: invalid sender address")
+	}
+	msg := m.message(to, subject, body)
+	if id, _ := ctx.Value(messageIDKey{}).(string); id != "" {
+		domain := "localhost"
+		if at := strings.LastIndex(from.Address, "@"); at >= 0 {
+			domain = from.Address[at+1:]
+		}
+		msg.SetHeader("Message-ID", "<"+sanitizeMessageID(id)+"@"+domain+">")
+	}
+
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(defaultSendTimeout)
+	}
+	if err := m.transmit(ctx, deadline, from.Address, to, msg); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr // the connection was closed because the context ended: report that, not "use of closed connection"
+		}
+		return fmt.Errorf("failed to send email: %w", err)
+	}
+	return nil
+}
+
+func (m *smtpMailer) transmit(ctx context.Context, deadline time.Time, from string, to []string, msg *gomail.Message) error {
+	addr := net.JoinHostPort(m.host, strconv.Itoa(m.port))
+	conn, err := (&net.Dialer{Deadline: deadline}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	// Closing the connection is what interrupts a blocked read/write: the moment the context ends, so does the socket.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	if m.port == 465 { // implicit TLS, like gomail.NewDialer
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: m.host})
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			return err
+		}
+		conn = tlsConn
+		if err := conn.SetDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	client, err := smtp.NewClient(conn, m.host)
+	if err != nil {
+		return err
+	}
+	if err := client.Hello("localhost"); err != nil {
+		return err
+	}
+	if m.port != 465 {
+		if ok, _ := client.Extension("STARTTLS"); ok {
+			if err := client.StartTLS(&tls.Config{ServerName: m.host}); err != nil {
+				return err
+			}
+		}
+	}
+	if m.username != "" {
+		if ok, auths := client.Extension("AUTH"); ok {
+			var auth smtp.Auth
+			switch {
+			case strings.Contains(auths, "CRAM-MD5"):
+				auth = smtp.CRAMMD5Auth(m.username, m.password)
+			case strings.Contains(auths, "LOGIN") && !strings.Contains(auths, "PLAIN"):
+				auth = &loginAuth{username: m.username, password: m.password, host: m.host}
+			default:
+				auth = smtp.PlainAuth("", m.username, m.password, m.host)
+			}
+			if err := client.Auth(auth); err != nil {
+				return err
+			}
+		}
+	}
+	if err := client.Mail(from); err != nil {
+		return err
+	}
+	for _, recipient := range to {
+		if err := client.Rcpt(recipient); err != nil {
+			return err
+		}
+	}
+	w, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := msg.WriteTo(w); err != nil {
+		_ = w.Close()
+		return err
+	}
+	if err := w.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
+}
+
+// sanitizeMessageID keeps only characters that are safe inside a Message-ID local part.
+func sanitizeMessageID(id string) string {
+	out := make([]rune, 0, len(id))
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '.', r == '_':
+			out = append(out, r)
+		}
+	}
+	return string(out)
+}
+
+// loginAuth implements the AUTH LOGIN mechanism that net/smtp does not ship (some providers offer only it).
+type loginAuth struct{ username, password, host string }
+
+func (a *loginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if !server.TLS && !isLocalhost(server.Name) {
+		return "", nil, errors.New("unencrypted connection")
+	}
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(string(fromServer))) {
+	case "username:":
+		return []byte(a.username), nil
+	case "password:":
+		return []byte(a.password), nil
+	}
+	return nil, fmt.Errorf("unexpected server challenge %q", fromServer)
+}
+
+func isLocalhost(name string) bool {
+	return name == "localhost" || name == "127.0.0.1" || name == "::1"
+}

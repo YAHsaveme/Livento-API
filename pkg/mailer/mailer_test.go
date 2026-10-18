@@ -1,12 +1,14 @@
 package mailer
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -26,15 +28,15 @@ func TestMessageCarriesSenderRecipientsSubjectAndHTMLBody(t *testing.T) {
 	}
 }
 
-// The deadline is the whole reason SendEmailContext exists: gomail has no timeout field, so a server
-// that accepts the connection and then never answers must not hold the caller. The assertion runs in
-// its own goroutine so a regression fails the test instead of hanging it.
-func TestSendEmailContextReturnsWhenTheDeadlineExpires(t *testing.T) {
+// The deadline is the whole reason SendEmailContext exists: a server that accepts the connection and then never
+// answers must not hold the caller, and must not keep our socket either. The assertion runs in its own goroutine
+// so a regression fails the test instead of hanging it.
+func TestSendEmailContextReturnsAndClosesTheConnectionWhenTheDeadlineExpires(t *testing.T) {
 	srv := newBlockingSMTPServer(t)
 	defer srv.close()
 
 	m := &smtpMailer{host: srv.host(), port: srv.port(), sender: "noreply@livento.test"}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 
 	returned := make(chan error, 1)
@@ -47,6 +49,48 @@ func TestSendEmailContextReturnsWhenTheDeadlineExpires(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the send ignored its deadline: an unresponsive SMTP server still blocks the caller")
+	}
+	select {
+	case <-srv.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client socket stayed open after the deadline: it would leak a goroutine and a connection per attempt")
+	}
+}
+
+// A normal exchange: the message reaches the server whole, with a stable Message-ID so a redelivery is recognizable.
+func TestSendEmailContextDeliversAndStampsAStableMessageID(t *testing.T) {
+	srv := newRecordingSMTPServer(t)
+	defer srv.close()
+	m := &smtpMailer{host: srv.host(), port: srv.port(), sender: "Livento <noreply@livento.test>"}
+	ctx := WithMessageID(context.Background(), "3f2a9c0e-1111-4222-8333-444455556666")
+	if err := m.SendEmailContext(ctx, []string{"a@example.test"}, "Chủ đề", "<p>Xin chào</p>"); err != nil {
+		t.Fatal(err)
+	}
+	got := srv.received()
+	for _, want := range []string{"MAIL FROM:<noreply@livento.test>", "RCPT TO:<a@example.test>", "Message-ID: <3f2a9c0e-1111-4222-8333-444455556666@livento.test>", "text/html"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the server did not receive %q:\n%s", want, got)
+		}
+	}
+}
+
+// Header injection: a recipient or subject carrying CR/LF never reaches the wire.
+func TestSendEmailContextRejectsHeaderInjection(t *testing.T) {
+	m := &smtpMailer{host: "127.0.0.1", port: 1, sender: "noreply@livento.test"}
+	for name, call := range map[string]func() error{
+		"recipient": func() error {
+			return m.SendEmailContext(context.Background(), []string{"a@example.test\r\nBcc: evil@example.test"}, "s", "b")
+		},
+		"subject": func() error {
+			return m.SendEmailContext(context.Background(), []string{"a@example.test"}, "s\r\nBcc: evil@example.test", "b")
+		},
+		"display name recipient": func() error {
+			return m.SendEmailContext(context.Background(), []string{"Evil <e@example.test>"}, "s", "b")
+		},
+	} {
+		if err := call(); err == nil || errors.Is(err, context.Canceled) {
+			t.Fatalf("%s: injection must be refused before any connection, got %v", name, err)
+		}
 	}
 }
 
@@ -71,8 +115,12 @@ func TestSMTPMailerCarriesBothInterfaces(t *testing.T) {
 	}
 }
 
-// blockingSMTPServer answers the greeting and then stops: the SMTP dialogue can never finish.
-type blockingSMTPServer struct{ ln net.Listener }
+// blockingSMTPServer answers the greeting and then stops: the SMTP dialogue can never finish. `closed` fires when the
+// client closes its end.
+type blockingSMTPServer struct {
+	ln     net.Listener
+	closed chan struct{}
+}
 
 func (s *blockingSMTPServer) host() string { return "127.0.0.1" }
 func (s *blockingSMTPServer) port() int    { return s.ln.Addr().(*net.TCPAddr).Port }
@@ -84,7 +132,7 @@ func newBlockingSMTPServer(t *testing.T) *blockingSMTPServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &blockingSMTPServer{ln: ln}
+	s := &blockingSMTPServer{ln: ln, closed: make(chan struct{}, 1)}
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -94,7 +142,80 @@ func newBlockingSMTPServer(t *testing.T) *blockingSMTPServer {
 			go func() {
 				defer conn.Close()
 				_, _ = conn.Write([]byte("220 blocked.test ESMTP\r\n"))
-				_, _ = io.Copy(io.Discard, conn) // never answers; holds the connection open
+				_, _ = io.Copy(io.Discard, conn) // never answers; returns only when the client closes the socket
+				select {
+				case s.closed <- struct{}{}:
+				default:
+				}
+			}()
+		}
+	}()
+	return s
+}
+
+// recordingSMTPServer speaks just enough SMTP to accept one message and keeps everything it was sent.
+type recordingSMTPServer struct {
+	ln   net.Listener
+	mu   sync.Mutex
+	data strings.Builder
+}
+
+func (s *recordingSMTPServer) host() string { return "127.0.0.1" }
+func (s *recordingSMTPServer) port() int    { return s.ln.Addr().(*net.TCPAddr).Port }
+func (s *recordingSMTPServer) close()       { _ = s.ln.Close() }
+func (s *recordingSMTPServer) received() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.data.String()
+}
+
+func newRecordingSMTPServer(t *testing.T) *recordingSMTPServer {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &recordingSMTPServer{ln: ln}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				reply := func(line string) { _, _ = conn.Write([]byte(line + "\r\n")) }
+				reply("220 test ESMTP")
+				inData := false
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					s.mu.Lock()
+					s.data.WriteString(line)
+					s.mu.Unlock()
+					if inData {
+						if strings.TrimRight(line, "\r\n") == "." {
+							inData = false
+							reply("250 queued")
+						}
+						continue
+					}
+					switch cmd := strings.ToUpper(strings.TrimSpace(line)); {
+					case strings.HasPrefix(cmd, "EHLO"), strings.HasPrefix(cmd, "HELO"):
+						reply("250 test")
+					case strings.HasPrefix(cmd, "DATA"):
+						inData = true
+						reply("354 go")
+					case strings.HasPrefix(cmd, "QUIT"):
+						reply("221 bye")
+						return
+					default:
+						reply("250 ok")
+					}
+				}
 			}()
 		}
 	}()

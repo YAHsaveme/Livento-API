@@ -49,6 +49,17 @@ Duplicates are therefore possible in exactly that window; losing a notification 
 treat the number of rows as the number of emails a customer received, and no downstream counter
 should be incremented from a send.
 
+### The SMTP send really stops at its deadline, and a repeat is recognizable
+
+`pkg/mailer`'s `SendEmailContext` speaks SMTP itself over a connection it owns (`net.Dialer.DialContext`, a connection
+deadline equal to the send deadline, and the socket closed the moment the context ends). A server that accepts the
+connection and then stalls therefore costs one attempt, not a goroutine and a socket forever (the earlier version returned
+at the deadline but left the exchange running, which could also deliver the message late, after the worker had already
+scheduled the retry). Every queued message carries `Message-ID: <outbox row id@sender domain>`, so a redelivery after an
+ambiguous failure has the SAME id and a mail client or server can treat it as the duplicate it is. Recipients must be plain
+addresses and a subject may not contain CR/LF (header injection is refused before any connection). The inline `SendEmail`
+used by the OTP and invitation mail is unchanged.
+
 ### A stale worker cannot lie about a result
 
 Every result write is fenced on **the attempt count the claim returned** (`WHERE id = … AND
@@ -57,12 +68,24 @@ SMTP send hangs past the lease, the sweeper returns the row to pending, worker B
 A wakes up. With a `status`-only fence, A would match **B's** row and mark it delivered while B is
 still sending. The attempt count makes A's write match nothing.
 
+### Which database login the worker needs
+
+The sending worker scans across tenants and does NOT set `app.current_tenant`; the table has `ENABLE ROW LEVEL SECURITY`
+(not `FORCE`) like `payment_orders`, so it only works with a login that is not subject to the tenant policy: the table owner,
+which is how customer-service already reads its payment tables. A least-privilege login with plain `GRANT SELECT, UPDATE`
+would see ZERO rows and delivery would silently stop. This is pinned by
+`TestPostgresWorkerNeedsALoginThatIsNotSubjectToTheTenantPolicy`. If a least-privilege login is ever wanted, add a dedicated
+policy for it in a migration and test it with that login; do not widen the tenant policy.
+
 ### Data deletion
 
 `CancelSystemEmailsForRecipient` sets `cancelled` on every `pending` **and `sending`** row of one
 person. A worker holding such a row has its later result write refused by the fence, so it neither
 resurrects the row nor sends again. A message SMTP has already accepted cannot be recalled; the
-promise is only that no further message goes out. `scripts/ops/erase-tenant.sql` deletes
+promise is only that no further message goes out. Deleting the row (what `erase-tenant.sql` does) is just as effective for a
+message not yet transmitted: `IsClaimValid` is checked immediately before SMTP and a missing row is "not valid", and the
+result writes find no row, so nothing is resurrected (`TestPostgresDeletedRowIsNeitherValidForSendNorResurrected`). The
+window that cannot be closed is a message already inside the SMTP exchange. `scripts/ops/erase-tenant.sql` deletes
 `email_outbox` rows automatically (the table carries `tenant_id` and is not in its `retained` list).
 
 ## Operating it

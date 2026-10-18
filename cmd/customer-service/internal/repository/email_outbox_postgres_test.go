@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -556,5 +557,71 @@ func TestPostgresIsClaimValidDetectsCancellation(t *testing.T) {
 	}
 	if valid {
 		t.Fatal("a cancelled row must no longer be valid for send")
+	}
+}
+
+// A data-deletion request removes the rows (scripts/ops/erase-tenant.sql deletes every tenant row, the outbox
+// included). A worker that already claimed one must neither transmit it nor bring it back.
+func TestPostgresDeletedRowIsNeitherValidForSendNorResurrected(t *testing.T) {
+	e := newOutboxEnv(t)
+	repo := e.repo()
+	ctx := context.Background()
+	id := e.seed(domain.TemplateBalanceLow, "owner@example.test", time.Now().Add(-time.Minute))
+	e.isolate(id)
+	claimed, err := repo.ClaimDueEmails(ctx, time.Now(), time.Minute, 1)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim failed: %v", err)
+	}
+	e.exec(`DELETE FROM email_outbox WHERE id = $1`, id) // what the erasure does
+
+	if valid, err := repo.IsClaimValid(ctx, id, claimed[0].Attempts); err != nil || valid {
+		t.Fatalf("a deleted row must not be valid for send: valid=%v err=%v", valid, err)
+	}
+	if updated, err := repo.MarkSent(ctx, id, claimed[0].Attempts, time.Now()); err != nil || updated {
+		t.Fatalf("a deleted row must not be resolved (updated=%v err=%v)", updated, err)
+	}
+	if updated, err := repo.MarkAttempt(ctx, id, claimed[0].Attempts, false, time.Now().Add(time.Minute), "x"); err != nil || updated {
+		t.Fatalf("a deleted row must not be rescheduled (updated=%v err=%v)", updated, err)
+	}
+	var n int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM email_outbox WHERE id = $1`, id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the row must stay deleted: n=%d err=%v", n, err)
+	}
+}
+
+// The worker scans across tenants and is NOT scoped by app.current_tenant, so it only works for a login that is not
+// subject to the row policy (the table owner, which is how customer-service already reads payment_orders). A
+// least-privilege login with plain table grants would see no row at all: that is documented in the runbook and
+// pinned here, so choosing such a login is a deliberate decision and never a silent stop of all delivery.
+func TestPostgresWorkerNeedsALoginThatIsNotSubjectToTheTenantPolicy(t *testing.T) {
+	e := newOutboxEnv(t)
+	ctx := context.Background()
+	id := e.seed(domain.TemplateBalanceLow, "owner@example.test", time.Now().Add(-time.Minute))
+	e.isolate(id)
+
+	const role = "m5_least_privilege_worker"
+	e.exec(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '` + role + `') THEN
+		CREATE ROLE ` + role + ` LOGIN PASSWORD 'pw' NOSUPERUSER NOBYPASSRLS; END IF; END $$`)
+	e.exec(`GRANT SELECT, UPDATE ON email_outbox TO ` + role)
+	u, err := url.Parse(os.Getenv("LIVENTO_M5_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(role, "pw")
+	limited, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(limited.Close)
+
+	claimed, err := NewPostgresRepository(limited).ClaimDueEmails(ctx, time.Now(), time.Minute, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("a login subject to the tenant policy must see no row (got %d): the worker needs the owner login", len(claimed))
+	}
+	if got := e.row(id).Status; got != domain.SystemEmailPending {
+		t.Fatalf("the row must be untouched, got %q", got)
 	}
 }

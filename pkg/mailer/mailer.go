@@ -44,32 +44,6 @@ func (m *smtpMailer) SendEmail(to []string, subject string, body string) error {
 	return m.deliver(m.message(to, subject, body))
 }
 
-// SendEmailContext sends the message but returns as soon as ctx is done.
-//
-// gomail's Dialer has no timeout field: Dial() uses a hard 10s connect timeout and the SMTP dialogue
-// after that (MAIL/RCPT/DATA) runs without any deadline, so a server that accepts the connection and
-// then stops answering would block the caller forever. Until the dependency exposes a deadline, the
-// only place to enforce one is here.
-//
-// The send runs in its own goroutine so an expiry returns on time. The goroutine is not cancelled —
-// it owns a socket gomail does not expose — so a hung exchange leaks one goroutine until the
-// connection fails on its own. That is bounded by the server and acceptable for a worker that sends
-// one message at a time.
-func (m *smtpMailer) SendEmailContext(ctx context.Context, to []string, subject string, body string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	done := make(chan error, 1)
-	msg := m.message(to, subject, body)
-	go func() { done <- m.deliver(msg) }()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-done:
-		return err
-	}
-}
-
 func (m *smtpMailer) message(to []string, subject string, body string) *gomail.Message {
 	msg := gomail.NewMessage()
 	msg.SetHeader("From", m.sender)

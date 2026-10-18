@@ -36,7 +36,8 @@ for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwo
   TestPostgresExpiredLeaseIsReclaimedAndSentAgain TestPostgresStaleWorkerCannotResolveANewerClaim \
   TestPostgresCancellationDuringSendWinsAndIsNotResent TestPostgresRetentionDeletesEveryTerminalState \
   TestPostgresRecipientLookupIsPerTenantAndRole TestPostgresEnqueueRollsBackWithItsTransaction \
-  TestPostgresMarkAttemptSchedulesRetryWithMatchingToken TestPostgresIsClaimValidDetectsCancellation; do
+  TestPostgresMarkAttemptSchedulesRetryWithMatchingToken TestPostgresIsClaimValidDetectsCancellation \
+  TestPostgresDeletedRowIsNeitherValidForSendNorResurrected TestPostgresWorkerNeedsALoginThatIsNotSubjectToTheTenantPolicy; do
   grep -q "^--- PASS: $t " "$log"
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'M5 proof must not skip tests' >&2; exit 1; fi

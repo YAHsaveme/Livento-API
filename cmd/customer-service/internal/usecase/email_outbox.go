@@ -10,6 +10,7 @@ import (
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/cmd/customer-service/internal/notification"
 	"github.com/livento/livento/cmd/customer-service/internal/repository"
+	"github.com/livento/livento/pkg/mailer"
 )
 
 // emailBackoff is the retry schedule for a transient send failure. After the last step the message
@@ -137,7 +138,8 @@ func (w *EmailOutboxWorker) send(ctx context.Context, email domain.SystemEmail) 
 		return
 	}
 
-	sendCtx, cancel := context.WithTimeout(ctx, w.config.SendTimeout)
+	// The row id becomes the Message-ID: a redelivery after an ambiguous failure carries the same one.
+	sendCtx, cancel := context.WithTimeout(mailer.WithMessageID(ctx, email.ID), w.config.SendTimeout)
 	defer cancel()
 	if err := w.sender.SendEmailContext(sendCtx, []string{email.ToEmail}, subject, body); err != nil {
 		w.recordAttempt(ctx, email, false, sendFailureReason(err))

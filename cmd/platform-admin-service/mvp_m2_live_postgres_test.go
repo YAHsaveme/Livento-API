@@ -126,20 +126,16 @@ func verifyMVPM2LivePostgres(t *testing.T, repo *pgRepository, admin *pgxpool.Po
 	if got := breakdownOf(valueOf(t, out, "ai_live_hours_per_shop_week")); got["live_shops"] != 3 || fmt.Sprintf("%.6f", got["on_air_hours"]) != fmt.Sprintf("%.6f", 20.0/3) {
 		t.Fatalf("live hours must sum exact on-air time over shops that aired: %v", got)
 	}
-	wantBusinessNear(t, out, "shops_live_week4", 1)      // A retained, B not
-	wantBusinessNear(t, out, "live_retention_week4", 50) // over mature A, B
-	if got := breakdownOf(valueOf(t, out, "live_retention_week4")); fmt.Sprint(got) != fmt.Sprint(map[string]float64{
-		"retained": 1, "not_retained": 1, "immature": 1,
-	}) {
-		t.Fatalf("week-four cohort must exclude immature shops explicitly: %v", got)
-	}
+	wantBusinessNear(t, out, "shops_live_week4", 1) // A retained, B not
+	wantWeekFourRetentionUnsupported(t, out)
 
 	// An empty window is unknown with a reason, never a fabricated zero.
 	empty := read(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 3, 15, 0, 0, 0, 0, time.UTC))
-	for _, id := range []string{"successful_sessions_count", "failed_sessions_count", "ai_live_hours_per_shop_week", "shops_live_week4", "live_retention_week4"} {
+	for _, id := range []string{"successful_sessions_count", "failed_sessions_count", "ai_live_hours_per_shop_week", "shops_live_week4"} {
 		wantBusinessUnknown(t, empty, id)
 	}
 
+	wantWeekFourRetentionUnsupported(t, empty)
 	// The HTTP surface carries no source identity, provider handle or name.
 	c := testConfig()
 	h := newHandler(c, repo, func() time.Time { return fixtureNow })
@@ -161,6 +157,7 @@ func verifyMVPM2LivePostgres(t *testing.T, repo *pgRepository, admin *pgxpool.Po
 			t.Fatal(err)
 		}
 		wantBusinessNear(t, viaHTTP, "successful_sessions_count", month.successful)
+		wantWeekFourRetentionUnsupported(t, viaHTTP)
 	}
 
 	// The reader sees only the allowed projection columns and cannot write it.
@@ -199,9 +196,10 @@ func verifyMVPM2LivePostgres(t *testing.T, repo *pgRepository, admin *pgxpool.Po
 	session(1, 10, "ended", "2026-05-10T00:00:00Z")
 	terminal(1, 10, "g1", "ENDED", "normal_end", "ended", "2026-05-10T01:00:00Z", true)
 	broken := read(from, to)
-	for _, id := range []string{"successful_sessions_count", "ai_live_hours_per_shop_week", "shops_live_week4", "live_retention_week4"} {
+	for _, id := range []string{"successful_sessions_count", "ai_live_hours_per_shop_week", "shops_live_week4"} {
 		wantBusinessUnknown(t, broken, id)
 	}
+	wantWeekFourRetentionUnsupported(t, broken)
 	wantBusinessNear(t, broken, "failed_sessions_count", 1)
 
 	// Finality is global, before the requested window: an earlier ENDED

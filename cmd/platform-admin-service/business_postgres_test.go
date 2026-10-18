@@ -115,9 +115,10 @@ func verifyBusinessPostgres(t *testing.T, repo *pgRepository, admin *pgxpool.Poo
 	wantBusinessNear(t, out, "credit_exhaustion_share", 100.0/3)
 	// MVP M2: an ENDED session whose execution recorded FAILED/CANCELED is
 	// unreconciled, never failed; on-air is 1+3+5 exact-generation minutes.
-	for id, want := range map[string]float64{"successful_sessions_count": 2, "failed_sessions_count": 0, "ai_live_hours_per_shop_week": 0.15 / 2 / (31.0 / 7), "shops_live_week4": 0, "live_retention_week4": 0} {
+	for id, want := range map[string]float64{"successful_sessions_count": 2, "failed_sessions_count": 0, "ai_live_hours_per_shop_week": 0.15 / 2 / (31.0 / 7), "shops_live_week4": 0} {
 		wantBusinessNear(t, out, id, want)
 	}
+	wantWeekFourRetentionUnsupported(t, out)
 	if len(out.TopMerchants) != 5 || out.TopMerchants[0].ID != businessID(1, 6) || out.TopMerchants[4].Minutes != 20 {
 		t.Fatalf("top-five must use gross usage across all merchants, independent of page: %+v", out.TopMerchants)
 	}
@@ -163,9 +164,10 @@ func verifyBusinessPostgres(t *testing.T, repo *pgRepository, admin *pgxpool.Poo
 	// earlier generation, infer zero duration, or silently shrink the cohort.
 	terminal(1, 1, "g3", "ENDED", "normal_end", "ended", "runtime", "2026-08-25T00:00:00Z", true)
 	broken := read(q)
-	for _, id := range []string{"activation_first_live", "activation_repeat_live_7d", "time_to_first_live_ms", "live_duration_median_ms", "live_duration_p90_ms", "successful_sessions_count", "ai_live_hours_per_shop_week", "shops_live_week4", "live_retention_week4"} {
+	for _, id := range []string{"activation_first_live", "activation_repeat_live_7d", "time_to_first_live_ms", "live_duration_median_ms", "live_duration_p90_ms", "successful_sessions_count", "ai_live_hours_per_shop_week", "shops_live_week4"} {
 		wantBusinessUnknown(t, broken, id)
 	}
+	wantWeekFourRetentionUnsupported(t, broken)
 	// Values requiring attribution have no producer; they cannot become zero.
 	for _, id := range []string{"orders", "gmv", "comment_to_order_conversion", "viewers_per_live", "comment_answered_rate"} {
 		m := valueOf(t, out, id)

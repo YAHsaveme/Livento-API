@@ -25,7 +25,7 @@ var mvpM2Metrics = []struct{ metric, source, status string }{
 	{"failed_sessions_count", "dashboard/platform_admin_business_executions_v1", "shipped"},
 	{"ai_live_hours_per_shop_week", "dashboard/platform_admin_business_executions_v1", "shipped"},
 	{"shops_live_week4", "dashboard/platform_admin_business_cohorts_v1+platform_admin_business_executions_v1", "shipped"},
-	{"live_retention_week4", "dashboard/platform_admin_business_cohorts_v1+platform_admin_business_executions_v1", "shipped"},
+	{"live_retention_week4", "dashboard/platform_admin_business_cohorts_v1", "unsupported"},
 	// No canonical trial enrollment/status producer exists.
 	{"trial_to_paid_conversion", "none", "unsupported"},
 	{"comment_answer_correctness_rate", "none", "unsupported"},
@@ -72,7 +72,6 @@ var mvpM2LiveSemantics = map[string]struct{ kind, source, scope string }{
 	"failed_sessions_count":       {"observed", "platform_admin_business_executions_v1", "distinct_final_business_sessions_last_execution_failed"},
 	"ai_live_hours_per_shop_week": {"derived", "platform_admin_business_executions_v1", "exact_generation_first_evidenced_broadcast_to_terminal_per_live_shop_week"},
 	"shops_live_week4":            {"derived", "platform_admin_business_cohorts_v1+platform_admin_business_executions_v1", "mature_first_live_cohort_shops_with_evidenced_broadcast_21d_to_28d"},
-	"live_retention_week4":        {"derived", "platform_admin_business_cohorts_v1+platform_admin_business_executions_v1", "mature_first_live_cohort_share_with_evidenced_broadcast_21d_to_28d"},
 }
 
 func TestMVPM2LiveCoreMetricsShipped(t *testing.T) {
@@ -184,4 +183,22 @@ func TestMVPM2MeasuredMetricReplacesCatalogSlot(t *testing.T) {
 	if len(got) != 3 || got[0].ID != "a" || got[1].ID != "time_to_first_live_ms" || got[1].Availability != "available" || got[2].ID != "b" {
 		t.Fatalf("merge must replace in place and append new IDs: %+v", got)
 	}
+}
+
+func wantWeekFourRetentionUnsupported(t *testing.T, out dashboard) {
+	t.Helper()
+	m := valueOf(t, out, "live_retention_week4")
+	if m.Category != "merchants" || m.Unit != "percent" || m.Availability != "unsupported" || m.Value != nil || m.Reason == nil || *m.Reason != "no_complete_week_four_live_cohort_followup_not_product_user_retention" || len(m.Breakdown) != 0 {
+		t.Fatalf("week-four retention must remain unsupported/null with exact producer gap and no breakdown: %+v", m)
+	}
+}
+
+func TestMVPM2WeekFourRetentionCatalog(t *testing.T) {
+	for _, s := range catalog {
+		if s.id == "live_retention_week4" {
+			wantWeekFourRetentionUnsupported(t, dashboard{Metrics: []metric{missingMetric(s.id, s.category, s.unit, s.availability, s.reason)}})
+			return
+		}
+	}
+	t.Fatal("missing live_retention_week4")
 }

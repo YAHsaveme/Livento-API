@@ -127,7 +127,7 @@ var catalog = []metricSpec{
 	{"time_to_first_live_ms", "live_quality", "ms", "unknown", "ordered_first_live_cohort_latency_coverage_not_verified"},
 	{"comment_answer_correctness_rate", "ai_quality", "percent", "unsupported", "no_correlated_delivered_answer_review_rubric_or_complete_denominator"},
 	{"shops_live_week4", "merchants", "count", "unknown", "mature_first_live_cohort_measured_per_window"},
-	{"live_retention_week4", "merchants", "percent", "unknown", "mature_first_live_cohort_measured_per_window"},
+	{"live_retention_week4", "merchants", "percent", "unsupported", "no_complete_week_four_live_cohort_followup_not_product_user_retention"},
 	{"trial_to_paid_conversion", "money", "percent", "unsupported", "no_canonical_trial_enrollment_or_trial_to_payment_attribution"},
 	{"website_to_signup_conversion", "merchants", "percent", "unsupported", "no_reviewed_consented_website_visitor_to_customer_identity_attribution"},
 }

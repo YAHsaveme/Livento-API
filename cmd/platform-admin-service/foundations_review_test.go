@@ -53,13 +53,10 @@ func TestWave5ReviewFoundationExactIDs(t *testing.T) {
 		t.Errorf("exact approved 44 IDs: got %d %v; want %v", len(got), got, want)
 	}
 	m := foundationByID(t, report, "live_retention_week4")
-	// MVP M2: week-four live retention is measured per window by the dashboard
-	// route from the restricted execution projection; this catalog only points
-	// there and never carries a value of its own.
-	if m.Availability != "unknown" || m.Value != nil || m.MeasurementKind != "derived" ||
-		m.Source != "platform_admin_business_cohorts_v1+platform_admin_business_executions_v1" || m.SourceRoute != adminPrefix+"dashboard" ||
-		m.CoverageScope != "mature_first_live_cohort_share_with_evidenced_broadcast_21d_to_28d" ||
-		!strings.Contains(m.ProducerGap, "served_by_dashboard_route") ||
+	if m.Availability != "unsupported" || m.Value != nil || m.MeasurementKind != "unsupported" ||
+		m.Source != "platform_admin_business_cohorts_v1" || m.SourceRoute != adminPrefix+"dashboard" ||
+		m.CoverageScope != "mature_workspace_cohort_week_four_live_retention_not_studio_activity" ||
+		m.ProducerGap != "no_complete_week_four_live_cohort_followup_not_product_user_retention" ||
 		m.Reason == nil || *m.Reason != m.ProducerGap || !reflect.DeepEqual(m.BlockedCards, []string{m.ID}) {
 		t.Fatalf("live week-four evidence misrepresented: %+v", m)
 	}

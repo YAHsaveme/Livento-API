@@ -320,13 +320,11 @@ func readLiveCore(ctx context.Context, tx pgx.Tx, from, cutoff time.Time) ([]met
 		hours.Breakdown = []breakdown{{"on_air_hours", onAir}, {"live_shops", liveShops}}
 	}
 	shops := missingMetric("shops_live_week4", "merchants", "count", "unknown", "no_mature_first_live_cohort")
-	retention := missingMetric("live_retention_week4", "merchants", "percent", "unknown", "no_mature_first_live_cohort")
+	retention := missingMetric("live_retention_week4", "merchants", "percent", "unsupported", "no_complete_week_four_live_cohort_followup_not_product_user_retention")
 	if unevidenced > 0 || unmeasured > 0 {
-		shops.Reason, retention.Reason = strptr(gap), strptr(gap)
+		shops.Reason = strptr(gap)
 	} else if mature > 0 {
 		shops = availableMetric(shops.ID, shops.Category, shops.Unit, "mature_first_live_cohort_shops_with_evidenced_broadcast_21d_to_28d", retained)
-		retention = availableMetric(retention.ID, retention.Category, retention.Unit, "mature_first_live_cohort_share_with_evidenced_broadcast_21d_to_28d", 100*retained/mature)
-		retention.Breakdown = []breakdown{{"retained", retained}, {"not_retained", mature - retained}, {"immature", cohort - mature}}
 	}
 	return []metric{successful, failed, hours, shops, retention}, nil
 }

@@ -413,24 +413,10 @@
     {
       "id": "live_retention_week4",
       "category": "merchants",
-      "availability": "available",
-      "value": 0,
+      "availability": "unsupported",
+      "value": null,
       "unit": "percent",
-      "reason": "mature_first_live_cohort_share_with_evidenced_broadcast_21d_to_28d",
-      "breakdown": [
-        {
-          "reason": "retained",
-          "value": 0
-        },
-        {
-          "reason": "not_retained",
-          "value": 2
-        },
-        {
-          "reason": "immature",
-          "value": 0
-        }
-      ]
+      "reason": "no_complete_week_four_live_cohort_followup_not_product_user_retention"
     },
     {
       "id": "trial_to_paid_conversion",

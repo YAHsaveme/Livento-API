@@ -19,6 +19,13 @@ import (
 const defaultSendTimeout = 60 * time.Second
 
 type messageIDKey struct{}
+type plainTextKey struct{}
+
+// WithPlainText makes SendEmailContext send the body as multipart/alternative: the plain text first, the HTML (the
+// body argument) as the preferred part.
+func WithPlainText(ctx context.Context, text string) context.Context {
+	return context.WithValue(ctx, plainTextKey{}, text)
+}
 
 // WithMessageID makes SendEmailContext stamp the message with a stable Message-ID derived from id. A queue
 // worker passes the outbox row id, so a redelivery after an ambiguous failure carries the SAME Message-ID
@@ -54,7 +61,8 @@ func (m *smtpMailer) SendEmailContext(ctx context.Context, to []string, subject 
 	if err != nil {
 		return errors.New("failed to send email: invalid sender address")
 	}
-	msg := m.message(to, subject, body)
+	plain, _ := ctx.Value(plainTextKey{}).(string)
+	msg := m.multipartMessage(to, subject, body, plain)
 	if id, _ := ctx.Value(messageIDKey{}).(string); id != "" {
 		domain := "localhost"
 		if at := strings.LastIndex(from.Address, "@"); at >= 0 {

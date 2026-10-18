@@ -88,6 +88,7 @@ func (u *authUsecase) Register(ctx context.Context, req *domain.RegisterRequest)
 		return nil, err
 	}
 
+	u.async(func() { u.sendWelcome(user.Email, user.FullName) })
 	return user, nil
 }
 
@@ -451,17 +452,7 @@ func (u *authUsecase) issueResetOTP(ctx context.Context, email string) {
 		return
 	}
 
-	subject := "Livento - Quên mật khẩu"
-	body := fmt.Sprintf(`
-		<h2>Yêu cầu đặt lại mật khẩu</h2>
-		<p>Bạn đã yêu cầu đặt lại mật khẩu. Vui lòng sử dụng mã OTP sau để xác nhận:</p>
-		<h3 style="color: blue;">%s</h3>
-		<p>Mã này sẽ hết hạn sau 5 phút.</p>
-		<p>Nếu bạn không yêu cầu, vui lòng bỏ qua email này.</p>
-	`, otp)
-	if err := u.mailer.SendEmail([]string{email}, subject, body); err != nil {
-		slog.Error("forgot-password mail failed", "error_kind", "mail_send")
-	}
+	u.sendResetOTP(email, otp)
 }
 
 func (u *authUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswordRequest) error {
@@ -496,8 +487,11 @@ func (u *authUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswo
 		return err
 	}
 	// And again after the write, which also covers a login that verified the old password before it (see Login).
-	_, err = u.signOutEverywhere(ctx, user.ID)
-	return err
+	if _, err = u.signOutEverywhere(ctx, user.ID); err != nil {
+		return err
+	}
+	u.async(func() { u.sendPasswordChanged(user.Email, user.FullName) })
+	return nil
 }
 
 // accessUser returns the active user proven by a valid access token.
@@ -599,5 +593,6 @@ func (u *authUsecase) ChangePassword(ctx context.Context, accessToken string, re
 	}
 	// The caller's own fresh session must be issued strictly after the cutoff (the cutoff is inclusive).
 	time.Sleep(time.Until(cutoff.Add(2 * time.Millisecond)))
+	u.async(func() { u.sendPasswordChanged(user.Email, user.FullName) })
 	return u.generateTokenPair(ctx, user)
 }

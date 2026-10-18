@@ -3,6 +3,7 @@ package mailer
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"gopkg.in/gomail.v2"
 )
@@ -10,6 +11,13 @@ import (
 // Mailer defines the interface for sending emails.
 type Mailer interface {
 	SendEmail(to []string, subject string, body string) error
+}
+
+// MultipartMailer is an optional capability: send one message that carries both the HTML and its plain-text
+// alternative (multipart/alternative). Mail clients that cannot or will not show HTML still read it, and spam
+// filters like messages that have both. Callers that hold a plain Mailer fall back to HTML only.
+type MultipartMailer interface {
+	SendEmailMultipart(to []string, subject, html, text string) error
 }
 
 // ContextMailer is a Mailer that can also bound a send by a deadline. A queue worker handing a message
@@ -42,6 +50,26 @@ func NewSMTPMailer(host string, port int, username, password, sender string) Con
 
 func (m *smtpMailer) SendEmail(to []string, subject string, body string) error {
 	return m.deliver(m.message(to, subject, body))
+}
+
+// SendEmailMultipart sends the HTML body with its plain-text alternative.
+func (m *smtpMailer) SendEmailMultipart(to []string, subject, html, text string) error {
+	return m.deliver(m.multipartMessage(to, subject, html, text))
+}
+
+// multipartMessage is message() plus a text/plain part first (the order multipart/alternative requires: the last
+// part is the preferred one). An empty text gives the HTML-only message.
+func (m *smtpMailer) multipartMessage(to []string, subject, html, text string) *gomail.Message {
+	if strings.TrimSpace(text) == "" {
+		return m.message(to, subject, html)
+	}
+	msg := gomail.NewMessage()
+	msg.SetHeader("From", m.sender)
+	msg.SetHeader("To", to...)
+	msg.SetHeader("Subject", subject)
+	msg.SetBody("text/plain", text)
+	msg.AddAlternative("text/html", html)
+	return msg
 }
 
 func (m *smtpMailer) message(to []string, subject string, body string) *gomail.Message {

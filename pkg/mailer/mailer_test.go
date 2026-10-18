@@ -235,3 +235,31 @@ func TestSendEmailContextRefusesToSendAnonymouslyWhenCredentialsAreConfigured(t 
 		t.Fatal("a send with configured credentials must fail when the server offers no AUTH")
 	}
 }
+
+// The plain-text alternative travels with the HTML as multipart/alternative, text first, HTML last (the preferred part).
+func TestSendEmailContextWithPlainTextIsMultipartAlternative(t *testing.T) {
+	srv := newRecordingSMTPServer(t)
+	defer srv.close()
+	m := &smtpMailer{host: srv.host(), port: srv.port(), sender: "Livento <noreply@livento.test>"}
+	ctx := WithPlainText(context.Background(), "plain-alt-marker")
+	if err := m.SendEmailContext(ctx, []string{"a@example.test"}, "s", "<p>html-alt-marker</p>"); err != nil {
+		t.Fatal(err)
+	}
+	got := srv.received()
+	for _, want := range []string{"multipart/alternative", "text/plain", "text/html", "plain-alt-marker", "html-alt-marker"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the server did not receive %q:\n%s", want, got)
+		}
+	}
+	if strings.Index(got, "text/plain") > strings.Index(got, "text/html") {
+		t.Fatalf("the plain part must come before the HTML part:\n%s", got)
+	}
+}
+
+func TestMultipartMailerIsImplementedBySMTPMailer(t *testing.T) {
+	var _ MultipartMailer = &smtpMailer{}
+	m := &smtpMailer{sender: "noreply@livento.test"}
+	if msg := m.multipartMessage([]string{"a@example.test"}, "s", "<p>x</p>", "  "); msg == nil {
+		t.Fatal("an empty text falls back to the HTML-only message")
+	}
+}

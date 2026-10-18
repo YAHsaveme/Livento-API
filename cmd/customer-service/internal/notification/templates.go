@@ -6,108 +6,178 @@ package notification
 
 import (
 	"fmt"
-	"html"
 	"strings"
 	"time"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
+	"github.com/livento/livento/pkg/emailkit"
 )
 
-// brandLink is the one place the studio address is written. The brief requires every system email to
-// carry a link back to the product.
-const brandLink = "https://studio.livento.id.vn/studio"
-
-// footer is the closing line of every system email: these messages are one-way.
-const footer = "Đây là email hệ thống của LIVENTO, vui lòng không trả lời."
-
-// Render turns a queued message into its subject and HTML body. Every payload value passes through
-// html.EscapeString: a merchant name or a product title is attacker-influenced text and must never
-// become markup. A value that could not be measured renders as domain.UnknownValue and never as 0,
-// because 0 is a claim about the customer's own balance.
+// Render turns a queued message into its subject and HTML body. See RenderMessage.
 func Render(template string, payload map[string]any) (subject string, body string, err error) {
+	subject, body, _, err = RenderMessage(template, payload)
+	return subject, body, err
+}
+
+// RenderMessage turns a queued message into its subject, its HTML body and the plain-text alternative. Every payload
+// value is escaped by emailkit: a merchant name or a product title is attacker-influenced text and must never become
+// markup. A value that could not be measured renders as domain.UnknownValue and never as 0, because 0 is a claim about
+// the customer's own balance.
+func RenderMessage(template string, payload map[string]any) (subject, body, plain string, err error) {
+	var msg emailkit.Message
+	brand := emailkit.BrandFromEnv()
 	switch template {
 	case domain.TemplatePaymentReceived:
-		return renderPaymentReceived(payload)
+		subject, msg = renderPaymentReceived(payload, brand)
 	case domain.TemplateCreditGranted:
-		return renderCreditGranted(payload)
+		subject, msg = renderCreditGranted(payload, brand)
 	case domain.TemplateBalanceLow:
-		return renderBalanceLow(payload)
+		subject, msg = renderBalanceLow(payload, brand)
 	case domain.TemplateCreditExhausted:
-		return renderCreditExhausted(payload)
+		subject, msg = renderCreditExhausted(payload, brand)
 	case domain.TemplateSessionEnded:
-		return renderSessionEnded(payload)
+		subject, msg = renderSessionEnded(payload, brand)
 	default:
-		return "", "", fmt.Errorf("%w: %q", domain.ErrUnknownTemplate, template)
+		return "", "", "", fmt.Errorf("%w: %q", domain.ErrUnknownTemplate, template)
+	}
+	body, plain = msg.Render(brand)
+	return cleanSubject(subject), body, plain, nil
+}
+
+// cleanSubject keeps a subject on one line (a payload value must never inject a header) and of a sane length.
+func cleanSubject(subject string) string {
+	subject = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, subject)), " ")
+	if runes := []rune(subject); len(runes) > 120 {
+		subject = string(runes[:119]) + "…"
+	}
+	return subject
+}
+
+// safeLabel admits a value into a subject line only when it looks like a plan name (letters, digits, space, dot, dash,
+// underscore; at most 40 characters). Anything else is left out of the subject; the body still shows it, escaped.
+func safeLabel(value string) bool {
+	if value == "" || len([]rune(value)) > 40 {
+		return false
+	}
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == ' ', r == '.', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// known reports whether a rendered payload value is real data rather than the unknown marker.
+func known(value string) bool { return value != domain.UnknownValue }
+
+func openStudio(brand emailkit.Brand, label string) *emailkit.Button {
+	return &emailkit.Button{Label: label, URL: brand.StudioURL()}
+}
+
+func renderPaymentReceived(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
+	plan := text(payload, "plan_name")
+	amount := money(payload, "amount_vnd")
+	subject := "[Livento] Đã nhận thanh toán"
+	if known(plan) && safeLabel(plan) {
+		subject += " gói " + plan
+	}
+	return subject, emailkit.Message{
+		Title:     "Đã nhận thanh toán",
+		Preheader: "Cảm ơn bạn đã tin dùng Livento. Gói " + plan + ", " + amount + ".",
+		Blocks: []emailkit.Block{
+			emailkit.Paragraph("Cảm ơn bạn đã tin dùng Livento. Chúng tôi đã nhận được thanh toán của bạn."),
+			emailkit.Facts(
+				"Gói", plan,
+				"Số tiền", amount,
+				"Mã đơn", text(payload, "order_code"),
+				"Thời điểm", timeText(payload, "paid_at"),
+			),
+			emailkit.Paragraph("Nếu gói của bạn có kèm credit live, bạn sẽ nhận thêm một email xác nhận khi credit được cộng vào tài khoản."),
+		},
+		Button: openStudio(brand, "Mở Studio"),
+		Note:   "Không phải bạn thực hiện thanh toán này? Hãy gọi cho chúng tôi theo số điện thoại ở cuối email.",
 	}
 }
 
-func renderPaymentReceived(payload map[string]any) (string, string, error) {
-	plan := text(payload, "plan_name")
-	amount := money(payload, "amount_vnd")
-	order := text(payload, "order_code")
-	body := document("Đã nhận thanh toán",
-		paragraph("LIVENTO đã nhận được thanh toán cho gói "+strong(plan)+"."),
-		definitionList(
-			"số tiền", amount,
-			"mã đơn", order,
-			"thời điểm", timeText(payload, "paid_at"),
-		),
-		paragraph(link("Mở Studio để xem gói và số dư credit của bạn →")),
-	)
-	return "LIVENTO — Đã nhận thanh toán", body, nil
-}
-
-func renderCreditGranted(payload map[string]any) (string, string, error) {
+func renderCreditGranted(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
 	minutes := duration(payload, "credit_grant_ms", "credit_minutes")
 	balance := duration(payload, "balance_ms", "balance_minutes")
-	body := document("Đã nạp credit vào tài khoản",
-		paragraph("Tài khoản LIVENTO của bạn vừa được cộng thêm credit."),
-		definitionList(
-			"credit được cộng", minutes,
-			"số dư hiện tại", balance,
-			"thời điểm", timeText(payload, "granted_at"),
-		),
-		paragraph(link("Mở Studio để dùng credit cho phiên live tiếp theo →")),
-	)
-	return "LIVENTO — Đã nạp credit", body, nil
+	subject := "[Livento] Đã cộng credit vào tài khoản"
+	if known(minutes) {
+		subject = "[Livento] Đã cộng " + minutes + " credit vào tài khoản"
+	}
+	return subject, emailkit.Message{
+		Title:     "Credit đã được cộng",
+		Preheader: "Tài khoản Livento của bạn vừa được cộng thêm credit live.",
+		Blocks: []emailkit.Block{
+			emailkit.Paragraph("Tài khoản Livento của bạn vừa được cộng thêm credit live. Bạn có thể dùng ngay cho phiên live tiếp theo."),
+			emailkit.Facts(
+				"Credit được cộng", minutes,
+				"Số dư hiện tại", balance,
+				"Thời điểm", timeText(payload, "granted_at"),
+			),
+			emailkit.Callout("Credit không có hạn sử dụng."),
+		},
+		Button: openStudio(brand, "Bắt đầu phiên live"),
+	}
 }
 
-func renderBalanceLow(payload map[string]any) (string, string, error) {
+func renderBalanceLow(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
 	balance := duration(payload, "balance_ms", "balance_minutes")
 	threshold := duration(payload, "threshold_ms", "threshold_minutes")
-	body := document("Credit sắp hết",
-		paragraph("Số dư credit của bạn đang ở mức thấp. Phiên live có thể dừng khi credit về 0."),
-		definitionList(
-			"số dư hiện tại", balance,
-			"ngưỡng cảnh báo", threshold,
-		),
-		paragraph(link("Nạp thêm credit trong Studio →")),
-	)
-	return "LIVENTO — Credit sắp hết", body, nil
+	subject := "[Livento] Credit sắp hết"
+	if known(balance) {
+		subject += ": còn " + balance
+	}
+	return subject, emailkit.Message{
+		Title:     "Credit sắp hết",
+		Preheader: "Số dư credit của bạn đang ở mức thấp.",
+		Blocks: []emailkit.Block{
+			emailkit.Paragraph("Số dư credit của bạn đang ở mức thấp. Phiên live đang chạy có thể dừng khi credit về 0."),
+			emailkit.Facts(
+				"Số dư hiện tại", balance,
+				"Ngưỡng cảnh báo", threshold,
+			),
+		},
+		Button: openStudio(brand, "Nạp thêm credit"),
+	}
 }
 
-func renderCreditExhausted(payload map[string]any) (string, string, error) {
+func renderCreditExhausted(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
 	balance := duration(payload, "balance_ms", "balance_minutes")
-	body := document("Credit đã hết",
-		paragraph("Tài khoản của bạn đã dùng hết credit. Phiên live sẽ không chạy được cho tới khi bạn nạp thêm."),
-		definitionList("số dư hiện tại", balance),
-		paragraph(link("Nạp thêm credit trong Studio →")),
-	)
-	return "LIVENTO — Credit đã hết", body, nil
+	return "[Livento] Credit đã hết, nạp thêm để tiếp tục live", emailkit.Message{
+		Title:     "Credit đã hết",
+		Preheader: "Phiên live sẽ không chạy được cho đến khi bạn nạp thêm credit.",
+		Blocks: []emailkit.Block{
+			emailkit.Paragraph("Tài khoản của bạn đã dùng hết credit. Phiên live sẽ không chạy được cho đến khi bạn nạp thêm."),
+			emailkit.Facts("Số dư hiện tại", balance),
+		},
+		Button: openStudio(brand, "Nạp thêm credit"),
+	}
 }
 
-func renderSessionEnded(payload map[string]any) (string, string, error) {
-	body := document("Phiên live đã kết thúc",
-		paragraph("Phiên live của bạn đã kết thúc."),
-		definitionList(
-			"thời lượng", duration(payload, "duration_ms", "duration_minutes"),
-			"lý do kết thúc", text(payload, "ended_reason"),
-			"credit đã dùng", duration(payload, "credit_used_ms", "credit_used_minutes"),
-			"thời điểm", timeText(payload, "ended_at"),
-		),
-		paragraph(link("Xem lại phiên live trong Studio →")),
-	)
-	return "LIVENTO — Phiên live đã kết thúc", body, nil
+func renderSessionEnded(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
+	return "[Livento] Phiên live đã kết thúc", emailkit.Message{
+		Title:     "Phiên live đã kết thúc",
+		Preheader: "Tóm tắt phiên live của bạn.",
+		Blocks: []emailkit.Block{
+			emailkit.Paragraph("Phiên live của bạn đã kết thúc. Dưới đây là tóm tắt."),
+			emailkit.Facts(
+				"Thời lượng", duration(payload, "duration_ms", "duration_minutes"),
+				"Lý do kết thúc", text(payload, "ended_reason"),
+				"Credit đã dùng", duration(payload, "credit_used_ms", "credit_used_minutes"),
+				"Thời điểm", timeText(payload, "ended_at"),
+			),
+		},
+		Button: openStudio(brand, "Xem lại phiên live"),
+	}
 }
 
 // text reads a string payload field. A missing or blank field is not empty in the rendered message:
@@ -210,36 +280,4 @@ func groupDigits(digits string) string {
 		return "-" + grouped.String()
 	}
 	return grouped.String()
-}
-
-func document(title string, blocks ...string) string {
-	return "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">" +
-		"<title>" + html.EscapeString(title) + "</title></head>" +
-		"<body style=\"font-family:Arial,Helvetica,sans-serif;color:#1a1a2e;line-height:1.5\">" +
-		"<h2 style=\"color:#0f6fbd\">LIVENTO</h2>" +
-		"<h3>" + html.EscapeString(title) + "</h3>" +
-		strings.Join(blocks, "") +
-		"<hr><p style=\"font-size:12px;color:#666\">" + html.EscapeString(footer) + "</p>" +
-		"</body></html>"
-}
-
-func paragraph(inner string) string { return "<p>" + inner + "</p>" }
-
-// strong is only ever given already-escaped text.
-func strong(value string) string { return "<strong>" + html.EscapeString(value) + "</strong>" }
-
-// definitionList renders label/value pairs; both sides are escaped here.
-func definitionList(pairs ...string) string {
-	var list strings.Builder
-	list.WriteString("<ul>")
-	for index := 0; index+1 < len(pairs); index += 2 {
-		list.WriteString("<li>" + html.EscapeString(pairs[index]) + ": " +
-			html.EscapeString(pairs[index+1]) + "</li>")
-	}
-	list.WriteString("</ul>")
-	return list.String()
-}
-
-func link(label string) string {
-	return "<a href=\"" + html.EscapeString(brandLink) + "\">" + html.EscapeString(label) + "</a>"
 }

@@ -130,7 +130,7 @@ func (w *EmailOutboxWorker) send(ctx context.Context, email domain.SystemEmail) 
 		return
 	}
 
-	subject, body, err := renderQueuedEmail(email)
+	subject, body, plain, err := renderQueuedEmail(email)
 	if err != nil {
 		// A message that cannot be rendered will never render. Retrying wastes attempts and hides the
 		// real problem, so it is recorded as a permanent failure.
@@ -139,7 +139,7 @@ func (w *EmailOutboxWorker) send(ctx context.Context, email domain.SystemEmail) 
 	}
 
 	// The row id becomes the Message-ID: a redelivery after an ambiguous failure carries the same one.
-	sendCtx, cancel := context.WithTimeout(mailer.WithMessageID(ctx, email.ID), w.config.SendTimeout)
+	sendCtx, cancel := context.WithTimeout(mailer.WithPlainText(mailer.WithMessageID(ctx, email.ID), plain), w.config.SendTimeout)
 	defer cancel()
 	if err := w.sender.SendEmailContext(sendCtx, []string{email.ToEmail}, subject, body); err != nil {
 		w.recordAttempt(ctx, email, false, sendFailureReason(err))
@@ -202,8 +202,8 @@ func (w *EmailOutboxWorker) applyRetention(ctx context.Context, now time.Time) {
 // renderQueuedEmail turns a stored message into what SMTP receives. Rendering is deferred to send
 // time rather than done when the row was written, so a template fix reaches messages that are still
 // queued.
-func renderQueuedEmail(email domain.SystemEmail) (string, string, error) {
-	return notification.Render(email.Template, email.Payload)
+func renderQueuedEmail(email domain.SystemEmail) (subject, body, plain string, err error) {
+	return notification.RenderMessage(email.Template, email.Payload)
 }
 
 // backoffFor returns the delay after the given number of failed attempts (the attempt count already

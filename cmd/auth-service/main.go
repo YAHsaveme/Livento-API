@@ -123,7 +123,9 @@ func main() {
 		r,
 		authUsecase,
 		oauth2Cfg,
-		deliveryhttp.WithSecureCookies(httpCfg.AppEnv == "production"),
+		// AUTH_COOKIE_SECURE overrides the APP_ENV default, so a deployment that serves HTTPS but cannot run
+		// APP_ENV=production (which forces DB/Redis/Kafka TLS) can still mark its cookies Secure.
+		deliveryhttp.WithSecureCookies(config.GetEnvBool("AUTH_COOKIE_SECURE", httpCfg.AppEnv == "production")),
 		deliveryhttp.WithRefreshCookieTTL(jwtCfg.RefreshTTL),
 	)
 

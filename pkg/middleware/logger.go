@@ -72,6 +72,11 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 }
 
 func safeRequestLogPath(path string) string {
+	for _, prefix := range []string{"/internal/v1/admin/", "/api/v1/platform-admin/"} {
+		if strings.HasPrefix(path, prefix) {
+			return prefix + "[redacted]"
+		}
+	}
 	if marker := "/studio-layout/"; strings.Contains(path, marker) {
 		return path[:strings.Index(path, marker)+len(marker)] + "[redacted]"
 	}

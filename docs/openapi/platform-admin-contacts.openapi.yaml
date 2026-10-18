@@ -1,0 +1,105 @@
+openapi: 3.0.3
+info:
+  title: Livento Admin audited contact disclosure
+  version: 1.0.0
+security:
+  - operatorBearer: []
+paths:
+  /api/v1/platform-admin/customers/{id}/contacts/reveal:
+    post:
+      operationId: revealPlatformAdminCustomerContact
+      summary: Reveal one customer contact after durable disclosure audit
+      x-required-scope: admin.contacts.reveal
+      description: >-
+        Requires a dedicated short-lived platform-admin JWT and an active durable server-side
+        session. The grant comes only from LIVENTO_PLATFORM_ADMIN_CONTACT_REVEAL_SUBJECTS,
+        a subset of the configured contact-reading operators; contacts:read or token claims
+        alone never grant reveal authority. Default users, feedback and survey directories
+        contain masked contacts and contact-redacted display text.
+        After authentication, rate limiting, session and route/method/scope checks, validate
+        the canonical nonzero lowercase customer UUID, body and absence of query parameters
+        before reading contact data. A general route audit and authorized disclosure evidence
+        must persist before the single-field read; disclosed evidence must persist before 200.
+        Missing contact records produce not_found evidence; read errors produce unavailable
+        evidence. Audit failure withholds the value. Evidence stores opaque operator/session,
+        customer and disclosure ids, field, bounded purpose, optional case id, timestamp and
+        outcome, never the raw contact. JSON responses carry Cache-Control no-store.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Canonical lowercase nonzero UUID of a first-party customer.
+          schema:
+            type: string
+            format: uuid
+            pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+            not:
+              enum: ['00000000-0000-0000-0000-000000000000']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactRevealRequest'
+      responses:
+        '200':
+          description: Exactly the requested field and value after durable audit.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ContactRevealResponse'}
+        '400':
+          description: PLATFORM_ADMIN_INVALID_REQUEST (invalid UUID, body or any query string).
+          content:
+            application/json:
+              schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}
+        '401': {$ref: './platform-admin.openapi.yaml#/components/responses/Unauthorized'}
+        '403':
+          description: PLATFORM_ADMIN_FORBIDDEN (merchant or invalid operator claims), or PLATFORM_ADMIN_INSUFFICIENT_SCOPE (no server-side reveal grant).
+          content:
+            application/json:
+              schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}
+        '404':
+          description: PLATFORM_ADMIN_CONTACT_UNAVAILABLE (customer/channel absent), PLATFORM_ADMIN_ROUTE_UNAVAILABLE (unsupported method), or feature disabled (plain-text 404).
+          content:
+            application/json:
+              schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}
+            text/plain:
+              schema: {type: string}
+        '429': {$ref: './platform-admin.openapi.yaml#/components/responses/RateLimited'}
+        '503':
+          description: PLATFORM_ADMIN_AUDIT_UNAVAILABLE, PLATFORM_ADMIN_SESSION_UNAVAILABLE or PLATFORM_ADMIN_DATA_UNAVAILABLE. No contact value is disclosed.
+          content:
+            application/json:
+              schema: {$ref: './platform-admin.openapi.yaml#/components/schemas/Error'}
+components:
+  securitySchemes:
+    operatorBearer: {$ref: './platform-admin.openapi.yaml#/components/securitySchemes/operatorBearer'}
+  schemas:
+    ContactRevealRequest:
+      type: object
+      additionalProperties: false
+      required: [field, purpose]
+      description: Exactly one JSON object, at most 1024 bytes. Unknown fields or trailing JSON are rejected. No marketing or free-text purpose.
+      properties:
+        field: {type: string, enum: [email, phone]}
+        purpose: {type: string, enum: [customer_support, account_security, billing_support, compliance]}
+        case_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          not:
+            enum: ['00000000-0000-0000-0000-000000000000']
+          nullable: true
+          description: Optional opaque canonical lowercase nonzero UUID; never a free-text case description.
+    ContactRevealResponse:
+      type: object
+      additionalProperties: false
+      required: [disclosure_id, customer_id, field, value, disclosed_at]
+      properties:
+        disclosure_id: {type: string, format: uuid}
+        customer_id: {type: string, format: uuid}
+        field: {type: string, enum: [email, phone]}
+        value: {type: string, description: Only the requested contact channel. Never cache or log this value.}
+        disclosed_at: {type: string, format: date-time}

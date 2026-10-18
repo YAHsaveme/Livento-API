@@ -18,8 +18,13 @@ for _ in $(seq 1 60); do
 done
 if [ "$ready" != true ]; then echo 'isolated PostgreSQL startup failed' >&2; exit 1; fi
 port=$(docker port "$container" 5432/tcp | awk -F: '{print $NF}')
-for migration in migrations/*.up.sql; do
-  docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < "$migration" >/dev/null
+# Round-trip proofs (A4, A2, sessions) downgrade schema only in this second
+# fresh database, never in the shared HTTP database with its audit history.
+docker exec "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 -c 'CREATE DATABASE livento_028_migration_verify' >/dev/null
+for database in livento_028_verify livento_028_migration_verify; do
+  for migration in migrations/*.up.sql; do
+    docker exec -i "$container" psql -X -U postgres -d "$database" -v ON_ERROR_STOP=1 --single-transaction < "$migration" >/dev/null
+  done
 done
 # Runtime logins receive NO table-owner, scanner or other service membership.
 docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 >/dev/null <<SQL
@@ -35,23 +40,24 @@ BEGIN
 END \$roles\$;
 INSERT INTO platform_admin_audit (route,outcome) VALUES ('unknown','denied');
 SQL
-# Down/up cycle of everything after 000050, newest first, then back up in order (000054 and 000055 included:
-# a later route CHECK in 000055 must survive the cycle like the rest).
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000056_credit_command_rejection_fence.down.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000055_platform_admin_credit_commands.down.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000054_payos_credit_settlement.down.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000053_authoring_policy.down.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000052_platform_admin_business_metrics.down.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000051_platform_admin_read_model.down.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000051_platform_admin_read_model.up.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000052_platform_admin_business_metrics.up.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000053_authoring_policy.up.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000054_payos_credit_settlement.up.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000055_platform_admin_credit_commands.up.sql >/dev/null
-docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < migrations/000056_credit_command_rejection_fence.up.sql >/dev/null
+# Unwind the complete combined 000051..000073 sequence in reverse order.
+# Keep the audit row and append-only guards; never drop a source before its views.
+round_trip=()
+for migration in migrations/*.up.sql; do
+  version="${migration##*/}"
+  if (( 10#${version%%_*} > 50 )); then round_trip+=("$migration"); fi
+done
+for ((i=${#round_trip[@]}-1; i>=0; i--)); do
+  migration="${round_trip[i]%.up.sql}.down.sql"
+  docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < "$migration" >/dev/null
+done
+for migration in "${round_trip[@]}"; do
+  docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 --single-transaction < "$migration" >/dev/null
+done
 retained=$(docker exec "$container" psql -X -U postgres -d livento_028_verify -Atc 'SELECT count(*) FROM platform_admin_audit')
 test "$retained" = 1
 export LIVENTO_028_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
+export LIVENTO_028_TEST_MIGRATION_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_migration_verify?sslmode=disable"
 export LIVENTO_028_TEST_READ_DATABASE_URL="postgres://platform_admin_test_reader:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
 export LIVENTO_028_TEST_AUDIT_DATABASE_URL="postgres://platform_admin_test_auditor:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
 export LIVENTO_028_TEST_SETTINGS_DATABASE_URL="postgres://platform_admin_test_settings:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"

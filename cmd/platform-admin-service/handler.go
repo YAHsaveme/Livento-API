@@ -42,10 +42,16 @@ type auditRecord struct {
 type repository interface {
 	Dashboard(context.Context, query, string, time.Time) (dashboard, error)
 	Audit(context.Context, auditRecord) error
+	AdminOverview(context.Context, businessQuery) (AdminOverviewResult, error)
+	AdminUsers(context.Context, businessQuery) (AdminUsersResult, error)
+	AdminRevenue(context.Context, businessQuery) (AdminRevenueResult, error)
+	AdminMerchants(context.Context, businessQuery) (AdminMerchantsResult, error)
+	AdminAuditSecurity(context.Context, businessQuery) (AdminAuditSecurityResult, error)
 }
 type handler struct {
 	cfg       adminConfig
 	repo      repository
+	analytics analyticsReader
 	now       func() time.Time
 	mu        sync.Mutex
 	rateStart time.Time
@@ -60,6 +66,9 @@ type handler struct {
 	loginMin   time.Time
 	loginFail  int // failed + in-flight attempts in the current minute
 	dummy      []byte
+	sessions   sessionStore
+	fx         *fxSource
+	fxTimeout  time.Duration
 }
 
 // Bounded evidence for denied/unauthenticated/rate-limited traffic. These rows are
@@ -144,11 +153,17 @@ func b2i(b bool) int {
 	return 0
 }
 
-func newHandler(c adminConfig, r repository, now func() time.Time) *handler {
+func newHandler(c adminConfig, r repository, now func() time.Time, options ...handlerOption) *handler {
 	h := &handler{cfg: c, repo: r, now: now, rates: map[string]int{}, writes: map[string]int{}, denySem: make(chan struct{}, denyConcurrentDB)}
+	for _, option := range options {
+		if option != nil {
+			option(h)
+		}
+	}
 	if c.LoginEmail != "" {
 		h.dummy = newDummyHash(c.LoginHash)
 	}
+	h.fx = newFXSource(c.FXProviderURL, c.Production, h.fxTimeout)
 	return h
 }
 func safeSubject(s string) bool {
@@ -171,10 +186,10 @@ func parseToken(raw string, cfg config.JWTConfig) (*middleware.Claims, error) {
 	}
 	return claims, nil
 }
-func (h *handler) authenticate(r *http.Request) (subject string, status int) {
+func (h *handler) authenticate(r *http.Request) (subject, jti string, status int) {
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") || len(header) > 8192 {
-		return "", http.StatusUnauthorized
+		return "", "", http.StatusUnauthorized
 	}
 	raw := strings.TrimPrefix(header, "Bearer ")
 	claims, err := parseToken(raw, config.JWTConfig{Secret: h.cfg.Secret, Issuer: h.cfg.Issuer, Audience: h.cfg.Audience})
@@ -186,19 +201,17 @@ func (h *handler) authenticate(r *http.Request) (subject string, status int) {
 			if safeSubject(merchant.UserID) {
 				subject = merchant.UserID
 			}
-			return subject, http.StatusForbidden
+			return subject, "", http.StatusForbidden
 		}
-		return "", http.StatusUnauthorized
+		return "", "", http.StatusUnauthorized
 	}
 	if safeSubject(claims.Subject) {
 		subject = claims.Subject
 	}
-	if subject == "" || !h.cfg.Subjects[subject] || claims.UserID != subject || claims.Role != "platform_admin" || claims.TokenType != "platform_admin" ||
-		claims.IssuedAt == nil || claims.NotBefore == nil || claims.ExpiresAt == nil || claims.ExpiresAt.Time.Sub(claims.IssuedAt.Time) > 15*time.Minute ||
-		claims.ExpiresAt.Time.Before(claims.IssuedAt.Time) || claims.TenantID != "" || claims.WorkspaceID != "" || len(claims.TenantIDs) > 0 || len(claims.WorkspaceIDs) > 0 || len(claims.TenantRoles) > 0 || len(claims.Permissions) > 0 {
-		return subject, http.StatusForbidden
+	if !validOperatorClaims(h.cfg, subject, claims) {
+		return subject, "", http.StatusForbidden
 	}
-	return subject, 0
+	return subject, claims.ID, 0
 }
 func parseQuery(values url.Values, now time.Time) (query, error) {
 	q := query{To: now.UTC(), Limit: 25}
@@ -233,7 +246,7 @@ func parseQuery(values url.Values, now time.Time) (query, error) {
 			return q, err
 		}
 	}
-	q.From, q.To = q.From.UTC(), q.To.UTC()
+	q.From, q.To = q.From.UTC().Truncate(time.Microsecond), q.To.UTC().Truncate(time.Microsecond)
 	if !q.To.After(q.From) || q.To.Sub(q.From) > 31*24*time.Hour || q.To.After(now.UTC().Add(time.Minute)) || q.Limit < 1 || q.Limit > 100 || q.Offset < 0 || q.Offset > 10000 {
 		return q, errors.New("query exceeds bounds")
 	}
@@ -268,8 +281,37 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	route := "unknown"
-	if r.URL.Path == adminPrefix+"dashboard" {
-		route = "dashboard"
+	switch r.URL.Path {
+	case adminPrefix + "dashboard", adminPrefix + "overview", adminPrefix + "users", adminPrefix + "revenue", adminPrefix + "merchants", adminPrefix + "audit-security":
+		route = strings.TrimPrefix(r.URL.Path, adminPrefix)
+	case adminPrefix + "analytics/web":
+		route = "analytics-web"
+	case adminPrefix + "analytics/studio":
+		route = "analytics-studio"
+	case adminPrefix + "analytics/realtime":
+		route = "analytics-realtime"
+	case adminPrefix + "analytics/geography":
+		route = "analytics-geography"
+	case adminPrefix + "data-quality":
+		route = "data-quality"
+	case adminPrefix + "feedback/summary":
+		route = "feedback-summary"
+	case adminPrefix + "feedback":
+		route = "feedback-list"
+	case adminPrefix + "survey-contacts":
+		route = "survey-contacts"
+	case adminPrefix + "me", adminPrefix + "logout", adminPrefix + "fx":
+		route = strings.TrimPrefix(r.URL.Path, adminPrefix)
+	default:
+		if _, kind, ok := supportTarget(r.URL.Path); ok {
+			route = kind
+		}
+		if _, kind, ok := customerTarget(r.URL.Path); ok {
+			route = kind
+		}
+		if _, ok := contactRevealTarget(r.URL.Path); ok {
+			route = routeContactsReveal
+		}
 	}
 	if r.URL.Path == adminPrefix+"authoring-settings" {
 		route = "authoring-settings"
@@ -281,7 +323,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.login(w, r)
 		return
 	}
-	subject, status := h.authenticate(r)
+	if route == "logout" && r.Method == http.MethodPost {
+		h.logout(w, r)
+		return
+	}
+	subject, jti, status := h.authenticate(r)
 	if status != 0 {
 		if err := h.auditBounded(r.Context(), r, auditRecord{Subject: subject, Route: route, Outcome: "denied"}); err != nil {
 			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
@@ -300,6 +346,23 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 429, "PLATFORM_ADMIN_RATE_LIMITED")
 		return
 	}
+	// Every request needs an active server-side session: logout on any instance
+	// is enforced from the next request. Checked after the per-subject rate
+	// limit so session lookups stay bounded.
+	session, status := h.activeSession(r.Context(), subject, jti, now)
+	if status == http.StatusServiceUnavailable {
+		_ = h.auditBounded(r.Context(), r, auditRecord{Subject: subject, Route: route, Outcome: "unavailable"})
+		writeError(w, 503, "PLATFORM_ADMIN_SESSION_UNAVAILABLE")
+		return
+	}
+	if status != 0 {
+		if err := h.auditBounded(r.Context(), r, auditRecord{Subject: subject, Route: route, Outcome: "denied"}); err != nil {
+			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
+			return
+		}
+		writeError(w, status, "PLATFORM_ADMIN_FORBIDDEN")
+		return
+	}
 	if route == "authoring-settings" {
 		h.authoringSettings(w, r, subject)
 		return
@@ -308,7 +371,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.creditAPI(w, r, subject, route)
 		return
 	}
-	if route == "unknown" || r.Method != http.MethodGet {
+	// Reads are GET; contact reveal and owning-service commands use POST.
+	method := http.MethodGet
+	if route == routeContactsReveal || route == "customer-profile" || route == "customer-state" || route == "support-command" {
+		method = http.MethodPost
+	}
+	if route == "unknown" || route == "logout" || r.Method != method {
 		if err := h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "invalid_request"}); err != nil {
 			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
 			return
@@ -316,8 +384,65 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "PLATFORM_ADMIN_ROUTE_UNAVAILABLE")
 		return
 	}
+	if !h.cfg.routeAllowed(subject, route) {
+		// Deny-by-default contact scope: the denial is durable before the response.
+		if err := h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "denied"}); err != nil {
+			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
+			return
+		}
+		writeError(w, 403, "PLATFORM_ADMIN_INSUFFICIENT_SCOPE")
+		return
+	}
+	switch route {
+	case "support-list", "support-detail", "support-history", "support-summary", "support-command":
+		h.serveSupport(w, r, subject, route)
+		return
+	case "customer-detail":
+		h.serveCustomerDetail(w, r, subject, now)
+		return
+	case "customer-profile", "customer-state":
+		h.serveCustomerCommand(w, r, subject, route)
+		return
+	case "me":
+		h.serveMe(w, r, subject, session)
+		return
+	case routeContactsReveal:
+		h.serveContactReveal(w, r, subject, session, now)
+		return
+	case "fx":
+		h.serveFX(w, r, subject, now)
+		return
+	}
+	if isAnalyticsRoute(route) {
+		h.serveAnalytics(w, r, subject, route, now)
+		return
+	}
+	if isFeedbackRoute(route) {
+		h.serveFeedback(w, r, subject, route, now)
+		return
+	}
+	if isSurveyRoute(route) {
+		h.serveSurvey(w, r, subject, now)
+		return
+	}
 	values, parseErr := url.ParseQuery(r.URL.RawQuery)
-	q, err := parseQuery(values, now)
+	var q query
+	var bq businessQuery
+	var err error
+	if route == "dashboard" {
+		q, err = parseQuery(values, now)
+	} else {
+		bq, err = parseBusinessQuery(values, now)
+		if err == nil && route != "users" && (bq.AccountKind != "" || bq.OrganizationKind != "" || bq.OperatingScale != "") {
+			err = errors.New("unsupported route classification filter")
+		}
+		if err == nil && ((route == "revenue" && (bq.Search != "" || bq.State != "")) ||
+			(route == "audit-security" && (bq.Search != "" || bq.State != "" || bq.Plan != ""))) {
+			err = errors.New("unsupported route filter")
+		}
+		// Audit stores only normalized scope, never customer search or filters.
+		q = query{From: bq.From, To: bq.To, Limit: bq.Limit, Offset: bq.Offset}
+	}
 	if parseErr != nil || err != nil {
 		if err := h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "invalid_request"}); err != nil {
 			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
@@ -333,6 +458,36 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	if route != "dashboard" {
+		bq.ObservedAt = now
+		var result any
+		switch route {
+		case "overview":
+			result, err = h.repo.AdminOverview(ctx, bq)
+		case "users":
+			var users AdminUsersResult
+			users, err = h.repo.AdminUsers(ctx, bq)
+			if err == nil {
+				h.enrichUsersWithAnalytics(ctx, &users, bq)
+			}
+			result = users
+		case "revenue":
+			result, err = h.repo.AdminRevenue(ctx, bq)
+		case "merchants":
+			result, err = h.repo.AdminMerchants(ctx, bq)
+		case "audit-security":
+			result, err = h.repo.AdminAuditSecurity(ctx, bq)
+		default:
+			err = errors.New("unsupported business route")
+		}
+		if err != nil {
+			_ = h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "unavailable", Query: &q})
+			writeError(w, 503, "PLATFORM_ADMIN_DATA_UNAVAILABLE")
+			return
+		}
+		writeJSON(w, 200, result)
+		return
+	}
 	q.LowBalanceThreshold, _, _ = parseCost(h.cfg.LowBalanceThreshold)
 	result, err := h.repo.Dashboard(ctx, q, h.cfg.Scope, now)
 	if err != nil {
@@ -426,15 +581,16 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, "PLATFORM_ADMIN_LOGIN_FAILED")
 		return
 	}
+	// The session is durable before the success audit and before the token leaves.
+	token, session, err := startSession(r.Context(), h.sessionStore(), h.cfg, h.cfg.LoginSubject, 15*time.Minute, now)
+	if err != nil {
+		writeError(w, 503, "PLATFORM_ADMIN_SESSION_UNAVAILABLE")
+		return
+	}
 	if err := h.audit(r.Context(), auditRecord{Subject: h.cfg.LoginSubject, Route: "unknown", Outcome: "allowed"}); err != nil {
 		writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
 		return
 	}
-	token, err := issueToken(h.cfg, h.cfg.LoginSubject, 15*time.Minute, now)
-	if err != nil {
-		writeError(w, 503, "PLATFORM_ADMIN_DATA_UNAVAILABLE")
-		return
-	}
 	h.loginSucceeded()
-	writeJSON(w, 200, map[string]any{"access_token": token, "expires_at": now.Add(15 * time.Minute)})
+	writeJSON(w, 200, map[string]any{"access_token": token, "expires_at": session.ExpiresAt})
 }

@@ -1,0 +1,37 @@
+openapi: 3.0.3
+info: {title: Customer-service owning support command, version: 1.0.0}
+security:
+  - operatorBearer: []
+    internalSecret: []
+paths:
+  /internal/v1/admin/support-cases/{caseID}/commands:
+    post:
+      operationId: commandCustomerSupportCase
+      x-required-scope: admin.support.manage
+      description: >-
+        Service-secret authentication FIRST, then dedicated operator JWT, configured
+        support management subject and active durable session. Same bounded command
+        contract as the Admin bridge, maximum 4096 bytes, no query or unknown fields.
+        Owner deadline five seconds. Canonical UUID key replay is transactional with
+        case state and exactly one append-only text-free history event. No contact or
+        source messages are returned; no redirects or provider calls. Feedback
+        create/link without allow_follow_up=true returns 403. Server assignment grants
+        are checked again at this owner boundary. Generic error codes never echo inputs.
+      parameters:
+        - {in: path, name: caseID, required: true, schema: {type: string, format: uuid}}
+        - {$ref: './platform-admin-customers.openapi.yaml#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: './platform-admin-support.openapi.yaml#/components/schemas/Command'}}}
+      responses:
+        '200': {description: Committed or original replay result; Cache-Control no-store, content: {application/json: {schema: {$ref: './platform-admin-support.openapi.yaml#/components/schemas/CommandResult'}}}}
+        '400': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Invalid'}
+        '401': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Unauthorized'}
+        '403': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Unauthorized'}
+        '404': {$ref: './customer-business-profile.openapi.yaml#/components/responses/NotFound'}
+        '409': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Conflict'}
+        '503': {$ref: './customer-business-profile.openapi.yaml#/components/responses/Unavailable'}
+components:
+  securitySchemes:
+    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT}
+    internalSecret: {type: apiKey, in: header, name: X-Livento-Internal-Secret}

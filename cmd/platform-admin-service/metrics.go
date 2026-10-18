@@ -113,7 +113,7 @@ var catalog = []metricSpec{
 	{"lemonslice_error_rate", "ai_quality", "percent", "unsupported", "no_complete_provider_attempt_denominator"},
 	{"live_credit_minutes_sold", "money", "minutes", "unknown", "credit_grants_do_not_prove_paid_sales"},
 	{"live_credit_minutes_used", "money", "minutes", "unknown", "net_ledger_debits_minus_adjustment_credits_booked_in_window"},
-	{"live_credit_minutes_refunded", "money", "minutes", "unknown", "ledger_corrections_do_not_prove_customer_refunds"},
+	{"live_credit_minutes_refunded", "money", "minutes", "unknown", "recorded_adjustment_credits_not_cash_refunds"},
 	{"live_credit_adjustments", "money", "count", "unknown", "recorded_ledger_adjustments_including_zero_amount_audits"},
 	{"provider_cost_per_live_minute", "money", "USD/minute", "unknown", "all_actual_cost_inputs_and_billable_units_required"},
 	{"margin", "money", "USD", "unknown", "paid_revenue_and_all_actual_cost_inputs_required"},
@@ -121,6 +121,15 @@ var catalog = []metricSpec{
 	{"onboarding_completion", "merchants", "percent", "unsupported", "no_canonical_onboarding_completion_producer"},
 	{"viewers", "merchants", "count", "unknown", "no_complete_viewer_measurement"},
 	{"comments", "merchants", "count", "unknown", "inbox_intake_is_not_complete_platform_comment_measurement"},
+	{"successful_sessions_count", "operations", "count", "unknown", "distinct_final_business_sessions_measured_per_window"},
+	{"failed_sessions_count", "operations", "count", "unknown", "distinct_final_business_sessions_measured_per_window"},
+	{"ai_live_hours_per_shop_week", "live_quality", "hours/shop/week", "unknown", "exact_generation_on_air_duration_measured_per_window"},
+	{"time_to_first_live_ms", "live_quality", "ms", "unknown", "ordered_first_live_cohort_latency_coverage_not_verified"},
+	{"comment_answer_correctness_rate", "ai_quality", "percent", "unsupported", "no_correlated_delivered_answer_review_rubric_or_complete_denominator"},
+	{"shops_live_week4", "merchants", "count", "unknown", "mature_first_live_cohort_measured_per_window"},
+	{"live_retention_week4", "merchants", "percent", "unsupported", "no_complete_week_four_live_cohort_followup_not_product_user_retention"},
+	{"trial_to_paid_conversion", "money", "percent", "unsupported", "no_canonical_trial_enrollment_or_trial_to_payment_attribution"},
+	{"website_to_signup_conversion", "merchants", "percent", "unsupported", "no_reviewed_consented_website_visitor_to_customer_identity_attribution"},
 }
 
 func availableMetric(id, category, unit, reason string, value float64) metric {

@@ -3,6 +3,10 @@ info:
   title: LIVENTO Customer Support, Pricing and Billing API
   version: 1.1.0
 paths:
+  /internal/v1/admin/support-cases/{caseID}/commands:
+    $ref: './customer-support.openapi.yaml#/paths/~1internal~1v1~1admin~1support-cases~1{caseID}~1commands'
+  /internal/v1/admin/workspaces/{tenantID}/business-profile:
+    $ref: './customer-business-profile.openapi.yaml#/paths/~1internal~1v1~1admin~1workspaces~1{tenantID}~1business-profile'
   /api/v1/customer/plans:
     get:
       summary: List active commercial plans

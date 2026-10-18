@@ -15,45 +15,56 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/livento/livento/pkg/admincommand"
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/httpserver"
-	"github.com/livento/livento/pkg/middleware"
 	"golang.org/x/crypto/bcrypt"
 )
 
 var version = "dev"
 
 type adminConfig struct {
-	Enabled                                            bool
+	Enabled, Production                                bool
 	Secret, Issuer, Audience, Scope, ReadDSN, AuditDSN string
 	SettingsDSN                                        string // separate role; only the authoring policy and its append-only history
+	AnalyticsBaseURL, AnalyticsInternalSecret          string
 	Subjects                                           map[string]bool
 	CostInputs                                         map[string]string // raw operator-configured USD/minute by provider; absent or empty = unknown
 	CreditPrice, LowBalanceThreshold                   string            // optional operator values, no default
 	MerchantJWT                                        config.JWTConfig
-	LoginEmail, LoginHash, LoginSubject                string // optional single operator login; empty LoginEmail = login route off
-
 	// Manual credit grants (M4), default off. They need their own restricted DB role (commands and an
 	// append-only event log) and the usage-service internal URL/secret (server side only).
-	CreditEnabled         bool
-	CommandsDSN           string
-	MaxGrantMinutes       int
-	UsageURL, UsageSecret string
+	CreditEnabled                              bool
+	CommandsDSN                                string
+	MaxGrantMinutes                            int
+	UsageURL, UsageSecret                      string
+	LoginEmail, LoginHash, LoginSubject        string                  // optional single operator login; empty LoginEmail = login route off
+	ContactSubjects                            map[string]bool         // operators granted contacts:read; empty = deny contact routes
+	ContactRevealSubjects                      map[string]bool         // operators granted admin.contacts.reveal; empty = no raw reveal
+	Profiles                                   map[string]adminProfile // optional configured display identity; absent = role fallback
+	ProfilesError                              error
+	ProfileManageSubjects, UserManageSubjects  map[string]bool
+	SupportReadSubjects, SupportManageSubjects map[string]bool
+	CustomerBaseURL, AuthBaseURL               string
+	InternalServiceSecret                      string
+	FXProviderURL                              string // Frankfurter v2 compatible base URL; empty = FX unknown
 }
 
 func loadConfig() adminConfig {
 	c := adminConfig{
-		Enabled:     config.GetEnvBool("LIVENTO_PLATFORM_ADMIN_ENABLED", false),
-		Secret:      os.Getenv("LIVENTO_PLATFORM_ADMIN_JWT_SECRET"),
-		Issuer:      "livento-platform-admin",
-		Audience:    "livento-platform-admin-api",
-		Scope:       os.Getenv("LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE"),
-		ReadDSN:     os.Getenv("LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL"),
-		AuditDSN:    os.Getenv("LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL"),
-		SettingsDSN: os.Getenv("LIVENTO_PLATFORM_ADMIN_SETTINGS_DATABASE_URL"),
-		Subjects:    map[string]bool{}, MerchantJWT: config.LoadJWTConfig(), CostInputs: map[string]string{},
+		SettingsDSN:             os.Getenv("LIVENTO_PLATFORM_ADMIN_SETTINGS_DATABASE_URL"),
+		Enabled:                 config.GetEnvBool("LIVENTO_PLATFORM_ADMIN_ENABLED", false),
+		Production:              strings.EqualFold(strings.TrimSpace(config.GetEnv("APP_ENV", "development")), "production"),
+		Secret:                  os.Getenv("LIVENTO_PLATFORM_ADMIN_JWT_SECRET"),
+		Issuer:                  "livento-platform-admin",
+		Audience:                "livento-platform-admin-api",
+		Scope:                   os.Getenv("LIVENTO_PLATFORM_ADMIN_MEASUREMENT_SCOPE"),
+		ReadDSN:                 os.Getenv("LIVENTO_PLATFORM_ADMIN_READ_DATABASE_URL"),
+		AuditDSN:                os.Getenv("LIVENTO_PLATFORM_ADMIN_AUDIT_DATABASE_URL"),
+		AnalyticsBaseURL:        strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_ANALYTICS_BASE_URL")),
+		AnalyticsInternalSecret: os.Getenv("LIVENTO_PLATFORM_ADMIN_ANALYTICS_INTERNAL_SECRET"),
+		Subjects:                map[string]bool{}, MerchantJWT: config.LoadJWTConfig(), CostInputs: map[string]string{},
 		CreditPrice:         strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_CREDIT_PRICE_USD_PER_MINUTE")),
 		LowBalanceThreshold: strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOW_BALANCE_THRESHOLD_MINUTES")),
 	}
@@ -73,12 +84,49 @@ func loadConfig() adminConfig {
 			c.Subjects[s] = true
 		}
 	}
+	c.ContactSubjects, c.ContactRevealSubjects = map[string]bool{}, map[string]bool{}
+	for _, s := range strings.Split(os.Getenv("LIVENTO_PLATFORM_ADMIN_CONTACT_SUBJECTS"), ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			c.ContactSubjects[s] = true
+		}
+	}
+	for _, s := range strings.Split(os.Getenv("LIVENTO_PLATFORM_ADMIN_CONTACT_REVEAL_SUBJECTS"), ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			c.ContactRevealSubjects[s] = true
+		}
+	}
+	c.Profiles, c.ProfilesError = parseProfiles(os.Getenv("LIVENTO_PLATFORM_ADMIN_PROFILES_JSON"), c.Subjects)
+	c.FXProviderURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_FX_PROVIDER_URL"))
+	c.ProfileManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_PROFILE_MANAGE_SUBJECTS"))
+	c.UserManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_USER_MANAGE_SUBJECTS"))
+	c.SupportReadSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_SUPPORT_READ_SUBJECTS"))
+	c.SupportManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_SUPPORT_MANAGE_SUBJECTS"))
+	c.CustomerBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_CUSTOMER_BASE_URL"))
+	c.AuthBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_AUTH_BASE_URL"))
+	c.InternalServiceSecret = strings.TrimSpace(os.Getenv("LIVENTO_INTERNAL_SERVICE_SECRET"))
 	return c
 }
 
 func (c adminConfig) validate() error {
 	if !c.Enabled {
 		return nil
+	}
+	if c.Production && (c.CustomerBaseURL != "" || c.AuthBaseURL != "" || len(c.ProfileManageSubjects) > 0 || len(c.UserManageSubjects) > 0 || len(c.SupportManageSubjects) > 0) && len(c.InternalServiceSecret) < 32 {
+		return errors.New("owning service commands require an internal service secret of at least 32 characters")
+	}
+	for _, grants := range []map[string]bool{c.ProfileManageSubjects, c.UserManageSubjects, c.SupportReadSubjects, c.SupportManageSubjects} {
+		for s := range grants {
+			if !safeSubject(s) || !c.Subjects[s] {
+				return errors.New("management grant requires allowlisted operator")
+			}
+		}
+	}
+	for owner, endpoint := range map[string]string{"customer-profile": c.CustomerBaseURL, "customer-state": c.AuthBaseURL} {
+		if endpoint != "" {
+			if _, err := normalizeOwnerBaseURL(endpoint, owner, c.Production); err != nil {
+				return errors.New("invalid owning service endpoint")
+			}
+		}
 	}
 	if len(c.Secret) < 32 || c.Secret == c.MerchantJWT.Secret || c.Issuer == "" || c.Audience == "" ||
 		c.Issuer == c.MerchantJWT.Issuer || c.Audience == c.MerchantJWT.Audience {
@@ -90,9 +138,39 @@ func (c adminConfig) validate() error {
 	if len(c.Subjects) == 0 || len(c.Subjects) > 100 {
 		return errors.New("1..100 operator subjects required")
 	}
+	if c.AnalyticsBaseURL == "" && c.AnalyticsInternalSecret == "" {
+		if c.Production {
+			return errors.New("platform analytics internal endpoint and dedicated credential required in production")
+		}
+	} else {
+		if c.AnalyticsBaseURL == "" || len(c.AnalyticsInternalSecret) < 32 || strings.TrimSpace(c.AnalyticsInternalSecret) != c.AnalyticsInternalSecret || c.AnalyticsInternalSecret == c.Secret || c.AnalyticsInternalSecret == c.MerchantJWT.Secret {
+			return errors.New("valid distinct platform analytics internal endpoint and credential required")
+		}
+		if _, err := normalizeAnalyticsBaseURL(c.AnalyticsBaseURL, c.Production); err != nil {
+			return errors.New("valid platform analytics internal endpoint required")
+		}
+	}
 	for s := range c.Subjects {
 		if !safeSubject(s) {
 			return errors.New("operator subjects must be opaque UUIDs")
+		}
+	}
+	for s := range c.ContactSubjects {
+		if !safeSubject(s) || !c.Subjects[s] {
+			return errors.New("contact-scope subjects must be allowlisted operator subjects")
+		}
+	}
+	for s := range c.ContactRevealSubjects {
+		if !safeSubject(s) || !c.ContactSubjects[s] {
+			return errors.New("contact-reveal subjects must be allowlisted operators that also hold contacts:read")
+		}
+	}
+	if c.ProfilesError != nil {
+		return c.ProfilesError
+	}
+	if c.FXProviderURL != "" {
+		if _, err := normalizeFXProviderURL(c.FXProviderURL, c.Production); err != nil {
+			return err
 		}
 	}
 	if c.LoginEmail != "" {
@@ -204,14 +282,32 @@ func initialize(ctx context.Context, c adminConfig) (*pgRepository, func(), erro
 	return repo, closePools, nil
 }
 
+// issueToken signs an operator token with a fresh jti. The token is usable
+// only after its session is registered (startSession); see session.go.
 func issueToken(c adminConfig, subject string, ttl time.Duration, now time.Time) (string, error) {
-	if !safeSubject(subject) || !c.Subjects[subject] || len(c.Secret) < 32 || c.Secret == c.MerchantJWT.Secret || c.Issuer == "" || c.Audience == "" ||
-		c.Issuer == c.MerchantJWT.Issuer || c.Audience == c.MerchantJWT.Audience || ttl <= 0 || ttl > 15*time.Minute {
-		return "", errors.New("opaque allowlisted subject, distinct operator key and TTL of 1s..15m required")
+	token, _, err := issueSessionToken(c, subject, ttl, now)
+	return token, err
+}
+
+// issueCLIToken registers the session through the restricted audit role, so a
+// CLI-minted token is revocable exactly like a login token.
+func issueCLIToken(ctx context.Context, c adminConfig, subject string, ttl time.Duration, now time.Time) (string, error) {
+	if _, _, err := issueSessionToken(c, subject, ttl, now); err != nil {
+		return "", err
 	}
-	claims := middleware.Claims{RegisteredClaims: jwt.RegisteredClaims{Subject: subject, Issuer: c.Issuer, Audience: jwt.ClaimStrings{c.Audience},
-		IssuedAt: jwt.NewNumericDate(now), NotBefore: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl))}, UserID: subject, TokenType: "platform_admin", Role: "platform_admin"}
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(c.Secret))
+	if c.AuditDSN == "" {
+		return "", errors.New("restricted audit DSN required to register the operator session")
+	}
+	audit, err := openPool(ctx, c.AuditDSN)
+	if err != nil {
+		return "", err
+	}
+	defer audit.Close()
+	if err := validateRole(ctx, audit, "audit"); err != nil {
+		return "", err
+	}
+	token, _, err := startSession(ctx, &pgRepository{audit: audit}, c, subject, ttl, now)
+	return token, err
 }
 
 func main() {
@@ -221,7 +317,9 @@ func main() {
 	flag.Parse()
 	c := loadConfig()
 	if *issue {
-		token, err := issueToken(c, *subject, *ttl, time.Now().UTC())
+		cliCtx, cliCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		token, err := issueCLIToken(cliCtx, c, *subject, *ttl, time.Now().UTC())
+		cliCancel()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -243,7 +341,20 @@ func main() {
 	if repo != nil {
 		store = repo
 	}
-	handler := newHandler(c, store, time.Now)
+	var analytics analyticsReader
+	if c.Enabled && c.AnalyticsBaseURL != "" {
+		client, clientErr := newAnalyticsClient(c.AnalyticsBaseURL, c.AnalyticsInternalSecret, 3*time.Second)
+		if clientErr != nil {
+			slog.Error("platform administrator analytics client rejected")
+			os.Exit(1)
+		}
+		analytics = client
+	}
+	var sessions sessionStore
+	if repo != nil {
+		sessions = repo
+	}
+	handler := newHandler(c, store, time.Now, withAnalytics(analytics), withSessions(sessions))
 	if c.CreditEnabled {
 		handler.granter = newUsageClient(c.UsageURL, c.UsageSecret)
 	}
@@ -254,6 +365,18 @@ func main() {
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
+	// Only the explicit, audited contactRevealResponse can disclose a raw
+	// contact. Default customer-bearing DTOs also redact incidental contact text.
+	switch value.(type) {
+	case AdminUsersResult, *AdminUsersResult, FeedbackPageResult, *FeedbackPageResult,
+		SurveyContactPage, *SurveyContactPage, AdminMerchantsResult, *AdminMerchantsResult, AdminCustomerDetail, *AdminCustomerDetail:
+		data, err := privateDirectoryJSON(value)
+		if err != nil {
+			writeError(w, 503, "PLATFORM_ADMIN_DATA_UNAVAILABLE")
+			return
+		}
+		value = json.RawMessage(data)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

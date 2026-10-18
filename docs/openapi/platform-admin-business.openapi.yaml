@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: LIVENTO Platform Admin business contracts
-  version: 1.1.0
+  version: 1.2.0
   description: >-
     Existing read-only routes with additive business and mature signup-payment
     contracts. Separate platform_admin authorization, durable audit before read,
@@ -11,6 +11,8 @@ info:
     no_valid_paid_order_denominator when no valid paid orders exist; this is
     an approved semantic change from the previous zero. Revenue/signup series
     use Asia/Ho_Chi_Minh business bucket starts instead of UTC, including year.
+    Version 1.2.0 is additive: revenue gains by_provider and payment_operations,
+    and GET operations/communications exposes aggregate-only email queue health.
 security:
   - operatorBearer: []
 paths:
@@ -33,6 +35,36 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Revenue'}
         '400': {description: 'Unknown/repeated/empty query key, invalid filter, or bounds exceeded'}
+        '401': {description: Missing/invalid operator authorization}
+        '403': {description: Merchant token or disallowed operator claims}
+        '404': {description: Disabled or unsupported method}
+        '429': {description: Operator rate limit}
+        '503': {description: Audit/read unavailable; no substituted metrics}
+  /api/v1/platform-admin/operations/communications:
+    get:
+      operationId: getPlatformAdminCommunications
+      x-required-scope: analytics:read
+      summary: Aggregate email outbox health, never recipients, content or errors
+      description: >-
+        Counts and oldest timestamps describe the CURRENT status of outbox rows
+        CREATED in [from,to). A measured zero is a zero; null counts and unknown
+        timestamps mean the safe projection could not be read. from/to are the
+        only meaningful inputs; bucket, limit and offset are accepted for
+        convention parity and do not change the aggregate. plan, search, state
+        and classification filters are rejected.
+      parameters:
+        - {$ref: '#/components/parameters/From'}
+        - {$ref: '#/components/parameters/To'}
+        - {$ref: '#/components/parameters/Bucket'}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Offset'}
+      responses:
+        '200':
+          description: Successful audited read; Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Communications'}
+        '400': {description: 'Unknown/repeated query key, unsupported filter, or bounds exceeded'}
         '401': {description: Missing/invalid operator authorization}
         '403': {description: Merchant token or disallowed operator claims}
         '404': {description: Disabled or unsupported method}
@@ -415,9 +447,56 @@ components:
         id: {type: string, format: uuid}
         paid_count: {type: integer, format: int64, minimum: 0}
         revenue_vnd: {type: number, minimum: 0}
+    ProviderRevenueGroup:
+      type: object
+      required: [id, paid_count, revenue_vnd]
+      properties:
+        id: {type: string, enum: [momo, payos]}
+        paid_count: {type: integer, format: int64, minimum: 0}
+        revenue_vnd: {type: number, minimum: 0}
+    PaymentOperations:
+      type: object
+      description: >-
+        Current recorded states of orders CREATED in [from,to) and the optional plan
+        filter (not the paid-time cohort). A failed source read fails the whole route;
+        a missing source is never reported as zero.
+      required: [unsettled_orders, credit_grant_pending, credit_grant_failed, paid_after_expiry, reconciled_orders]
+      properties:
+        unsettled_orders: {type: integer, format: int64, minimum: 0, description: 'settled_at is null and status is pending, failed, cancelled or expired; settled orders are excluded'}
+        credit_grant_pending: {type: integer, format: int64, minimum: 0, description: credit_grant_status is pending}
+        credit_grant_failed: {type: integer, format: int64, minimum: 0, description: credit_grant_status is failed}
+        paid_after_expiry: {type: integer, format: int64, minimum: 0, description: paid_after_expiry flag with valid paid evidence}
+        reconciled_orders: {type: integer, format: int64, minimum: 0, description: last_reconciled_at is set}
+    TimestampValue:
+      type: object
+      required: [availability, reason, value]
+      properties:
+        availability: {type: string, enum: [available, unknown]}
+        reason: {type: string}
+        value: {type: string, format: date-time, nullable: true, description: Unknown always null}
+    EmailOutbox:
+      type: object
+      required: [pending, sending, sent, dead, cancelled, oldest_pending_at, oldest_dead_at]
+      properties:
+        pending: {type: integer, format: int64, minimum: 0, nullable: true}
+        sending: {type: integer, format: int64, minimum: 0, nullable: true}
+        sent: {type: integer, format: int64, minimum: 0, nullable: true}
+        dead: {type: integer, format: int64, minimum: 0, nullable: true}
+        cancelled: {type: integer, format: int64, minimum: 0, nullable: true}
+        oldest_pending_at: {$ref: '#/components/schemas/TimestampValue'}
+        oldest_dead_at: {$ref: '#/components/schemas/TimestampValue'}
+    Communications:
+      type: object
+      required: [contract_version, observed_at, window, time_zone, email_outbox]
+      properties:
+        contract_version: {type: string, enum: ['1.0']}
+        observed_at: {type: string, format: date-time}
+        window: {$ref: '#/components/schemas/Window'}
+        time_zone: {type: string, enum: [Asia/Ho_Chi_Minh]}
+        email_outbox: {$ref: '#/components/schemas/EmailOutbox'}
     Revenue:
       type: object
-      required: [window, transactions, pending, failed, cancelled, expired, paid_count, paid_revenue_vnd, aov_vnd, mrr, arr, refunds, series, by_plan, by_merchant, limit, offset, bucket, time_zone, observed_at, transaction_status_semantics, payment_success_rate, first_time_payers, previous_period]
+      required: [window, transactions, pending, failed, cancelled, expired, paid_count, paid_revenue_vnd, aov_vnd, mrr, arr, refunds, series, by_plan, by_merchant, by_provider, payment_operations, limit, offset, bucket, time_zone, observed_at, transaction_status_semantics, payment_success_rate, first_time_payers, previous_period]
       properties:
         window: {$ref: '#/components/schemas/Window'}
         transactions: {type: integer, format: int64, minimum: 0}
@@ -434,6 +513,8 @@ components:
         series: {type: array, maxItems: 367, items: {$ref: '#/components/schemas/RevenueBucket'}}
         by_plan: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RevenueGroup'}}
         by_merchant: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RevenueGroup'}}
+        by_provider: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ProviderRevenueGroup'}, description: Paid-time cohort by payment provider; a breakdown only, never a query filter}
+        payment_operations: {$ref: '#/components/schemas/PaymentOperations'}
         limit: {type: integer, minimum: 1, maximum: 100}
         offset: {type: integer, minimum: 0, maximum: 10000}
         bucket: {type: string, enum: [day, week, month, year]}

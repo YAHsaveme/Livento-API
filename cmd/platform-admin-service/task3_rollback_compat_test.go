@@ -24,6 +24,15 @@ var task3SourceGrants = map[string][]string{
 	"users":                      {"updated_at"},
 }
 
+// Exact source columns migration 74 adds to the shared view owner (payment
+// settlement facts for the revenue projection). Kept apart from task3SourceGrants
+// because that set is pinned to migration 71. email_outbox (status, created_at)
+// is not an a2Grants table; its exact grant is asserted by
+// TestLatestOperationsPostgres and the 74 migration contract tests.
+var latestOperationsSourceGrants = map[string][]string{
+	"payment_orders": {"credit_grant_status", "last_reconciled_at", "paid_after_expiry", "provider", "settled_at"},
+}
+
 // Owner grants migration 71 restates verbatim from earlier migrations; they
 // must already be granted by 51-70 and add no exposure. The 71 down keeps
 // them, since migration 51 still owns stream_sessions.tenant_id.
@@ -35,6 +44,7 @@ var task3RestatedGrants = map[string][]string{
 // migration whose projections read A2-revoked sources is unwound first and
 // replayed after, so its views are absent, never broken, in between.
 var a2RoundTripDown = []string{
+	"000074_platform_admin_latest_operations.down.sql",
 	"000073_customer_support_cases.down.sql",
 	"000072_platform_admin_business_executions.down.sql",
 	"000071_customer_business_profiles.down.sql",
@@ -48,6 +58,7 @@ var a2RoundTripUp = []string{
 	"000071_customer_business_profiles.up.sql",
 	"000072_platform_admin_business_executions.up.sql",
 	"000073_customer_support_cases.up.sql",
+	"000074_platform_admin_latest_operations.up.sql",
 }
 
 var (
@@ -271,6 +282,7 @@ func assertOwnerSourceGrants(t *testing.T, ctx context.Context, db a2RowQuerier,
 			allowed = append(allowed, "id", "created_at") // migration 52
 		}
 		allowed = append(allowed, task3SourceGrants[table]...)
+		allowed = append(allowed, latestOperationsSourceGrants[table]...)
 		var actual []string
 		if err := db.QueryRow(ctx, `SELECT array_agg(attname::text ORDER BY attname) FROM pg_attribute
 WHERE attrelid=$2::regclass AND attnum>0 AND NOT attisdropped AND has_column_privilege($1,attrelid,attname,'SELECT')`, owner, "public."+table).Scan(&actual); err != nil {

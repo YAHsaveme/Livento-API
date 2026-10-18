@@ -159,6 +159,7 @@ func TestAdminV2SafeViews(t *testing.T) {
 		"platform_admin_feedback_v1":            true, "platform_admin_survey_eligible_v1": true,
 		"platform_admin_business_profiles_v1": true, "platform_admin_workspace_context_v1": true, "platform_admin_customer_support_context_v1": true,
 		"platform_admin_support_cases_v1": true, "platform_admin_support_events_v1": true,
+		"platform_admin_email_outbox_v1": true, // latest operations, migration 000074
 	}
 	for view := range a2Columns {
 		approved[view] = true
@@ -317,6 +318,11 @@ func TestAdminV2PostgresPrivileges(t *testing.T) {
 		t.Fatal(err)
 	}
 	for view, columns := range a2Columns {
+		// Migration 74 appends safe settlement facts to the revenue projection;
+		// the original 000061 columns keep their order and the contract above.
+		if view == "platform_admin_revenue_v1" {
+			columns += ", provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at"
+		}
 		rows, err := repo.read.Query(ctx, "SELECT "+columns+" FROM public."+view+" LIMIT 0")
 		if err != nil {
 			t.Fatalf("reader cannot select %s: %v", view, err)

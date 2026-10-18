@@ -40,7 +40,7 @@ BEGIN
 END \$roles\$;
 INSERT INTO platform_admin_audit (route,outcome) VALUES ('unknown','denied');
 SQL
-# Unwind the complete combined 000051..000073 sequence in reverse order.
+# Unwind the complete combined 000051..000074 sequence in reverse order.
 # Keep the audit row and append-only guards; never drop a source before its views.
 round_trip=()
 for migration in migrations/*.up.sql; do

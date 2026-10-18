@@ -251,7 +251,7 @@ const revenuePlanFilter = ` AND ($3='' OR r.plan_code=$3) `
 const paidEvidence = ` r.status='paid' AND r.paid_at IS NOT NULL AND isfinite(r.paid_at) AND r.paid_at >= r.created_at AND r.amount_vnd>=1000 AND r.currency='VND' `
 
 func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenueResult, error) {
-	out := AdminRevenueResult{Window: window{q.From, q.To}, Series: []AdminRevenueBucket{}, ByPlan: []AdminRevenueGroup{}, ByMerchant: []AdminRevenueGroup{}, Limit: q.Limit, Offset: q.Offset, MRR: unknownValue("recurring billing semantics unverified"), ARR: unknownValue("recurring billing semantics unverified"), Refunds: unknownValue("refund producer unavailable")}
+	out := AdminRevenueResult{Window: window{q.From, q.To}, Series: []AdminRevenueBucket{}, ByPlan: []AdminRevenueGroup{}, ByMerchant: []AdminRevenueGroup{}, ByProvider: []AdminRevenueGroup{}, Limit: q.Limit, Offset: q.Offset, MRR: unknownValue("recurring billing semantics unverified"), ARR: unknownValue("recurring billing semantics unverified"), Refunds: unknownValue("refund producer unavailable")}
 	out.Bucket, out.TimeZone, out.ObservedAt = q.Bucket, businessTimeZone, businessObservedAt(q)
 	out.StatusSemantics = "current_recorded_status_of_orders_created_in_window_not_historical_status_or_provider_attempts"
 	out.PreviousPeriod.Window = window{q.From.Add(-q.To.Sub(q.From)), q.From}
@@ -260,6 +260,20 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 	}
 	args := []any{q.From, q.To, q.Plan}
 	err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE r.status='pending'),count(*) FILTER(WHERE r.status='failed'),count(*) FILTER(WHERE r.status='cancelled'),count(*) FILTER(WHERE r.status='expired') FROM public.platform_admin_revenue_v1 r WHERE r.created_at >= $1 AND r.created_at < $2`+revenuePlanFilter, args...).Scan(&out.Transactions, &out.Pending, &out.Failed, &out.Cancelled, &out.Expired)
+	if err != nil {
+		return out, err
+	}
+	// Operations use creation time, unlike paid revenue's paid-time cohort.
+	// A settled order and a paid order are never an unsettled backlog entry.
+	err = tx.QueryRow(ctx, `SELECT
+ count(*) FILTER(WHERE r.settled_at IS NULL AND r.status IN ('pending','failed','cancelled','expired')),
+ count(*) FILTER(WHERE r.credit_grant_status='pending'),
+ count(*) FILTER(WHERE r.credit_grant_status='failed'),
+ count(*) FILTER(WHERE r.paid_after_expiry AND `+paidEvidence+`),
+ count(*) FILTER(WHERE r.last_reconciled_at IS NOT NULL)
+ FROM public.platform_admin_revenue_v1 r WHERE r.created_at >= $1 AND r.created_at < $2`+revenuePlanFilter, args...).Scan(
+		&out.PaymentOperations.UnsettledOrders, &out.PaymentOperations.CreditGrantPending,
+		&out.PaymentOperations.CreditGrantFailed, &out.PaymentOperations.PaidAfterExpiry, &out.PaymentOperations.ReconciledOrders)
 	if err != nil {
 		return out, err
 	}
@@ -314,7 +328,7 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 	for _, group := range []struct {
 		column string
 		target *[]AdminRevenueGroup
-	}{{"r.plan_id", &out.ByPlan}, {"r.merchant_id", &out.ByMerchant}} {
+	}{{"r.plan_id", &out.ByPlan}, {"r.merchant_id", &out.ByMerchant}, {"r.provider", &out.ByProvider}} {
 		rows, err = tx.Query(ctx, `SELECT `+group.column+`::text,count(*),sum(r.amount_vnd)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 3 DESC,1 LIMIT $4 OFFSET $5`, append(args, q.Limit, q.Offset)...)
 		if err != nil {
 			return out, err

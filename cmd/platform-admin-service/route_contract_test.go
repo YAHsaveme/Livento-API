@@ -15,6 +15,11 @@ func (r *phase2RouteRepository) Dashboard(ctx context.Context, q query, scope st
 	return dashboard{Scope: scope, GeneratedAt: now, Window: window{q.From, q.To}}, err
 }
 
+func (r *phase2RouteRepository) AdminCommunications(ctx context.Context, q businessQuery) (AdminCommunicationsResult, error) {
+	err := r.recordFeedbackRead(ctx, feedbackQuery{})
+	return AdminCommunicationsResult{ContractVersion: "1.0", Window: window{q.From, q.To}, TimeZone: businessTimeZone}, err
+}
+
 type phase2AnalyticsReader struct {
 	analyticsStub
 	repo *phase2RouteRepository
@@ -64,6 +69,7 @@ func TestPhase2EveryAdminRouteGuardContract(t *testing.T) {
 		{"analytics/realtime", "analytics-realtime"}, {"analytics/geography", "analytics-geography"},
 		{"data-quality", "data-quality"}, {"feedback/summary", "feedback-summary"},
 		{"feedback", "feedback-list"}, {"survey-contacts?channel=email&cohort=new_customer", "survey-contacts"},
+		{"operations/communications", "operations-communications"},
 	}
 	for _, tc := range paths {
 		t.Run(tc.route, func(t *testing.T) {

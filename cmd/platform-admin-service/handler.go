@@ -286,6 +286,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route = strings.TrimPrefix(r.URL.Path, adminPrefix)
 	case adminPrefix + "analytics/web":
 		route = "analytics-web"
+	case adminPrefix + "operations/communications":
+		route = "operations-communications"
 	case adminPrefix + "analytics/studio":
 		route = "analytics-studio"
 	case adminPrefix + "analytics/realtime":
@@ -432,6 +434,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if route == "dashboard" {
 		q, err = parseQuery(values, now)
 	} else {
+		if route == "operations-communications" {
+			for key := range values {
+				if key != "from" && key != "to" && key != "bucket" && key != "limit" && key != "offset" {
+					parseErr = errors.New("unsupported communications query")
+				}
+			}
+		}
 		bq, err = parseBusinessQuery(values, now)
 		if err == nil && route != "users" && (bq.AccountKind != "" || bq.OrganizationKind != "" || bq.OperatingScale != "") {
 			err = errors.New("unsupported route classification filter")
@@ -477,6 +486,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result, err = h.repo.AdminMerchants(ctx, bq)
 		case "audit-security":
 			result, err = h.repo.AdminAuditSecurity(ctx, bq)
+		case "operations-communications":
+			if reader, ok := h.repo.(communicationsReader); ok {
+				result, err = reader.AdminCommunications(ctx, bq)
+			} else {
+				err = errors.New("communications reader unavailable")
+			}
 		default:
 			err = errors.New("unsupported business route")
 		}

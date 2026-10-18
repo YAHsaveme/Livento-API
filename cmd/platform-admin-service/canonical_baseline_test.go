@@ -20,6 +20,7 @@ func TestCanonicalAdminBaselineRoutes(t *testing.T) {
 		{"GET", "feedback/summary"}, {"GET", "feedback"}, {"GET", "survey-contacts"},
 		{"GET", "analytics/web"}, {"GET", "analytics/studio"},
 		{"GET", "analytics/realtime"}, {"GET", "analytics/geography"}, {"GET", "data-quality"},
+		{"GET", "operations/communications"},
 	} {
 		t.Run(tc.route, func(t *testing.T) {
 			c := testConfig()
@@ -47,6 +48,7 @@ func TestCanonicalAdminBaselineMigrationContracts(t *testing.T) {
 		{"000068", "phone_verified_at"}, {"000069", "UPDATE (revoked_at)"},
 		{"000070", "platform_admin_contact_disclosure_audit"}, {"000071", "customer_business_profiles"},
 		{"000072", "platform_admin_business_executions_v1"}, {"000073", "customer_support_cases"},
+		{"000074", "platform_admin_email_outbox_v1"},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			files, err := filepath.Glob(filepath.Join("..", "..", "migrations", tc.version+"_*.up.sql"))

@@ -55,6 +55,20 @@
       "revenue_vnd": 2000
     }
   ],
+  "by_provider": [
+    {
+      "id": "momo",
+      "paid_count": 1,
+      "revenue_vnd": 2000
+    }
+  ],
+  "payment_operations": {
+    "unsettled_orders": 0,
+    "credit_grant_pending": 0,
+    "credit_grant_failed": 0,
+    "paid_after_expiry": 0,
+    "reconciled_orders": 0
+  },
   "limit": 25,
   "offset": 0,
   "bucket": "day",

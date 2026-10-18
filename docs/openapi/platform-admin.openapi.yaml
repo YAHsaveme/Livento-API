@@ -333,6 +333,8 @@ paths:
     $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1users'
   /api/v1/platform-admin/revenue:
     $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1revenue'
+  /api/v1/platform-admin/operations/communications:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1operations~1communications'
   /api/v1/platform-admin/merchants:
     $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1merchants'
   /api/v1/platform-admin/audit-security:

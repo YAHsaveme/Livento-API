@@ -141,6 +141,8 @@ type AdminRevenueResult struct {
 	Series             []AdminRevenueBucket   `json:"series"`
 	ByPlan             []AdminRevenueGroup    `json:"by_plan"`
 	ByMerchant         []AdminRevenueGroup    `json:"by_merchant"`
+	ByProvider         []AdminRevenueGroup    `json:"by_provider"`
+	PaymentOperations  AdminPaymentOperations `json:"payment_operations"`
 	Limit              int                    `json:"limit"`
 	Offset             int                    `json:"offset"`
 	Bucket             string                 `json:"bucket"`
@@ -150,6 +152,16 @@ type AdminRevenueResult struct {
 	PaymentSuccessRate adminRateValue         `json:"payment_success_rate"`
 	FirstTimePayers    adminMeasuredValue     `json:"first_time_payers"`
 	PreviousPeriod     AdminRevenueComparison `json:"previous_period"`
+}
+
+// Current states of orders created in the selected [from,to) window and plan.
+// Missing source columns fail the read; they are never reported as zero.
+type AdminPaymentOperations struct {
+	UnsettledOrders    int64 `json:"unsettled_orders"`
+	CreditGrantPending int64 `json:"credit_grant_pending"`
+	CreditGrantFailed  int64 `json:"credit_grant_failed"`
+	PaidAfterExpiry    int64 `json:"paid_after_expiry"`
+	ReconciledOrders   int64 `json:"reconciled_orders"`
 }
 type AdminMerchant struct {
 	ID        string    `json:"id"`

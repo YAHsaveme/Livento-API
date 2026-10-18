@@ -245,6 +245,7 @@ func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.B
 		r.Post("/internal/v1/live-credits/leases", liveCreditHandler.IssueLease)
 		r.Post("/internal/v1/live-credits/grants", liveCreditHandler.Grant)
 		r.Get("/internal/v1/live-credits/tenants/{tenantID}/summary", liveCreditHandler.GetTenantSummaryInternal)
+		r.Get("/internal/v1/live-credits/tenants/{tenantID}/go-live-check", liveCreditHandler.GoLiveCheckInternal)
 		if cfg.FailureSupervisorEnabled {
 			r.Post("/internal/v1/live-credits/liveness", liveCreditHandler.RecordLiveness)
 		}

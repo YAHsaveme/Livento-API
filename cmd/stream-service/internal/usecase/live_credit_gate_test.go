@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,6 +58,8 @@ func TestGoLiveCreditGateRefusesBeforeAnythingIsPublished(t *testing.T) {
 	}
 }
 
+// The body below is the REAL shape of usage-service's answer: pkg/response wraps everything in
+// {"success":true,"data":{...}}. A test that served an unwrapped object once hid a gate that always answered "unavailable".
 func TestUsageLiveCreditGateDecisions(t *testing.T) {
 	tenant := uuid.NewString()
 	serve := func(status int, body string, check func(*http.Request)) *httptest.Server {
@@ -71,14 +74,14 @@ func TestUsageLiveCreditGateDecisions(t *testing.T) {
 	ctx := context.Background()
 
 	var path, secret string
-	ok := serve(200, `{"balance_ms": 600000, "outstanding_lease_ms": 60000}`, func(r *http.Request) {
+	ok := serve(200, `{"success":true,"data":{"eligible":true,"available_ms":600000,"required_ms":135000},"request_id":"r"}`, func(r *http.Request) {
 		path, secret = r.URL.Path, r.Header.Get("X-Livento-Internal-Secret")
 	})
 	defer ok.Close()
-	if err := NewUsageLiveCreditGate(ok.URL, "s3cret", 180000, time.Second).CanGoLive(ctx, tenant); err != nil {
-		t.Fatalf("540000 ms available must pass: %v", err)
+	if err := NewUsageLiveCreditGate(ok.URL, "s3cret", time.Second).CanGoLive(ctx, tenant); err != nil {
+		t.Fatalf("eligible must pass: %v", err)
 	}
-	if path != "/internal/v1/live-credits/tenants/"+tenant+"/summary" || secret != "s3cret" {
+	if path != "/internal/v1/live-credits/tenants/"+tenant+"/go-live-check" || secret != "s3cret" {
 		t.Fatalf("wrong request: %q %q", path, secret)
 	}
 
@@ -88,18 +91,19 @@ func TestUsageLiveCreditGateDecisions(t *testing.T) {
 		body   string
 		want   error
 	}{
-		{"balance below the floor", 200, `{"balance_ms": 100000, "outstanding_lease_ms": 0}`, domain.ErrLiveCreditInsufficient},
-		{"lease eats the balance", 200, `{"balance_ms": 200000, "outstanding_lease_ms": 100000}`, domain.ErrLiveCreditInsufficient},
-		{"zero balance", 200, `{"balance_ms": 0}`, domain.ErrLiveCreditInsufficient},
-		{"negative balance", 200, `{"balance_ms": -5}`, domain.ErrLiveCreditInsufficient},
-		{"missing balance is unavailable, never enough", 200, `{"unit":"ms"}`, domain.ErrLiveCreditUnavailable},
+		{"not eligible", 200, `{"success":true,"data":{"eligible":false,"available_ms":10,"required_ms":135000}}`, domain.ErrLiveCreditInsufficient},
+		{"unwrapped object is not the contract", 200, `{"eligible":true}`, domain.ErrLiveCreditUnavailable},
+		{"missing eligible is unavailable, never allowed", 200, `{"success":true,"data":{}}`, domain.ErrLiveCreditUnavailable},
+		{"success false", 200, `{"success":false,"data":{"eligible":true}}`, domain.ErrLiveCreditUnavailable},
 		{"garbage", 200, `not json`, domain.ErrLiveCreditUnavailable},
+		{"trailing garbage after a document", 200, `{"success":true,"data":{"eligible":true}} x`, domain.ErrLiveCreditUnavailable},
+		{"oversized body", 200, `{"success":true,"data":{"eligible":true,"pad":"` + strings.Repeat("a", maxLiveCreditGateBody) + `"}}`, domain.ErrLiveCreditUnavailable},
 		{"usage-service error", 500, `{}`, domain.ErrLiveCreditUnavailable},
 		{"unauthorized", 401, `{}`, domain.ErrLiveCreditUnavailable},
 	}
 	for _, tc := range cases {
 		srv := serve(tc.status, tc.body, nil)
-		err := NewUsageLiveCreditGate(srv.URL, "s3cret", 180000, time.Second).CanGoLive(ctx, tenant)
+		err := NewUsageLiveCreditGate(srv.URL, "s3cret", time.Second).CanGoLive(ctx, tenant)
 		srv.Close()
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
@@ -107,13 +111,13 @@ func TestUsageLiveCreditGateDecisions(t *testing.T) {
 	}
 
 	// unreachable, bad tenant id and missing configuration all fail closed
-	if err := NewUsageLiveCreditGate("http://127.0.0.1:1", "s3cret", 0, 200*time.Millisecond).CanGoLive(ctx, tenant); !errors.Is(err, domain.ErrLiveCreditUnavailable) {
+	if err := NewUsageLiveCreditGate("http://127.0.0.1:1", "s3cret", 200*time.Millisecond).CanGoLive(ctx, tenant); !errors.Is(err, domain.ErrLiveCreditUnavailable) {
 		t.Errorf("unreachable: %v", err)
 	}
-	if err := NewUsageLiveCreditGate(ok.URL, "s3cret", 0, time.Second).CanGoLive(ctx, "../../x"); !errors.Is(err, domain.ErrLiveCreditUnavailable) {
+	if err := NewUsageLiveCreditGate(ok.URL, "s3cret", time.Second).CanGoLive(ctx, "../../x"); !errors.Is(err, domain.ErrLiveCreditUnavailable) {
 		t.Errorf("bad tenant id: %v", err)
 	}
-	if err := NewUsageLiveCreditGate(ok.URL, "", 0, time.Second).CanGoLive(ctx, tenant); !errors.Is(err, domain.ErrLiveCreditUnavailable) {
+	if err := NewUsageLiveCreditGate(ok.URL, "", time.Second).CanGoLive(ctx, tenant); !errors.Is(err, domain.ErrLiveCreditUnavailable) {
 		t.Errorf("missing secret: %v", err)
 	}
 }

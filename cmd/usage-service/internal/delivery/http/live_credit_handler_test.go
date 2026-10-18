@@ -28,6 +28,7 @@ type liveCreditStub struct {
 	grantIn  usecase.GrantInput
 	liveness []time.Time
 	liveID   domain.LiveCreditIdentity
+	eligible bool
 }
 
 func (s *liveCreditStub) RecordLiveness(_ context.Context, id domain.LiveCreditIdentity, at time.Time) error {
@@ -51,6 +52,10 @@ func (s *liveCreditStub) GrantWithBasis(_ context.Context, in usecase.GrantInput
 }
 func (s *liveCreditStub) Summary(context.Context, string) (usecase.LiveCreditSummary, error) {
 	return usecase.LiveCreditSummary{BalanceMS: 7, Sessions: []usecase.LiveCreditSessionSummary{{BusinessSessionID: "b", StopState: "entitlement_exhausted"}}}, s.err
+}
+
+func (s *liveCreditStub) GoLiveCheck(context.Context, string) (usecase.GoLiveCheck, error) {
+	return usecase.GoLiveCheck{Eligible: s.eligible, AvailableMS: 42, RequiredMS: 135000}, s.err
 }
 
 const leaseBody = `{"tenant_id":"11111111-1111-4111-8111-111111111111","business_session_id":"b","runtime_session_id":"r","generation":"g","request_key":"k"}`
@@ -219,5 +224,37 @@ func TestInternalTenantSummaryRequiresTheSecretAndNeedsNoTenantMembership(t *tes
 	}
 	if rec := call("s3cret"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"balance_ms":7`) {
 		t.Fatalf("a valid internal call returns the summary without tenant claims: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestInternalGoLiveCheckRequiresTheSecretAndReportsEligibility(t *testing.T) {
+	call := func(stub *liveCreditStub, secret string) *httptest.ResponseRecorder {
+		h := NewLiveCreditHandler(stub, "s3cret")
+		router := chi.NewRouter()
+		router.Get("/internal/v1/live-credits/tenants/{tenantID}/go-live-check", h.GoLiveCheckInternal)
+		req := httptest.NewRequest(http.MethodGet, "/internal/v1/live-credits/tenants/11111111-1111-4111-8111-111111111111/go-live-check", nil)
+		if secret != "" {
+			req.Header.Set("X-Livento-Internal-Secret", secret)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call(&liveCreditStub{}, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no secret: %d", rec.Code)
+	}
+	if rec := call(&liveCreditStub{}, "wrong"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", rec.Code)
+	}
+	ok := call(&liveCreditStub{eligible: true}, "s3cret")
+	if ok.Code != http.StatusOK || !strings.Contains(ok.Body.String(), `"eligible":true`) || !strings.Contains(ok.Body.String(), `"data"`) {
+		t.Fatalf("eligible answer: %d %s", ok.Code, ok.Body)
+	}
+	no := call(&liveCreditStub{eligible: false}, "s3cret")
+	if no.Code != http.StatusOK || !strings.Contains(no.Body.String(), `"eligible":false`) {
+		t.Fatalf("not eligible answer: %d %s", no.Code, no.Body)
+	}
+	if bad := call(&liveCreditStub{err: usecase.ErrLiveCreditInvalid}, "s3cret"); bad.Code == http.StatusOK {
+		t.Fatalf("an invalid tenant must not read as eligible: %d %s", bad.Code, bad.Body)
 	}
 }

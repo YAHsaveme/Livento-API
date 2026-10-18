@@ -136,7 +136,6 @@ func main() {
 		}
 		liveCreditGate = usecase.NewUsageLiveCreditGate(
 			config.GetEnv("USAGE_SERVICE_URL", "http://usage-service:8008"), creditSecret,
-			int64(config.GetEnvInt("LIVE_CREDIT_GOLIVE_MIN_MS", int(usecase.DefaultLiveCreditGoLiveMinMS))),
 			config.GetEnvDuration("LIVE_CREDIT_GOLIVE_TIMEOUT", 5*time.Second))
 		logger.Info("go-live credit gate is enabled")
 	}

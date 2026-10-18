@@ -15,30 +15,27 @@ import (
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 )
 
-// DefaultLiveCreditGoLiveMinMS is the usable balance below which a Live is refused before anything is published:
-// the closing reserve (2 min) plus one lease (1 min), the same floor the Live Credit lease gate applies later.
-const DefaultLiveCreditGoLiveMinMS = int64(3 * 60 * 1000)
+// maxLiveCreditGateBody bounds what is read from usage-service; a larger body is treated as unreadable.
+const maxLiveCreditGateBody = 1 << 20
 
-// UsageLiveCreditGate implements domain.LiveCreditGate against usage-service's internal tenant summary.
-// It FAILS CLOSED: a summary that cannot be read is "unavailable", never "enough".
+// UsageLiveCreditGate implements domain.LiveCreditGate against usage-service's internal go-live check, which runs the
+// SAME availability computation as lease issuance (balance minus the upper-bound unsettled accrual of every open
+// session minus running leases) and requires enough left for the closing reserve plus a first lease the runtime will
+// accept. usage-service owns the threshold, so the two gates cannot drift apart.
+// It FAILS CLOSED: an answer that cannot be read is "unavailable", never "eligible".
 type UsageLiveCreditGate struct {
 	baseURL string
 	secret  string
-	minMS   int64
 	client  *http.Client
 }
 
-func NewUsageLiveCreditGate(baseURL, secret string, minMS int64, timeout time.Duration) *UsageLiveCreditGate {
-	if minMS <= 0 {
-		minMS = DefaultLiveCreditGoLiveMinMS
-	}
+func NewUsageLiveCreditGate(baseURL, secret string, timeout time.Duration) *UsageLiveCreditGate {
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
 	return &UsageLiveCreditGate{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		secret:  strings.TrimSpace(secret),
-		minMS:   minMS,
 		client:  &http.Client{Timeout: timeout},
 	}
 }
@@ -50,7 +47,7 @@ func (g *UsageLiveCreditGate) CanGoLive(ctx context.Context, tenantID string) er
 	if g.baseURL == "" || g.secret == "" {
 		return fmt.Errorf("%w: usage-service is not configured", domain.ErrLiveCreditUnavailable)
 	}
-	endpoint := g.baseURL + "/internal/v1/live-credits/tenants/" + url.PathEscape(tenantID) + "/summary"
+	endpoint := g.baseURL + "/internal/v1/live-credits/tenants/" + url.PathEscape(tenantID) + "/go-live-check"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return fmt.Errorf("%w: %v", domain.ErrLiveCreditUnavailable, err)
@@ -64,15 +61,21 @@ func (g *UsageLiveCreditGate) CanGoLive(ctx context.Context, tenantID string) er
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: usage-service answered %d", domain.ErrLiveCreditUnavailable, resp.StatusCode)
 	}
-	var summary struct {
-		BalanceMS     *int64 `json:"balance_ms"`
-		OutstandingMS int64  `json:"outstanding_lease_ms"`
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxLiveCreditGateBody+1))
+	if err != nil || len(raw) > maxLiveCreditGateBody {
+		return fmt.Errorf("%w: unreadable answer", domain.ErrLiveCreditUnavailable)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&summary); err != nil || summary.BalanceMS == nil {
-		return fmt.Errorf("%w: unreadable summary", domain.ErrLiveCreditUnavailable)
+	// usage-service answers with the platform envelope: {"success":true,"data":{...}}.
+	var envelope struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Eligible *bool `json:"eligible"`
+		} `json:"data"`
 	}
-	// Credit already promised to a running lease is not available to a new Live.
-	if available := *summary.BalanceMS - summary.OutstandingMS; available < g.minMS {
+	if err := json.Unmarshal(raw, &envelope); err != nil || !envelope.Success || envelope.Data.Eligible == nil {
+		return fmt.Errorf("%w: unreadable answer", domain.ErrLiveCreditUnavailable)
+	}
+	if !*envelope.Data.Eligible {
 		return domain.ErrLiveCreditInsufficient
 	}
 	return nil

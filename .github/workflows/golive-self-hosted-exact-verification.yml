@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 0d4015a296a6f565248eda8760a4a8f4aaaff9e6
+  CANDIDATE_SHA: 27f543a13818f85b7ab130b8c0342ccd2c93086c
 
 jobs:
 
@@ -216,3 +216,76 @@ jobs:
           set -euo pipefail
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/stream-service .
           test -s /tmp/stream-service
+
+  usage-service-test:
+    name: Test (usage-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet usage-service
+        working-directory: cmd/usage-service
+        run: go vet ./...
+
+      - name: Scan reachable Go vulnerabilities
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.work
+          work-dir: cmd/usage-service
+          go-package: ./...
+
+      - name: Linux usage-service tests with race detector
+        working-directory: cmd/usage-service
+        run: go test -race -count=1 -cover ./...
+
+      - name: Build Linux usage-service binary
+        working-directory: cmd/usage-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/usage-service .
+          test -s /tmp/usage-service
+
+  m5-postgres:
+    name: M5 PostgreSQL Email Outbox and Balance Notices
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Assert exact candidate revision
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Prove the email outbox and balance notices on disposable PostgreSQL
+        shell: bash
+        run: bash scripts/test-m5-postgres.sh

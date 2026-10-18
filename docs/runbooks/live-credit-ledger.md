@@ -300,3 +300,23 @@ Known limits (documented, not hidden):
    nothing is charged.
 8. Rollback: unset `LIVE_CREDIT_ENFORCEMENT` and restart ai-connector. Sessions in flight keep their Runtime lease until
    it expires, then the Runtime ends them (S6); turn the Runtime switch off first if that is unwanted.
+
+## Go-live credit gate (stream-service, `LIVE_CREDIT_GOLIVE_GATE_ENABLED`, default off)
+
+Before this gate the credit check happened only at the KOL "start" command in ai-connector, which runs AFTER go-live: a
+tenant without credit could still publish a Live to the Page and was refused afterwards. With the gate on,
+`stream-service` asks usage-service (`GET /internal/v1/live-credits/tenants/{id}/go-live-check`, internal secret) right
+before it publishes. usage-service runs the SAME availability computation as `IssueLease` (balance minus the upper-bound
+unsettled accrual of every open session minus running leases, under the tenant lock) and answers `eligible` when at least
+the closing reserve (120000 ms) plus the smallest first lease the runtime accepts (15000 ms) is left, so the two gates
+cannot drift apart. Not eligible: `409 ENTITLEMENT_EXHAUSTED`; an answer that cannot be read: `503 LIVE_CREDIT_UNAVAILABLE`
+(fail closed). A repeated go-live on a session that is already LIVE is idempotent and never asks again.
+
+The first-lease floor is `LIVE_CREDIT_RENEW_MARGIN` (default 15 s), read by BOTH usage-service (go-live check) and
+ai-connector (lease loop): keep the two equal. The gate lives in the Facebook P0 go-live path, so stream-service refuses to
+start with the flag on and `P0_MEDIA_JOIN_ENABLED` off.
+
+Known limit: the check does not reserve anything. Two Lives of the SAME tenant started at the same instant can both pass
+it; the lease issued at start still decides, exactly as before. Needs `LIVE_CREDIT_INTERNAL_SECRET` in the stream-service
+environment (same value as usage-service; add it to the Kubernetes secret too); with the flag on and no secret the service
+refuses to start. Enable it only after a test Live proves both outcomes.

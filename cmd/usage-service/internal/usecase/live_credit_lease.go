@@ -226,6 +226,43 @@ func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self 
 	return available, nil
 }
 
+// GoLiveCheck is the answer of a pre-publish check: would a first lease be granted and accepted right now.
+type GoLiveCheck struct {
+	Eligible    bool
+	AvailableMS int64
+	RequiredMS  int64
+}
+
+// GoLiveCheck runs the same availability computation as IssueLease (balance, upper-bound unsettled accrual of every
+// open session, running leases) under the same tenant lock, for a session that does not exist yet, and reports whether
+// a first lease of at least cfg.GoLiveMinLeaseMS (the runtime's accept floor) could be granted after keeping the closing reserve. It grants nothing; the
+// only write is the idempotent expiry of lapsed leases that IssueLease also performs. The real lease still decides at
+// start: two Lives of one tenant started at the same instant can both pass this check.
+func (s *LiveCreditLeases) GoLiveCheck(ctx context.Context, tenantID string) (GoLiveCheck, error) {
+	if _, err := uuid.Parse(tenantID); err != nil {
+		return GoLiveCheck{}, ErrLiveCreditInvalid
+	}
+	tenantID = strings.ToLower(tenantID)
+	var out GoLiveCheck
+	err := s.store.InTenantTx(ctx, tenantID, func(tx LiveCreditTx) error {
+		if err := tx.LockTenant(ctx); err != nil {
+			return err
+		}
+		now := s.clock()
+		if err := tx.ExpireLeases(ctx, now); err != nil {
+			return err
+		}
+		available, err := s.available(ctx, tx, domain.LiveCreditIdentity{}, LiveCreditSettleResult{}, now)
+		if err != nil {
+			return err
+		}
+		required := s.cfg.ClosingReserveMS + s.cfg.GoLiveMinLeaseMS
+		out = GoLiveCheck{Eligible: available >= required, AvailableMS: available, RequiredMS: required}
+		return nil
+	})
+	return out, err
+}
+
 // RecordLiveness stores a positive liveness observation of an identity the API binds
 // (P0-FB-020 D8). The instant is the supervisor's own clock, clamped so a skewed or malicious caller
 // cannot move it into the future. It changes no ledger row: settlement only uses it as the end bound

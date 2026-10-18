@@ -41,9 +41,10 @@ for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwo
   grep -q "^--- PASS: $t " "$log"
 done
 # M5 part 2a: usage-service queues low / exhausted credit notices inside settlement (savepoint, once per day).
-(cd cmd/usage-service && go test -race -count=1 -v -run 'TestPostgresBalanceNotice' ./internal/repository) | tee -a "$log"
+(cd cmd/usage-service && go test -race -count=1 -v -run 'TestPostgresBalanceNotice|TestPostgresGoLiveCheck' ./internal/repository) | tee -a "$log"
 for t in TestPostgresBalanceNoticeLowThenExhaustedOncePerDay TestPostgresBalanceNoticeNeverPoisonsTheSettlementTransaction \
-  TestPostgresBalanceNoticeSkipsInactiveOwner TestPostgresBalanceNoticeSkipsAnOwnerAddressThatCannotBeQueued; do
+  TestPostgresBalanceNoticeSkipsInactiveOwner TestPostgresBalanceNoticeSkipsAnOwnerAddressThatCannotBeQueued \
+  TestPostgresGoLiveCheckMatchesTheLeaseAvailability; do
   grep -q "^--- PASS: $t " "$log"
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'M5 proof must not skip tests' >&2; exit 1; fi

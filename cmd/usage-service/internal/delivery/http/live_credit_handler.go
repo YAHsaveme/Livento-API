@@ -22,6 +22,7 @@ type LiveCreditApplication interface {
 	Grant(ctx context.Context, tenantID string, amountMS int64, actor, reason, key string) (int64, bool, error)
 	GrantWithBasis(ctx context.Context, in usecase.GrantInput) (int64, bool, error)
 	Summary(context.Context, string) (usecase.LiveCreditSummary, error)
+	GoLiveCheck(context.Context, string) (usecase.GoLiveCheck, error)
 	RecordLiveness(ctx context.Context, id domain.LiveCreditIdentity, observedAt time.Time) error
 }
 
@@ -163,6 +164,22 @@ func (h *LiveCreditHandler) GetTenantSummaryInternal(w http.ResponseWriter, r *h
 		return
 	}
 	h.writeSummary(w, r, strings.TrimSpace(chi.URLParam(r, "tenantID")))
+}
+
+// GoLiveCheckInternal answers stream-service's pre-publish question: would a first lease be granted for this tenant now.
+// Internal secret like the lease routes; it never grants anything.
+func (h *LiveCreditHandler) GoLiveCheckInternal(w http.ResponseWriter, r *http.Request) {
+	if !h.authorizeInternal(w, r) {
+		return
+	}
+	check, err := h.service.GoLiveCheck(r.Context(), strings.TrimSpace(chi.URLParam(r, "tenantID")))
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{
+		"eligible": check.Eligible, "available_ms": check.AvailableMS, "required_ms": check.RequiredMS,
+	})
 }
 
 func (h *LiveCreditHandler) writeSummary(w http.ResponseWriter, r *http.Request, tenantID string) {

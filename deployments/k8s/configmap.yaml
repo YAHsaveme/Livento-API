@@ -51,6 +51,8 @@ data:
   MINIO_USE_SSL: "false"
   S3_PUBLIC_ENDPOINT: "https://assets.your-domain.com"
   USAGE_SERVICE_URL: "http://usage-service:8008"
+  LIVE_CREDIT_GOLIVE_GATE_ENABLED: "false"
+  LIVE_CREDIT_GOLIVE_TIMEOUT: "5s"
   BUDGET_POLICY_ENABLED: "true"
   BUDGET_SERVICE_TIMEOUT: "3s"
   BUDGET_FAIL_OPEN: "false"

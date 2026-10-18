@@ -162,6 +162,12 @@ func startLiveCredit(ctx context.Context, cfg usageconfig.Config, db *pgxpool.Po
 		LeaseMS: int64(cfg.LiveCreditLeaseMS), ReconciliationWait: cfg.LiveCreditReconciliationWait,
 		HealthStaleness: time.Duration(cfg.LiveCreditHealthStalenessMS) * time.Millisecond, IntakeBatch: cfg.LiveCreditIntakeBatch,
 		SupervisorEnabled: cfg.FailureSupervisorEnabled,
+		// Same variable and default as ai-connector's lease loop: the go-live pre-check must use the floor the runtime enforces.
+		GoLiveMinLeaseMS: pkgconfig.GetEnvDuration("LIVE_CREDIT_RENEW_MARGIN", 15*time.Second).Milliseconds(),
+	}
+	if err := creditCfg.Validate(); err != nil {
+		logger.Error("invalid live credit configuration", "error", err)
+		os.Exit(1)
 	}
 	repo := repository.NewPostgresLiveCreditRepository(db)
 	if cfg.FailureSupervisorEnabled {
@@ -245,6 +251,7 @@ func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.B
 		r.Post("/internal/v1/live-credits/leases", liveCreditHandler.IssueLease)
 		r.Post("/internal/v1/live-credits/grants", liveCreditHandler.Grant)
 		r.Get("/internal/v1/live-credits/tenants/{tenantID}/summary", liveCreditHandler.GetTenantSummaryInternal)
+		r.Get("/internal/v1/live-credits/tenants/{tenantID}/go-live-check", liveCreditHandler.GoLiveCheckInternal)
 		if cfg.FailureSupervisorEnabled {
 			r.Post("/internal/v1/live-credits/liveness", liveCreditHandler.RecordLiveness)
 		}

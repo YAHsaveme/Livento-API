@@ -61,6 +61,10 @@ type Options struct {
 	// MediaGate is non-nil only when P0_MEDIA_JOIN_ENABLED is on. It makes
 	// media readiness a precondition of READY and GoLive for Facebook P0.
 	MediaGate domain.MediaGoLiveGate
+	// CreditGate (LIVE_CREDIT_GOLIVE_GATE_ENABLED) refuses go-live BEFORE the Live is published when the tenant has
+	// no usable Live Credit. Nil (the default) changes nothing: the credit check then happens only at the later
+	// KOL start command, after the Live is already on the Page.
+	CreditGate domain.LiveCreditGate
 	// SupervisorEnabled (LIVENTO_FAILURE_SUPERVISOR_ENABLED, P0-FB-020) lets the runtime-failed
 	// callback fail a READY P0 stream on dead evidence. Off, behavior is exactly as before.
 	SupervisorEnabled bool

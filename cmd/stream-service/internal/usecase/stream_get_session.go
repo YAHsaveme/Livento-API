@@ -249,6 +249,13 @@ func (u *streamUsecase) prepareMediaGoLive(ctx context.Context, tenantID, sessio
 	if err := requireFrom(current.Status, domain.StatusReady); err != nil {
 		return false, nil, err
 	}
+	// Credit before publish: a duplicate call on a LIVE session returned above, so a running Live is never
+	// interrupted by a balance that has since dropped.
+	if cg := u.options.CreditGate; cg != nil {
+		if err := cg.CanGoLive(ctx, tenantID); err != nil {
+			return false, nil, err
+		}
+	}
 	if err := gate.PrepareGoLive(ctx, tenantID, sessionID); err != nil {
 		return false, nil, err
 	}

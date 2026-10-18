@@ -379,6 +379,10 @@ func (h *StreamHandler) handleError(w http.ResponseWriter, r *http.Request, err 
 		response.Error(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with another create request")
 	case errors.Is(err, domain.ErrPlatformBindingDenied):
 		response.Error(w, r, http.StatusForbidden, "PLATFORM_BINDING_FORBIDDEN", "The selected platform connection and Page are not permitted for this workspace")
+	case errors.Is(err, domain.ErrLiveCreditInsufficient):
+		response.Error(w, r, http.StatusConflict, "ENTITLEMENT_EXHAUSTED", "Not enough Live Credit to go live")
+	case errors.Is(err, domain.ErrLiveCreditUnavailable):
+		response.Error(w, r, http.StatusServiceUnavailable, "LIVE_CREDIT_UNAVAILABLE", "Live Credit could not be checked, try again shortly")
 	default:
 		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "An unexpected error occurred")
 	}

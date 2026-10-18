@@ -66,7 +66,16 @@ var (
 	ErrIdempotencyReplay       = errors.New("stream create request replayed")
 	ErrIdempotencyConflict     = errors.New("stream create idempotency conflict")
 	ErrPlatformBindingDenied   = errors.New("platform connection or Page binding is not permitted")
+	// ErrLiveCreditInsufficient / ErrLiveCreditUnavailable come from the go-live credit gate (before anything is
+	// published to the platform): not enough usable Live Credit, or the balance could not be read (fail closed).
+	ErrLiveCreditInsufficient = errors.New("not enough Live Credit to go live")
+	ErrLiveCreditUnavailable  = errors.New("Live Credit balance could not be read")
 )
+
+// LiveCreditGate is asked once, right before a Live is published, whether the tenant has enough usable credit.
+type LiveCreditGate interface {
+	CanGoLive(ctx context.Context, tenantID string) error
+}
 
 type StreamSession struct {
 	ID                   string             `json:"id"`

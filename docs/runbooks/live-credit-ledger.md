@@ -300,3 +300,15 @@ Known limits (documented, not hidden):
    nothing is charged.
 8. Rollback: unset `LIVE_CREDIT_ENFORCEMENT` and restart ai-connector. Sessions in flight keep their Runtime lease until
    it expires, then the Runtime ends them (S6); turn the Runtime switch off first if that is unwanted.
+
+## Go-live credit gate (stream-service, `LIVE_CREDIT_GOLIVE_GATE_ENABLED`, default off)
+
+Before this gate the credit check happened only at the KOL "start" command in ai-connector, which runs AFTER go-live: a
+tenant without credit could still publish a Live to the Page and was refused afterwards. With the gate on,
+`stream-service` asks usage-service (`GET /internal/v1/live-credits/tenants/{id}/summary`, internal secret) right before it
+publishes. It refuses with `409 ENTITLEMENT_EXHAUSTED` when `balance_ms - outstanding_lease_ms` is below
+`LIVE_CREDIT_GOLIVE_MIN_MS` (default 180000 = the 2 minute closing reserve + one 1 minute lease, the floor the later lease
+gate applies), and with `503 LIVE_CREDIT_UNAVAILABLE` when the balance cannot be read (fail closed, same as the lease gate).
+A repeated go-live on a session that is already LIVE is idempotent and never asks again, so a running Live is never
+touched. Needs `LIVE_CREDIT_INTERNAL_SECRET` in the stream-service environment (same value as usage-service); with the
+flag on and no secret the service refuses to start. Enable it only after a test Live proves both outcomes.

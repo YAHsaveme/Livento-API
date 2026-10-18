@@ -130,9 +130,11 @@ func (p *PayOS) CreateCheckout(ctx context.Context, request domain.PaymentReques
 }
 
 type payosWebhook struct {
-	Code      string          `json:"code"`
-	Desc      string          `json:"desc"`
-	Success   bool            `json:"success"`
+	Code string `json:"code"`
+	Desc string `json:"desc"`
+	// Success is a pointer on purpose: PayOS's registration probe (the "confirm webhook" test call) has NO outer success
+	// field. Absent is not "false": only an explicit false disagrees with the signed data.
+	Success   *bool           `json:"success"`
 	Data      json.RawMessage `json:"data"`
 	Signature string          `json:"signature"`
 }
@@ -173,7 +175,7 @@ func (p *PayOS) ParseAndVerifyCallback(payload []byte) (*domain.PaymentCallback,
 	}
 	result := 1
 	// Success needs the signed inner code AND an agreeing outer envelope.
-	if dataCode == payosSuccessCode && hook.Code == payosSuccessCode && hook.Success {
+	if dataCode == payosSuccessCode && hook.Code == payosSuccessCode && (hook.Success == nil || *hook.Success) {
 		result = 0
 	} else if dataCode == payosSuccessCode {
 		return nil, fmt.Errorf("%w: outer status disagrees with signed data", domain.ErrInvalidInput)

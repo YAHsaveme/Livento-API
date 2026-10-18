@@ -72,6 +72,12 @@ func TestPayOSWebhookRejectsTamperingAndMismatches(t *testing.T) {
 			t.Fatalf("outer %+v disagrees with the signed success code and must be refused, got %+v", outer, cb)
 		}
 	}
+	// The provider's own registration probe has no outer "success" field at all (captured from the real call): it must
+	// parse, so a signed probe for no known order can be acknowledged with 200. An explicit false is still refused above.
+	probe, _ := json.Marshal(map[string]any{"code": "00", "desc": "success", "data": json.RawMessage(testWebhookData), "signature": testDataSignature})
+	if cb, err := p.ParseAndVerifyCallback(probe); err != nil || cb == nil || cb.ProviderOrderID != "123" {
+		t.Fatalf("a signed probe without an outer success field must parse: %+v %v", cb, err)
+	}
 	if _, err := p.ParseAndVerifyCallback([]byte(`{}`)); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("an empty body is malformed: %v", err)
 	}

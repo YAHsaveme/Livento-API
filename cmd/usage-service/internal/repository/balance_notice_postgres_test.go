@@ -132,14 +132,32 @@ func TestPostgresBalanceNoticeLowThenExhaustedOncePerDay(t *testing.T) {
 }
 
 func TestPostgresBalanceNoticeNeverPoisonsTheSettlementTransaction(t *testing.T) {
-	// to_email is VARCHAR(254) while users.email is VARCHAR(255): this owner passes the lookup and fails the insert.
-	e := newNoticeEnv(t, strings.Repeat("a", 242)+"@example.test") // 255 characters
+	e := newNoticeEnv(t, "")
 	e.grant(1000, "g1")
+	// A trigger that rejects every outbox insert of this tenant makes the notice fail for real.
+	fn := "m5_refuse_" + strings.ReplaceAll(e.tenant, "-", "")[:12]
+	e.exec(`CREATE FUNCTION ` + fn + `() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF NEW.tenant_id = '` + e.tenant + `'::uuid THEN RAISE EXCEPTION 'refused by test'; END IF; RETURN NEW; END $$`)
+	e.exec(`CREATE TRIGGER ` + fn + ` BEFORE INSERT ON email_outbox FOR EACH ROW EXECUTE FUNCTION ` + fn + `()`)
+	t.Cleanup(func() {
+		_, _ = e.pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS `+fn+` ON email_outbox`)
+		_, _ = e.pool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+fn+`()`)
+	})
 	if err := e.notice(); err == nil {
 		t.Fatal("the failing insert must be reported to the caller (which only logs it)")
 	}
+	// e.notice already proved the outer transaction still answers SELECT 1 and commits.
 	if got := e.templates(); len(got) != 0 {
 		t.Fatalf("the savepoint must roll the failed notice back, got %v", got)
+	}
+}
+
+func TestPostgresBalanceNoticeSkipsAnOwnerAddressThatCannotBeQueued(t *testing.T) {
+	// users.email is VARCHAR(255) but email_outbox.to_email VARCHAR(254): a 255 character owner is skipped, not an error.
+	e := newNoticeEnv(t, strings.Repeat("a", 242)+"@example.test") // 255 characters
+	e.grant(1000, "g1")
+	if err := e.notice(); err != nil || len(e.templates()) != 0 {
+		t.Fatalf("skipped silently: err=%v rows=%v", err, e.templates())
 	}
 }
 

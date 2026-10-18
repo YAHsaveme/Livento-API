@@ -667,9 +667,16 @@ SELECT $1::uuid, u.id, u.email, n.template,
   FROM n
   JOIN tenant_members tm ON tm.tenant_id = $1::uuid AND tm.role = 'owner'
   JOIN users u ON u.id = tm.user_id AND u.is_active AND btrim(u.email) <> ''
+   AND char_length(u.email) <= 254  -- email_outbox.to_email is VARCHAR(254), users.email VARCHAR(255)
 ON CONFLICT (dedupe_key) DO NOTHING`, t.tenantID, balanceNoticeThresholdMS)
 	if err != nil {
-		_ = sp.Rollback(ctx)
+		// Roll back with a context that survives the caller's cancellation: if the savepoint rollback were
+		// not actually sent, the outer settlement transaction would stay in the aborted state.
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if rbErr := sp.Rollback(rbCtx); rbErr != nil {
+			return fmt.Errorf("balance notice failed and its savepoint could not be rolled back: %w", rbErr)
+		}
 		return err
 	}
 	return sp.Commit(ctx)

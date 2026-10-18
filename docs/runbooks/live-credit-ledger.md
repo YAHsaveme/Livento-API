@@ -168,6 +168,8 @@ GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_interva
 GRANT SELECT ON ai_runtime_terminal_outcomes TO <usage_role>;
 -- M5 (low / exhausted credit email): settlement queues the notice in its own savepoint. Without these grants the
 -- notice is simply not queued (a warning is logged) and settlement is unaffected; grant them to receive the emails.
+-- NOT covered by the non-owner Postgres suite: that suite runs these notices as a superuser. A least-privilege
+-- login is only verified once these three grants are applied and a real settlement queues a message.
 GRANT INSERT ON email_outbox TO <usage_role>;
 GRANT SELECT ON tenant_members, users TO <usage_role>;
 ```

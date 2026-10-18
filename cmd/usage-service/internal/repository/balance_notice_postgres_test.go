@@ -1,0 +1,153 @@
+package repository
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Real-Postgres proof of the low / exhausted credit notice. Set LIVENTO_M5_TEST_DATABASE_URL to a database
+// migrated with the full chain (scripts/test-m5-postgres.sh does this in a disposable container).
+
+type noticeEnv struct {
+	t      *testing.T
+	pool   *pgxpool.Pool
+	tenant string
+	owner  string
+}
+
+func newNoticeEnv(t *testing.T, ownerEmail string) *noticeEnv {
+	t.Helper()
+	url := os.Getenv("LIVENTO_M5_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("set LIVENTO_M5_TEST_DATABASE_URL for the balance notice Postgres suite")
+	}
+	pool, err := pgxpool.New(context.Background(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	e := &noticeEnv{t: t, pool: pool, tenant: uuid.NewString(), owner: uuid.NewString()}
+	if ownerEmail == "" {
+		ownerEmail = e.owner + "@example.test"
+	}
+	e.exec(`INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'x')`, e.owner, ownerEmail)
+	e.exec(`INSERT INTO tenants (id, name, slug, created_by) VALUES ($1, 'T', $2, $3)`, e.tenant, "t-"+e.tenant, e.owner)
+	e.exec(`INSERT INTO tenant_members (tenant_id, user_id, role) VALUES ($1, $2, 'owner')`, e.tenant, e.owner)
+	return e
+}
+
+func (e *noticeEnv) exec(sql string, args ...any) {
+	e.t.Helper()
+	if _, err := e.pool.Exec(context.Background(), sql, args...); err != nil {
+		e.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (e *noticeEnv) grant(ms int64, key string) {
+	e.exec(`INSERT INTO live_credit_ledger_entries (tenant_id, entry_kind, direction, amount_ms, reason_code, actor_id, idempotency_key)
+	        VALUES ($1, 'grant', 'credit', $2, 'test', 'test', $3)`, e.tenant, ms, key)
+}
+
+func (e *noticeEnv) usage(ms int64, key string) {
+	e.exec(`INSERT INTO live_credit_ledger_entries (tenant_id, business_session_id, runtime_session_id, generation, entry_kind, direction, amount_ms, idempotency_key)
+	        VALUES ($1, 's', 'r', 'g', 'usage', 'debit', $2, $3)`, e.tenant, ms, key)
+}
+
+// notice runs QueueBalanceNotice the way settlement does: inside a tenant transaction that is then committed.
+func (e *noticeEnv) notice() error {
+	ctx := context.Background()
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, e.tenant); err != nil {
+		e.t.Fatal(err)
+	}
+	nerr := (&liveCreditTx{tx: tx, tenantID: e.tenant}).QueueBalanceNotice(ctx)
+	// the surrounding transaction must still be usable, whatever happened to the notice
+	var one int
+	if err := tx.QueryRow(ctx, `SELECT 1`).Scan(&one); err != nil {
+		e.t.Fatalf("the settlement transaction was poisoned by the notice: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		e.t.Fatal(err)
+	}
+	return nerr
+}
+
+func (e *noticeEnv) templates() []string {
+	rows, err := e.pool.Query(context.Background(), `SELECT template FROM email_outbox WHERE tenant_id = $1 ORDER BY template`, e.tenant)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestPostgresBalanceNoticeLowThenExhaustedOncePerDay(t *testing.T) {
+	e := newNoticeEnv(t, "")
+	e.grant(30*60*1000, "g1")
+	if err := e.notice(); err != nil || len(e.templates()) != 0 {
+		t.Fatalf("a healthy balance must queue nothing: err=%v rows=%v", err, e.templates())
+	}
+	e.usage(25*60*1000, "u1") // 5 minutes left: at or below the 10 minute threshold
+	for i := 0; i < 3; i++ {  // a settlement every minute must not repeat the message
+		if err := e.notice(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(e.templates(), ","); got != "balance_low" {
+		t.Fatalf("a low balance queues exactly one balance_low per day, got %q", got)
+	}
+	e.usage(5*60*1000, "u2") // exactly 0
+	if err := e.notice(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(e.templates(), ","); got != "balance_low,credit_exhausted" {
+		t.Fatalf("exhausted must not be swallowed by the earlier low notice, got %q", got)
+	}
+	var recipient string
+	var balance int64
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT recipient_user_id::text, (payload->>'balance_ms')::bigint FROM email_outbox WHERE tenant_id = $1 AND template = 'credit_exhausted'`, e.tenant).Scan(&recipient, &balance); err != nil {
+		t.Fatal(err)
+	}
+	if recipient != e.owner || balance != 0 {
+		t.Fatalf("the owner is told, with the balance floored at 0: %s %d", recipient, balance)
+	}
+}
+
+func TestPostgresBalanceNoticeNeverPoisonsTheSettlementTransaction(t *testing.T) {
+	// to_email is VARCHAR(254) while users.email is VARCHAR(255): this owner passes the lookup and fails the insert.
+	e := newNoticeEnv(t, strings.Repeat("a", 243)+"@example.test") // 255 characters
+	e.grant(1000, "g1")
+	if err := e.notice(); err == nil {
+		t.Fatal("the failing insert must be reported to the caller (which only logs it)")
+	}
+	if got := e.templates(); len(got) != 0 {
+		t.Fatalf("the savepoint must roll the failed notice back, got %v", got)
+	}
+}
+
+func TestPostgresBalanceNoticeSkipsInactiveOwner(t *testing.T) {
+	e := newNoticeEnv(t, "")
+	e.exec(`UPDATE users SET is_active = false WHERE id = $1`, e.owner)
+	e.grant(1000, "g1")
+	if err := e.notice(); err != nil || len(e.templates()) != 0 {
+		t.Fatalf("nobody can receive it: err=%v rows=%v", err, e.templates())
+	}
+}

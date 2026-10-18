@@ -3,8 +3,9 @@
 Brief: `FINISH_M5_SYSTEM_EMAIL_BRIEF.md` (spec repo). Migration `000059_email_outbox`
 (renumber at merge if the chain moved). Service: **customer-service**. This slice adds a durable
 queue, a sending worker and the Vietnamese templates. It does **not** yet wire the producers that
-live outside customer-service (usage-service low/exhausted credit, the Kafka `stream.session.ended`
-consumer) — that is M5 part 2.
+live outside customer-service. Since part 2a, usage-service also queues `balance_low` / `credit_exhausted`
+(see "Low and exhausted credit"); the `session_ended` message (Kafka consumer, needs the M6 end-reason logic) is still
+not wired.
 
 ## Status: SENDING DISABLED
 
@@ -72,6 +73,18 @@ status = 'sending' AND attempts = …`), not on `status` alone. Scenario: worker
 SMTP send hangs past the lease, the sweeper returns the row to pending, worker B claims it — and then
 A wakes up. With a `status`-only fence, A would match **B's** row and mark it delivered while B is
 still sending. The attempt count makes A's write match nothing.
+
+### Low and exhausted credit (usage-service)
+
+`live_credit_ledger_entries` is `FORCE ROW LEVEL SECURITY`, so customer-service cannot scan balances across tenants; the
+notice is therefore written by usage-service, in the transaction that settles a live (`QueueBalanceNotice`, inside a
+savepoint so a failure can never fail or roll back the settlement). The balance is credits minus debits of the ledger;
+at or below 10 minutes the owner gets `balance_low`, at or below 0 `credit_exhausted`. The dedupe key is
+`<template>:<tenant>:<UTC day>:<user>`: a live that settles every minute while the balance stays low queues one message
+per day, and "low" and "exhausted" are independent. Only the tenant owner is addressed (usage-service has no
+`EMAIL_OUTBOX_INCLUDE_ADMINS`). The login of usage-service needs `INSERT` on `email_outbox` and `SELECT` on
+`tenant_members` and `users` (`live-credit-ledger.md`); on S1 it is the owner login, so nothing to do. Without the
+grants nothing is queued and a warning is logged; settlement is unaffected.
 
 ### Which database login the worker needs
 

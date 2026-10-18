@@ -30,6 +30,9 @@ type LiveCreditConfig struct {
 	GraceCapMS int64
 	// LeaseMS is the length of one lease. DR-CONFIG-001 temporary default.
 	LeaseMS int64
+	// GoLiveMinLeaseMS is the smallest first lease the runtime accepts to start; it must equal ai-connector's
+	// LIVE_CREDIT_RENEW_MARGIN (default 15 s). The go-live pre-check requires ClosingReserveMS + this much availability.
+	GoLiveMinLeaseMS int64
 	// ReconciliationWait is how long an unresolved sequence gap, or a start missing its
 	// corroboration, may wait before it is audited as unbilled (H4, H5).
 	ReconciliationWait time.Duration
@@ -50,6 +53,9 @@ func (c LiveCreditConfig) policy() domain.LiveCreditPolicy {
 func (c LiveCreditConfig) withDefaults() LiveCreditConfig {
 	if c.ClosingReserveMS <= 0 {
 		c.ClosingReserveMS = 120000
+	}
+	if c.GoLiveMinLeaseMS <= 0 {
+		c.GoLiveMinLeaseMS = 15000
 	}
 	if c.LeaseMS <= 0 {
 		c.LeaseMS = 60000

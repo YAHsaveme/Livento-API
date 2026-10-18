@@ -129,6 +129,11 @@ func main() {
 	executionProbeTimeout := config.GetEnvDuration("STREAM_EXECUTION_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout)
 	var liveCreditGate domain.LiveCreditGate
 	if config.GetEnvBool("LIVE_CREDIT_GOLIVE_GATE_ENABLED", false) {
+		if !config.GetEnvBool("P0_MEDIA_JOIN_ENABLED", false) {
+			// the gate sits in the Facebook P0 go-live path; without the media join it would silently do nothing
+			logger.Error("LIVE_CREDIT_GOLIVE_GATE_ENABLED needs P0_MEDIA_JOIN_ENABLED=true")
+			os.Exit(1)
+		}
 		creditSecret := strings.TrimSpace(config.GetEnv("LIVE_CREDIT_INTERNAL_SECRET", ""))
 		if creditSecret == "" {
 			logger.Error("LIVE_CREDIT_GOLIVE_GATE_ENABLED needs LIVE_CREDIT_INTERNAL_SECRET")

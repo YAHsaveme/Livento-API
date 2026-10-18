@@ -312,6 +312,10 @@ the closing reserve (120000 ms) plus the smallest first lease the runtime accept
 cannot drift apart. Not eligible: `409 ENTITLEMENT_EXHAUSTED`; an answer that cannot be read: `503 LIVE_CREDIT_UNAVAILABLE`
 (fail closed). A repeated go-live on a session that is already LIVE is idempotent and never asks again.
 
+The first-lease floor is `LIVE_CREDIT_RENEW_MARGIN` (default 15 s), read by BOTH usage-service (go-live check) and
+ai-connector (lease loop): keep the two equal. The gate lives in the Facebook P0 go-live path, so stream-service refuses to
+start with the flag on and `P0_MEDIA_JOIN_ENABLED` off.
+
 Known limit: the check does not reserve anything. Two Lives of the SAME tenant started at the same instant can both pass
 it; the lease issued at start still decides, exactly as before. Needs `LIVE_CREDIT_INTERNAL_SECRET` in the stream-service
 environment (same value as usage-service; add it to the Kubernetes secret too); with the flag on and no secret the service

@@ -41,7 +41,7 @@ for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwo
   grep -q "^--- PASS: $t " "$log"
 done
 # M5 part 2a: usage-service queues low / exhausted credit notices inside settlement (savepoint, once per day).
-(cd cmd/usage-service && go test -race -count=1 -v -run 'TestPostgresBalanceNotice' ./internal/repository) | tee -a "$log"
+(cd cmd/usage-service && go test -race -count=1 -v -run 'TestPostgresBalanceNotice|TestPostgresGoLiveCheck' ./internal/repository) | tee -a "$log"
 for t in TestPostgresBalanceNoticeLowThenExhaustedOncePerDay TestPostgresBalanceNoticeNeverPoisonsTheSettlementTransaction \
   TestPostgresBalanceNoticeSkipsInactiveOwner TestPostgresBalanceNoticeSkipsAnOwnerAddressThatCannotBeQueued \
   TestPostgresGoLiveCheckMatchesTheLeaseAvailability; do

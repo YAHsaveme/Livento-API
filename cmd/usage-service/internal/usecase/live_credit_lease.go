@@ -226,10 +226,6 @@ func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self 
 	return available, nil
 }
 
-// goLiveMinLeaseMS is the smallest first lease the runtime accepts to start (ai-connector's lease RenewMargin default,
-// 15 s: a first lease shorter than that is refused there with entitlement_exhausted).
-const goLiveMinLeaseMS = int64(15000)
-
 // GoLiveCheck is the answer of a pre-publish check: would a first lease be granted and accepted right now.
 type GoLiveCheck struct {
 	Eligible    bool
@@ -239,7 +235,7 @@ type GoLiveCheck struct {
 
 // GoLiveCheck runs the same availability computation as IssueLease (balance, upper-bound unsettled accrual of every
 // open session, running leases) under the same tenant lock, for a session that does not exist yet, and reports whether
-// a first lease of at least goLiveMinLeaseMS could be granted after keeping the closing reserve. It grants nothing; the
+// a first lease of at least cfg.GoLiveMinLeaseMS (the runtime's accept floor) could be granted after keeping the closing reserve. It grants nothing; the
 // only write is the idempotent expiry of lapsed leases that IssueLease also performs. The real lease still decides at
 // start: two Lives of one tenant started at the same instant can both pass this check.
 func (s *LiveCreditLeases) GoLiveCheck(ctx context.Context, tenantID string) (GoLiveCheck, error) {
@@ -260,7 +256,7 @@ func (s *LiveCreditLeases) GoLiveCheck(ctx context.Context, tenantID string) (Go
 		if err != nil {
 			return err
 		}
-		required := s.cfg.ClosingReserveMS + goLiveMinLeaseMS
+		required := s.cfg.ClosingReserveMS + s.cfg.GoLiveMinLeaseMS
 		out = GoLiveCheck{Eligible: available >= required, AvailableMS: available, RequiredMS: required}
 		return nil
 	})

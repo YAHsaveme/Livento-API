@@ -3,6 +3,7 @@ package mailer
 import (
 	"context"
 	"fmt"
+	"net/mail"
 	"strings"
 
 	"gopkg.in/gomail.v2"
@@ -64,7 +65,7 @@ func (m *smtpMailer) multipartMessage(to []string, subject, html, text string) *
 		return m.message(to, subject, html)
 	}
 	msg := gomail.NewMessage()
-	msg.SetHeader("From", m.sender)
+	m.setFrom(msg)
 	msg.SetHeader("To", to...)
 	msg.SetHeader("Subject", subject)
 	msg.SetBody("text/plain", text)
@@ -74,11 +75,22 @@ func (m *smtpMailer) multipartMessage(to []string, subject, html, text string) *
 
 func (m *smtpMailer) message(to []string, subject string, body string) *gomail.Message {
 	msg := gomail.NewMessage()
-	msg.SetHeader("From", m.sender)
+	m.setFrom(msg)
 	msg.SetHeader("To", to...)
 	msg.SetHeader("Subject", subject)
 	msg.SetBody("text/html", body)
 	return msg
+}
+
+// setFrom writes the From header. A sender with a display name ("Livento Việt <noreply@x.vn>") is split into name and
+// address so the name is encoded on its own (RFC 2047) and the address stays a plain address; a sender that does not
+// parse is passed through as given.
+func (m *smtpMailer) setFrom(msg *gomail.Message) {
+	if parsed, err := mail.ParseAddress(m.sender); err == nil {
+		msg.SetAddressHeader("From", parsed.Address, parsed.Name)
+		return
+	}
+	msg.SetHeader("From", m.sender)
 }
 
 func (m *smtpMailer) deliver(msg *gomail.Message) error {

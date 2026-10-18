@@ -263,3 +263,20 @@ func TestMultipartMailerIsImplementedBySMTPMailer(t *testing.T) {
 		t.Fatal("an empty text falls back to the HTML-only message")
 	}
 }
+
+// A display name with non-ASCII letters is encoded on its own; the address stays a plain address.
+func TestFromWithANonASCIIDisplayNameKeepsAPlainAddress(t *testing.T) {
+	srv := newRecordingSMTPServer(t)
+	defer srv.close()
+	m := &smtpMailer{host: srv.host(), port: srv.port(), sender: "Livento Việt <noreply@livento.test>"}
+	if err := m.SendEmailContext(WithPlainText(context.Background(), "x"), []string{"a@example.test"}, "s", "<p>x</p>"); err != nil {
+		t.Fatal(err)
+	}
+	got := srv.received()
+	if !strings.Contains(got, "MAIL FROM:<noreply@livento.test>") || !strings.Contains(got, "<noreply@livento.test>") {
+		t.Fatalf("the envelope and the From address must be the plain address:\n%s", got)
+	}
+	if strings.Contains(got, "Việt <") {
+		t.Fatalf("the non-ASCII name must be encoded (RFC 2047), not raw:\n%s", got)
+	}
+}

@@ -18,7 +18,7 @@ const (
 	colorPrimaryHi = "#22D3F0" // the cyan end of the logo gradient
 	colorInk       = "#0B1F3A" // titles
 	colorBody      = "#33445C" // body text
-	colorMuted     = "#7A8AA3" // footer, labels
+	colorMuted     = "#5B6B85" // footer, labels (4.5:1 or better on white and on the soft boxes)
 	colorPage      = "#F2F6FC" // page background
 	colorCard      = "#FFFFFF"
 	colorLine      = "#E3EAF5"

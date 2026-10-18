@@ -127,7 +127,21 @@ func main() {
 		}
 	}
 	executionProbeTimeout := config.GetEnvDuration("STREAM_EXECUTION_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout)
+	var liveCreditGate domain.LiveCreditGate
+	if config.GetEnvBool("LIVE_CREDIT_GOLIVE_GATE_ENABLED", false) {
+		creditSecret := strings.TrimSpace(config.GetEnv("LIVE_CREDIT_INTERNAL_SECRET", ""))
+		if creditSecret == "" {
+			logger.Error("LIVE_CREDIT_GOLIVE_GATE_ENABLED needs LIVE_CREDIT_INTERNAL_SECRET")
+			os.Exit(1)
+		}
+		liveCreditGate = usecase.NewUsageLiveCreditGate(
+			config.GetEnv("USAGE_SERVICE_URL", "http://usage-service:8008"), creditSecret,
+			int64(config.GetEnvInt("LIVE_CREDIT_GOLIVE_MIN_MS", int(usecase.DefaultLiveCreditGoLiveMinMS))),
+			config.GetEnvDuration("LIVE_CREDIT_GOLIVE_TIMEOUT", 5*time.Second))
+		logger.Info("go-live credit gate is enabled")
+	}
 	streamUsecase := usecase.NewStreamUsecase(streamRepo, publisher, streamEngine, usecase.Options{
+		CreditGate:                 liveCreditGate,
 		DefaultMaxDuration:         streamCfg.MaxDuration,
 		StartGracePeriod:           streamCfg.StartGracePeriod,
 		ExecutionUnreachableGrace:  config.GetEnvDuration("STREAM_EXECUTION_UNREACHABLE_GRACE", 2*time.Minute),

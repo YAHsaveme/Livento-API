@@ -1368,25 +1368,6 @@ paths:
           description: Malformed cursor
         "403":
           description: Not an owner or admin
-  /api/v1/workspaces/{tenantID}/platforms/{platform}/connections/{connectionID}:
-    delete:
-      tags: [Platforms]
-      summary: Disconnect a Page / account (owner or admin)
-      description: |
-        Refused with 409 PAGE_IN_USE while a session of the workspace on this connection is preparing, ready, live,
-        paused or ending. Reconnecting runs the OAuth flow again and reactivates the connection.
-      security: [{ bearerAuth: [] }]
-      parameters:
-        - { name: tenantID, in: path, required: true, schema: { type: string, format: uuid } }
-        - { name: platform, in: path, required: true, schema: { type: string } }
-        - { name: connectionID, in: path, required: true, schema: { type: string, format: uuid } }
-      responses:
-        "204":
-          description: Disconnected (audited as platform.disconnect)
-        "404":
-          description: Connection not found
-        "409":
-          description: PAGE_IN_USE
   /api/v1/auth/google/login:
     get:
       tags: [Auth]
@@ -2607,7 +2588,9 @@ paths:
           required: true
           schema: { type: string, format: uuid }
       responses:
-        "204": { description: Disconnected and credential ciphertext removed }
+        "204": { description: Disconnected and credential ciphertext removed (audited as platform.disconnect) }
+        "404": { description: Connection not found }
+        "409": { description: "PAGE_IN_USE: a session of the workspace on this connection is preparing, ready, live, paused or ending. Reconnecting runs the OAuth flow again and reactivates the connection." }
   /api/v1/workspaces/{tenantID}/platforms/{platform}/connections/{connectionID}/refresh:
     servers:
       - url: http://localhost:8005

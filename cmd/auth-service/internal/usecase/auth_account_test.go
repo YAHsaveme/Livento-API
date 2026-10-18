@@ -231,6 +231,7 @@ func TestForgotPasswordDoesTheSameSynchronousWorkForEveryEmail(t *testing.T) {
 	var deferred []func()
 	uc.async = func(f func()) { deferred = append(deferred, f) }
 	registerAndLogin(t, uc, "user@example.com")
+	deferred = nil // the welcome mail scheduled by Register is not what this test is about
 
 	if err := uc.ForgotPassword(ctx, &domain.ForgotPasswordRequest{Email: "user@example.com"}); err != nil {
 		t.Fatal(err)

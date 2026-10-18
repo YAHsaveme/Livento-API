@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
+	"github.com/livento/livento/pkg/emailkit"
 )
 
 // everyTemplate is the full set the brief requires. A template added to the code but not here is a
@@ -18,6 +19,12 @@ func everyTemplate() []string {
 		domain.TemplateSessionEnded,
 	}
 }
+
+// The studio link and the do-not-reply line every system email carries (the layout lives in pkg/emailkit).
+const (
+	brandLink = "https://studio.livento.id.vn/studio"
+	footer    = "Đây là email hệ thống tự động, vui lòng không trả lời."
+)
 
 func TestRenderProducesEveryRequiredTemplate(t *testing.T) {
 	for _, template := range everyTemplate() {
@@ -154,5 +161,50 @@ func TestRenderFormatsMoneyAndDuration(t *testing.T) {
 func TestRenderRefusesAnUnknownTemplate(t *testing.T) {
 	if _, _, err := Render("marketing_blast", map[string]any{}); err == nil {
 		t.Fatal("an unknown template must be refused, not silently rendered empty")
+	}
+}
+
+func TestRenderMessageSubjectsAreBrandedSpecificAndOnOneLine(t *testing.T) {
+	cases := []struct {
+		template string
+		payload  map[string]any
+		want     string
+	}{
+		{domain.TemplatePaymentReceived, map[string]any{"plan_name": "Month"}, "[Livento] Đã nhận thanh toán gói Month"},
+		{domain.TemplatePaymentReceived, map[string]any{}, "[Livento] Đã nhận thanh toán"},
+		{domain.TemplateCreditGranted, map[string]any{"credit_minutes": int64(60)}, "[Livento] Đã cộng 60 phút credit vào tài khoản"},
+		{domain.TemplateBalanceLow, map[string]any{"balance_minutes": int64(5)}, "[Livento] Credit sắp hết: còn 5 phút"},
+		{domain.TemplateCreditExhausted, map[string]any{}, "[Livento] Credit đã hết, nạp thêm để tiếp tục live"},
+		{domain.TemplateSessionEnded, map[string]any{}, "[Livento] Phiên live đã kết thúc"},
+	}
+	for _, tc := range cases {
+		subject, body, plain, err := RenderMessage(tc.template, tc.payload)
+		if err != nil || subject != tc.want {
+			t.Errorf("%s: subject %q, want %q (%v)", tc.template, subject, tc.want, err)
+		}
+		if body == "" || plain == "" || strings.Contains(plain, "<") {
+			t.Errorf("%s: HTML and a plain-text alternative are both required", tc.template)
+		}
+	}
+	// a hostile plan name can neither break the subject onto a second line nor run it away
+	subject, _, _, _ := RenderMessage(domain.TemplatePaymentReceived, map[string]any{"plan_name": "Month\r\nBcc: evil@example.test " + strings.Repeat("x", 400)})
+	if strings.ContainsAny(subject, "\r\n") || len([]rune(subject)) > 120 {
+		t.Errorf("subject must stay on one line and short: %q", subject)
+	}
+}
+
+func TestInquiryMailEscapesVisitorTextAndKeepsTheSubjectOnOneLine(t *testing.T) {
+	subject, msg := renderInquiry(domain.Inquiry{
+		FullName: "An <script>alert(1)</script>\r\nBcc: evil@example.test", Email: "a@example.test", Phone: "0900", Company: "C", Topic: "T", Message: "<img src=x onerror=alert(1)>",
+	})
+	html, plain := msg.Render(emailkit.NewBrand(""))
+	if strings.ContainsAny(subject, "\r\n") || !strings.HasPrefix(subject, "[Livento] Yêu cầu tư vấn mới") {
+		t.Fatalf("subject: %q", subject)
+	}
+	if strings.Contains(html, "<script>") || strings.Contains(html, "<img src=x") {
+		t.Fatalf("visitor text became markup:\n%s", html)
+	}
+	if !strings.Contains(plain, "Điện thoại: 0900") {
+		t.Fatalf("plain text alternative: %q", plain)
 	}
 }

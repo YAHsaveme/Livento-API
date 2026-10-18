@@ -78,26 +78,26 @@ func (m *smtpMailer) SendEmailContext(ctx context.Context, to []string, subject 
 
 func (m *smtpMailer) transmit(ctx context.Context, deadline time.Time, from string, to []string, msg *gomail.Message) error {
 	addr := net.JoinHostPort(m.host, strconv.Itoa(m.port))
-	conn, err := (&net.Dialer{Deadline: deadline}).DialContext(ctx, "tcp", addr)
+	raw, err := (&net.Dialer{Deadline: deadline}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}
 	// Closing the connection is what interrupts a blocked read/write: the moment the context ends, so does the socket.
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	// The callback and the deferred close use the STABLE raw connection (closing it also ends any TLS layer on top);
+	// `conn` below may be reassigned to the TLS wrapper and must never be touched from another goroutine.
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
-	defer conn.Close()
-	if err := conn.SetDeadline(deadline); err != nil {
+	defer raw.Close()
+	if err := raw.SetDeadline(deadline); err != nil {
 		return err
 	}
+	conn := raw
 	if m.port == 465 { // implicit TLS, like gomail.NewDialer
-		tlsConn := tls.Client(conn, &tls.Config{ServerName: m.host})
+		tlsConn := tls.Client(raw, &tls.Config{ServerName: m.host})
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			return err
 		}
 		conn = tlsConn
-		if err := conn.SetDeadline(deadline); err != nil {
-			return err
-		}
 	}
 	client, err := smtp.NewClient(conn, m.host)
 	if err != nil {

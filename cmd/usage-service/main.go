@@ -165,6 +165,10 @@ func startLiveCredit(ctx context.Context, cfg usageconfig.Config, db *pgxpool.Po
 		// Same variable and default as ai-connector's lease loop: the go-live pre-check must use the floor the runtime enforces.
 		GoLiveMinLeaseMS: pkgconfig.GetEnvDuration("LIVE_CREDIT_RENEW_MARGIN", 15*time.Second).Milliseconds(),
 	}
+	if err := creditCfg.Validate(); err != nil {
+		logger.Error("invalid live credit configuration", "error", err)
+		os.Exit(1)
+	}
 	repo := repository.NewPostgresLiveCreditRepository(db)
 	if cfg.FailureSupervisorEnabled {
 		if err := repo.CheckSupervisorTerminalReadable(ctx); err != nil {

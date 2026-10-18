@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/livento/livento/cmd/usage-service/internal/domain"
@@ -48,6 +49,17 @@ type LiveCreditConfig struct {
 
 func (c LiveCreditConfig) policy() domain.LiveCreditPolicy {
 	return domain.LiveCreditPolicy{BillingStartEnabled: c.BillingStartEnabled, ReconciliationWait: c.ReconciliationWait, HealthStaleness: c.HealthStaleness}
+}
+
+// Validate rejects a configuration the lease loop could never satisfy: a first lease is at most LeaseMS long, and
+// ai-connector refuses to start on a lease shorter than the renew margin, so a margin above LeaseMS makes every
+// start (and the go-live pre-check, which requires the margin) impossible or misleading.
+func (c LiveCreditConfig) Validate() error {
+	c = c.withDefaults()
+	if c.GoLiveMinLeaseMS > c.LeaseMS {
+		return fmt.Errorf("LIVE_CREDIT_RENEW_MARGIN (%d ms) must not exceed the lease length (%d ms)", c.GoLiveMinLeaseMS, c.LeaseMS)
+	}
+	return nil
 }
 
 func (c LiveCreditConfig) withDefaults() LiveCreditConfig {

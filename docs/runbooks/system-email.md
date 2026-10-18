@@ -22,6 +22,11 @@ consumer) — that is M5 part 2.
 Do not enable in any environment until Main Management records activation **and** real SMTP
 credentials exist. Enabling with the default Mailtrap sandbox values sends nothing to a customer.
 
+Where to set them: Docker Compose (`docker-compose.yaml`, `deployments/free-preview/compose.yaml`) reads them from `.env`;
+Kubernetes reads them from the `livento-config` ConfigMap (`deployments/k8s/configmap.yaml`, same eight defaults).
+On Kubernetes, activation = edit `EMAIL_OUTBOX_ENABLED` in the ConfigMap, apply it, then
+`kubectl rollout restart deployment/customer-service` (envFrom is read only at pod start).
+
 ## How it works
 
 1. **Producers write the intent, never the send.** The settlement and credit-grant paths of

@@ -651,7 +651,7 @@ const balanceNoticeThresholdMS = int64(10 * 60 * 1000)
 func (t *liveCreditTx) QueueBalanceNotice(ctx context.Context) error {
 	sp, err := t.tx.Begin(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: begin: %v", usecase.ErrBalanceNoticeSavepoint, err)
 	}
 	_, err = sp.Exec(ctx, `
 WITH b AS (
@@ -675,9 +675,12 @@ ON CONFLICT (dedupe_key) DO NOTHING`, t.tenantID, balanceNoticeThresholdMS)
 		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if rbErr := sp.Rollback(rbCtx); rbErr != nil {
-			return fmt.Errorf("balance notice failed and its savepoint could not be rolled back: %w", rbErr)
+			return fmt.Errorf("%w: rollback: %v", usecase.ErrBalanceNoticeSavepoint, rbErr)
 		}
-		return err
+		return err // rolled back cleanly: the settlement transaction is intact
 	}
-	return sp.Commit(ctx)
+	if err := sp.Commit(ctx); err != nil {
+		return fmt.Errorf("%w: release: %v", usecase.ErrBalanceNoticeSavepoint, err)
+	}
+	return nil
 }

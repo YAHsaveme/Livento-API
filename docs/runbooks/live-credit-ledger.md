@@ -174,7 +174,8 @@ GRANT INSERT ON email_outbox TO <usage_role>;
 GRANT SELECT ON tenant_members, users TO <usage_role>;
 ```
 
-  The Postgres test suite applies precisely this set to its non-superuser role, so a passing run shows it suffices.
+  The 018 Postgres test suite applies precisely the grants up to and including `ai_runtime_terminal_outcomes` to its
+  non-superuser role, so a passing run shows those suffice; the three M5 grants above are not part of that proof.
 * History is durable: no table cascades from `tenants`; deleting a tenant that has Live Credit history fails until
   the history is archived.
 * Rollback: `000049_live_credit_ledger.down.sql` drops the five tables and three functions. Disabled, nothing

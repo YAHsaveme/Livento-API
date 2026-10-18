@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -60,6 +61,9 @@ func (s *LiveCreditSettlement) Settle(ctx context.Context, id domain.LiveCreditI
 		// roll back the settlement, and it never changes what the settlement wrote.
 		if n, ok := tx.(BalanceNoticeQueuer); ok {
 			if nerr := n.QueueBalanceNotice(ctx); nerr != nil {
+				if errors.Is(nerr, ErrBalanceNoticeSavepoint) {
+					return nerr // the savepoint state is unknown: the transaction cannot be trusted, abort it
+				}
 				slog.Warn("balance notice was not queued", "error_kind", "queue_balance_notice")
 			}
 		}
@@ -67,6 +71,11 @@ func (s *LiveCreditSettlement) Settle(ctx context.Context, id domain.LiveCreditI
 	})
 	return out, err
 }
+
+// ErrBalanceNoticeSavepoint marks a failure of the savepoint itself (it could not be opened, rolled back or
+// released). Unlike an ordinary insert error that was rolled back cleanly, it leaves the transaction in an unknown
+// state, so the settlement must fail instead of continuing: it is retried, nothing is lost.
+var ErrBalanceNoticeSavepoint = errors.New("balance notice savepoint failed")
 
 // BalanceNoticeQueuer is an optional capability of a transaction: record, in the SAME transaction, the
 // intent to email the tenant owner that the balance is low or exhausted. A store that does not have it

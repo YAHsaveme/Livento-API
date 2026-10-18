@@ -78,7 +78,7 @@ still sending. The attempt count makes A's write match nothing.
 
 `live_credit_ledger_entries` is `FORCE ROW LEVEL SECURITY`, so customer-service cannot scan balances across tenants; the
 notice is therefore written by usage-service, in the transaction that settles a live (`QueueBalanceNotice`, inside a
-savepoint so a failure can never fail or roll back the settlement). The balance is credits minus debits of the ledger;
+savepoint, so an ordinary failure such as a missing grant or a rejected insert is rolled back to the savepoint and never touches the settlement; only a failure of the savepoint itself aborts the settlement transaction, which is then retried). The balance is credits minus debits of the ledger;
 at or below 10 minutes the owner gets `balance_low`, at or below 0 `credit_exhausted`. The dedupe key is
 `<template>:<tenant>:<UTC day>:<user>`: a live that settles every minute while the balance stays low queues one message
 per day, and "low" and "exhausted" are independent. Only the tenant owner is addressed (usage-service has no

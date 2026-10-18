@@ -38,6 +38,7 @@ x-base-environment: &base-environment
   JWT_REQUIRE_TOKEN_TYPE: "true"
   JWT_ACCESS_TTL: 15m
   JWT_REFRESH_TTL: 168h
+  AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-}
   CSRF_KEY: ${CSRF_KEY:?CSRF_KEY is required}
   METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:?METRICS_BEARER_TOKEN is required}
   AUDIT_LOG_PATH: /tmp/livento-audit.jsonl

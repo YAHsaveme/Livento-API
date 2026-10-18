@@ -114,19 +114,21 @@ func (m *smtpMailer) transmit(ctx context.Context, deadline time.Time, from stri
 		}
 	}
 	if m.username != "" {
-		if ok, auths := client.Extension("AUTH"); ok {
-			var auth smtp.Auth
-			switch {
-			case strings.Contains(auths, "CRAM-MD5"):
-				auth = smtp.CRAMMD5Auth(m.username, m.password)
-			case strings.Contains(auths, "LOGIN") && !strings.Contains(auths, "PLAIN"):
-				auth = &loginAuth{username: m.username, password: m.password, host: m.host}
-			default:
-				auth = smtp.PlainAuth("", m.username, m.password, m.host)
-			}
-			if err := client.Auth(auth); err != nil {
-				return err
-			}
+		ok, auths := client.Extension("AUTH")
+		if !ok { // fail closed: never fall through to an anonymous send when credentials are configured
+			return errors.New("server does not offer AUTH but credentials are configured")
+		}
+		var auth smtp.Auth
+		switch {
+		case strings.Contains(auths, "CRAM-MD5"):
+			auth = smtp.CRAMMD5Auth(m.username, m.password)
+		case strings.Contains(auths, "LOGIN") && !strings.Contains(auths, "PLAIN"):
+			auth = &loginAuth{username: m.username, password: m.password, host: m.host}
+		default:
+			auth = smtp.PlainAuth("", m.username, m.password, m.host)
+		}
+		if err := client.Auth(auth); err != nil {
+			return err
 		}
 	}
 	if err := client.Mail(from); err != nil {

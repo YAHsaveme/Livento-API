@@ -221,3 +221,17 @@ func newRecordingSMTPServer(t *testing.T) *recordingSMTPServer {
 	}()
 	return s
 }
+
+// Credentials are configured but the server never offers AUTH (or a STARTTLS-stripping middlebox hid it): refuse
+// instead of sending the message anonymously.
+func TestSendEmailContextRefusesToSendAnonymouslyWhenCredentialsAreConfigured(t *testing.T) {
+	srv := newRecordingSMTPServer(t)
+	defer srv.close()
+
+	m := &smtpMailer{host: srv.host(), port: srv.port(), username: "u", password: "p", sender: "noreply@livento.test"}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := m.SendEmailContext(ctx, []string{"a@example.test"}, "s", "<p>x</p>"); err == nil {
+		t.Fatal("a send with configured credentials must fail when the server offers no AUTH")
+	}
+}

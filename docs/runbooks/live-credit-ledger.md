@@ -166,9 +166,16 @@ GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_interva
 -- last liveness. Without this grant the bound is simply not applied (billing is then bounded by the
 -- lease limit only) and nothing fails; grant it before enabling LIVENTO_FAILURE_SUPERVISOR_ENABLED.
 GRANT SELECT ON ai_runtime_terminal_outcomes TO <usage_role>;
+-- M5 (low / exhausted credit email): settlement queues the notice in its own savepoint. Without these grants the
+-- notice is simply not queued (a warning is logged) and settlement is unaffected; grant them to receive the emails.
+-- NOT covered by the non-owner Postgres suite: that suite runs these notices as a superuser. A least-privilege
+-- login is only verified once these three grants are applied and a real settlement queues a message.
+GRANT INSERT ON email_outbox TO <usage_role>;
+GRANT SELECT ON tenant_members, users TO <usage_role>;
 ```
 
-  The Postgres test suite applies precisely this set to its non-superuser role, so a passing run shows it suffices.
+  The 018 Postgres test suite applies precisely the grants up to and including `ai_runtime_terminal_outcomes` to its
+  non-superuser role, so a passing run shows those suffice; the three M5 grants above are not part of that proof.
 * History is durable: no table cascades from `tenants`; deleting a tenant that has Live Credit history fails until
   the history is archived.
 * Rollback: `000049_live_credit_ledger.down.sql` drops the five tables and three functions. Disabled, nothing

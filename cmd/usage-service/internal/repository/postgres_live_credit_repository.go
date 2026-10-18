@@ -638,3 +638,49 @@ SELECT reason_code, direction, amount_ms, created_at FROM live_credit_ledger_ent
 	}
 	return s, nil
 }
+
+// balanceNoticeThresholdMS is the balance at or below which the owner is told the credit is running low.
+const balanceNoticeThresholdMS = int64(10 * 60 * 1000)
+
+// QueueBalanceNotice records, inside the caller's transaction, the email "balance low" (balance above 0 and at
+// or below the threshold) or "credit exhausted" (balance 0 or less) for the tenant's active owner. The dedupe key
+// carries the template, tenant, UTC day and recipient, so a settlement that runs every minute while the balance
+// stays low queues ONE message per day, and "low" and "exhausted" never replace each other. Everything runs in a
+// savepoint: any failure (including a login without INSERT on email_outbox) is rolled back to the savepoint and
+// returned, and the settlement transaction stays valid. The ledger is only read.
+func (t *liveCreditTx) QueueBalanceNotice(ctx context.Context) error {
+	sp, err := t.tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: begin: %v", usecase.ErrBalanceNoticeSavepoint, err)
+	}
+	_, err = sp.Exec(ctx, `
+WITH b AS (
+  SELECT COALESCE(SUM(CASE direction WHEN 'credit' THEN amount_ms ELSE -amount_ms END), 0)::bigint AS balance_ms
+    FROM live_credit_ledger_entries WHERE tenant_id = $1::uuid),
+n AS (
+  SELECT balance_ms, CASE WHEN balance_ms <= 0 THEN 'credit_exhausted' ELSE 'balance_low' END AS template
+    FROM b WHERE balance_ms <= $2::bigint)
+INSERT INTO email_outbox (tenant_id, recipient_user_id, to_email, template, payload, dedupe_key)
+SELECT $1::uuid, u.id, u.email, n.template,
+       jsonb_build_object('balance_ms', GREATEST(n.balance_ms, 0), 'threshold_ms', $2::bigint),
+       n.template || ':' || $1::text || ':' || to_char(now() AT TIME ZONE 'UTC', 'YYYYMMDD') || ':' || u.id::text
+  FROM n
+  JOIN tenant_members tm ON tm.tenant_id = $1::uuid AND tm.role = 'owner'
+  JOIN users u ON u.id = tm.user_id AND u.is_active AND btrim(u.email) <> ''
+   AND char_length(u.email) <= 254  -- email_outbox.to_email is VARCHAR(254), users.email VARCHAR(255)
+ON CONFLICT (dedupe_key) DO NOTHING`, t.tenantID, balanceNoticeThresholdMS)
+	if err != nil {
+		// Roll back with a context that survives the caller's cancellation: if the savepoint rollback were
+		// not actually sent, the outer settlement transaction would stay in the aborted state.
+		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if rbErr := sp.Rollback(rbCtx); rbErr != nil {
+			return fmt.Errorf("%w: rollback: %v", usecase.ErrBalanceNoticeSavepoint, rbErr)
+		}
+		return err // rolled back cleanly: the settlement transaction is intact
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return fmt.Errorf("%w: release: %v", usecase.ErrBalanceNoticeSavepoint, err)
+	}
+	return nil
+}

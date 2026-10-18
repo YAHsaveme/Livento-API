@@ -133,7 +133,7 @@ func TestPostgresBalanceNoticeLowThenExhaustedOncePerDay(t *testing.T) {
 
 func TestPostgresBalanceNoticeNeverPoisonsTheSettlementTransaction(t *testing.T) {
 	// to_email is VARCHAR(254) while users.email is VARCHAR(255): this owner passes the lookup and fails the insert.
-	e := newNoticeEnv(t, strings.Repeat("a", 243)+"@example.test") // 255 characters
+	e := newNoticeEnv(t, strings.Repeat("a", 242)+"@example.test") // 255 characters
 	e.grant(1000, "g1")
 	if err := e.notice(); err == nil {
 		t.Fatal("the failing insert must be reported to the caller (which only logs it)")

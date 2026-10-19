@@ -98,6 +98,7 @@ data:
   SMTP_HOST: "smtp.gmail.com"
   SMTP_PORT: "587"
   SMTP_SENDER: ""
+  SMTP_REPLY_TO: ""
   PUBLIC_WEB_URL: "https://your-vercel-project.vercel.app"
   WORKSPACE_INVITATION_TTL: "72h"
   PUBLIC_API_URL: "https://api.your-domain.com"

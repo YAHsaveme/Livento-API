@@ -66,7 +66,8 @@ func main() {
 
 	smtpConfig := config.LoadSMTPConfig()
 	emailNotifier := notification.NewEmailNotifier(
-		mailer.NewSMTPMailer(smtpConfig.Host, smtpConfig.Port, smtpConfig.Username, smtpConfig.Password, smtpConfig.Sender),
+		mailer.NewSMTPMailer(smtpConfig.Host, smtpConfig.Port, smtpConfig.Username, smtpConfig.Password, smtpConfig.Sender,
+			mailer.WithReplyTo(smtpConfig.ReplyTo)),
 		config.GetEnv("SUPPORT_NOTIFICATION_EMAIL", ""),
 	)
 	chatAssistant := assistant.NewOpenAIResponses(assistant.OpenAIResponsesConfig{
@@ -128,7 +129,8 @@ func main() {
 	// queue and nothing goes out, which is what "temporarily stop sending" has to mean.
 	if config.GetEnvBool("EMAIL_OUTBOX_ENABLED", false) {
 		emailWorker := usecase.NewEmailOutboxWorker(repo, mailer.NewSMTPMailer(
-			smtpConfig.Host, smtpConfig.Port, smtpConfig.Username, smtpConfig.Password, smtpConfig.Sender),
+			smtpConfig.Host, smtpConfig.Port, smtpConfig.Username, smtpConfig.Password, smtpConfig.Sender,
+			mailer.WithReplyTo(smtpConfig.ReplyTo)),
 			usecase.EmailOutboxConfig{
 				Interval:      config.GetEnvDuration("EMAIL_OUTBOX_INTERVAL", 15*time.Second),
 				Lease:         config.GetEnvDuration("EMAIL_OUTBOX_LEASE", 2*time.Minute),

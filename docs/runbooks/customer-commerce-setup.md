@@ -43,6 +43,8 @@ SMTP_PORT=587
 SMTP_USER=
 SMTP_PASS=
 SMTP_SENDER=
+# Optional mailbox for customer replies; SMTP_SENDER remains the sender.
+SMTP_REPLY_TO=
 SUPPORT_NOTIFICATION_EMAIL=
 ```
 

@@ -106,6 +106,20 @@ func TestLoadConfigUsesEnvironmentOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadSMTPConfigReadsOptionalReplyTo(t *testing.T) {
+	t.Setenv("SMTP_HOST", "smtp.example.test")
+	t.Setenv("SMTP_PORT", "2525")
+	t.Setenv("SMTP_USER", "mailer")
+	t.Setenv("SMTP_PASS", "password")
+	t.Setenv("SMTP_SENDER", "noreply@example.test")
+	t.Setenv("SMTP_REPLY_TO", "support@example.test")
+
+	cfg := LoadSMTPConfig()
+	if cfg.Host != "smtp.example.test" || cfg.Port != 2525 || cfg.Username != "mailer" || cfg.Password != "password" || cfg.Sender != "noreply@example.test" || cfg.ReplyTo != "support@example.test" {
+		t.Fatalf("LoadSMTPConfig() = %#v", cfg)
+	}
+}
+
 func TestLoadDatabaseConfigBoundsPoolSize(t *testing.T) {
 	t.Setenv("DB_MAX_OPEN_CONNS", "4")
 	t.Setenv("DB_MIN_CONNS", "9")

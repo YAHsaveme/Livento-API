@@ -54,6 +54,6 @@ for t in TestPostgresBalanceNoticeLowThenExhaustedOncePerDay TestPostgresBalance
   TestPostgresGoLiveCheckMatchesTheLeaseAvailability; do
   grep -q "^--- PASS: $t " "$log"
 done
-# TestM4SupportPostgres* needs the 028 database and is proven by test-platform-admin-postgres.sh.
-if grep -- '--- SKIP:' "$log" | grep -qv 'TestM4SupportPostgres'; then echo 'M5 proof must not skip tests' >&2; exit 1; fi
+# TestM4SupportPostgres* and TestTask3ProfileRepositoryPostgres* need the 028 database and is proven by test-platform-admin-postgres.sh.
+if grep -- '--- SKIP:' "$log" | grep -qvE 'TestM4SupportPostgres|TestTask3ProfileRepositoryPostgres'; then echo 'M5 proof must not skip tests' >&2; exit 1; fi
 echo 'PASS: real PostgreSQL email outbox - idempotent enqueue, SKIP LOCKED claim, lease recovery, stale-worker fence, cancellation, retention, tenant-scoped recipients, transactional write'

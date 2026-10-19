@@ -142,3 +142,17 @@ Do not set `VITE_LIVENTO_ENABLE_DEMO_AUTH` or `VITE_LIVENTO_ENABLE_DEMO_DATA` in
 4. AI provider API key and approved support model.
 5. Legal company name, tax code, registered address, support hours, privacy policy owner and refund/cancellation policy.
 6. Final frontend and API domain names.
+
+## 8. Top-up packs (credit minutes without a plan)
+
+A top-up is a `service_plans` row with `product_kind = 'topup'` (migration `000060`; four packs are seeded: `topup_30`,
+`topup_60`, `topup_150`, `topup_300`). It uses the same checkout (`plan_code` = the pack code), the same payment
+settlement and the same credit grant as a plan, with two differences:
+
+* Settling it **never touches `customer_subscriptions`**: no subscription is created, and an existing plan keeps its code
+  and its end date (`TestTopupSettlementGrantsCreditButNeverTouchesTheSubscription`).
+* It is listed by `GET /api/v1/customer/topups`, never by `/plans` or `/plans/catalog`.
+
+The table refuses a top-up that delivers no credit (`live_credit_minutes` must be > 0). To change a price or the minutes of
+a pack, update the row; orders already created keep the credit frozen at checkout. To stop selling one, set
+`is_active = FALSE` (or `checkout_enabled = FALSE`). Credit does not expire.

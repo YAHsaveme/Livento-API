@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/pkg/emailkit"
@@ -58,15 +59,15 @@ func cleanSubject(subject string) string {
 	return subject
 }
 
-// safeLabel admits a value into a subject line only when it looks like a plan name (letters, digits, space, dot, dash,
-// underscore; at most 40 characters). Anything else is left out of the subject; the body still shows it, escaped.
+// safeLabel admits a value into a subject line only when it looks like a plan name (letters in any script, digits, space,
+// dot, dash, underscore; at most 40 characters). Anything else is left out of the subject; the body still shows it, escaped.
 func safeLabel(value string) bool {
 	if value == "" || len([]rune(value)) > 40 {
 		return false
 	}
 	for _, r := range value {
 		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == ' ', r == '.', r == '-', r == '_':
+		case unicode.IsLetter(r), unicode.IsDigit(r), r == ' ', r == '.', r == '-', r == '_':
 		default:
 			return false
 		}
@@ -84,22 +85,31 @@ func openStudio(brand emailkit.Brand, label string) *emailkit.Button {
 func renderPaymentReceived(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
 	plan := text(payload, "plan_name")
 	amount := money(payload, "amount_vnd")
+	topup := text(payload, "product_kind") == "topup"
 	subject := "[Livento] Đã nhận thanh toán"
 	if known(plan) && safeLabel(plan) {
-		subject += " gói " + plan
+		if topup {
+			subject += ": " + plan
+		} else {
+			subject += " gói " + plan
+		}
+	}
+	productLabel, closing := "Gói", "Nếu gói của bạn có kèm credit live, bạn sẽ nhận thêm một email xác nhận khi credit được cộng vào tài khoản."
+	if topup {
+		productLabel, closing = "Sản phẩm", "Số phút bạn vừa nạp sẽ được cộng vào tài khoản trong ít phút, bạn sẽ nhận thêm một email xác nhận. Gói đang dùng của bạn không thay đổi."
 	}
 	return subject, emailkit.Message{
 		Title:     "Đã nhận thanh toán",
-		Preheader: "Cảm ơn bạn đã tin dùng Livento. Gói " + plan + ", " + amount + ".",
+		Preheader: "Cảm ơn bạn đã tin dùng Livento. " + plan + ", " + amount + ".",
 		Blocks: []emailkit.Block{
 			emailkit.Paragraph("Cảm ơn bạn đã tin dùng Livento. Chúng tôi đã nhận được thanh toán của bạn."),
 			emailkit.Facts(
-				"Gói", plan,
+				productLabel, plan,
 				"Số tiền", amount,
 				"Mã đơn", text(payload, "order_code"),
 				"Thời điểm", timeText(payload, "paid_at"),
 			),
-			emailkit.Paragraph("Nếu gói của bạn có kèm credit live, bạn sẽ nhận thêm một email xác nhận khi credit được cộng vào tài khoản."),
+			emailkit.Paragraph(closing),
 		},
 		Button: openStudio(brand, "Mở Studio"),
 		Note:   "Không phải bạn thực hiện thanh toán này? Hãy gọi cho chúng tôi theo số điện thoại ở cuối email.",

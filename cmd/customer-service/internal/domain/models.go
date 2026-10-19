@@ -39,6 +39,8 @@ type ServicePlan struct {
 	ValueNote            string                 `json:"value_note"`
 	CTALabel             string                 `json:"cta_label"`
 	CatalogVersion       int                    `json:"catalog_version"`
+	// ProductKind is "plan" (a subscription period) or "topup" (credit minutes only, no subscription change).
+	ProductKind string `json:"product_kind"`
 	// LiveCreditMinutes is the Live Credit a purchase delivers; nil = the plan carries none.
 	LiveCreditMinutes *int `json:"live_credit_minutes,omitempty"`
 	Featured          bool `json:"featured"`
@@ -151,6 +153,10 @@ type PaymentOrder struct {
 
 	ProviderPaymentLinkID string `json:"-"`
 	CreditGrantAttempts   int    `json:"-"`
+
+	// Read from the plan row, for the customer-facing messages (not part of the order).
+	PlanName    string `json:"-"`
+	ProductKind string `json:"-"`
 }
 
 // SettlementResult is the outcome of applying one verified provider callback.

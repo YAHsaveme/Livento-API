@@ -54,14 +54,23 @@ func (r *PostgresRepository) WithNotifier(notifier SettlementNotifier) *Postgres
 }
 
 func (r *PostgresRepository) ListActivePlans(ctx context.Context) ([]domain.ServicePlan, error) {
+	return r.listActive(ctx, "plan")
+}
+
+// ListActiveTopups lists the credit-only packs (never part of the plan catalog).
+func (r *PostgresRepository) ListActiveTopups(ctx context.Context) ([]domain.ServicePlan, error) {
+	return r.listActive(ctx, "topup")
+}
+
+func (r *PostgresRepository) listActive(ctx context.Context, kind string) ([]domain.ServicePlan, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT id, code, name, description, amount_vnd, original_amount_vnd,
 		       monthly_equivalent_vnd, billing_period_months, billing_period_unit,
 		       billing_period_count, features, benefit_groups, entitlements, badge,
-		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes
+		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind
 		FROM service_plans
-		WHERE is_active = TRUE
-		ORDER BY sort_order, amount_vnd, code`)
+		WHERE is_active = TRUE AND product_kind = $1
+		ORDER BY sort_order, amount_vnd, code`, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +117,7 @@ func (r *PostgresRepository) GetActivePlanByCode(ctx context.Context, code strin
 		SELECT id, code, name, description, amount_vnd, original_amount_vnd,
 		       monthly_equivalent_vnd, billing_period_months, billing_period_unit,
 		       billing_period_count, features, benefit_groups, entitlements, badge,
-		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes
+		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind
 		FROM service_plans
 		WHERE code = $1 AND is_active = TRUE`, code)
 	plan, err := scanPlan(row)
@@ -130,7 +139,7 @@ func scanPlan(row rowScanner) (*domain.ServicePlan, error) {
 		&plan.OriginalAmountVND, &plan.MonthlyEquivalentVND, &plan.BillingPeriodMonths,
 		&plan.BillingPeriodUnit, &plan.BillingPeriodCount, &features, &benefitGroups,
 		&entitlements, &plan.Badge, &plan.ValueNote, &plan.CTALabel,
-		&plan.CatalogVersion, &plan.Featured, &plan.CheckoutEnabled, &plan.LiveCreditMinutes,
+		&plan.CatalogVersion, &plan.Featured, &plan.CheckoutEnabled, &plan.LiveCreditMinutes, &plan.ProductKind,
 	); err != nil {
 		return nil, err
 	}
@@ -308,7 +317,7 @@ const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.p
 	       po.credit_grant_ms, COALESCE(po.plan_catalog_version, 0), COALESCE(po.grant_key, ''),
 	       COALESCE(po.grant_reason, ''), po.credit_grant_status, po.credit_granted_at,
 	       po.settled_at, po.paid_after_expiry, COALESCE(po.provider_payment_link_id, ''),
-	       po.credit_grant_attempts`
+	       po.credit_grant_attempts, sp.name, sp.product_kind`
 
 func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 	var order domain.PaymentOrder
@@ -320,7 +329,7 @@ func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 		&order.CreditGrantMS, &order.PlanCatalogVersion, &order.GrantKey,
 		&order.GrantReason, &order.CreditGrantStatus, &order.CreditGrantedAt,
 		&order.SettledAt, &order.PaidAfterExpiry, &order.ProviderPaymentLinkID,
-		&order.CreditGrantAttempts,
+		&order.CreditGrantAttempts, &order.PlanName, &order.ProductKind,
 	}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
@@ -427,8 +436,11 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 	}
 
 	if settled {
-		if err := r.applySubscription(ctx, tx, order, provider, periodUnit, periodCount, planSnapshot, entitlementsSnapshot); err != nil {
-			return nil, err
+		// Buying minutes never changes or extends the plan: only a subscription product moves customer_subscriptions.
+		if order.ProductKind != "topup" {
+			if err := r.applySubscription(ctx, tx, order, provider, periodUnit, periodCount, planSnapshot, entitlementsSnapshot); err != nil {
+				return nil, err
+			}
 		}
 		if err := insertOrderEvent(ctx, tx, order.ID, "system", "settled", provider); err != nil {
 			return nil, err

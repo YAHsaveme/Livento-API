@@ -101,6 +101,18 @@ func (u *CustomerUsecase) ListPlans(ctx context.Context) ([]domain.ServicePlan, 
 	return plans, nil
 }
 
+// ListTopups lists the credit-only packs.
+func (u *CustomerUsecase) ListTopups(ctx context.Context) ([]domain.ServicePlan, error) {
+	topups, err := u.repository.ListActiveTopups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for index := range topups {
+		topups[index] = enrichPlan(topups[index])
+	}
+	return topups, nil
+}
+
 func (u *CustomerUsecase) GetPlanCatalog(ctx context.Context) (*domain.PlanCatalog, error) {
 	plans, err := u.ListPlans(ctx)
 	if err != nil {

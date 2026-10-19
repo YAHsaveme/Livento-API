@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -57,10 +54,17 @@ func TestContactIsolationPostgres(t *testing.T) {
 	if maskedEmail == nil || *maskedEmail != *wantEmail || maskedPhone == nil || *maskedPhone != *wantPhone || !hasEmail || !hasPhone {
 		t.Fatalf("masked forms differ: %v %v", maskedEmail, maskedPhone)
 	}
-	var found int
-	err := repo.read.QueryRow(ctx, `SELECT count(*) FROM public.platform_admin_customers_v1 c WHERE c.email_hash = nullif(split_part($1, E'\x01', 2), '')`, "%x%\x01"+hashOf(email)).Scan(&found)
-	if err != nil || found != 1 {
-		t.Fatalf("exact email hash search: %d %v", found, err)
+	// Finding a customer by part of the address works, in any case, without the address being readable.
+	for part, want := range map[string]bool{"isolation." + user[:8]: true, "ISOLATION": true, "mail.test": true, "example-mail": true, "ab": false, "": false, "nobody-here": false} {
+		var hit bool
+		if err := repo.read.QueryRow(ctx, `SELECT public.platform_admin_email_contains($1::uuid, $2)`, user, part).Scan(&hit); err != nil || hit != want {
+			t.Fatalf("email part %q: got %v want %v (%v)", part, hit, want, err)
+		}
+	}
+	// The same through the directory query the admin screen runs (name or part of the email).
+	var listed int
+	if err := repo.read.QueryRow(ctx, `SELECT count(*) FROM public.platform_admin_customers_v1 c WHERE c.user_id=$1 AND (public.platform_admin_email_contains(c.user_id, nullif(split_part($2, E'', 2), '')))`, user, "%x%example-mail").Scan(&listed); err != nil || listed != 1 {
+		t.Fatalf("directory email-part search: %d %v", listed, err)
 	}
 
 	// Mask parity with Go on awkward inputs.
@@ -132,9 +136,4 @@ func deref(s *string) string {
 		return "<nil>"
 	}
 	return *s
-}
-
-func hashOf(email string) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email))))
-	return hex.EncodeToString(sum[:])
 }

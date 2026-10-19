@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -51,7 +49,7 @@ func (p *pgRepository) AdminAuditSecurity(c context.Context, q businessQuery) (A
 }
 
 const customerIdentityFilter = ` FROM public.platform_admin_customers_v1 c WHERE c.signup_at < $2
- AND ($3='' OR lower(btrim(coalesce(c.full_name,''))) LIKE split_part($3, E'\x01', 1) ESCAPE '\' OR c.email_hash = nullif(split_part($3, E'\x01', 2), ''))
+ AND ($3='' OR lower(btrim(coalesce(c.full_name,''))) LIKE split_part($3, E'\x01', 1) ESCAPE '\' OR public.platform_admin_email_contains(c.user_id, nullif(split_part($3, E'\x01', 2), '')))
  AND ($4='' OR c.is_active=($4='active')) `
 
 const customerFilter = customerIdentityFilter + `
@@ -72,17 +70,17 @@ const workspaceCustomerFilter = customerIdentityFilter + `
 func customerArgs(q businessQuery) []any {
 	search := ""
 	if q.Search != "" {
-		// Name search is a pattern; a raw email is unreadable here, so an email matches exactly by hash.
-		// Both travel in one argument, split on \x01 in customerIdentityFilter.
-		sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(q.Search))))
-		search = businessSearchPattern(q.Search) + "\x01" + hex.EncodeToString(sum[:])
+		// Name search is a pattern over the name; the email part is matched inside the database by a boolean
+		// function (the reader cannot read addresses). Both travel in one argument, split on \x01.
+		search = businessSearchPattern(q.Search) + "\x01" + strings.TrimSpace(q.Search)
 	}
 	return []any{q.From, q.To, search, q.State, q.Plan}
 }
 func adminUsers(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminUsersResult, error) {
 	out := AdminUsersResult{Items: []AdminCustomer{}, Limit: q.Limit, Offset: q.Offset}
 	args := append(customerArgs(q), q.AccountKind, q.OrganizationKind, q.OperatingScale, q.CustomerID)
-	filter := customerFilter + customerClassificationFilter + ` AND (($9='' AND c.signup_at >= $1) OR c.user_id::text=$9)`
+	// A typed search looks through every customer who signed up before the window ends, not only the ones inside it.
+	filter := customerFilter + customerClassificationFilter + ` AND (($9='' AND ($3<>'' OR c.signup_at >= $1)) OR c.user_id::text=$9)`
 	err := tx.QueryRow(ctx, `SELECT count(*)`+filter, args...).Scan(&out.Total)
 	if err != nil {
 		return out, err

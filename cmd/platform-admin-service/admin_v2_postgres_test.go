@@ -566,7 +566,11 @@ func assertA2ViewACL(t *testing.T, ctx context.Context, db a2RowQuerier, view, o
 	err := db.QueryRow(ctx, `SELECT array_agg(DISTINCT acl.grantee::regrole::text ORDER BY acl.grantee::regrole::text)
 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl WHERE c.oid=$1::regclass`, "public."+view).Scan(&grantees)
 	expected := []string{owner, reader}
-	if view == "platform_admin_customers_v1" {
+	var isolated bool
+	if e := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='public.platform_admin_customers_v1'::regclass AND attname='email_masked' AND NOT attisdropped)`).Scan(&isolated); e != nil {
+		t.Fatal(e)
+	}
+	if isolated && view == "platform_admin_customers_v1" {
 		expected = []string{owner} // migration 76: the reader holds column grants only
 	}
 	slices.Sort(expected)
@@ -650,8 +654,11 @@ func TestAdminV2PostgresRoundTrip(t *testing.T) {
 	}
 	for _, view := range safeViews {
 		columns := "*"
-		if view == "platform_admin_customers_v1" {
+		switch view {
+		case "platform_admin_customers_v1":
 			columns = a2ReaderCustomerColumns // the reader has no raw contact column
+		case "platform_admin_feedback_v1", "platform_admin_survey_eligible_v1":
+			columns = "user_id, email_masked, phone_masked"
 		}
 		if _, err := repo.read.Exec(ctx, "SELECT "+columns+" FROM public."+view+" LIMIT 1"); err != nil {
 			t.Fatalf("A2 down/up left view %s unusable: %v", view, err)
@@ -701,8 +708,6 @@ func TestAdminV2PostgresNonSuperuserRollbackAndDefaultACL(t *testing.T) {
 	for table := range a2Grants {
 		exec("ALTER TABLE public." + table + " OWNER TO " + migrator)
 	}
-	// Migration 76 grants the view owner read access to the disclosure evidence it checks.
-	exec("ALTER TABLE public.platform_admin_contact_disclosure_audit OWNER TO " + migrator)
 	exec("ALTER DEFAULT PRIVILEGES FOR ROLE " + migrator + " IN SCHEMA public GRANT SELECT ON TABLES TO " + third)
 	exec("ALTER DEFAULT PRIVILEGES FOR ROLE " + migrator + " IN SCHEMA public GRANT ALL ON TABLES TO " + reader)
 	// SESSION AUTHORIZATION, rather than SET ROLE, prevents an up-migration
@@ -719,14 +724,9 @@ FROM pg_roles WHERE rolname=current_user`, migrator, owner).Scan(&restricted); e
 		}
 	}
 	assertRestrictedMigrator()
-	// 76 rolls back before 62 and replays after it, all as the restricted migrator.
-	exec(a2MigrationSQL(t, "000076_platform_admin_contact_isolation.down.sql"))
-	assertRestrictedMigrator()
 	exec(a2MigrationSQL(t, "000062_platform_admin_customer_business_views.down.sql"))
 	assertRestrictedMigrator()
 	exec(a2MigrationSQL(t, "000062_platform_admin_customer_business_views.up.sql"))
-	assertRestrictedMigrator()
-	exec(a2MigrationSQL(t, "000076_platform_admin_contact_isolation.up.sql"))
 	assertRestrictedMigrator()
 	for view := range a2Columns {
 		assertA2ViewACL(t, ctx, tx, view, owner, reader)

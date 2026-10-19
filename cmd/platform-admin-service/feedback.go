@@ -346,7 +346,7 @@ func readFeedbackList(ctx context.Context, tx pgx.Tx, q feedbackQuery) (Feedback
 	}
 	out.Total = &total
 	rows, err := tx.Query(ctx, `SELECT feedback_id::text,submitted_at,category,rating,message,allow_follow_up,status,source,
-		user_id::text,full_name,email,phone_e164,workspace_id::text,workspace_name,
+		user_id::text,full_name,email_masked,phone_masked,workspace_id::text,workspace_name,
 		(SELECT coalesce(jsonb_agg(p.value),'[]'::jsonb) FROM
 			(SELECT e.value FROM jsonb_array_elements(plan_summary) AS e(value) LIMIT 20) p)
 		FROM public.platform_admin_feedback_v1`+feedbackListFilter+`
@@ -357,15 +357,12 @@ func readFeedbackList(ctx context.Context, tx pgx.Tx, q feedbackQuery) (Feedback
 	defer rows.Close()
 	for rows.Next() {
 		var item FeedbackItem
-		var email string
-		var phone *string
 		var planJSON []byte
 		if err := rows.Scan(&item.ID, &item.SubmittedAt, &item.Category, &item.Rating, &item.Message, &item.AllowFollowUp,
-			&item.Status, &item.Source, &item.CustomerID, &item.CustomerName, &email, &phone,
+			&item.Status, &item.Source, &item.CustomerID, &item.CustomerName, &item.EmailMasked, &item.PhoneMasked,
 			&item.WorkspaceID, &item.WorkspaceName, &planJSON); err != nil {
 			return out, err
 		}
-		item.EmailMasked, item.PhoneMasked = maskedContacts(&email, phone)
 		item.PlanSummary = []CustomerSubscription{}
 		if err := json.Unmarshal(planJSON, &item.PlanSummary); err != nil {
 			return out, err
@@ -594,7 +591,7 @@ func readSurveyCandidates(ctx context.Context, tx pgx.Tx, q surveyQuery) (Survey
 	default:
 		return out, errors.New("unsupported survey cohort")
 	}
-	rows, err := tx.Query(ctx, `SELECT s.user_id::text,s.full_name,s.email,s.phone_e164,s.signup_at,s.consent_updated_at,
+	rows, err := tx.Query(ctx, `SELECT s.user_id::text,s.full_name,s.email_masked,s.phone_masked,s.signup_at,s.consent_updated_at,
 		(SELECT coalesce(jsonb_agg(p.value),'[]'::jsonb) FROM (SELECT e.value FROM jsonb_array_elements(s.current_subscriptions) AS e(value) LIMIT 20) p),
 		s.last_paid_at
 		FROM public.platform_admin_survey_eligible_v1 s
@@ -606,12 +603,10 @@ func readSurveyCandidates(ctx context.Context, tx pgx.Tx, q surveyQuery) (Survey
 	defer rows.Close()
 	for rows.Next() {
 		var item SurveyContact
-		var email, phone *string
 		var subscriptions []byte
-		if err := rows.Scan(&item.UserID, &item.Name, &email, &phone, &item.SignupAt, &item.ConsentUpdatedAt, &subscriptions, &item.LastPaidAt); err != nil {
+		if err := rows.Scan(&item.UserID, &item.Name, &item.EmailMasked, &item.PhoneMasked, &item.SignupAt, &item.ConsentUpdatedAt, &subscriptions, &item.LastPaidAt); err != nil {
 			return out, err
 		}
-		item.EmailMasked, item.PhoneMasked = maskedContacts(email, phone)
 		item.CurrentSubscriptions = []CustomerSubscription{}
 		if err := json.Unmarshal(subscriptions, &item.CurrentSubscriptions); err != nil {
 			return out, err

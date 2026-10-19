@@ -63,11 +63,11 @@ FROM role r`, kind, safeViews).Scan(&safe)
 	if kind == "read" {
 		for _, v := range safeViews {
 			var granted bool
-			if err := p.QueryRow(ctx, `SELECT (CASE WHEN c.relname='platform_admin_customers_v1' THEN
+			if err := p.QueryRow(ctx, `SELECT (CASE WHEN c.relname IN ('platform_admin_customers_v1','platform_admin_feedback_v1','platform_admin_survey_eligible_v1') THEN
     -- Migration 76: the reader sees the masked forms only, never the raw email or phone columns.
     NOT has_table_privilege(current_user,c.oid,'SELECT')
     AND has_column_privilege(current_user,c.oid,'user_id','SELECT') AND has_column_privilege(current_user,c.oid,'email_masked','SELECT')
-    AND has_column_privilege(current_user,c.oid,'phone_masked','SELECT') AND has_column_privilege(current_user,c.oid,'email_hash','SELECT')
+    AND has_column_privilege(current_user,c.oid,'phone_masked','SELECT')
     AND NOT has_column_privilege(current_user,c.oid,'email','SELECT') AND NOT has_column_privilege(current_user,c.oid,'phone_e164','SELECT')
   ELSE has_table_privilege(current_user,c.oid,'SELECT') END)
 AND c.relkind='v' AND coalesce('security_barrier=true'=ANY(c.reloptions),false)

@@ -97,7 +97,8 @@ func TestFeedbackRestrictedReaderCannotReadRawSources(t *testing.T) {
 		}
 	}
 	for _, view := range []string{feedbackViewName, surveyViewName} {
-		if _, err := repo.read.Exec(ctx, "SELECT * FROM public."+view+" LIMIT 1"); err != nil {
+		// Migration 76: the reader has the masked contact columns, never the raw ones.
+		if _, err := repo.read.Exec(ctx, "SELECT user_id, full_name, email_masked, phone_masked FROM public."+view+" LIMIT 1"); err != nil {
 			t.Errorf("restricted reader cannot read safe view %s: %v", view, err)
 		}
 	}
@@ -135,10 +136,10 @@ func TestFeedbackEligibilityPostgresSemantics(t *testing.T) {
 
 	var message, email string
 	var phone *string
-	if err := repo.read.QueryRow(ctx, `SELECT message,email,phone_e164 FROM platform_admin_feedback_v1 WHERE user_id=$1`, eligible).Scan(&message, &email, &phone); err != nil {
+	if err := repo.read.QueryRow(ctx, `SELECT message,email_masked,phone_masked FROM platform_admin_feedback_v1 WHERE user_id=$1`, eligible).Scan(&message, &email, &phone); err != nil {
 		t.Fatal(err)
 	}
-	if message != "<script>alert(1)</script>" || email != "feedback-eligible@invalid.test" || phone == nil || *phone != "+84912345678" {
+	if message != "<script>alert(1)</script>" || email != *maskEmail("feedback-eligible@invalid.test") || phone == nil || *phone != *maskPhone("+84912345678") {
 		t.Fatalf("feedback projection changed authored/safe customer data: message=%q email=%q phone=%v", message, email, phone)
 	}
 
@@ -260,18 +261,18 @@ func TestSurveyContactProjectionIsChannelScopedAndPhoneVerified(t *testing.T) {
 		($3,'+84920000003',NULL,'opted_out','opted_in')`, emailOnly, phoneOnly, unverifiedPhone, verifiedAt)
 
 	var email, phone *string
-	if err := repo.read.QueryRow(ctx, `SELECT email,phone_e164 FROM platform_admin_survey_eligible_v1 WHERE user_id=$1 AND channel='email'`, emailOnly).Scan(&email, &phone); err != nil {
+	if err := repo.read.QueryRow(ctx, `SELECT email_masked,phone_masked FROM platform_admin_survey_eligible_v1 WHERE user_id=$1 AND channel='email'`, emailOnly).Scan(&email, &phone); err != nil {
 		t.Fatal(err)
 	}
-	if email == nil || *email != "survey-email-only@invalid.test" || phone != nil {
+	if email == nil || *email != *maskEmail("survey-email-only@invalid.test") || phone != nil {
 		t.Fatalf("email channel leaked non-consented phone: email=%v phone=%v", email, phone)
 	}
 
 	email, phone = nil, nil
-	if err := repo.read.QueryRow(ctx, `SELECT email,phone_e164 FROM platform_admin_survey_eligible_v1 WHERE user_id=$1 AND channel='phone'`, phoneOnly).Scan(&email, &phone); err != nil {
+	if err := repo.read.QueryRow(ctx, `SELECT email_masked,phone_masked FROM platform_admin_survey_eligible_v1 WHERE user_id=$1 AND channel='phone'`, phoneOnly).Scan(&email, &phone); err != nil {
 		t.Fatal(err)
 	}
-	if email != nil || phone == nil || *phone != "+84920000002" {
+	if email != nil || phone == nil || *phone != *maskPhone("+84920000002") {
 		t.Fatalf("phone channel leaked non-consented email: email=%v phone=%v", email, phone)
 	}
 

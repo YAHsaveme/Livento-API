@@ -1,7 +1,10 @@
 -- Contact isolation. The restricted reader role never sees a raw email or phone: it reads masked
--- forms and an exact-match hash from the customer view, and the only door to a raw value is a
--- SECURITY DEFINER function that the audit login alone may call, and only while a fresh
--- 'authorized' disclosure evidence row for that exact customer and channel exists.
+-- forms (and an exact-match hash on the customer view) from the customer, feedback and survey views,
+-- and the only door to a raw value is a SECURITY DEFINER function that the audit login alone may
+-- call, and only while a fresh 'authorized' disclosure evidence row for that exact customer and
+-- channel exists. The audit login is the service's own trusted write path: it can append evidence,
+-- so this makes every raw read leave a row and keeps the reader out; it does not make the audit login
+-- an independent authority.
 SET LOCAL lock_timeout = '5s';
 DO $mig$
 DECLARE
@@ -21,6 +24,12 @@ BEGIN
     EXECUTE format('GRANT CREATE ON SCHEMA public TO %I', owner_role);
     EXECUTE format('SET ROLE %I', owner_role);
 
+    -- Same white space as Go's strings.TrimSpace, so the SQL masks and the email hash agree with the Go ones.
+    CREATE OR REPLACE FUNCTION public.platform_admin_trim(raw text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, public AS $f$
+        SELECT btrim(raw, E' \t\n\r\f\v\u0085                 　')
+    $f$;
+
     -- Same forms as maskEmail / maskPhone in contact_disclosure.go (a Go test pins the parity).
     CREATE OR REPLACE FUNCTION public.platform_admin_mask_email(raw text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, public AS $f$
@@ -35,7 +44,7 @@ BEGIN
             ELSE '***' END
         FROM (
             SELECT s, at, string_to_array(substr(s, at + 1), '.') AS labels
-            FROM (SELECT btrim(raw) AS s) b
+            FROM (SELECT public.platform_admin_trim(raw) AS s) b
             CROSS JOIN LATERAL (SELECT char_length(b.s) - strpos(reverse(b.s), '@') + 1 AS at) p
         ) t
     $f$;
@@ -45,7 +54,7 @@ BEGIN
             WHEN raw IS NULL OR d.digits = '' THEN NULL
             WHEN char_length(d.digits) >= 8 AND d.digits ~ '^[0-9]+$' THEN '+' || left(d.digits, 2) || '***' || right(d.digits, 2)
             ELSE '***' END
-        FROM (SELECT CASE WHEN btrim(raw) LIKE '+%' THEN substr(btrim(raw), 2) ELSE btrim(raw) END AS digits) d
+        FROM (SELECT CASE WHEN public.platform_admin_trim(raw) LIKE '+%' THEN substr(public.platform_admin_trim(raw), 2) ELSE public.platform_admin_trim(raw) END AS digits) d
     $f$;
 
     -- Existing columns keep their order; the privacy-safe forms are appended.
@@ -63,9 +72,48 @@ BEGIN
         (SELECT max(p.paid_at) FROM public.payment_orders p
             WHERE p.user_id=u.id AND p.status='paid' AND p.paid_at IS NOT NULL AND isfinite(p.paid_at) AND p.paid_at >= p.created_at AND p.amount_vnd >= 1000 AND p.currency='VND'),
         public.platform_admin_mask_email(u.email), public.platform_admin_mask_phone(c.phone_e164),
-        u.email <> '', c.phone_e164 IS NOT NULL,
-        CASE WHEN btrim(u.email) = '' THEN NULL ELSE encode(sha256(convert_to(lower(btrim(u.email)), 'UTF8')), 'hex') END
+        public.platform_admin_trim(u.email) <> '', c.phone_e164 IS NOT NULL,
+        CASE WHEN public.platform_admin_trim(u.email) = '' THEN NULL ELSE encode(sha256(convert_to(lower(public.platform_admin_trim(u.email)), 'UTF8')), 'hex') END
     FROM public.users u LEFT JOIN public.customer_contact_profiles c ON c.user_id=u.id;
+
+    -- The feedback and survey views read the customer view as their owner, so they carry the same
+    -- raw columns; the reader gets their masked forms instead.
+    CREATE OR REPLACE VIEW public.platform_admin_feedback_v1
+        (feedback_id, submitted_at, category, rating, message, allow_follow_up, status, source,
+         user_id, full_name, email, phone_e164, workspace_id, workspace_name, plan_summary,
+         email_masked, phone_masked)
+        WITH (security_barrier = true) AS
+    SELECT f.id, f.created_at, f.category, f.rating, f.message, f.allow_follow_up, f.status, f.source,
+        c.user_id, c.full_name, c.email, c.phone_e164,
+        f.tenant_id, m.workspace_name,
+        coalesce((
+            SELECT jsonb_agg(s.value)
+            FROM jsonb_array_elements(c.current_subscriptions) AS s(value)
+            WHERE s.value->>'tenant_id' = f.tenant_id::text
+        ), '[]'::jsonb),
+        c.email_masked, c.phone_masked
+    FROM public.customer_feedback f
+    JOIN public.platform_admin_customers_v1 c ON c.user_id = f.user_id
+    LEFT JOIN public.platform_admin_customer_memberships_v1 m
+        ON m.user_id = f.user_id AND m.tenant_id = f.tenant_id;
+
+    CREATE OR REPLACE VIEW public.platform_admin_survey_eligible_v1
+        (user_id, full_name, email, phone_e164, signup_at, consent_updated_at,
+         current_subscriptions, last_paid_at, channel, email_masked, phone_masked)
+        WITH (security_barrier = true) AS
+    SELECT c.user_id, c.full_name,
+        (CASE WHEN ch.channel = 'email' THEN c.email ELSE NULL END)::varchar(255),
+        (CASE WHEN ch.channel = 'phone' THEN c.phone_e164 ELSE NULL END)::text,
+        c.signup_at, c.consent_updated_at, c.current_subscriptions, c.last_paid_at, ch.channel,
+        (CASE WHEN ch.channel = 'email' THEN c.email_masked ELSE NULL END)::text,
+        (CASE WHEN ch.channel = 'phone' THEN c.phone_masked ELSE NULL END)::text
+    FROM public.platform_admin_customers_v1 c
+    CROSS JOIN LATERAL (VALUES ('email'::text), ('phone'::text)) AS ch(channel)
+    WHERE c.is_active AND (
+        (ch.channel = 'email' AND c.survey_email_consent = 'opted_in' AND nullif(public.platform_admin_trim(c.email), '') IS NOT NULL)
+        OR
+        (ch.channel = 'phone' AND c.survey_phone_consent = 'opted_in' AND c.phone_e164 IS NOT NULL AND c.phone_verified_at IS NOT NULL)
+    );
 
     CREATE OR REPLACE FUNCTION public.platform_admin_reveal_contact(p_disclosure uuid, p_customer uuid, p_field text) RETURNS text
     LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
@@ -76,23 +124,26 @@ BEGIN
         END IF;
         IF NOT EXISTS (SELECT 1 FROM public.platform_admin_contact_disclosure_audit a
             WHERE a.disclosure_id = p_disclosure AND a.customer_id = p_customer AND a.contact_field = p_field
-              AND a.outcome = 'authorized' AND a.recorded_at > clock_timestamp() - interval '2 minutes') THEN
+              AND a.outcome = 'authorized'
+              AND a.recorded_at <= clock_timestamp() AND a.recorded_at > clock_timestamp() - interval '2 minutes') THEN
             RAISE EXCEPTION 'contact reveal needs fresh authorized disclosure evidence' USING ERRCODE = '42501';
         END IF;
-        SELECT CASE p_field WHEN 'email' THEN nullif(btrim(c.email), '') ELSE c.phone_e164 END INTO v
+        SELECT CASE p_field WHEN 'email' THEN nullif(public.platform_admin_trim(c.email), '') ELSE c.phone_e164 END INTO v
         FROM public.platform_admin_customers_v1 c WHERE c.user_id = p_customer;
         RETURN v;
     END
     $f$;
-    REVOKE ALL ON FUNCTION public.platform_admin_mask_email(text), public.platform_admin_mask_phone(text), public.platform_admin_reveal_contact(uuid, uuid, text) FROM PUBLIC;
+    REVOKE ALL ON FUNCTION public.platform_admin_trim(text), public.platform_admin_mask_email(text), public.platform_admin_mask_phone(text), public.platform_admin_reveal_contact(uuid, uuid, text) FROM PUBLIC;
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.platform_admin_reveal_contact(uuid, uuid, text) TO %I', audit_role);
-    -- Function privileges are checked against the caller, not the view owner: the reader runs the two pure masks.
-    EXECUTE format('GRANT EXECUTE ON FUNCTION public.platform_admin_mask_email(text), public.platform_admin_mask_phone(text) TO %I', reader_role);
+    -- Function privileges are checked against the caller, not the view owner: the reader runs the pure helpers.
+    EXECUTE format('GRANT EXECUTE ON FUNCTION public.platform_admin_trim(text), public.platform_admin_mask_email(text), public.platform_admin_mask_phone(text) TO %I', reader_role);
 
-    -- The reader keeps every column except the two raw channels: revoke the whole-view grant, then
-    -- list the allowed columns.
-    EXECUTE format('REVOKE SELECT ON public.platform_admin_customers_v1 FROM %I', reader_role);
+    -- The reader keeps every column except the raw channels: revoke the whole-view grant, then list the
+    -- allowed columns.
+    EXECUTE format('REVOKE SELECT ON public.platform_admin_customers_v1, public.platform_admin_feedback_v1, public.platform_admin_survey_eligible_v1 FROM %I', reader_role);
     EXECUTE format('GRANT SELECT (user_id, full_name, is_active, signup_at, phone_verified_at, survey_email_consent, survey_phone_consent, consent_updated_at, current_subscriptions, last_paid_at, email_masked, phone_masked, has_email, has_phone, email_hash) ON public.platform_admin_customers_v1 TO %I', reader_role);
+    EXECUTE format('GRANT SELECT (feedback_id, submitted_at, category, rating, message, allow_follow_up, status, source, user_id, full_name, workspace_id, workspace_name, plan_summary, email_masked, phone_masked) ON public.platform_admin_feedback_v1 TO %I', reader_role);
+    EXECUTE format('GRANT SELECT (user_id, full_name, signup_at, consent_updated_at, current_subscriptions, last_paid_at, channel, email_masked, phone_masked) ON public.platform_admin_survey_eligible_v1 TO %I', reader_role);
     EXECUTE format('SET ROLE %I', migrator);
     EXECUTE format('REVOKE CREATE ON SCHEMA public FROM %I', owner_role);
     EXECUTE format('REVOKE %I FROM %I', owner_role, migrator);

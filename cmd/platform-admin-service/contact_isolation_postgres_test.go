@@ -34,6 +34,12 @@ func TestContactIsolationPostgres(t *testing.T) {
 		`SELECT email FROM public.platform_admin_customers_v1`,
 		`SELECT phone_e164 FROM public.platform_admin_customers_v1`,
 		`SELECT c.* FROM public.platform_admin_customers_v1 c`,
+		`SELECT email FROM public.platform_admin_feedback_v1`,
+		`SELECT phone_e164 FROM public.platform_admin_feedback_v1`,
+		`SELECT email FROM public.platform_admin_survey_eligible_v1`,
+		`SELECT phone_e164 FROM public.platform_admin_survey_eligible_v1`,
+		`SELECT f.* FROM public.platform_admin_feedback_v1 f`,
+		`SELECT s.* FROM public.platform_admin_survey_eligible_v1 s`,
 		`SELECT public.platform_admin_reveal_contact(gen_random_uuid(), gen_random_uuid(), 'email')`,
 	} {
 		if _, err := repo.read.Exec(ctx, sql); err == nil {
@@ -62,7 +68,7 @@ func TestContactIsolationPostgres(t *testing.T) {
 	if err := repo.read.QueryRow(ctx, `SELECT public.platform_admin_mask_email(NULL) IS NULL AND public.platform_admin_mask_phone(NULL) IS NULL`).Scan(&nullsStayNull); err != nil || !nullsStayNull {
 		t.Fatalf("a missing contact must stay NULL, not '***': %v", err)
 	}
-	for _, raw := range []string{"", "  ", "a@b", "ab@cd", "a@b.c", "x@y.", "@a.b", "abc@", "plain", "me@sub.example.co.uk", "é@ü.example", " pad@mail.test ", "a@@b.cc"} {
+	for _, raw := range []string{"", "  ", "a@b", "ab@cd", "a@b.c", "x@y.", "@a.b", "abc@", "plain", "me@sub.example.co.uk", "é@ü.example", " pad@mail.test ", "a@@b.cc", "\talice@example.com\t", " a@b.cc　", " x@y.zz\n"} {
 		var got *string
 		if err := repo.read.QueryRow(ctx, `SELECT public.platform_admin_mask_email($1)`, raw).Scan(&got); err != nil {
 			t.Fatal(err)
@@ -72,7 +78,7 @@ func TestContactIsolationPostgres(t *testing.T) {
 			t.Fatalf("mask_email(%q): sql=%v go=%v", raw, deref(got), deref(want))
 		}
 	}
-	for _, raw := range []string{"", "+", "+84901234567", "84901234567", "+1234567", "+12345678", "abc12345678", "+84 901 234 567", " +84901234567 "} {
+	for _, raw := range []string{"", "+", "+84901234567", "84901234567", "+1234567", "+12345678", "abc12345678", "+84 901 234 567", " +84901234567 ", "\t+84901234567\t", " +84901234567 "} {
 		var got *string
 		if err := repo.read.QueryRow(ctx, `SELECT public.platform_admin_mask_phone($1)`, raw).Scan(&got); err != nil {
 			t.Fatal(err)

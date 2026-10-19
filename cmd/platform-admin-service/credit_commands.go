@@ -473,17 +473,24 @@ func (c *usageClient) Grant(ctx context.Context, g grantRequest) (int, bool, err
 	if readErr != nil {
 		return resp.StatusCode, false, fmt.Errorf("credit grant reply: %w", readErr)
 	}
+	type grantReply struct {
+		Replayed  *bool  `json:"replayed"`
+		BalanceMS *int64 `json:"balance_ms"`
+	}
 	var reply struct {
-		Replayed bool `json:"replayed"`
-		Data     struct {
-			Replayed bool `json:"replayed"`
-		} `json:"data"`
+		grantReply
+		Data grantReply `json:"data"`
 	}
-	// A 200 that is not the usage-service JSON (proxy page, truncated body) proves no ledger grant.
-	if err := json.Unmarshal(data, &reply); err != nil {
-		return resp.StatusCode, false, fmt.Errorf("credit grant reply: %w", err)
+	// A 200 that is not the usage-service grant answer (proxy page, error JSON, `{}`) proves no ledger grant.
+	err = json.Unmarshal(data, &reply)
+	got := reply.grantReply
+	if got.Replayed == nil {
+		got = reply.Data
 	}
-	return resp.StatusCode, reply.Replayed || reply.Data.Replayed, nil
+	if err != nil || got.Replayed == nil || got.BalanceMS == nil {
+		return resp.StatusCode, false, errors.New("credit grant reply is not a grant answer")
+	}
+	return resp.StatusCode, *got.Replayed, nil
 }
 
 func (c *usageClient) TenantSummary(ctx context.Context, tenantID string) (creditSummary, error) {

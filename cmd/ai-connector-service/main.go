@@ -213,6 +213,7 @@ func main() {
 
 	webhookHandler := aihttp.NewAIWebhookHandler(webhookReceiver, logger)
 	runtimeHandler := aihttp.NewAIRuntimeHandler(runtimeControlUsecase, runtimeAvatarUsecase, runtimeCatalogPreparer)
+	runtimeHandler.SetAvatarCatalog(usecase.NewAvatarCatalogUsecase(aiRuntimeRepo))
 	runtimeHandler.SetMerchantPreparation(merchantPreparation)
 	liveAvatarHandler := aihttp.NewLiveAvatarHandler(liveAvatarUsecase)
 	ttsVoiceProfileHandler := aihttp.NewTTSVoiceProfileHandler(

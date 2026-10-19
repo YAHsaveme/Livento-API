@@ -67,6 +67,7 @@ type AIRuntimeControlOptions struct {
 type aiRuntimeControlUsecase struct {
 	sessions        domain.AIRuntimeSessionRepository
 	avatars         domain.AIRuntimeAvatarRepository
+	avatarCatalog   domain.AvatarCatalogRepository
 	provider        AIRuntimeProviderClient
 	clock           func() time.Time
 	observer        RuntimeSessionObserver
@@ -99,9 +100,11 @@ func NewAIRuntimeControlUsecase(
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	catalog, _ := avatars.(domain.AvatarCatalogRepository)
 	return &aiRuntimeControlUsecase{
 		sessions:        sessions,
 		avatars:         avatars,
+		avatarCatalog:   catalog,
 		provider:        provider,
 		clock:           opts.Clock,
 		observer:        opts.Observer,
@@ -325,21 +328,32 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	for _, spec := range memberSpecs {
 		avatarID := ""
 		mappingID := ""
-		if spec.Avatar != nil {
+		// A catalog-linked host config is the authoritative per-session
+		// provider identity. Do not also send the legacy Runtime avatar id,
+		// whose allowlist/default semantics could override the catalog choice.
+		if spec.Avatar != nil && spec.AvatarCatalog == nil {
 			avatarID = spec.Avatar.RuntimeAvatarID
 			mappingID = spec.Avatar.ID
 		}
 		var started AIRuntimeProviderSessionStart
 		var startErr error
+		catalogStart := catalogRuntimeStart(spec.AvatarCatalog)
 		if p0Execution {
 			starter := u.runtime().(interface {
 				StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
 			})
-			started, startErr = starter.StartRuntimeExecution(ctx, avatarID, isSandbox, executioncontract.Identity{
-				TenantID: tenantID, BusinessSessionID: streamSessionID, Generation: record.ID,
-			}, rescue)
+			identity := executioncontract.Identity{TenantID: tenantID, BusinessSessionID: streamSessionID, Generation: record.ID}
+			if catalogStarter, ok := u.runtime().(RuntimeAvatarCatalogStartClient); ok && catalogStart != nil {
+				started, startErr = catalogStarter.StartRuntimeExecutionWithAvatarCatalog(ctx, avatarID, isSandbox, identity, rescue, *catalogStart)
+			} else {
+				started, startErr = starter.StartRuntimeExecution(ctx, avatarID, isSandbox, identity, rescue)
+			}
 		} else {
-			started, startErr = u.runtime().StartRuntimeSession(ctx, avatarID, isSandbox)
+			if catalogStarter, ok := u.runtime().(RuntimeAvatarCatalogStartClient); ok && catalogStart != nil {
+				started, startErr = catalogStarter.StartRuntimeSessionWithAvatarCatalog(ctx, avatarID, isSandbox, *catalogStart)
+			} else {
+				started, startErr = u.runtime().StartRuntimeSession(ctx, avatarID, isSandbox)
+			}
 		}
 		if startErr != nil {
 			u.compensateRuntimeMembers(startedMembers, streamSessionID)

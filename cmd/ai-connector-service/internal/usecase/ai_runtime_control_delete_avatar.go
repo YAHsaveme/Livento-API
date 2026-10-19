@@ -33,11 +33,15 @@ func (u *aiRuntimeAvatarUsecase) RegenerateIdle(ctx context.Context, tenantID, a
 
 func hashRuntimeStartRequest(streamSessionID string, isSandbox bool, members []runtimeMemberStartSpec) (string, error) {
 	type hashMember struct {
-		AIHostID       string `json:"ai_host_id"`
-		AIHostConfigID string `json:"ai_host_config_id"`
-		AvatarID       string `json:"avatar_id,omitempty"`
-		Role           string `json:"role"`
-		Position       int    `json:"position"`
+		AIHostID       string  `json:"ai_host_id"`
+		AIHostConfigID string  `json:"ai_host_config_id"`
+		AvatarID       string  `json:"avatar_id,omitempty"`
+		CatalogID      string  `json:"avatar_catalog_id,omitempty"`
+		ProviderRef    string  `json:"avatar_catalog_provider_ref,omitempty"`
+		VoiceID        string  `json:"avatar_catalog_voice_id,omitempty"`
+		TTSTempo       float64 `json:"avatar_catalog_tts_tempo,omitempty"`
+		Role           string  `json:"role"`
+		Position       int     `json:"position"`
 	}
 	cast := make([]hashMember, 0, len(members))
 	for _, member := range members {
@@ -45,9 +49,18 @@ func hashRuntimeStartRequest(streamSessionID string, isSandbox bool, members []r
 		if member.Avatar != nil {
 			avatarID = member.Avatar.ID
 		}
+		catalogID, providerRef, voiceID := "", "", ""
+		ttsTempo := float64(0)
+		if member.AvatarCatalog != nil {
+			catalogID = member.AvatarCatalog.ID
+			providerRef = member.AvatarCatalog.ProviderRef
+			voiceID = member.AvatarCatalog.VoiceID
+			ttsTempo = member.AvatarCatalog.TTSTempo
+		}
 		cast = append(cast, hashMember{
 			AIHostID: member.Cast.AIHostID, AIHostConfigID: member.Cast.AIHostConfigID,
-			AvatarID: avatarID, Role: member.Cast.Role, Position: member.Cast.Position,
+			AvatarID: avatarID, CatalogID: catalogID, ProviderRef: providerRef, VoiceID: voiceID, TTSTempo: ttsTempo,
+			Role: member.Cast.Role, Position: member.Cast.Position,
 		})
 	}
 	payload, err := json.Marshal(struct {

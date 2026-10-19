@@ -185,6 +185,35 @@ type AIRuntimeAvatarRepository interface {
 	DeleteRuntimeAvatar(ctx context.Context, tenantID, avatarID string, deletedAt time.Time) error
 }
 
+// AvatarCatalog is a platform-owned, ready-to-use Runtime identity. It is not
+// tenant data; a tenant only references it through an AI host configuration.
+type AvatarCatalog struct {
+	ID           string  `json:"id"`
+	Slug         string  `json:"slug"`
+	DisplayName  string  `json:"display_name"`
+	Gender       string  `json:"gender"`
+	Language     string  `json:"language"`
+	ThumbnailURL string  `json:"thumbnail_url,omitempty"`
+	Kind         string  `json:"kind"`
+	ProviderRef  string  `json:"-"`
+	VoiceID      string  `json:"voice_id"`
+	TTSTempo     float64 `json:"tts_tempo"`
+	SampleLine   string  `json:"sample_line"`
+	Tier         string  `json:"tier"`
+	Status       string  `json:"status"`
+	SortOrder    int     `json:"sort_order"`
+	MinPlanCode  string  `json:"min_plan_code,omitempty"`
+}
+
+type AvatarCatalogRepository interface {
+	GetAvatarCatalogForHostConfig(ctx context.Context, tenantID, aiHostConfigID string) (*AvatarCatalog, error)
+	ListEligibleActiveAvatarCatalog(ctx context.Context, tenantID string) ([]*AvatarCatalog, error)
+}
+
+type AvatarCatalogUsecase interface {
+	ListActive(ctx context.Context, tenantID string) ([]*AvatarCatalog, error)
+}
+
 type AIRuntimeProduct struct {
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`

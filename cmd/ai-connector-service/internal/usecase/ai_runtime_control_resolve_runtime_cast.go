@@ -80,10 +80,18 @@ func (u *aiRuntimeControlUsecase) resolveRuntimeCast(
 			if avatar.Status != domain.AIRuntimeAvatarStatusReady {
 				return nil, fmt.Errorf("%w: every selected cast avatar must be ready", domain.ErrAIRuntimeInvalidTransition)
 			}
-		} else if len(ordered) > 1 {
-			return nil, fmt.Errorf("%w: every multi-KOL cast member needs a ready runtime avatar", domain.ErrAIRuntimeInvalidTransition)
 		}
-		memberSpecs = append(memberSpecs, runtimeMemberStartSpec{Cast: member, Avatar: avatar})
+		var catalog *domain.AvatarCatalog
+		if u.avatarCatalog != nil {
+			catalog, err = u.avatarCatalog.GetAvatarCatalogForHostConfig(ctx, tenantID, member.AIHostConfigID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if avatar == nil && catalog == nil && len(ordered) > 1 {
+			return nil, fmt.Errorf("%w: every multi-KOL cast member needs a ready runtime avatar or catalog avatar", domain.ErrAIRuntimeInvalidTransition)
+		}
+		memberSpecs = append(memberSpecs, runtimeMemberStartSpec{Cast: member, Avatar: avatar, AvatarCatalog: catalog})
 	}
 	if primaryCount != 1 {
 		return nil, fmt.Errorf("%w: AI runtime cast requires exactly one primary member", domain.ErrValidation)

@@ -407,7 +407,7 @@ trap cleanup EXIT
   printf 'KICK_CLIENT_SECRET=%s\n' "${kick_client_secret}"
   printf 'KICK_WEBHOOK_SECRET=%s\n' "${kick_webhook_secret}"
   printf 'CUSTOM_PLATFORM_WEBHOOK_SECRET=%s\n' "${custom_platform_webhook_secret}"
-  printf 'SMTP_HOST=\nSMTP_PORT=587\nSMTP_USER=\nSMTP_PASS=\nSMTP_SENDER=\n'
+  printf 'SMTP_HOST=\nSMTP_PORT=587\nSMTP_USER=\nSMTP_PASS=\nSMTP_SENDER=\nSMTP_REPLY_TO=\n'
   printf 'SUPPORT_NOTIFICATION_EMAIL=\nSUPPORT_AI_API_URL=\nSUPPORT_AI_API_KEY=\nSUPPORT_AI_MODEL=\n'
   printf 'MOMO_ENDPOINT=\nMOMO_PARTNER_CODE=\nMOMO_ACCESS_KEY=\nMOMO_SECRET_KEY=\n'
 } > "${temp_path}"

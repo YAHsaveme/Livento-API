@@ -63,6 +63,7 @@ type SMTPConfig struct {
 	Username string
 	Password string
 	Sender   string
+	ReplyTo  string
 }
 
 type TikTokOAuthConfig struct {
@@ -320,6 +321,7 @@ func LoadSMTPConfig() SMTPConfig {
 		Username: GetEnv("SMTP_USER", ""),
 		Password: GetEnv("SMTP_PASS", ""),
 		Sender:   GetEnv("SMTP_SENDER", "noreply@livento.com"),
+		ReplyTo:  GetEnv("SMTP_REPLY_TO", ""),
 	}
 }
 

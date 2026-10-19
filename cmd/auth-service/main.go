@@ -90,7 +90,8 @@ func main() {
 	}
 
 	smtpCfg := config.LoadSMTPConfig()
-	mailerSvc := mailer.NewSMTPMailer(smtpCfg.Host, smtpCfg.Port, smtpCfg.Username, smtpCfg.Password, smtpCfg.Sender)
+	mailerSvc := mailer.NewSMTPMailer(smtpCfg.Host, smtpCfg.Port, smtpCfg.Username, smtpCfg.Password, smtpCfg.Sender,
+		mailer.WithReplyTo(smtpCfg.ReplyTo))
 
 	authUsecase := usecase.NewAuthUsecase(authRepo, tokenRepo, jwtCfg, oauth2Cfg, mailerSvc)
 

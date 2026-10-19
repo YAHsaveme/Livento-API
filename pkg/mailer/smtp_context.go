@@ -61,6 +61,9 @@ func (m *smtpMailer) SendEmailContext(ctx context.Context, to []string, subject 
 	if err != nil {
 		return errors.New("failed to send email: invalid sender address")
 	}
+	if _, err := m.replyToAddress(); err != nil {
+		return fmt.Errorf("failed to send email: %w", err)
+	}
 	plain, _ := ctx.Value(plainTextKey{}).(string)
 	msg := m.multipartMessage(to, subject, body, plain)
 	if id, _ := ctx.Value(messageIDKey{}).(string); id != "" {

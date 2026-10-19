@@ -9,7 +9,7 @@ import (
 
 // Recent payment orders, newest first, for the operator question "who paid, and is anything stuck". Only
 // facts already exposed by the reviewed views: no provider reference, checkout URL or grant key, and the
-// customer appears only in masked form.
+// customer appears only as a masked email: no customer id, so analytics-only operators cannot correlate orders by person.
 
 var (
 	revenueOrderStatuses = map[string]bool{"": true, "paid": true, "pending": true, "failed": true, "cancelled": true, "expired": true}
@@ -30,7 +30,6 @@ type AdminRevenueOrder struct {
 	PaidAfterExpiry   bool       `json:"paid_after_expiry"`
 	MerchantID        string     `json:"merchant_id"`
 	WorkspaceName     *string    `json:"workspace_name"`
-	CustomerID        string     `json:"customer_id"`
 	CustomerEmail     *string    `json:"customer_email_masked"`
 }
 
@@ -66,7 +65,6 @@ func adminRevenueOrders(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminR
 	rows, err := tx.Query(ctx, `SELECT r.order_id::text, r.created_at, r.paid_at, r.status, r.amount_vnd::double precision, r.currency, r.provider,
  r.plan_code, r.product_kind, r.credit_grant_status, r.paid_after_expiry, r.merchant_id::text,
  (SELECT m.workspace_name FROM public.platform_admin_customer_memberships_v1 m WHERE m.user_id=r.user_id AND m.tenant_id=r.merchant_id LIMIT 1),
- r.user_id::text,
  (SELECT c.email_masked FROM public.platform_admin_customers_v1 c WHERE c.user_id=r.user_id)`+revenueOrdersBase+`
  ORDER BY r.created_at DESC, r.order_id DESC LIMIT $5 OFFSET $6`, q.From, q.To, q.OrderStatus, q.CreditGrant, q.Limit, q.Offset)
 	if err != nil {
@@ -76,7 +74,7 @@ func adminRevenueOrders(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminR
 	for rows.Next() {
 		var o AdminRevenueOrder
 		if err := rows.Scan(&o.OrderID, &o.CreatedAt, &o.PaidAt, &o.Status, &o.AmountVND, &o.Currency, &o.Provider, &o.PlanCode, &o.ProductKind,
-			&o.CreditGrantStatus, &o.PaidAfterExpiry, &o.MerchantID, &o.WorkspaceName, &o.CustomerID, &o.CustomerEmail); err != nil {
+			&o.CreditGrantStatus, &o.PaidAfterExpiry, &o.MerchantID, &o.WorkspaceName, &o.CustomerEmail); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, o)

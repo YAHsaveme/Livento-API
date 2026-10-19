@@ -68,6 +68,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/RevenueOrders'}
         '400': {description: 'Unknown/repeated/empty query key, invalid filter, or bounds exceeded'}
+        '503': {description: Audit or read model unavailable; nothing is returned}
         '401': {description: Missing/invalid operator authorization}
         '403': {description: Merchant token or disallowed operator claims}
         '404': {description: Disabled or unsupported method}
@@ -474,7 +475,7 @@ components:
         revenue_vnd: {type: number, minimum: 0}
     RevenueOrder:
       type: object
-      required: [order_id, created_at, paid_at, status, amount_vnd, currency, provider, plan_code, product_kind, credit_grant_status, paid_after_expiry, merchant_id, workspace_name, customer_id, customer_email_masked]
+      required: [order_id, created_at, paid_at, status, amount_vnd, currency, provider, plan_code, product_kind, credit_grant_status, paid_after_expiry, merchant_id, workspace_name, customer_email_masked]
       properties:
         order_id: {type: string, format: uuid}
         created_at: {type: string, format: date-time}
@@ -489,7 +490,6 @@ components:
         paid_after_expiry: {type: boolean}
         merchant_id: {type: string, format: uuid}
         workspace_name: {type: string, nullable: true}
-        customer_id: {type: string, format: uuid}
         customer_email_masked: {type: string, nullable: true}
     RevenueOrders:
       type: object

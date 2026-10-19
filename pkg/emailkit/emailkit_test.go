@@ -1,6 +1,7 @@
 package emailkit
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,24 @@ func TestSendUsesMultipartWhenAvailableAndHTMLOtherwise(t *testing.T) {
 	plain := &recordingMailer{}
 	if err := Send(plain, []string{"a@example.test"}, "s", sample(), b); err != nil || plain.html == "" {
 		t.Fatalf("html fallback: %+v %v", plain, err)
+	}
+}
+
+// Every email ends with its own short reference, so the footer is never identical to an earlier message and Gmail does
+// not fold it behind the "..." (trimmed content) button.
+func TestEveryMessageEndsWithADifferentReferenceInHTMLAndText(t *testing.T) {
+	b := NewBrand("")
+	h1, t1 := sample().Render(b)
+	h2, t2 := sample().Render(b)
+	re := regexp.MustCompile(`Mã tham chiếu: ([0-9A-F]{8})`)
+	m1, m2 := re.FindStringSubmatch(h1), re.FindStringSubmatch(h2)
+	if m1 == nil || m2 == nil || m1[1] == m2[1] {
+		t.Fatalf("two renders must carry two different references: %v %v", m1, m2)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(t1), "Mã tham chiếu: "+m1[1]) || !strings.Contains(t2, m2[1]) {
+		t.Fatalf("the reference is the last line of the text alternative:\n%s", t1)
+	}
+	if !strings.Contains(h1, m1[1]+`</td></tr></table></td></tr></table></body></html>`) {
+		t.Fatal("the reference is the last thing of the HTML footer")
 	}
 }

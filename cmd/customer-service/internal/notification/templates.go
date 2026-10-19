@@ -231,7 +231,7 @@ func timeText(payload map[string]any, key string) string {
 	if err != nil {
 		return value // already a human string; passing it through is better than inventing a date
 	}
-	return parsed.In(vietnamLocation()).Format("15:04 ngày 02/01/2006 (MST)")
+	return parsed.In(vietnamLocation()).Format("15:04 ngày 02/01/2006")
 }
 
 func vietnamLocation() *time.Location {

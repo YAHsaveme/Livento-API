@@ -167,7 +167,7 @@ func (m Message) Render(b Brand) (htmlBody, textBody string) {
 	if strings.TrimSpace(m.Preheader) != "" {
 		pre = `<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent;mso-hide:all;">` + esc(m.Preheader) + `</div>`
 	}
-	footer := esc(companyName) + ` · Dự án ` + esc(productName) + `<br>` + esc(companyAddress) + `<br>Điện thoại: ` + esc(companyPhone) +
+	footer := esc(companyName) + ` · ` + esc(productName) + `<br>` + esc(companyAddress) + `<br>Điện thoại: ` + esc(companyPhone) +
 		` · <a href="` + esc(b.WebURL) + `" style="color:` + colorMuted + `;text-decoration:underline;">` + esc(strings.TrimPrefix(b.WebURL, "https://")) + `</a>`
 
 	htmlBody = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
@@ -191,6 +191,6 @@ func (m Message) Render(b Brand) (htmlBody, textBody string) {
 	if strings.TrimSpace(m.Note) != "" {
 		t.WriteString(m.Note + "\n\n")
 	}
-	t.WriteString("--\n" + companyName + " · Dự án " + productName + "\n" + companyAddress + "\nĐiện thoại: " + companyPhone + "\n" + b.WebURL + "\nĐây là email hệ thống tự động, vui lòng không trả lời.\n")
+	t.WriteString("--\n" + companyName + " · " + productName + "\n" + companyAddress + "\nĐiện thoại: " + companyPhone + "\n" + b.WebURL + "\nĐây là email hệ thống tự động, vui lòng không trả lời.\n")
 	return htmlBody, t.String()
 }

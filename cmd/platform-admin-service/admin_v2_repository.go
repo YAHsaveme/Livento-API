@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -67,10 +68,18 @@ const customerClassificationFilter = ` AND (
 const workspaceCustomerFilter = customerIdentityFilter + `
  AND ($5='' OR EXISTS(SELECT 1 FROM jsonb_array_elements(c.current_subscriptions) s WHERE s->>'tenant_id'=w.merchant_id::text AND s->>'plan_code'=$5 AND s->>'status'='active')) `
 
+// dropControl removes every control character (the packing delimiter included) from a typed search.
+func dropControl(r rune) rune {
+	if unicode.IsControl(r) {
+		return -1
+	}
+	return r
+}
+
 func customerArgs(q businessQuery) []any {
 	search := ""
 	// The delimiter and blank input can never reach the packed argument: a blank search is no search at all.
-	if term := strings.TrimSpace(strings.ReplaceAll(q.Search, "\x01", "")); term != "" {
+	if term := strings.TrimSpace(strings.Map(dropControl, q.Search)); term != "" {
 		// Name search is a pattern over the name; the email part is matched inside the database by a boolean
 		// function (the reader cannot read addresses). Both travel in one argument, split on \x01.
 		search = businessSearchPattern(term) + "\x01" + term

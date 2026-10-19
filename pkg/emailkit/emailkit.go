@@ -6,6 +6,8 @@
 package emailkit
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"html"
 	"net/url"
 	"os"
@@ -97,6 +99,17 @@ type callout string
 
 func esc(s string) string { return html.EscapeString(s) }
 
+// newRef returns the short reference printed as the very last line of every message. It is different in every email, so
+// Gmail does not see a footer identical to an earlier message of the same conversation and fold it behind its "..."
+// button ("trimmed content"); it also gives the customer something to quote to support. A variable so tests can pin it.
+var newRef = func() string {
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return "00000000"
+	}
+	return strings.ToUpper(hex.EncodeToString(b))
+}
+
 func (p paragraph) html() string {
 	return `<p style="margin:0 0 16px 0;font-size:15px;line-height:1.65;color:` + colorBody + `;">` + esc(string(p)) + `</p>`
 }
@@ -147,6 +160,7 @@ func (m Message) Render(b Brand) (htmlBody, textBody string) {
 	if b.WebURL == "" {
 		b = NewBrand("")
 	}
+	ref := newRef()
 	var body, plain strings.Builder
 	for _, block := range m.Blocks {
 		body.WriteString(block.html())
@@ -182,7 +196,7 @@ func (m Message) Render(b Brand) (htmlBody, textBody string) {
 		`<tr><td style="padding:18px 32px 8px 32px;"><h1 style="margin:0 0 16px 0;font-size:22px;line-height:1.3;color:` + colorInk + `;">` + esc(m.Title) + `</h1>` +
 		body.String() + button + note + `</td></tr>` +
 		`<tr><td style="padding:18px 32px 26px 32px;border-top:1px solid ` + colorLine + `;font-size:12px;line-height:1.7;color:` + colorMuted + `;">` + footer +
-		`<br>Đây là email hệ thống tự động, vui lòng không trả lời.</td></tr></table></td></tr></table></body></html>`
+		`<br>Đây là email hệ thống tự động, vui lòng không trả lời.<br>Mã tham chiếu: ` + esc(ref) + `</td></tr></table></td></tr></table></body></html>`
 
 	var t strings.Builder
 	t.WriteString(strings.ToUpper(productName) + "\n" + m.Title + "\n\n")
@@ -191,6 +205,6 @@ func (m Message) Render(b Brand) (htmlBody, textBody string) {
 	if strings.TrimSpace(m.Note) != "" {
 		t.WriteString(m.Note + "\n\n")
 	}
-	t.WriteString("--\n" + companyName + " · " + productName + "\n" + companyAddress + "\nĐiện thoại: " + companyPhone + "\n" + b.WebURL + "\nĐây là email hệ thống tự động, vui lòng không trả lời.\n")
+	t.WriteString("--\n" + companyName + " · " + productName + "\n" + companyAddress + "\nĐiện thoại: " + companyPhone + "\n" + b.WebURL + "\nĐây là email hệ thống tự động, vui lòng không trả lời.\nMã tham chiếu: " + ref + "\n")
 	return htmlBody, t.String()
 }

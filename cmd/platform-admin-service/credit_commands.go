@@ -442,7 +442,9 @@ type usageClient struct {
 
 func newUsageClient(baseURL, secret string) *usageClient {
 	return &usageClient{baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), secret: strings.TrimSpace(secret),
-		client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			// The internal secret never goes through an environment proxy (HTTPS_PROXY).
+			Transport: &http.Transport{Proxy: nil}}}
 }
 
 func (c *usageClient) Grant(ctx context.Context, g grantRequest) (int, bool, error) {
@@ -464,18 +466,31 @@ func (c *usageClient) Grant(ctx context.Context, g grantRequest) (int, bool, err
 		return 0, false, fmt.Errorf("credit grant request: %w", err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, false, nil
 	}
-	var reply struct {
-		Replayed bool `json:"replayed"`
-		Data     struct {
-			Replayed bool `json:"replayed"`
-		} `json:"data"`
+	if readErr != nil {
+		return resp.StatusCode, false, fmt.Errorf("credit grant reply: %w", readErr)
 	}
-	_ = json.Unmarshal(data, &reply)
-	return resp.StatusCode, reply.Replayed || reply.Data.Replayed, nil
+	type grantReply struct {
+		Replayed  *bool  `json:"replayed"`
+		BalanceMS *int64 `json:"balance_ms"`
+	}
+	var reply struct {
+		grantReply
+		Data grantReply `json:"data"`
+	}
+	// A 200 that is not the usage-service grant answer (proxy page, error JSON, `{}`) proves no ledger grant.
+	err = json.Unmarshal(data, &reply)
+	got := reply.grantReply
+	if got.Replayed == nil {
+		got = reply.Data
+	}
+	if err != nil || got.Replayed == nil || got.BalanceMS == nil {
+		return resp.StatusCode, false, errors.New("credit grant reply is not a grant answer")
+	}
+	return resp.StatusCode, *got.Replayed, nil
 }
 
 func (c *usageClient) TenantSummary(ctx context.Context, tenantID string) (creditSummary, error) {

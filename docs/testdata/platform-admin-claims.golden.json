@@ -7,6 +7,7 @@
   "exp": 1791245100,
   "nbf": 1791244800,
   "iat": 1791244800,
+  "jti": "<random-uuid-v4>",
   "token_type": "platform_admin",
   "user_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   "email": "",

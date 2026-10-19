@@ -211,6 +211,7 @@ func buildRouter(
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "service": "analytics-service", "consumer_enabled": cfg.KafkaEnabled, "topics": cfg.NormalizedTopics()})
 	})
 	if handler != nil {
+		handler.RegisterPlatformAdminRoutes(r, os.Getenv("LIVENTO_PLATFORM_ADMIN_ANALYTICS_INTERNAL_SECRET"))
 		r.Route("/api/v1/workspaces/{tenantID}/analytics", func(r chi.Router) {
 			r.Use(pkgmiddleware.Auth(pkgconfig.LoadJWTConfig()))
 			r.Use(pkgmiddleware.WorkspaceContext)

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
+	"github.com/livento/livento/cmd/auth-service/internal/accountstate"
 	deliveryhttp "github.com/livento/livento/cmd/auth-service/internal/delivery/http"
 	"github.com/livento/livento/cmd/auth-service/internal/repository"
 	"github.com/livento/livento/cmd/auth-service/internal/usecase"
@@ -117,6 +118,7 @@ func main() {
 	})
 
 	// Mount auth routes (with their specific local middleware) under /auth or root
+	accountstate.Register(r, dbPool)
 	// Since NewAuthHandler registers directly on the given router, we can wrap it in a group if needed
 	// For now, it registers on root
 	deliveryhttp.NewAuthHandler(

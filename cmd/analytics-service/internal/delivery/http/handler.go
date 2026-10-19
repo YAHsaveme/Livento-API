@@ -66,6 +66,13 @@ func (h *Handler) webTrafficReport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if values, present := r.URL.Query()["bucket"]; present {
+		if len(values) != 1 || values[0] == "" {
+			h.writeResult(w, nil, domain.ErrInvalidQuery)
+			return
+		}
+		period.Bucket = values[0]
+	}
 	result, err := h.webTraffic.Report(r.Context(), tenantID, period)
 	h.writeResult(w, result, err)
 }

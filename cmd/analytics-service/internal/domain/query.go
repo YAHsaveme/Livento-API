@@ -11,6 +11,8 @@ var ErrInvalidQuery = errors.New("invalid analytics query")
 type TimeRange struct {
 	From time.Time
 	To   time.Time
+	// Bucket is used only by web traffic reports; empty preserves the day default.
+	Bucket string
 }
 
 type Overview struct {

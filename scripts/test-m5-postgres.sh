@@ -25,8 +25,11 @@ for migration in migrations/*.up.sql; do
   psqlq -d livento_m5_verify < "$migration"
 done
 # 000059 must survive a down/up cycle (development rollback path) and stay additive.
+# 000075 (platform admin) puts a view and a policy on email_outbox, so it is rolled back first and re-applied last.
+psqlq -d livento_m5_verify < migrations/000075_platform_admin_latest_operations.down.sql
 psqlq -d livento_m5_verify < migrations/000059_email_outbox.down.sql
 psqlq -d livento_m5_verify < migrations/000059_email_outbox.up.sql
+psqlq -d livento_m5_verify < migrations/000075_platform_admin_latest_operations.up.sql
 export LIVENTO_M5_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_m5_verify?sslmode=disable"
 # The settlement suite shares the database and must keep passing: the real queue writer now sits behind
 # the same port it exercises.
@@ -51,5 +54,6 @@ for t in TestPostgresBalanceNoticeLowThenExhaustedOncePerDay TestPostgresBalance
   TestPostgresGoLiveCheckMatchesTheLeaseAvailability; do
   grep -q "^--- PASS: $t " "$log"
 done
-if grep -q -- '--- SKIP:' "$log"; then echo 'M5 proof must not skip tests' >&2; exit 1; fi
+# TestM4SupportPostgres* and TestTask3ProfileRepositoryPostgres* need the 028 database and is proven by test-platform-admin-postgres.sh.
+if grep -- '--- SKIP:' "$log" | grep -qvE 'TestM4SupportPostgres|TestTask3ProfileRepositoryPostgres'; then echo 'M5 proof must not skip tests' >&2; exit 1; fi
 echo 'PASS: real PostgreSQL email outbox - idempotent enqueue, SKIP LOCKED claim, lease recovery, stale-worker fence, cancellation, retention, tenant-scoped recipients, transactional write'

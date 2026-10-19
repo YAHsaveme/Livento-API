@@ -108,6 +108,23 @@ func TestContactIsolationPostgres(t *testing.T) {
 	if err != nil || !ok || value != email {
 		t.Fatalf("reveal with evidence: %q %v %v", value, ok, err)
 	}
+	// Evidence dated in the future is refused (the audit login can choose recorded_at).
+	future := uuid.NewString()
+	if _, err := admin.Exec(ctx, `INSERT INTO public.platform_admin_contact_disclosure_audit
+(disclosure_id,operator_subject_id,session_jti,customer_id,contact_field,purpose,outcome,recorded_at)
+VALUES ($1,$2,$3,$4,'email','customer_support','authorized',now()+interval '1 hour')`, future, uuid.NewString(), uuid.NewString(), user); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.CustomerContact(ctx, future, user, "email"); err == nil {
+		t.Fatal("future-dated evidence revealed a value")
+	}
+	// No other role holds EXECUTE on the reveal function.
+	var holders []string
+	if err := admin.QueryRow(ctx, `SELECT coalesce(array_agg(DISTINCT r.rolname ORDER BY r.rolname), '{}')
+FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) acl JOIN pg_roles r ON r.oid=acl.grantee
+WHERE p.oid='public.platform_admin_reveal_contact(uuid,uuid,text)'::regprocedure`).Scan(&holders); err != nil || len(holders) != 2 {
+		t.Fatalf("reveal function ACL holders: %v (%v)", holders, err)
+	}
 }
 
 func deref(s *string) string {

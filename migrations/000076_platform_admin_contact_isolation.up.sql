@@ -13,6 +13,8 @@ DECLARE
     reader_role text := 'platform_admin_read_' || suffix;
     audit_role text := 'platform_admin_audit_' || suffix;
     migrator text := current_user;
+    fn text;
+    acl_role text;
 BEGIN
     IF (SELECT count(*) FROM pg_roles WHERE rolname IN (owner_role, reader_role, audit_role)
         AND NOT (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)) <> 3 THEN
@@ -134,6 +136,18 @@ BEGIN
     END
     $f$;
     REVOKE ALL ON FUNCTION public.platform_admin_trim(text), public.platform_admin_mask_email(text), public.platform_admin_mask_phone(text), public.platform_admin_reveal_contact(uuid, uuid, text) FROM PUBLIC;
+    -- Creator default privileges or earlier grants must not leave any other role with EXECUTE either.
+    FOR fn IN SELECT unnest(ARRAY['public.platform_admin_trim(text)', 'public.platform_admin_mask_email(text)',
+                                  'public.platform_admin_mask_phone(text)', 'public.platform_admin_reveal_contact(uuid,uuid,text)']) LOOP
+        FOR acl_role IN
+            SELECT DISTINCT r.rolname
+            FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) acl
+            JOIN pg_roles r ON r.oid = acl.grantee
+            WHERE p.oid = to_regprocedure(fn) AND acl.grantee <> owner_role::regrole
+        LOOP
+            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I', fn, acl_role);
+        END LOOP;
+    END LOOP;
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.platform_admin_reveal_contact(uuid, uuid, text) TO %I', audit_role);
     -- Function privileges are checked against the caller, not the view owner: the reader runs the pure helpers.
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.platform_admin_trim(text), public.platform_admin_mask_email(text), public.platform_admin_mask_phone(text) TO %I', reader_role);

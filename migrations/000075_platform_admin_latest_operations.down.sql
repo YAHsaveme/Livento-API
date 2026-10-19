@@ -15,7 +15,7 @@ BEGIN
     EXECUTE format('GRANT CREATE ON SCHEMA public TO %I', owner_role);
     EXECUTE format('SET ROLE %I', owner_role);
     DROP VIEW IF EXISTS public.platform_admin_email_outbox_v1, public.platform_admin_revenue_v1;
-    -- Restore the exact 000061 revenue projection and its reader-only ACL.
+    -- Restore the exact 000062 revenue projection and its reader-only ACL.
     CREATE VIEW public.platform_admin_revenue_v1 (order_id, user_id, merchant_id, plan_id, plan_code, status, amount_vnd, currency, created_at, paid_at) WITH (security_barrier = true) AS
     SELECT o.id, o.user_id, o.tenant_id, o.plan_id, s.code, o.status, o.amount_vnd, o.currency, o.created_at, o.paid_at
     FROM public.payment_orders o JOIN public.service_plans s ON s.id=o.plan_id;

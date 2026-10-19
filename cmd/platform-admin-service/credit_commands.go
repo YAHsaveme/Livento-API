@@ -442,7 +442,9 @@ type usageClient struct {
 
 func newUsageClient(baseURL, secret string) *usageClient {
 	return &usageClient{baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), secret: strings.TrimSpace(secret),
-		client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		client: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			// The internal secret never goes through an environment proxy (HTTPS_PROXY).
+			Transport: &http.Transport{Proxy: nil}}}
 }
 
 func (c *usageClient) Grant(ctx context.Context, g grantRequest) (int, bool, error) {
@@ -464,9 +466,12 @@ func (c *usageClient) Grant(ctx context.Context, g grantRequest) (int, bool, err
 		return 0, false, fmt.Errorf("credit grant request: %w", err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, false, nil
+	}
+	if readErr != nil {
+		return resp.StatusCode, false, fmt.Errorf("credit grant reply: %w", readErr)
 	}
 	var reply struct {
 		Replayed bool `json:"replayed"`
@@ -474,7 +479,10 @@ func (c *usageClient) Grant(ctx context.Context, g grantRequest) (int, bool, err
 			Replayed bool `json:"replayed"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal(data, &reply)
+	// A 200 that is not the usage-service JSON (proxy page, truncated body) proves no ledger grant.
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return resp.StatusCode, false, fmt.Errorf("credit grant reply: %w", err)
+	}
 	return resp.StatusCode, reply.Replayed || reply.Data.Replayed, nil
 }
 

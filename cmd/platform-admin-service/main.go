@@ -292,6 +292,9 @@ func issueToken(c adminConfig, subject string, ttl time.Duration, now time.Time)
 // issueCLIToken registers the session through the restricted audit role, so a
 // CLI-minted token is revocable exactly like a login token.
 func issueCLIToken(ctx context.Context, c adminConfig, subject string, ttl time.Duration, now time.Time) (string, error) {
+	if !c.Enabled {
+		return "", errors.New("platform administration is disabled")
+	}
 	if _, _, err := issueSessionToken(c, subject, ttl, now); err != nil {
 		return "", err
 	}

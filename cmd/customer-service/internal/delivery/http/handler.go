@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/httprate"
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/cmd/customer-service/internal/usecase"
+	"github.com/livento/livento/pkg/admincommand"
 	"github.com/livento/livento/pkg/config"
 	"github.com/livento/livento/pkg/middleware"
 	"github.com/livento/livento/pkg/response"
@@ -55,6 +56,8 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 
 	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
 	router.With(h.requireInternal).Post("/internal/v1/payments/orders/{orderID}/retry-credit", h.RetryCreditGrant)
+	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/workspaces/{tenantID}/business-profile", h.changeBusinessProfile)
+	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/support-cases/{caseID}/commands", h.supportCaseCommand)
 }
 
 // RetryCreditGrant resumes a parked Live Credit grant with the order's frozen key and payload.

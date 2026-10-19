@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // The decoded payload of a token from the real issuer (header/signature and key
@@ -27,6 +29,18 @@ func TestPlatformAdminClaimsGolden(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// jti is a fresh random session id per token: assert its shape, then pin a
+	// placeholder so the rest of the claim set stays byte-for-byte golden.
+	var claims struct {
+		JTI string `json:"jti"`
+	}
+	if e := json.Unmarshal(payload, &claims); e != nil {
+		t.Fatal(e)
+	}
+	if id, e := uuid.Parse(claims.JTI); e != nil || id.String() != claims.JTI || id.Version() != 4 {
+		t.Fatalf("jti must be a random UUID session id: %q", claims.JTI)
+	}
+	payload = bytes.Replace(payload, []byte(`"jti":"`+claims.JTI+`"`), []byte(`"jti":"<random-uuid-v4>"`), 1)
 	var out bytes.Buffer
 	if e := json.Indent(&out, payload, "", "  "); e != nil {
 		t.Fatal(e)

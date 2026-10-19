@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -23,6 +24,8 @@ const maxWebTrafficBatchSize = 20
 var (
 	webTrafficTargetPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,120}$`)
 	webTrafficHostPattern   = regexp.MustCompile(`^[a-z0-9.-]{1,253}$`)
+	webTrafficUTMPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,99}$`)
+	webTrafficPhonePattern  = regexp.MustCompile(`(?:[0-9][ ._-]?){7,}`)
 )
 
 type WebTrafficService struct {
@@ -92,6 +95,14 @@ func (s *WebTrafficService) Report(ctx context.Context, tenantID string, period 
 	if s.repository == nil || strings.TrimSpace(tenantID) == "" || s.siteID == "" || period.From.IsZero() || period.To.IsZero() || !period.From.Before(period.To) {
 		return domain.WebTrafficReport{}, domain.ErrInvalidQuery
 	}
+	if period.Bucket == "" {
+		period.Bucket = "day"
+	}
+	switch period.Bucket {
+	case "day", "week", "month", "year":
+	default:
+		return domain.WebTrafficReport{}, domain.ErrInvalidQuery
+	}
 	queryCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	report, err := s.repository.WebTrafficReport(queryCtx, strings.TrimSpace(tenantID), s.siteID, period)
@@ -102,9 +113,14 @@ func (s *WebTrafficService) Report(ctx context.Context, tenantID string, period 
 	report.To = period.To
 	report.SiteID = s.siteID
 	report.Source = "first_party_consent"
+	report.TimeZone, report.Bucket = "Asia/Ho_Chi_Minh", period.Bucket
 	report.Summary.AverageViewsPerSession = finiteMetric(report.Summary.AverageViewsPerSession)
 	report.Summary.AverageClicksPerSession = finiteMetric(report.Summary.AverageClicksPerSession)
-	report.Summary.AverageSessionsPerVisitor = finiteMetric(report.Summary.AverageSessionsPerVisitor)
+	report.Summary.AverageSessionsPerVisitor = nil
+	if report.Summary.UniqueVisitors > 0 {
+		ratio := float64(report.Summary.Sessions) / float64(report.Summary.UniqueVisitors)
+		report.Summary.AverageSessionsPerVisitor = &ratio
+	}
 	report.Summary.EngagementRate = finiteMetric(report.Summary.EngagementRate)
 	if report.Points == nil {
 		report.Points = []domain.WebTrafficPoint{}
@@ -119,6 +135,11 @@ func (s *WebTrafficService) Report(ctx context.Context, tenantID string, period 
 		report.Frequency = []domain.WebTrafficFrequencyBucket{}
 	}
 	return report, nil
+}
+
+// PlatformWebsiteReport uses only the configured website, never caller tenant/site hints.
+func (s *WebTrafficService) PlatformWebsiteReport(ctx context.Context, period domain.TimeRange) (domain.WebTrafficReport, error) {
+	return s.Report(ctx, s.tenantID, period)
 }
 
 func (s *WebTrafficService) normalizeEvent(input domain.WebTrafficInputEvent, visitorHash string, now time.Time, offset uint64) (domain.WebTrafficEvent, error) {
@@ -157,12 +178,38 @@ func (s *WebTrafficService) normalizeEvent(input domain.WebTrafficInputEvent, vi
 	if occurredAt.IsZero() || occurredAt.Before(now.Add(-24*time.Hour)) || occurredAt.After(now.Add(5*time.Minute)) {
 		return domain.WebTrafficEvent{}, fmt.Errorf("%w: occurred_at is outside the accepted window", domain.ErrInvalidWebTraffic)
 	}
+	utmSource, err := normalizeTrafficUTM(input.UTMSource, true)
+	if err != nil {
+		return domain.WebTrafficEvent{}, err
+	}
+	utmMedium, err := normalizeTrafficUTM(input.UTMMedium, true)
+	if err != nil {
+		return domain.WebTrafficEvent{}, err
+	}
+	utmCampaign, err := normalizeTrafficUTM(input.UTMCampaign, false)
+	if err != nil {
+		return domain.WebTrafficEvent{}, err
+	}
 	return domain.WebTrafficEvent{
 		TenantID: s.tenantID, SiteID: s.siteID, EventID: eventID, EventType: eventType,
 		VisitorIDHash: visitorHash, SessionID: sessionID, Path: path, TargetKey: targetKey,
 		ReferrerHost: referrerHost, DeviceClass: deviceClass, OccurredAt: occurredAt,
+		UTMSource: utmSource, UTMMedium: utmMedium, UTMCampaign: utmCampaign,
 		ReceivedAt: now, IngestionVersion: uint64(now.UnixNano()) + offset,
 	}, nil
+}
+
+// UTM values are bounded campaign labels, never URLs, contacts, query strings,
+// encoded payloads, IP addresses or account links. Never echo rejected values into errors.
+func normalizeTrafficUTM(value string, lower bool) (string, error) {
+	value = strings.TrimSpace(value)
+	if value != "" && (net.ParseIP(value) != nil || !webTrafficUTMPattern.MatchString(value) || webTrafficPhonePattern.MatchString(value)) {
+		return "", fmt.Errorf("%w: UTM must be a campaign label of at most 100 ASCII characters", domain.ErrInvalidWebTraffic)
+	}
+	if lower {
+		value = strings.ToLower(value)
+	}
+	return value, nil
 }
 
 func (s *WebTrafficService) hashVisitor(visitorToken string) string {

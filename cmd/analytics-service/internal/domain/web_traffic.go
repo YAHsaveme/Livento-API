@@ -15,6 +15,9 @@ type WebTrafficInputEvent struct {
 	Path         string    `json:"path"`
 	TargetKey    string    `json:"target_key,omitempty"`
 	ReferrerHost string    `json:"referrer_host,omitempty"`
+	UTMSource    string    `json:"utm_source,omitempty"`
+	UTMMedium    string    `json:"utm_medium,omitempty"`
+	UTMCampaign  string    `json:"utm_campaign,omitempty"`
 	DeviceClass  string    `json:"device_class"`
 	OccurredAt   time.Time `json:"occurred_at"`
 }
@@ -33,6 +36,9 @@ type WebTrafficEvent struct {
 	Path             string
 	TargetKey        string
 	ReferrerHost     string
+	UTMSource        string `json:"utm_source,omitempty"`
+	UTMMedium        string `json:"utm_medium,omitempty"`
+	UTMCampaign      string `json:"utm_campaign,omitempty"`
 	DeviceClass      string
 	OccurredAt       time.Time
 	ReceivedAt       time.Time
@@ -40,16 +46,16 @@ type WebTrafficEvent struct {
 }
 
 type WebTrafficSummary struct {
-	PageViews                 uint64  `json:"page_views"`
-	Sessions                  uint64  `json:"sessions"`
-	UniqueVisitors            uint64  `json:"unique_visitors"`
-	Clicks                    uint64  `json:"clicks"`
-	EngagedSessions           uint64  `json:"engaged_sessions"`
-	ReturningVisitors         uint64  `json:"returning_visitors"`
-	AverageViewsPerSession    float64 `json:"average_views_per_session"`
-	AverageClicksPerSession   float64 `json:"average_clicks_per_session"`
-	AverageSessionsPerVisitor float64 `json:"average_sessions_per_visitor"`
-	EngagementRate            float64 `json:"engagement_rate"`
+	PageViews                 uint64   `json:"page_views"`
+	Sessions                  uint64   `json:"sessions"`
+	UniqueVisitors            uint64   `json:"unique_visitors"`
+	Clicks                    uint64   `json:"clicks"`
+	EngagedSessions           uint64   `json:"engaged_sessions"`
+	ReturningVisitors         uint64   `json:"returning_visitors"`
+	AverageViewsPerSession    float64  `json:"average_views_per_session"`
+	AverageClicksPerSession   float64  `json:"average_clicks_per_session"`
+	AverageSessionsPerVisitor *float64 `json:"average_sessions_per_visitor"`
+	EngagementRate            float64  `json:"engagement_rate"`
 }
 
 type WebTrafficPoint struct {
@@ -74,6 +80,8 @@ type WebTrafficFrequencyBucket struct {
 }
 
 type WebTrafficReport struct {
+	TimeZone   string                      `json:"time_zone"`
+	Bucket     string                      `json:"bucket"`
 	From       time.Time                   `json:"from"`
 	To         time.Time                   `json:"to"`
 	SiteID     string                      `json:"site_id"`

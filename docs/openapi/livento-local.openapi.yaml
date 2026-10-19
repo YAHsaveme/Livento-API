@@ -3391,6 +3391,10 @@ paths:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/AnalyticsFrom"
         - $ref: "#/components/parameters/AnalyticsTo"
+        - name: bucket
+          in: query
+          description: HCM business buckets; weeks begin Monday. Filters are half-open instants and the first label may precede from.
+          schema: {type: string, enum: [day, week, month, year], default: day}
       responses:
         "200":
           description: Visitor, session, page view, click, engagement, frequency và breakdown
@@ -3399,8 +3403,79 @@ paths:
               schema: { $ref: "#/components/schemas/APIWebTrafficReport" }
         "400": { description: Khoảng thời gian không hợp lệ }
         "403": { description: Không có quyền truy cập workspace }
+  /internal/v1/platform-admin/analytics/web:
+    get:
+      tags: [Analytics]
+      summary: Internal Platform Admin report for the configured website
+      operationId: getInternalPlatformAdminWebsiteAnalytics
+      description: >-
+        Service-to-service operation on analytics-service (port 8009). Uses only
+        the configured website tenant/site; caller tenant_id/site_id hints are
+        ignored and cannot retarget the report. Explicit singular nonempty
+        from/to/bucket are required. Range is half-open [from,to), from < to,
+        at most 366 elapsed days or the tighter configured analytics limit.
+        Asia/Ho_Chi_Minh labels; weeks start Monday. No Studio/account identity
+        join. Missing heartbeat/calendar/ranking/cohort evidence remains
+        unknown or unavailable with a reason; metric values are null when
+        unmeasured. Measured visitor/session zeroes remain numeric; frequency
+        is null when the visitor denominator is zero.
+      security:
+        - platformAdminAnalyticsSecret: []
+      x-max-range-days: 366
+      x-singular-query: true
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: Inclusive RFC3339 instant, normalized to UTC. Exactly one nonempty value.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: Exclusive RFC3339 instant, normalized to UTC. Exactly one nonempty value; strictly after from.
+          schema: { type: string, format: date-time }
+        - name: bucket
+          in: query
+          required: true
+          description: Exactly one nonempty calendar bucket; the first label may precede from.
+          schema: { type: string, enum: [day, week, month, year] }
+      responses:
+        "200":
+          description: Consented website visitor/session report in a success envelope
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InternalPlatformWebsiteEnvelope" }
+        "400":
+          description: INVALID_ANALYTICS_QUERY; missing, repeated, empty, malformed, inverted or over-limit bounds/bucket
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InternalPlatformWebsiteError" }
+        "401":
+          description: ANALYTICS_FORBIDDEN; missing or incorrect dedicated header, or invalid/unconfigured server secret (fail closed)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InternalPlatformWebsiteError" }
+        "500":
+          description: ANALYTICS_QUERY_FAILED; source query failed, no substituted metrics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InternalPlatformWebsiteError" }
+        "503":
+          description: WEBSITE_PRODUCER_UNAVAILABLE; website service is not configured
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InternalPlatformWebsiteError" }
 components:
   securitySchemes:
+    platformAdminAnalyticsSecret:
+      type: apiKey
+      in: header
+      name: X-Livento-Platform-Admin-Secret
+      description: >-
+        Dedicated shared service secret configured by
+        LIVENTO_PLATFORM_ADMIN_ANALYTICS_INTERNAL_SECRET. At least 32 bytes,
+        no surrounding whitespace; constant-time comparison. Bearer/workspace
+        JWTs and X-Livento-Internal-Secret do not authorize this operation.
     bearerAuth:
       type: http
       scheme: bearer
@@ -4586,6 +4661,18 @@ components:
           type: string
           maxLength: 253
           pattern: "^[a-z0-9.-]+$"
+        utm_source:
+          type: string
+          maxLength: 100
+          description: Trimmed campaign label; lowercase. ASCII letters/digits/spaces/underscore/dot/hyphen only; starts with a letter or digit. Empty/missing is unattributed. URLs, encoded values, contacts and phone-like digit sequences are rejected. No content/term/touch/account-link fields.
+        utm_medium:
+          type: string
+          maxLength: 100
+          description: Same campaign-label policy as utm_source; trimmed and lowercase.
+        utm_campaign:
+          type: string
+          maxLength: 100
+          description: Same campaign-label policy as utm_source; trimmed with case preserved. Never supply personal data.
         device_class: { type: string, enum: [mobile, tablet, desktop] }
         occurred_at: { type: string, format: date-time }
     WebTrafficBatch:
@@ -4610,7 +4697,7 @@ components:
         returning_visitors: { type: integer, format: int64, minimum: 0 }
         average_views_per_session: { type: number, minimum: 0 }
         average_clicks_per_session: { type: number, minimum: 0 }
-        average_sessions_per_visitor: { type: number, minimum: 0 }
+        average_sessions_per_visitor: { type: number, nullable: true, minimum: 0, description: 'Null when unique_visitors is zero; otherwise sessions / unique_visitors.' }
         engagement_rate: { type: number, minimum: 0, maximum: 100 }
     WebTrafficPoint:
       type: object
@@ -4638,8 +4725,10 @@ components:
         visitors: { type: integer, format: int64, minimum: 0 }
     WebTrafficReport:
       type: object
-      required: [from, to, site_id, source, summary, points, top_pages, top_targets, frequency]
+      required: [from, to, site_id, source, time_zone, bucket, summary, points, top_pages, top_targets, frequency]
       properties:
+        time_zone: {type: string, enum: [Asia/Ho_Chi_Minh]}
+        bucket: {type: string, enum: [day, week, month, year]}
         from: { type: string, format: date-time }
         to: { type: string, format: date-time }
         site_id: { type: string }
@@ -4681,6 +4770,99 @@ components:
         - type: object
           properties:
             data: { $ref: "#/components/schemas/AnalyticsCostReport" }
+    InternalPlatformWebsiteEnvelope:
+      type: object
+      additionalProperties: false
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data: { $ref: "#/components/schemas/InternalPlatformWebsiteReport" }
+    InternalPlatformWebsiteReport:
+      type: object
+      additionalProperties: false
+      required: [time_zone, bucket, summary, series]
+      properties:
+        time_zone: { type: string, enum: [Asia/Ho_Chi_Minh] }
+        bucket: { type: string, enum: [day, week, month, year] }
+        summary: { $ref: "#/components/schemas/InternalPlatformWebsiteSummary" }
+        series: { $ref: "#/components/schemas/InternalPlatformWebsiteSeries" }
+    InternalPlatformWebsiteSummary:
+      type: object
+      additionalProperties: false
+      required: [surface, population, from, to, now, users, sessions, sessions_per_user, average_engaged_seconds, active_now, active_30m, dau, wau, mau, top_routes, top_features, retention_d7]
+      description: >-
+        users counts consented_visitor_ids; sessions counts website_sessions;
+        sessions_per_user is sessions/consented_visitor_id. DAU/WAU/MAU are
+        unmeasured, never Studio/workspace/account totals. No active/duration
+        producer exists here. Rankings and retention are unavailable.
+      properties:
+        surface: { type: string, enum: [website] }
+        population: { type: string, enum: [consented_visitor_ids] }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        now: { type: string, format: date-time }
+        users: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        sessions: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        sessions_per_user: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        average_engaged_seconds: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        active_now: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        active_30m: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        dau: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        wau: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        mau: { $ref: "#/components/schemas/InternalPlatformWebsiteMetric" }
+        top_routes: { $ref: "#/components/schemas/InternalPlatformWebsiteUnavailable" }
+        top_features: { $ref: "#/components/schemas/InternalPlatformWebsiteUnavailable" }
+        retention_d7: { $ref: "#/components/schemas/InternalPlatformWebsiteUnavailable" }
+    InternalPlatformWebsiteMetric:
+      type: object
+      additionalProperties: false
+      required: [availability, value]
+      description: Available requires a nonnegative value; unknown requires null and a reason. Optional source/population describe measured website units only.
+      properties:
+        availability: { type: string, enum: [available, unknown] }
+        value: { type: number, minimum: 0, nullable: true }
+        reason: { type: string }
+        source: { type: string, enum: [first_party_consent] }
+        population: { type: string, enum: [consented_visitor_ids, website_sessions, sessions/consented_visitor_id] }
+    InternalPlatformWebsiteUnavailable:
+      type: object
+      additionalProperties: false
+      required: [availability, reason]
+      properties:
+        availability: { type: string, enum: [unavailable] }
+        reason: { type: string }
+    InternalPlatformWebsiteSeries:
+      type: object
+      additionalProperties: false
+      required: [availability, bucket, points]
+      properties:
+        availability: { type: string, enum: [available] }
+        bucket: { type: string, enum: [day, week, month, year] }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/InternalPlatformWebsitePoint" }
+    InternalPlatformWebsitePoint:
+      type: object
+      additionalProperties: false
+      required: [timestamp, users, sessions, events]
+      properties:
+        timestamp: { type: string, format: date-time }
+        users: { type: integer, minimum: 0, description: Distinct consented website visitors in this bucket }
+        sessions: { type: integer, minimum: 0, description: Distinct website sessions in this bucket }
+        events: { type: integer, minimum: 0, description: Page views plus clicks }
+    InternalPlatformWebsiteError:
+      type: object
+      additionalProperties: false
+      required: [success, error]
+      properties:
+        success: { type: boolean, enum: [false] }
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code: { type: string, enum: [INVALID_ANALYTICS_QUERY, ANALYTICS_FORBIDDEN, ANALYTICS_QUERY_FAILED, WEBSITE_PRODUCER_UNAVAILABLE, JSON_ENCODING_FAILED] }
+            message: { type: string }
     APIEnvelope:
       type: object
       properties:

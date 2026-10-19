@@ -261,14 +261,14 @@ func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *doma
 		INSERT INTO payment_orders
 			(tenant_id, user_id, plan_id, provider, provider_order_id, idempotency_key,
 			 amount_vnd, currency, status, expires_at,
-			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id)
+			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id, product_kind)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, 'VND', 'pending', $8,
 		        $9, NULLIF($10::int, 0), NULLIF($11::text, ''), NULLIF($12::text, ''),
-		        COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()))
+		        COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()), COALESCE(NULLIF($14::text, ''), 'plan'))
 		RETURNING id, currency, status, created_at, credit_grant_status`,
 		order.TenantID, order.UserID, order.PlanID, order.Provider, order.ProviderOrderID,
 		order.IdempotencyKey, order.AmountVND, order.ExpiresAt,
-		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID,
+		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID, order.ProductKind,
 	).Scan(&order.ID, &order.Currency, &order.Status, &order.CreatedAt, &order.CreditGrantStatus)
 }
 
@@ -317,7 +317,7 @@ const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.p
 	       po.credit_grant_ms, COALESCE(po.plan_catalog_version, 0), COALESCE(po.grant_key, ''),
 	       COALESCE(po.grant_reason, ''), po.credit_grant_status, po.credit_granted_at,
 	       po.settled_at, po.paid_after_expiry, COALESCE(po.provider_payment_link_id, ''),
-	       po.credit_grant_attempts, sp.name, sp.product_kind`
+	       po.credit_grant_attempts, sp.name, po.product_kind`
 
 func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 	var order domain.PaymentOrder

@@ -85,3 +85,36 @@ func TestATopupWithoutCreditIsRefusedByTheTable(t *testing.T) {
 		t.Fatal("a top-up that delivers no credit must be refused")
 	}
 }
+
+// What an order does is decided by the kind frozen on it at checkout, never by the live catalog row: reclassifying a
+// plan or a pack between checkout and the payment callback must not change what that order does to the subscription.
+func TestOrderKindIsFrozenAtCheckoutAndSurvivesCatalogEdits(t *testing.T) {
+	e := newSettleEnv(t)
+
+	// a top-up ordered, then the catalog row is turned into a plan before the payment arrives
+	topup := uuid.NewString()
+	e.exec(`INSERT INTO service_plans (id, code, name, amount_vnd, original_amount_vnd, billing_period_months, billing_period_unit, billing_period_count,
+	                                   is_active, checkout_enabled, live_credit_minutes, product_kind)
+	        VALUES ($1, $2, 'Nap', 540000, 540000, 0, 'day', 1, TRUE, TRUE, 30, 'topup')`, topup, "frz-"+topup[:8])
+	o := e.order(topup, "payos", "600000"+uuid.NewString()[:6], 540_000, 30, time.Now())
+	if o.ProductKind != "topup" {
+		t.Fatalf("the order freezes the kind of the product it was created for, got %q", o.ProductKind)
+	}
+	e.exec(`UPDATE service_plans SET product_kind = 'plan', live_credit_minutes = NULL WHERE id = $1`, topup)
+	r := e.apply(cb(o, "frz-1", 0))
+	if r.Order.ProductKind != "topup" {
+		t.Fatalf("settlement reads the frozen kind: %q", r.Order.ProductKind)
+	}
+	if _, _, found := e.subscription(); found {
+		t.Fatal("a top-up order must not create a subscription even if its catalog row was reclassified meanwhile")
+	}
+
+	// and the other way round: a plan order stays a plan order after the row is edited into a top-up
+	plan := e.plan("frozenplan", 999_000, intp(60))
+	po := e.order(plan, "payos", "610000"+uuid.NewString()[:6], 999_000, 60, time.Now())
+	e.exec(`UPDATE service_plans SET product_kind = 'topup' WHERE id = $1`, plan)
+	e.apply(cb(po, "frz-2", 0))
+	if planID, _, found := e.subscription(); !found || planID != plan {
+		t.Fatalf("a plan order still creates its subscription: %v %v", planID, found)
+	}
+}

@@ -13,6 +13,14 @@ ALTER TABLE service_plans
     -- a top-up that delivers no credit is meaningless: refuse it at the write
     ADD CONSTRAINT service_plans_topup_credit_check CHECK (product_kind <> 'topup' OR COALESCE(live_credit_minutes, 0) > 0);
 
+-- The kind is FROZEN on the order at checkout, like the credit: settlement decides "does this touch the subscription" from the
+-- order, never from the live catalog row, so editing a pack or a plan between checkout and payment cannot change what an
+-- order that was already created does. Every existing order is a 'plan' order.
+ALTER TABLE payment_orders
+    ADD COLUMN product_kind VARCHAR(16) NOT NULL DEFAULT 'plan';
+ALTER TABLE payment_orders
+    ADD CONSTRAINT payment_orders_product_kind_check CHECK (product_kind IN ('plan', 'topup'));
+
 -- Prices decided 2026-10-19 (see 023-prep/PRICING_DECISION_2026-10-18.md): a little above the bundled plans per minute so
 -- that buying a plan stays the better deal. billing_period_* are required by older checks and are not used for top-ups.
 INSERT INTO service_plans

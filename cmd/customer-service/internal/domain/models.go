@@ -154,7 +154,8 @@ type PaymentOrder struct {
 	ProviderPaymentLinkID string `json:"-"`
 	CreditGrantAttempts   int    `json:"-"`
 
-	// Read from the plan row, for the customer-facing messages (not part of the order).
+	// PlanName is read from the plan row for the customer-facing messages. ProductKind ("plan" or "topup") is FROZEN on the
+	// order at checkout: settlement decides from it whether the subscription is touched, never from the live catalog row.
 	PlanName    string `json:"-"`
 	ProductKind string `json:"-"`
 }

@@ -64,7 +64,7 @@ at the deadline but left the exchange running, which could also deliver the mess
 scheduled the retry). Every queued message carries `Message-ID: <outbox row id@sender domain>`, so a redelivery after an
 ambiguous failure has the SAME id and a mail client or server can treat it as the duplicate it is. Recipients must be plain
 addresses and a subject may not contain CR/LF (header injection is refused before any connection). The inline `SendEmail`
-used by the OTP and invitation mail is unchanged.
+used by the OTP and invitation mail has the same headers except that it also carries `Reply-To` when `SMTP_REPLY_TO` is set.
 
 ### A stale worker cannot lie about a result
 

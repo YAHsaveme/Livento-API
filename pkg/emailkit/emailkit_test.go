@@ -47,6 +47,9 @@ func TestRenderHasHTMLAndATextAlternativeWithTheSameFacts(t *testing.T) {
 			t.Errorf("text misses %q", want)
 		}
 	}
+	if !strings.Contains(html, "NOVA · Livento") || !strings.Contains(text, "NOVA · Livento") || strings.Contains(html+text, "Dự án") {
+		t.Errorf("the footer reads NOVA · Livento, without the word Dự án")
+	}
 	if strings.Contains(text, "<") || strings.Contains(text, "&nbsp;") {
 		t.Errorf("the text alternative must be plain text: %q", text)
 	}

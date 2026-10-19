@@ -208,3 +208,19 @@ func TestInquiryMailEscapesVisitorTextAndKeepsTheSubjectOnOneLine(t *testing.T) 
 		t.Fatalf("plain text alternative: %q", plain)
 	}
 }
+
+// The time is Vietnam time written the usual way, with no zone suffix such as "(+07)".
+func TestRenderTimesAreVietnamTimeWithoutAZoneSuffix(t *testing.T) {
+	_, body, plain, err := RenderMessage(domain.TemplatePaymentReceived, map[string]any{"paid_at": "2026-10-18T10:15:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string]string{"html": body, "text": plain} {
+		if !strings.Contains(got, "17:15 ngày 18/10/2026") {
+			t.Errorf("%s: want 17:15 ngày 18/10/2026", name)
+		}
+		if strings.Contains(got, "(+07)") || strings.Contains(got, "+07") {
+			t.Errorf("%s: no zone suffix expected", name)
+		}
+	}
+}

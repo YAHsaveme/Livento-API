@@ -30,7 +30,7 @@ var task3SourceGrants = map[string][]string{
 // is not an a2Grants table; its exact grant is asserted by
 // TestLatestOperationsPostgres and the 74 migration contract tests.
 var latestOperationsSourceGrants = map[string][]string{
-	"payment_orders": {"credit_grant_status", "last_reconciled_at", "paid_after_expiry", "provider", "settled_at"},
+	"payment_orders": {"credit_grant_status", "last_reconciled_at", "paid_after_expiry", "product_kind", "provider", "settled_at"},
 }
 
 // Owner grants migration 72 restates verbatim from earlier migrations; they

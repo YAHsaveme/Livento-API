@@ -12,7 +12,7 @@ if [ -z "${ERASURE_TEST_PSQL_URL:-}" ]; then
   container="livento-m8-verify-$(openssl rand -hex 6)"
   password=$(openssl rand -hex 24)
   image="${LIVENTO_M8_POSTGRES_IMAGE:-postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54}"
-  trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+  trap 'docker rm -fv "$container" >/dev/null 2>&1 || true' EXIT
   docker run -d --name "$container" -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=livento_m8_verify "$image" >/dev/null
   ready=false
   for _ in $(seq 1 60); do

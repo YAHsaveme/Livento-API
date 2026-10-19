@@ -55,7 +55,8 @@ AND NOT EXISTS (
     )
 )
 AND NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname='public' AND f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE')
-    AND NOT ($1='audit' AND f.oid=to_regprocedure('public.platform_admin_reveal_contact(uuid,uuid,text)')))
+    AND NOT (($1='audit' AND f.oid=to_regprocedure('public.platform_admin_reveal_contact(uuid,uuid,text)'))
+        OR ($1='read' AND f.oid=to_regprocedure('public.platform_admin_email_contains(uuid,text)'))))
 FROM role r`, kind, safeViews).Scan(&safe)
 	if err != nil || !safe {
 		return errors.New("platform administrator database role has unsafe privileges")

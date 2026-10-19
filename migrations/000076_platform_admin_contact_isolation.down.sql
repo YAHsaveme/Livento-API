@@ -14,6 +14,7 @@ BEGIN
     EXECUTE format('GRANT CREATE ON SCHEMA public TO %I', owner_role);
     EXECUTE format('SET ROLE %I', owner_role);
     DROP FUNCTION IF EXISTS public.platform_admin_reveal_contact(uuid, uuid, text);
+    DROP FUNCTION IF EXISTS public.platform_admin_email_contains(uuid, text);
     DROP VIEW IF EXISTS public.platform_admin_survey_eligible_v1;
     CREATE VIEW public.platform_admin_survey_eligible_v1
         (user_id, full_name, email, phone_e164, signup_at, consent_updated_at,

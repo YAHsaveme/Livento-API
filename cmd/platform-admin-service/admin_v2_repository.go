@@ -2,12 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -51,7 +50,7 @@ func (p *pgRepository) AdminAuditSecurity(c context.Context, q businessQuery) (A
 }
 
 const customerIdentityFilter = ` FROM public.platform_admin_customers_v1 c WHERE c.signup_at < $2
- AND ($3='' OR lower(btrim(coalesce(c.full_name,''))) LIKE split_part($3, E'\x01', 1) ESCAPE '\' OR c.email_hash = nullif(split_part($3, E'\x01', 2), ''))
+ AND ($3='' OR lower(btrim(coalesce(c.full_name,''))) LIKE split_part($3, E'\x01', 1) ESCAPE '\' OR public.platform_admin_email_contains(c.user_id, nullif(split_part($3, E'\x01', 2), '')))
  AND ($4='' OR c.is_active=($4='active')) `
 
 const customerFilter = customerIdentityFilter + `
@@ -69,20 +68,29 @@ const customerClassificationFilter = ` AND (
 const workspaceCustomerFilter = customerIdentityFilter + `
  AND ($5='' OR EXISTS(SELECT 1 FROM jsonb_array_elements(c.current_subscriptions) s WHERE s->>'tenant_id'=w.merchant_id::text AND s->>'plan_code'=$5 AND s->>'status'='active')) `
 
+// dropControl removes every control character (the packing delimiter included) from a typed search.
+func dropControl(r rune) rune {
+	if unicode.IsControl(r) {
+		return -1
+	}
+	return r
+}
+
 func customerArgs(q businessQuery) []any {
 	search := ""
-	if q.Search != "" {
-		// Name search is a pattern; a raw email is unreadable here, so an email matches exactly by hash.
-		// Both travel in one argument, split on \x01 in customerIdentityFilter.
-		sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(q.Search))))
-		search = businessSearchPattern(q.Search) + "\x01" + hex.EncodeToString(sum[:])
+	// The delimiter and blank input can never reach the packed argument: a blank search is no search at all.
+	if term := strings.TrimSpace(strings.Map(dropControl, q.Search)); term != "" {
+		// Name search is a pattern over the name; the email part is matched inside the database by a boolean
+		// function (the reader cannot read addresses). Both travel in one argument, split on \x01.
+		search = businessSearchPattern(term) + "\x01" + term
 	}
 	return []any{q.From, q.To, search, q.State, q.Plan}
 }
 func adminUsers(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminUsersResult, error) {
 	out := AdminUsersResult{Items: []AdminCustomer{}, Limit: q.Limit, Offset: q.Offset}
 	args := append(customerArgs(q), q.AccountKind, q.OrganizationKind, q.OperatingScale, q.CustomerID)
-	filter := customerFilter + customerClassificationFilter + ` AND (($9='' AND c.signup_at >= $1) OR c.user_id::text=$9)`
+	// A typed search looks through every customer who signed up before the window ends, not only the ones inside it.
+	filter := customerFilter + customerClassificationFilter + ` AND (($9='' AND ($3<>'' OR c.signup_at >= $1)) OR c.user_id::text=$9)`
 	err := tx.QueryRow(ctx, `SELECT count(*)`+filter, args...).Scan(&out.Total)
 	if err != nil {
 		return out, err
@@ -254,7 +262,7 @@ const revenuePlanFilter = ` AND ($3='' OR r.plan_code=$3) `
 const paidEvidence = ` r.status='paid' AND r.paid_at IS NOT NULL AND isfinite(r.paid_at) AND r.paid_at >= r.created_at AND r.amount_vnd>=1000 AND r.currency='VND' `
 
 func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenueResult, error) {
-	out := AdminRevenueResult{Window: window{q.From, q.To}, Series: []AdminRevenueBucket{}, ByPlan: []AdminRevenueGroup{}, ByMerchant: []AdminRevenueGroup{}, ByProvider: []AdminRevenueGroup{}, Limit: q.Limit, Offset: q.Offset, MRR: unknownValue("recurring billing semantics unverified"), ARR: unknownValue("recurring billing semantics unverified"), Refunds: unknownValue("refund producer unavailable")}
+	out := AdminRevenueResult{Window: window{q.From, q.To}, Series: []AdminRevenueBucket{}, ByPlan: []AdminRevenueGroup{}, ByMerchant: []AdminRevenueGroup{}, ByProvider: []AdminRevenueGroup{}, ByKind: []AdminRevenueGroup{}, Limit: q.Limit, Offset: q.Offset, MRR: unknownValue("recurring billing semantics unverified"), ARR: unknownValue("recurring billing semantics unverified"), Refunds: unknownValue("refund producer unavailable")}
 	out.Bucket, out.TimeZone, out.ObservedAt = q.Bucket, businessTimeZone, businessObservedAt(q)
 	out.StatusSemantics = "current_recorded_status_of_orders_created_in_window_not_historical_status_or_provider_attempts"
 	out.PreviousPeriod.Window = window{q.From.Add(-q.To.Sub(q.From)), q.From}
@@ -330,15 +338,16 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 	// The selected identifier is a constant from this fixed list, never caller input.
 	for _, group := range []struct {
 		column string
+		label  string
 		target *[]AdminRevenueGroup
-	}{{"r.plan_id", &out.ByPlan}, {"r.merchant_id", &out.ByMerchant}, {"r.provider", &out.ByProvider}} {
-		rows, err = tx.Query(ctx, `SELECT `+group.column+`::text,count(*),sum(r.amount_vnd)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 3 DESC,1 LIMIT $4 OFFSET $5`, append(args, q.Limit, q.Offset)...)
+	}{{"r.plan_id", "max(r.plan_code)", &out.ByPlan}, {"r.merchant_id", "NULL::text", &out.ByMerchant}, {"r.provider", "NULL::text", &out.ByProvider}, {"r.product_kind", "NULL::text", &out.ByKind}} {
+		rows, err = tx.Query(ctx, `SELECT `+group.column+`::text,count(*),sum(r.amount_vnd)::double precision,`+group.label+` FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 3 DESC,1 LIMIT $4 OFFSET $5`, append(args, q.Limit, q.Offset)...)
 		if err != nil {
 			return out, err
 		}
 		for rows.Next() {
 			var b AdminRevenueGroup
-			if err := rows.Scan(&b.ID, &b.PaidCount, &b.RevenueVND); err != nil {
+			if err := rows.Scan(&b.ID, &b.PaidCount, &b.RevenueVND, &b.Label); err != nil {
 				rows.Close()
 				return out, err
 			}

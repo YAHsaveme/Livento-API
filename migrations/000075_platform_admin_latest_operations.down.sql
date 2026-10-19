@@ -26,7 +26,7 @@ BEGIN
     EXECUTE format('SET ROLE %I', migrator);
     DROP POLICY IF EXISTS platform_admin_email_outbox_select ON public.email_outbox;
     EXECUTE format('REVOKE SELECT(status,created_at) ON public.email_outbox FROM %I', owner_role);
-    EXECUTE format('REVOKE SELECT (provider,credit_grant_status,settled_at,paid_after_expiry,last_reconciled_at) ON public.payment_orders FROM %I', owner_role);
+    EXECUTE format('REVOKE SELECT (provider,credit_grant_status,settled_at,paid_after_expiry,last_reconciled_at,product_kind) ON public.payment_orders FROM %I', owner_role);
     EXECUTE format('REVOKE CREATE ON SCHEMA public FROM %I', owner_role);
     EXECUTE format('REVOKE %I FROM %I', owner_role, migrator);
 END $mig$;

@@ -16,7 +16,7 @@ import (
 )
 
 var a2Columns = map[string]string{
-	"platform_admin_customers_v1":            "user_id, full_name, email, is_active, signup_at, phone_e164, phone_verified_at, survey_email_consent, survey_phone_consent, consent_updated_at, current_subscriptions, last_paid_at, email_masked, phone_masked, has_email, has_phone, email_hash",
+	"platform_admin_customers_v1":            "user_id, full_name, email, is_active, signup_at, phone_e164, phone_verified_at, survey_email_consent, survey_phone_consent, consent_updated_at, current_subscriptions, last_paid_at, email_masked, phone_masked, has_email, has_phone",
 	"platform_admin_customer_memberships_v1": "user_id, tenant_id, workspace_name, role, joined_at",
 	"platform_admin_revenue_v1":              "order_id, user_id, merchant_id, plan_id, plan_code, status, amount_vnd, currency, created_at, paid_at",
 	"platform_admin_revenue_by_plan_v1":      "bucket_at, plan_id, plan_code, plan_name, paid_order_count, revenue_vnd",
@@ -27,7 +27,7 @@ var a2Columns = map[string]string{
 
 // Appended to platform_admin_customers_v1 by migration 76, which also withdraws the raw email and phone
 // columns from the reader and grants it these allowed columns instead of the whole view.
-const a2IsolationColumns = ", email_masked, phone_masked, has_email, has_phone, email_hash"
+const a2IsolationColumns = ", email_masked, phone_masked, has_email, has_phone"
 const a2ReaderCustomerColumns = "user_id, full_name, is_active, signup_at, phone_verified_at, survey_email_consent, survey_phone_consent, consent_updated_at, current_subscriptions, last_paid_at" + a2IsolationColumns
 
 var a2Grants = map[string]string{
@@ -329,7 +329,7 @@ func TestAdminV2PostgresPrivileges(t *testing.T) {
 		// Migration 74 appends safe settlement facts to the revenue projection;
 		// the original 000062 columns keep their order and the contract above.
 		if view == "platform_admin_revenue_v1" {
-			columns += ", provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at"
+			columns += ", provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at, product_kind"
 		}
 		readable := columns
 		if view == "platform_admin_customers_v1" {

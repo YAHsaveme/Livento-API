@@ -44,6 +44,7 @@
   "by_plan": [
     {
       "id": "74000000-0000-4000-8000-000000000003",
+      "label": "business_golden",
       "paid_count": 1,
       "revenue_vnd": 2000
     }
@@ -51,6 +52,7 @@
   "by_merchant": [
     {
       "id": "74000000-0000-4000-8000-000000000002",
+      "label": null,
       "paid_count": 1,
       "revenue_vnd": 2000
     }
@@ -58,6 +60,15 @@
   "by_provider": [
     {
       "id": "momo",
+      "label": null,
+      "paid_count": 1,
+      "revenue_vnd": 2000
+    }
+  ],
+  "by_kind": [
+    {
+      "id": "plan",
+      "label": null,
       "paid_count": 1,
       "revenue_vnd": 2000
     }

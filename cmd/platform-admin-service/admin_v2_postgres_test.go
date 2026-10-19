@@ -329,7 +329,7 @@ func TestAdminV2PostgresPrivileges(t *testing.T) {
 		// Migration 74 appends safe settlement facts to the revenue projection;
 		// the original 000062 columns keep their order and the contract above.
 		if view == "platform_admin_revenue_v1" {
-			columns += ", provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at"
+			columns += ", provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at, product_kind"
 		}
 		readable := columns
 		if view == "platform_admin_customers_v1" {

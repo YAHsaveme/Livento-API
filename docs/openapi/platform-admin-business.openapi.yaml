@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: LIVENTO Platform Admin business contracts
-  version: 1.2.0
+  version: 1.3.0
   description: >-
     Existing read-only routes with additive business and mature signup-payment
     contracts. Separate platform_admin authorization, durable audit before read,
@@ -13,6 +13,8 @@ info:
     use Asia/Ho_Chi_Minh business bucket starts instead of UTC, including year.
     Version 1.2.0 is additive: revenue gains by_provider and payment_operations,
     and GET operations/communications exposes aggregate-only email queue health.
+    Version 1.3.0 is additive: revenue groups gain label (plan code for plan groups) and revenue gains
+    by_kind (plans vs credit top-ups, from the product kind frozen on each order).
 security:
   - operatorBearer: []
 paths:
@@ -442,16 +444,26 @@ components:
         revenue_vnd: {type: number, minimum: 0}
     RevenueGroup:
       type: object
-      required: [id, paid_count, revenue_vnd]
+      required: [id, label, paid_count, revenue_vnd]
       properties:
         id: {type: string, format: uuid}
+        label: {type: string, nullable: true, description: Readable name when the id is opaque (the plan code for a plan group); null otherwise}
         paid_count: {type: integer, format: int64, minimum: 0}
         revenue_vnd: {type: number, minimum: 0}
     ProviderRevenueGroup:
       type: object
-      required: [id, paid_count, revenue_vnd]
+      required: [id, label, paid_count, revenue_vnd]
       properties:
         id: {type: string, enum: [momo, payos]}
+        label: {type: string, nullable: true}
+        paid_count: {type: integer, format: int64, minimum: 0}
+        revenue_vnd: {type: number, minimum: 0}
+    KindRevenueGroup:
+      type: object
+      required: [id, label, paid_count, revenue_vnd]
+      properties:
+        id: {type: string, enum: [plan, topup], description: Frozen on the order at checkout, never read from the live catalog}
+        label: {type: string, nullable: true}
         paid_count: {type: integer, format: int64, minimum: 0}
         revenue_vnd: {type: number, minimum: 0}
     PaymentOperations:
@@ -496,7 +508,7 @@ components:
         email_outbox: {$ref: '#/components/schemas/EmailOutbox'}
     Revenue:
       type: object
-      required: [window, transactions, pending, failed, cancelled, expired, paid_count, paid_revenue_vnd, aov_vnd, mrr, arr, refunds, series, by_plan, by_merchant, by_provider, payment_operations, limit, offset, bucket, time_zone, observed_at, transaction_status_semantics, payment_success_rate, first_time_payers, previous_period]
+      required: [window, transactions, pending, failed, cancelled, expired, paid_count, paid_revenue_vnd, aov_vnd, mrr, arr, refunds, series, by_plan, by_merchant, by_provider, by_kind, payment_operations, limit, offset, bucket, time_zone, observed_at, transaction_status_semantics, payment_success_rate, first_time_payers, previous_period]
       properties:
         window: {$ref: '#/components/schemas/Window'}
         transactions: {type: integer, format: int64, minimum: 0}
@@ -514,6 +526,7 @@ components:
         by_plan: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RevenueGroup'}}
         by_merchant: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RevenueGroup'}}
         by_provider: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ProviderRevenueGroup'}, description: Paid-time cohort by payment provider; a breakdown only, never a query filter}
+        by_kind: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/KindRevenueGroup'}, description: Paid-time cohort split into plans and credit top-ups; a breakdown only}
         payment_operations: {$ref: '#/components/schemas/PaymentOperations'}
         limit: {type: integer, minimum: 1, maximum: 100}
         offset: {type: integer, minimum: 0, maximum: 10000}

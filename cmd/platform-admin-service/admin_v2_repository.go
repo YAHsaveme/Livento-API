@@ -69,10 +69,11 @@ const workspaceCustomerFilter = customerIdentityFilter + `
 
 func customerArgs(q businessQuery) []any {
 	search := ""
-	if q.Search != "" {
+	// The delimiter and blank input can never reach the packed argument: a blank search is no search at all.
+	if term := strings.TrimSpace(strings.ReplaceAll(q.Search, "\x01", "")); term != "" {
 		// Name search is a pattern over the name; the email part is matched inside the database by a boolean
 		// function (the reader cannot read addresses). Both travel in one argument, split on \x01.
-		search = businessSearchPattern(q.Search) + "\x01" + strings.TrimSpace(q.Search)
+		search = businessSearchPattern(term) + "\x01" + term
 	}
 	return []any{q.From, q.To, search, q.State, q.Plan}
 }
@@ -252,7 +253,7 @@ const revenuePlanFilter = ` AND ($3='' OR r.plan_code=$3) `
 const paidEvidence = ` r.status='paid' AND r.paid_at IS NOT NULL AND isfinite(r.paid_at) AND r.paid_at >= r.created_at AND r.amount_vnd>=1000 AND r.currency='VND' `
 
 func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenueResult, error) {
-	out := AdminRevenueResult{Window: window{q.From, q.To}, Series: []AdminRevenueBucket{}, ByPlan: []AdminRevenueGroup{}, ByMerchant: []AdminRevenueGroup{}, ByProvider: []AdminRevenueGroup{}, Limit: q.Limit, Offset: q.Offset, MRR: unknownValue("recurring billing semantics unverified"), ARR: unknownValue("recurring billing semantics unverified"), Refunds: unknownValue("refund producer unavailable")}
+	out := AdminRevenueResult{Window: window{q.From, q.To}, Series: []AdminRevenueBucket{}, ByPlan: []AdminRevenueGroup{}, ByMerchant: []AdminRevenueGroup{}, ByProvider: []AdminRevenueGroup{}, ByKind: []AdminRevenueGroup{}, Limit: q.Limit, Offset: q.Offset, MRR: unknownValue("recurring billing semantics unverified"), ARR: unknownValue("recurring billing semantics unverified"), Refunds: unknownValue("refund producer unavailable")}
 	out.Bucket, out.TimeZone, out.ObservedAt = q.Bucket, businessTimeZone, businessObservedAt(q)
 	out.StatusSemantics = "current_recorded_status_of_orders_created_in_window_not_historical_status_or_provider_attempts"
 	out.PreviousPeriod.Window = window{q.From.Add(-q.To.Sub(q.From)), q.From}
@@ -328,15 +329,16 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 	// The selected identifier is a constant from this fixed list, never caller input.
 	for _, group := range []struct {
 		column string
+		label  string
 		target *[]AdminRevenueGroup
-	}{{"r.plan_id", &out.ByPlan}, {"r.merchant_id", &out.ByMerchant}, {"r.provider", &out.ByProvider}} {
-		rows, err = tx.Query(ctx, `SELECT `+group.column+`::text,count(*),sum(r.amount_vnd)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 3 DESC,1 LIMIT $4 OFFSET $5`, append(args, q.Limit, q.Offset)...)
+	}{{"r.plan_id", "max(r.plan_code)", &out.ByPlan}, {"r.merchant_id", "NULL::text", &out.ByMerchant}, {"r.provider", "NULL::text", &out.ByProvider}, {"r.product_kind", "NULL::text", &out.ByKind}} {
+		rows, err = tx.Query(ctx, `SELECT `+group.column+`::text,count(*),sum(r.amount_vnd)::double precision,`+group.label+` FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 3 DESC,1 LIMIT $4 OFFSET $5`, append(args, q.Limit, q.Offset)...)
 		if err != nil {
 			return out, err
 		}
 		for rows.Next() {
 			var b AdminRevenueGroup
-			if err := rows.Scan(&b.ID, &b.PaidCount, &b.RevenueVND); err != nil {
+			if err := rows.Scan(&b.ID, &b.PaidCount, &b.RevenueVND, &b.Label); err != nil {
 				rows.Close()
 				return out, err
 			}

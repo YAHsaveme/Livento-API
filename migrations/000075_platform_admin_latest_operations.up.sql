@@ -17,7 +17,7 @@ BEGIN
     END IF;
     EXECUTE format('GRANT %I TO %I WITH SET TRUE', owner_role, migrator);
     -- Safe payment facts only: no provider reference, checkout URL, grant key or reason.
-    EXECUTE format('GRANT SELECT (provider,credit_grant_status,settled_at,paid_after_expiry,last_reconciled_at) ON public.payment_orders TO %I', owner_role);
+    EXECUTE format('GRANT SELECT (provider,credit_grant_status,settled_at,paid_after_expiry,last_reconciled_at,product_kind) ON public.payment_orders TO %I', owner_role);
     -- Queue health needs only the closed status enum and the creation time.
     EXECUTE format('GRANT SELECT(status,created_at) ON public.email_outbox TO %I', owner_role);
     -- Cross-tenant queue reads belong only to the view owner. The tenant
@@ -28,9 +28,11 @@ BEGIN
     EXECUTE format('SET ROLE %I', owner_role);
     -- Existing columns keep their order; new facts are appended. Owner and
     -- reader ACLs of the existing view survive the replacement.
-    CREATE OR REPLACE VIEW public.platform_admin_revenue_v1 (order_id, user_id, merchant_id, plan_id, plan_code, status, amount_vnd, currency, created_at, paid_at, provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at) WITH (security_barrier = true) AS
+    CREATE OR REPLACE VIEW public.platform_admin_revenue_v1 (order_id, user_id, merchant_id, plan_id, plan_code, status, amount_vnd, currency, created_at, paid_at, provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at, product_kind) WITH (security_barrier = true) AS
     SELECT o.id, o.user_id, o.tenant_id, o.plan_id, s.code, o.status, o.amount_vnd, o.currency, o.created_at, o.paid_at,
-        o.provider, o.credit_grant_status, o.settled_at, o.paid_after_expiry, o.last_reconciled_at
+        o.provider, o.credit_grant_status, o.settled_at, o.paid_after_expiry, o.last_reconciled_at,
+        -- Frozen on the order at checkout: a plan or a credit top-up, whatever the catalog says later.
+        o.product_kind
     FROM public.payment_orders o JOIN public.service_plans s ON s.id=o.plan_id;
     COMMENT ON VIEW public.platform_admin_revenue_v1 IS
         'Transaction/order facts in all statuses, not a paid-revenue aggregate. Revenue requires paid status, non-null finite paid_at >= created_at, amount >= 1000 and VND currency; use the paid revenue aggregate views. Provider and settlement columns are safe operational facts.';

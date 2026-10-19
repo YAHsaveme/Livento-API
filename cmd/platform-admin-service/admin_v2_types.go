@@ -121,7 +121,9 @@ type AdminRevenueBucket struct {
 	RevenueVND float64   `json:"revenue_vnd"`
 }
 type AdminRevenueGroup struct {
-	ID         string  `json:"id"`
+	ID string `json:"id"`
+	// Label is the readable name of the group when the id is opaque (the plan code for a plan group).
+	Label      *string `json:"label"`
 	PaidCount  int64   `json:"paid_count"`
 	RevenueVND float64 `json:"revenue_vnd"`
 }
@@ -142,6 +144,7 @@ type AdminRevenueResult struct {
 	ByPlan             []AdminRevenueGroup    `json:"by_plan"`
 	ByMerchant         []AdminRevenueGroup    `json:"by_merchant"`
 	ByProvider         []AdminRevenueGroup    `json:"by_provider"`
+	ByKind             []AdminRevenueGroup    `json:"by_kind"`
 	PaymentOperations  AdminPaymentOperations `json:"payment_operations"`
 	Limit              int                    `json:"limit"`
 	Offset             int                    `json:"offset"`

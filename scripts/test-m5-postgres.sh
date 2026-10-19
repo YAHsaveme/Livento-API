@@ -31,13 +31,17 @@ export LIVENTO_M5_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$po
 # The settlement suite shares the database and must keep passing: the real queue writer now sits behind
 # the same port it exercises.
 export LIVENTO_M3_TEST_DATABASE_URL="$LIVENTO_M5_TEST_DATABASE_URL"
-(cd cmd/customer-service && go test -race -count=1 -v -run 'TestPostgres' ./internal/repository) | tee "$log"
+# The whole repository package: the M5 queue suite (TestPostgres...) AND the M3 settlement suite, which now also proves
+# that a top-up settles credit without touching the subscription.
+(cd cmd/customer-service && go test -race -count=1 -v ./internal/repository) | tee "$log"
 for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwoWorkersNeverClaimTheSameMessage \
   TestPostgresExpiredLeaseIsReclaimedAndSentAgain TestPostgresStaleWorkerCannotResolveANewerClaim \
   TestPostgresCancellationDuringSendWinsAndIsNotResent TestPostgresRetentionDeletesEveryTerminalState \
   TestPostgresRecipientLookupIsPerTenantAndRole TestPostgresEnqueueRollsBackWithItsTransaction \
   TestPostgresMarkAttemptSchedulesRetryWithMatchingToken TestPostgresIsClaimValidDetectsCancellation \
-  TestPostgresDeletedRowIsNeitherValidForSendNorResurrected TestPostgresWorkerNeedsALoginThatIsNotSubjectToTheTenantPolicy; do
+  TestPostgresDeletedRowIsNeitherValidForSendNorResurrected TestPostgresWorkerNeedsALoginThatIsNotSubjectToTheTenantPolicy \
+  TestTopupSettlementGrantsCreditButNeverTouchesTheSubscription TestCatalogAndTopupListsAreSeparate TestATopupWithoutCreditIsRefusedByTheTable \
+  TestSettlementHappensOncePerOrderWhateverTheEventKey TestSettlementExtendsOrRestartsTheSubscriptionByItsState; do
   grep -q "^--- PASS: $t " "$log"
 done
 # M5 part 2a: usage-service queues low / exhausted credit notices inside settlement (savepoint, once per day).

@@ -3,6 +3,7 @@ package notification
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,9 +33,10 @@ func NewOutboxNotifier(outbox repository.EmailOutbox, includeAdmins bool) *Outbo
 func (n *OutboxNotifier) PaymentSettled(ctx context.Context, tx pgx.Tx, order domain.PaymentOrder) error {
 	amount := order.AmountVND
 	payload := map[string]any{
-		"plan_name":  order.PlanCode,
-		"amount_vnd": amount,
-		"order_code": order.ProviderOrderID,
+		"plan_name":    planLabel(order),
+		"product_kind": order.ProductKind,
+		"amount_vnd":   amount,
+		"order_code":   order.ProviderOrderID,
 	}
 	if order.PaidAt != nil {
 		payload["paid_at"] = order.PaidAt.UTC().Format("2006-01-02T15:04:05Z07:00")
@@ -47,12 +49,21 @@ func (n *OutboxNotifier) CreditGranted(ctx context.Context, tx pgx.Tx, order dom
 	payload := map[string]any{
 		"credit_grant_ms": order.CreditGrantMS,
 		"credit_minutes":  order.CreditGrantMS / 60000,
-		"plan_name":       order.PlanCode,
+		"plan_name":       planLabel(order),
+		"product_kind":    order.ProductKind,
 	}
 	if order.CreditGrantedAt != nil {
 		payload["granted_at"] = order.CreditGrantedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
 	}
 	return n.enqueueForTenant(ctx, tx, order.TenantID, domain.TemplateCreditGranted, payload, "credit_granted", order.ID)
+}
+
+// planLabel is the name the customer knows the product by; the code is only a fallback.
+func planLabel(order domain.PaymentOrder) string {
+	if strings.TrimSpace(order.PlanName) != "" {
+		return order.PlanName
+	}
+	return order.PlanCode
 }
 
 // enqueueForTenant resolves the recipients of the tenant and queues one message each.

@@ -26,6 +26,7 @@ func TestCustomerOpenAPIIncludesPricingCatalogAndEntitlements(t *testing.T) {
 	for _, requiredPath := range []string{
 		"/api/v1/customer/plans",
 		"/api/v1/customer/plans/catalog",
+		"/api/v1/customer/topups",
 		"/api/v1/workspaces/{tenantID}/billing/checkout",
 		"/api/v1/workspaces/{tenantID}/billing/subscription",
 		"/api/v1/workspaces/{tenantID}/billing/entitlements",

@@ -13,6 +13,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PlanListEnvelope'
+  /api/v1/customer/topups:
+    get:
+      summary: List the credit-only top-up packs (never part of the plan catalog)
+      description: >-
+        A top-up is a service_plans row with product_kind=topup. It is bought through the same checkout
+        (plan_code = the pack code) and delivers live_credit_minutes, but settling it never creates, changes or extends
+        the tenant subscription.
+      responses:
+        '200':
+          description: Active top-up packs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanListEnvelope'
   /api/v1/customer/plans/catalog:
     get:
       summary: Read the complete pricing and entitlement comparison catalog
@@ -244,6 +258,7 @@ components:
         cta_label: { type: string }
         catalog_version: { type: integer, minimum: 1 }
         live_credit_minutes: { type: integer, minimum: 1, description: Live Credit a purchase delivers; absent when the plan carries none }
+        product_kind: { type: string, enum: [plan, topup], description: "plan = a subscription period; topup = credit minutes only, no subscription change" }
         featured: { type: boolean }
         checkout_enabled: { type: boolean }
     BenefitGroup:

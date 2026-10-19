@@ -35,6 +35,7 @@ func NewHandler(customerUsecase *usecase.CustomerUsecase, jwt config.JWTConfig, 
 func (h *Handler) RegisterRoutes(router chi.Router) {
 	router.Route("/api/v1/customer", func(router chi.Router) {
 		router.Get("/plans", h.ListPlans)
+		router.Get("/topups", h.ListTopups)
 		router.Get("/plans/catalog", h.GetPlanCatalog)
 		router.With(httprate.LimitByIP(5, 10*time.Minute)).Post("/inquiries", h.CreateInquiry)
 		router.With(httprate.LimitByIP(12, time.Minute)).Post("/support/conversations", h.StartConversation)
@@ -95,6 +96,16 @@ func (h *Handler) requireInternal(next http.Handler) http.Handler {
 
 func (h *Handler) ListPlans(w http.ResponseWriter, r *http.Request) {
 	plans, err := h.usecase.ListPlans(r.Context())
+	if err != nil {
+		h.handleError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, plans)
+}
+
+// ListTopups lists the credit-only packs (public, like the plans).
+func (h *Handler) ListTopups(w http.ResponseWriter, r *http.Request) {
+	plans, err := h.usecase.ListTopups(r.Context())
 	if err != nil {
 		h.handleError(w, r, err)
 		return

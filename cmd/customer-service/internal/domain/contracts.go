@@ -23,6 +23,7 @@ var (
 
 type Repository interface {
 	ListActivePlans(ctx context.Context) ([]ServicePlan, error)
+	ListActiveTopups(ctx context.Context) ([]ServicePlan, error)
 	ListEntitlementDefinitions(ctx context.Context) ([]EntitlementDefinition, error)
 	GetActivePlanByCode(ctx context.Context, code string) (*ServicePlan, error)
 	CreateInquiry(ctx context.Context, inquiry *Inquiry) error

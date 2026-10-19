@@ -101,6 +101,18 @@ func (u *CustomerUsecase) ListPlans(ctx context.Context) ([]domain.ServicePlan, 
 	return plans, nil
 }
 
+// ListTopups lists the credit-only packs.
+func (u *CustomerUsecase) ListTopups(ctx context.Context) ([]domain.ServicePlan, error) {
+	topups, err := u.repository.ListActiveTopups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for index := range topups {
+		topups[index] = enrichPlan(topups[index])
+	}
+	return topups, nil
+}
+
 func (u *CustomerUsecase) GetPlanCatalog(ctx context.Context) (*domain.PlanCatalog, error) {
 	plans, err := u.ListPlans(ctx)
 	if err != nil {
@@ -314,7 +326,7 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 		ID: orderID, TenantID: tenantID, UserID: userID, PlanID: plan.ID, PlanCode: plan.Code,
 		Provider: input.Provider, ProviderOrderID: providerOrderID, IdempotencyKey: idempotencyKey,
 		AmountVND: plan.AmountVND, ExpiresAt: now.Add(u.config.CheckoutTTL),
-		PlanCatalogVersion: plan.CatalogVersion,
+		PlanCatalogVersion: plan.CatalogVersion, ProductKind: plan.ProductKind,
 	}
 	// The credit this purchase delivers is frozen on the order NOW (never re-read from the plan),
 	// with a fixed grant key and reason, so every retry sends exactly the same grant.

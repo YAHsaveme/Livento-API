@@ -25,8 +25,11 @@ for migration in migrations/*.up.sql; do
   psqlq -d livento_m5_verify < "$migration"
 done
 # 000059 must survive a down/up cycle (development rollback path) and stay additive.
+# 000075 (platform admin) puts a view and a policy on email_outbox, so it is rolled back first and re-applied last.
+psqlq -d livento_m5_verify < migrations/000075_platform_admin_latest_operations.down.sql
 psqlq -d livento_m5_verify < migrations/000059_email_outbox.down.sql
 psqlq -d livento_m5_verify < migrations/000059_email_outbox.up.sql
+psqlq -d livento_m5_verify < migrations/000075_platform_admin_latest_operations.up.sql
 export LIVENTO_M5_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_m5_verify?sslmode=disable"
 # The settlement suite shares the database and must keep passing: the real queue writer now sits behind
 # the same port it exercises.

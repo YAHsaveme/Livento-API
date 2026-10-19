@@ -72,5 +72,10 @@ grep -q '^--- PASS: TestTheDatabaseRefusesRejectionAfterAReconcile ' "$log"
 grep -q '^--- PASS: TestARejectionBlockedOnTheRowLockIsRefusedWhenTheReconcileCommitsFirst ' "$log"
 grep -q '^--- PASS: TestARawReconcileEventSetsTheFenceAndBlocksRejection ' "$log"
 grep -q '^--- PASS: TestOnlyOneUnresolvedCommandExistsPerTenantEvenWhenCreatedConcurrently ' "$log"
+# The support-case suite lives in customer-service and needs this isolated database; the M5 proof cannot run it.
+(cd cmd/customer-service && go test -race -count=1 -v -run 'TestM4SupportPostgres' ./internal/repository) | tee -a "$log"
+for t in TestM4SupportPostgresAtomicReplayConcurrencyConsent TestM4SupportPostgresDBGuardsAndLifecycle TestM4SupportPostgresOrdinaryOwnerWritesWithRLS; do
+  grep -q "^--- PASS: $t " "$log"
+done
 if grep -q -- '--- SKIP:' "$log"; then echo '028 proof must not skip tests' >&2; exit 1; fi
 echo 'PASS: real PostgreSQL two-tenant aggregates, restricted roles, audit, flag-off and both runtime gateways; migration down/up preserves audit'

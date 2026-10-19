@@ -15,6 +15,8 @@ type directoryCountRow struct{}
 
 func (directoryCountRow) Scan(dest ...any) error { *dest[0].(*int64) = 2; return nil }
 
+func dirMasked(s string) *string { return maskEmail(s) }
+
 type directoryRows struct {
 	pgx.Rows
 	values [][]any
@@ -47,8 +49,8 @@ func (tx *directoryTx) Query(_ context.Context, _ string, _ ...any) (pgx.Rows, e
 	if tx.calls == 2 {
 		now := time.Now().UTC()
 		return &directoryRows{values: [][]any{
-			{"10000000-0000-4000-8000-000000000001", (*string)(nil), "one@invalid.test", true, now, (*string)(nil), (*time.Time)(nil), "unknown", "unknown", (*time.Time)(nil), (*time.Time)(nil)},
-			{"10000000-0000-4000-8000-000000000002", (*string)(nil), "two@invalid.test", true, now, (*string)(nil), (*time.Time)(nil), "unknown", "unknown", (*time.Time)(nil), (*time.Time)(nil)},
+			{"10000000-0000-4000-8000-000000000001", (*string)(nil), dirMasked("one@invalid.test"), true, now, (*string)(nil), (*time.Time)(nil), "unknown", "unknown", (*time.Time)(nil), (*time.Time)(nil)},
+			{"10000000-0000-4000-8000-000000000002", (*string)(nil), dirMasked("two@invalid.test"), true, now, (*string)(nil), (*time.Time)(nil), "unknown", "unknown", (*time.Time)(nil), (*time.Time)(nil)},
 		}}, nil
 	}
 	if tx.populated && tx.calls == 3 {
@@ -126,7 +128,7 @@ func (tx *directoryPageTx) Query(ctx context.Context, sql string, args ...any) (
 	tx.calls++
 	values := [][]any{}
 	for i := 0; i < tx.size; i++ {
-		values = append(values, []any{fmt.Sprintf("10000000-0000-4000-8000-%012d", i), (*string)(nil), "fixture@invalid.test", true, time.Now().UTC(), (*string)(nil), (*time.Time)(nil), "unknown", "unknown", (*time.Time)(nil), (*time.Time)(nil)})
+		values = append(values, []any{fmt.Sprintf("10000000-0000-4000-8000-%012d", i), (*string)(nil), dirMasked("fixture@invalid.test"), true, time.Now().UTC(), (*string)(nil), (*time.Time)(nil), "unknown", "unknown", (*time.Time)(nil), (*time.Time)(nil)})
 	}
 	return &directoryRows{values: values}, nil
 }

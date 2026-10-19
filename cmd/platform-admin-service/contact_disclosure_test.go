@@ -55,7 +55,7 @@ func (s *contactStub) AuditContactDisclosure(_ context.Context, d contactDisclos
 	s.disclosures = append(s.disclosures, d)
 	return nil
 }
-func (s *contactStub) CustomerContact(_ context.Context, customerID, field string) (string, bool, error) {
+func (s *contactStub) CustomerContact(_ context.Context, _, customerID, field string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.contactRead++

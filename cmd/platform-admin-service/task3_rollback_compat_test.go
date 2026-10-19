@@ -44,6 +44,7 @@ var task3RestatedGrants = map[string][]string{
 // migration whose projections read A2-revoked sources is unwound first and
 // replayed after, so its views are absent, never broken, in between.
 var a2RoundTripDown = []string{
+	"000076_platform_admin_contact_isolation.down.sql",
 	"000075_platform_admin_latest_operations.down.sql",
 	"000074_customer_support_cases.down.sql",
 	"000073_platform_admin_business_executions.down.sql",
@@ -59,6 +60,7 @@ var a2RoundTripUp = []string{
 	"000073_platform_admin_business_executions.up.sql",
 	"000074_customer_support_cases.up.sql",
 	"000075_platform_admin_latest_operations.up.sql",
+	"000076_platform_admin_contact_isolation.up.sql",
 }
 
 var (
@@ -256,6 +258,11 @@ func TestA2RoundTripUnwindsDependentMigrations(t *testing.T) {
 			t.Errorf("A2 round trip never replays dependent %s", name)
 		}
 		for _, view := range views {
+			// A view this migration only re-defines in place (CREATE OR REPLACE, appended columns) belongs to
+			// A2, whose own down drops it; the migration's down restores access and leaves the view to A2.
+			if droppedViews(a2Down)[view] && strings.Contains(sql, "CREATE OR REPLACE VIEW public."+view) && !strings.Contains(sql, "CREATE VIEW public."+view) {
+				continue
+			}
 			if !dropped[view] {
 				t.Errorf("A2 down would leave %s view %s reading revoked sources; unwind it first", name, view)
 			}

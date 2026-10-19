@@ -16,7 +16,7 @@ import (
 )
 
 var a2Columns = map[string]string{
-	"platform_admin_customers_v1":            "user_id, full_name, email, is_active, signup_at, phone_e164, phone_verified_at, survey_email_consent, survey_phone_consent, consent_updated_at, current_subscriptions, last_paid_at",
+	"platform_admin_customers_v1":            "user_id, full_name, email, is_active, signup_at, phone_e164, phone_verified_at, survey_email_consent, survey_phone_consent, consent_updated_at, current_subscriptions, last_paid_at, email_masked, phone_masked, has_email, has_phone, email_hash",
 	"platform_admin_customer_memberships_v1": "user_id, tenant_id, workspace_name, role, joined_at",
 	"platform_admin_revenue_v1":              "order_id, user_id, merchant_id, plan_id, plan_code, status, amount_vnd, currency, created_at, paid_at",
 	"platform_admin_revenue_by_plan_v1":      "bucket_at, plan_id, plan_code, plan_name, paid_order_count, revenue_vnd",
@@ -24,6 +24,12 @@ var a2Columns = map[string]string{
 	"platform_admin_growth_v1":               "bucket_kind, bucket_at, new_users, new_workspaces",
 	"platform_admin_audit_summary_v1":        "route, outcome, event_count, recorded_at",
 }
+
+// Appended to platform_admin_customers_v1 by migration 76, which also withdraws the raw email and phone
+// columns from the reader and grants it these allowed columns instead of the whole view.
+const a2IsolationColumns = ", email_masked, phone_masked, has_email, has_phone, email_hash"
+const a2ReaderCustomerColumns = "user_id, full_name, is_active, signup_at, phone_verified_at, survey_email_consent, survey_phone_consent, consent_updated_at, current_subscriptions, last_paid_at" + a2IsolationColumns
+
 var a2Grants = map[string]string{
 	"users":                     "id, full_name, email, is_active, created_at",
 	"customer_contact_profiles": "user_id, phone_e164, phone_verified_at, survey_email_consent, survey_phone_consent, consent_updated_at",
@@ -193,6 +199,8 @@ func TestAdminV2MigrationContract(t *testing.T) {
 	}
 	sql := string(raw)
 	for view, columns := range a2Columns {
+		// Migration 76 appends the privacy-safe columns; 62 still creates the original contract.
+		columns = strings.TrimSuffix(columns, a2IsolationColumns)
 		want := "CREATE VIEW public." + view + " (" + columns + ") WITH (security_barrier = true) AS"
 		if !strings.Contains(sql, want) {
 			t.Errorf("missing explicit barrier/columns: %s", view)
@@ -323,13 +331,24 @@ func TestAdminV2PostgresPrivileges(t *testing.T) {
 		if view == "platform_admin_revenue_v1" {
 			columns += ", provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at"
 		}
-		rows, err := repo.read.Query(ctx, "SELECT "+columns+" FROM public."+view+" LIMIT 0")
+		readable := columns
+		if view == "platform_admin_customers_v1" {
+			// Migration 76: the reader has no raw email or phone column.
+			readable = strings.NewReplacer(" email,", "", " phone_e164,", "").Replace(columns)
+			if _, err := repo.read.Exec(ctx, "SELECT email FROM public."+view+" LIMIT 0"); err == nil {
+				t.Fatal("reader can select the raw email column")
+			}
+			if _, err := repo.read.Exec(ctx, "SELECT phone_e164 FROM public."+view+" LIMIT 0"); err == nil {
+				t.Fatal("reader can select the raw phone column")
+			}
+		}
+		rows, err := repo.read.Query(ctx, "SELECT "+readable+" FROM public."+view+" LIMIT 0")
 		if err != nil {
 			t.Fatalf("reader cannot select %s: %v", view, err)
 		}
 		fields := rows.FieldDescriptions()
 		names := strings.Split(columns, ", ")
-		if len(fields) != len(names) {
+		if len(fields) != len(strings.Split(readable, ", ")) {
 			t.Fatal("view column count")
 		}
 		rows.Close()
@@ -380,9 +399,14 @@ AND NOT has_any_column_privilege($1,$2,'INSERT,UPDATE')`, "platform_admin_test_r
 	}
 	// Each new view is mandatory at startup.
 	for view := range a2Columns {
-		execSQL(t, admin, "REVOKE SELECT ON public."+view+" FROM "+role)
+		revoke, restore := "REVOKE SELECT ON public."+view+" FROM "+role, "GRANT SELECT ON public."+view+" TO "+role
+		if view == "platform_admin_customers_v1" {
+			revoke = "REVOKE SELECT (" + a2ReaderCustomerColumns + ") ON public." + view + " FROM " + role
+			restore = "GRANT SELECT (" + a2ReaderCustomerColumns + ") ON public." + view + " TO " + role
+		}
+		execSQL(t, admin, revoke)
 		err := repo.validateRoles(ctx)
-		execSQL(t, admin, "GRANT SELECT ON public."+view+" TO "+role)
+		execSQL(t, admin, restore)
 		if err == nil {
 			t.Fatalf("startup accepted missing %s grant", view)
 		}
@@ -391,6 +415,15 @@ AND NOT has_any_column_privilege($1,$2,'INSERT,UPDATE')`, "platform_admin_test_r
 		execSQL(t, admin, "ALTER VIEW public."+view+" SET (security_barrier=true)")
 		if err == nil {
 			t.Fatalf("startup accepted missing %s barrier", view)
+		}
+	}
+	// The reader holding a raw contact column is refused at startup (migration 76).
+	for _, raw := range []string{"email", "phone_e164"} {
+		execSQL(t, admin, "GRANT SELECT ("+raw+") ON public.platform_admin_customers_v1 TO "+role)
+		err := repo.validateRoles(ctx)
+		execSQL(t, admin, "REVOKE SELECT ("+raw+") ON public.platform_admin_customers_v1 FROM "+role)
+		if err == nil {
+			t.Fatalf("startup accepted reader grant on raw %s", raw)
 		}
 	}
 	execSQL(t, admin, "GRANT CREATE ON SCHEMA public TO "+owner)
@@ -467,20 +500,20 @@ VALUES ($1,$2,$3,'momo',$4,$4,$5,$6,CURRENT_TIMESTAMP,'2026-01-01',$7::text::tim
 	var email, consent string
 	var name, phone *string
 	var lastPaid time.Time
-	if err := tx.QueryRow(ctx, `SELECT email,full_name,phone_e164,survey_email_consent,jsonb_array_length(current_subscriptions),last_paid_at
+	if err := tx.QueryRow(ctx, `SELECT email_masked,full_name,phone_masked,survey_email_consent,jsonb_array_length(current_subscriptions),last_paid_at
 FROM platform_admin_customers_v1 WHERE user_id=$1`, user).Scan(&email, &name, &phone, &consent, &subscriptions, &lastPaid); err != nil {
 		t.Fatal(err)
 	}
-	if email != user+"@invalid.test" || name != nil || phone != nil || consent != "unknown" || subscriptions != 2 || !lastPaid.Equal(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)) {
+	if email != *maskEmail(user + "@invalid.test") || name != nil || phone != nil || consent != "unknown" || subscriptions != 2 || !lastPaid.Equal(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)) {
 		t.Fatal("canonical customer identity, absent contact, memberships or last-paid semantics differ")
 	}
 	var contactUser, contactPhone, emailConsent, phoneConsent string
 	var projectedVerifiedAt, projectedConsentAt time.Time
-	if err := tx.QueryRow(ctx, `SELECT user_id::text,phone_e164,phone_verified_at,survey_email_consent,survey_phone_consent,consent_updated_at
+	if err := tx.QueryRow(ctx, `SELECT user_id::text,phone_masked,phone_verified_at,survey_email_consent,survey_phone_consent,consent_updated_at
 FROM platform_admin_customers_v1 WHERE user_id=$1`, futureUser).Scan(&contactUser, &contactPhone, &projectedVerifiedAt, &emailConsent, &phoneConsent, &projectedConsentAt); err != nil {
 		t.Fatal(err)
 	}
-	if contactUser != futureUser || contactPhone != "+84901234567" || !projectedVerifiedAt.Equal(verifiedAt) || emailConsent != "opted_in" || phoneConsent != "opted_out" || !projectedConsentAt.Equal(consentAt) {
+	if contactUser != futureUser || contactPhone != *maskPhone("+84901234567") || !projectedVerifiedAt.Equal(verifiedAt) || emailConsent != "opted_in" || phoneConsent != "opted_out" || !projectedConsentAt.Equal(consentAt) {
 		t.Fatal("positive contact fixture lost canonical phone, verification or consent fields")
 	}
 	var roles []string
@@ -533,6 +566,9 @@ func assertA2ViewACL(t *testing.T, ctx context.Context, db a2RowQuerier, view, o
 	err := db.QueryRow(ctx, `SELECT array_agg(DISTINCT acl.grantee::regrole::text ORDER BY acl.grantee::regrole::text)
 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl WHERE c.oid=$1::regclass`, "public."+view).Scan(&grantees)
 	expected := []string{owner, reader}
+	if view == "platform_admin_customers_v1" {
+		expected = []string{owner} // migration 76: the reader holds column grants only
+	}
 	slices.Sort(expected)
 	if err != nil || !slices.Equal(grantees, expected) {
 		t.Fatalf("%s ACL grantees: %v (%v)", view, grantees, err)
@@ -613,7 +649,11 @@ func TestAdminV2PostgresRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, view := range safeViews {
-		if _, err := repo.read.Exec(ctx, "SELECT * FROM public."+view+" LIMIT 1"); err != nil {
+		columns := "*"
+		if view == "platform_admin_customers_v1" {
+			columns = a2ReaderCustomerColumns // the reader has no raw contact column
+		}
+		if _, err := repo.read.Exec(ctx, "SELECT "+columns+" FROM public."+view+" LIMIT 1"); err != nil {
 			t.Fatalf("A2 down/up left view %s unusable: %v", view, err)
 		}
 	}
@@ -661,6 +701,8 @@ func TestAdminV2PostgresNonSuperuserRollbackAndDefaultACL(t *testing.T) {
 	for table := range a2Grants {
 		exec("ALTER TABLE public." + table + " OWNER TO " + migrator)
 	}
+	// Migration 76 grants the view owner read access to the disclosure evidence it checks.
+	exec("ALTER TABLE public.platform_admin_contact_disclosure_audit OWNER TO " + migrator)
 	exec("ALTER DEFAULT PRIVILEGES FOR ROLE " + migrator + " IN SCHEMA public GRANT SELECT ON TABLES TO " + third)
 	exec("ALTER DEFAULT PRIVILEGES FOR ROLE " + migrator + " IN SCHEMA public GRANT ALL ON TABLES TO " + reader)
 	// SESSION AUTHORIZATION, rather than SET ROLE, prevents an up-migration
@@ -677,9 +719,14 @@ FROM pg_roles WHERE rolname=current_user`, migrator, owner).Scan(&restricted); e
 		}
 	}
 	assertRestrictedMigrator()
+	// 76 rolls back before 62 and replays after it, all as the restricted migrator.
+	exec(a2MigrationSQL(t, "000076_platform_admin_contact_isolation.down.sql"))
+	assertRestrictedMigrator()
 	exec(a2MigrationSQL(t, "000062_platform_admin_customer_business_views.down.sql"))
 	assertRestrictedMigrator()
 	exec(a2MigrationSQL(t, "000062_platform_admin_customer_business_views.up.sql"))
+	assertRestrictedMigrator()
+	exec(a2MigrationSQL(t, "000076_platform_admin_contact_isolation.up.sql"))
 	assertRestrictedMigrator()
 	for view := range a2Columns {
 		assertA2ViewACL(t, ctx, tx, view, owner, reader)

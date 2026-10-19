@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,7 +51,7 @@ func (p *pgRepository) AdminAuditSecurity(c context.Context, q businessQuery) (A
 }
 
 const customerIdentityFilter = ` FROM public.platform_admin_customers_v1 c WHERE c.signup_at < $2
- AND ($3='' OR lower(btrim(coalesce(c.full_name,''))) LIKE $3 ESCAPE '\' OR lower(btrim(c.email)) LIKE $3 ESCAPE '\')
+ AND ($3='' OR lower(btrim(coalesce(c.full_name,''))) LIKE split_part($3, E'\x01', 1) ESCAPE '\' OR c.email_hash = nullif(split_part($3, E'\x01', 2), ''))
  AND ($4='' OR c.is_active=($4='active')) `
 
 const customerFilter = customerIdentityFilter + `
@@ -69,7 +72,10 @@ const workspaceCustomerFilter = customerIdentityFilter + `
 func customerArgs(q businessQuery) []any {
 	search := ""
 	if q.Search != "" {
-		search = businessSearchPattern(q.Search)
+		// Name search is a pattern; a raw email is unreadable here, so an email matches exactly by hash.
+		// Both travel in one argument, split on \x01 in customerIdentityFilter.
+		sum := sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(q.Search))))
+		search = businessSearchPattern(q.Search) + "\x01" + hex.EncodeToString(sum[:])
 	}
 	return []any{q.From, q.To, search, q.State, q.Plan}
 }
@@ -81,20 +87,17 @@ func adminUsers(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminUsersResu
 	if err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(ctx, `SELECT c.user_id::text,c.full_name,c.email,c.is_active,c.signup_at,c.phone_e164,c.phone_verified_at,c.survey_email_consent,c.survey_phone_consent,c.consent_updated_at,c.last_paid_at`+filter+` ORDER BY c.signup_at DESC,c.user_id LIMIT $10 OFFSET $11`, append(args, q.Limit, q.Offset)...)
+	rows, err := tx.Query(ctx, `SELECT c.user_id::text,c.full_name,c.email_masked,c.is_active,c.signup_at,c.phone_masked,c.phone_verified_at,c.survey_email_consent,c.survey_phone_consent,c.consent_updated_at,c.last_paid_at`+filter+` ORDER BY c.signup_at DESC,c.user_id LIMIT $10 OFFSET $11`, append(args, q.Limit, q.Offset)...)
 	if err != nil {
 		return out, err
 	}
 	for rows.Next() {
 		u := AdminCustomer{Workspaces: []CustomerWorkspace{}, LastActivity: adminTimestampValue{Availability: "unknown", Reason: "verified_product_activity_unavailable"}, AuthProvider: unavailableField{"unknown", "reviewed non-secret auth provider producer unavailable"}}
-		var email string
-		var phone *string
-		if err := rows.Scan(&u.ID, &u.Name, &email, &u.Active, &u.SignupAt, &phone, &u.PhoneVerifiedAt, &u.EmailConsent, &u.PhoneConsent, &u.ConsentUpdatedAt, &u.LastPaidAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.EmailMasked, &u.Active, &u.SignupAt, &u.PhoneMasked, &u.PhoneVerifiedAt, &u.EmailConsent, &u.PhoneConsent, &u.ConsentUpdatedAt, &u.LastPaidAt); err != nil {
 			rows.Close()
 			return out, err
 		}
-		// Masked at projection: the raw values never enter the response DTO.
-		u.applyContact(email, phone)
+		// The database hands over masked forms only: this reader cannot see the raw values.
 		out.Items = append(out.Items, u)
 	}
 	err = rows.Err()
@@ -187,20 +190,20 @@ func adminUsers(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminUsersResu
 	return out, nil
 }
 
-// contactColumns maps the allow-listed reveal field to its single view column.
-// The column name is a constant from this map, never caller input.
-var contactColumns = map[string]string{"email": "nullif(btrim(c.email),'')", "phone": "c.phone_e164"}
-
 // CustomerContact reads exactly one contact channel of one customer through the
-// reviewed security-barrier view on the read-only connection. No other column,
+// SECURITY DEFINER reveal function on the audit connection. No other column,
 // credential or token is selected.
-func (p *pgRepository) CustomerContact(ctx context.Context, customerID, field string) (string, bool, error) {
-	column, ok := contactColumns[field]
-	if !ok || !safeSubject(customerID) {
+func (p *pgRepository) CustomerContact(ctx context.Context, disclosureID, customerID, field string) (string, bool, error) {
+	if (field != "email" && field != "phone") || !safeSubject(customerID) || !safeSubject(disclosureID) {
 		return "", false, errors.New("unsupported contact field")
 	}
+	if p.audit == nil {
+		return "", false, errors.New("disclosure audit unavailable")
+	}
 	var value *string
-	err := p.read.QueryRow(ctx, `SELECT `+column+` FROM public.platform_admin_customers_v1 c WHERE c.user_id=$1::uuid`, customerID).Scan(&value)
+	// Only the audit login may call this, and only with fresh 'authorized' evidence for this exact customer
+	// and channel (migration 76); the reader role has no raw contact column at all.
+	err := p.audit.QueryRow(ctx, `SELECT public.platform_admin_reveal_contact($1::uuid,$2::uuid,$3)`, disclosureID, customerID, field).Scan(&value)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && value == nil) {
 		return "", false, nil
 	}
@@ -216,7 +219,7 @@ func adminOverview(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminOvervi
 	args := customerArgs(q)
 	err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE c.signup_at >= $1),count(*) FILTER(WHERE c.is_active),count(*) FILTER(WHERE NOT c.is_active),
  count(*) FILTER(WHERE EXISTS(SELECT 1 FROM public.platform_admin_customer_memberships_v1 m WHERE m.user_id=c.user_id AND m.joined_at<$2)),
- count(*) FILTER(WHERE c.phone_e164 IS NOT NULL),count(*) FILTER(WHERE c.email<>'' AND c.survey_email_consent='opted_in'),count(*) FILTER(WHERE c.phone_e164 IS NOT NULL AND c.phone_verified_at IS NOT NULL AND c.survey_phone_consent='opted_in')`+customerFilter, args...).Scan(&out.RegisteredUsers, &out.NewUsers, &out.ActiveUsers, &out.InactiveUsers, &out.CustomersWithWorkspace, &out.CustomersWithPhone, &out.SurveyEmailEligible, &out.SurveyPhoneEligible)
+ count(*) FILTER(WHERE c.has_phone),count(*) FILTER(WHERE c.has_email AND c.survey_email_consent='opted_in'),count(*) FILTER(WHERE c.has_phone AND c.phone_verified_at IS NOT NULL AND c.survey_phone_consent='opted_in')`+customerFilter, args...).Scan(&out.RegisteredUsers, &out.NewUsers, &out.ActiveUsers, &out.InactiveUsers, &out.CustomersWithWorkspace, &out.CustomersWithPhone, &out.SurveyEmailEligible, &out.SurveyPhoneEligible)
 	if err != nil {
 		return out, err
 	}

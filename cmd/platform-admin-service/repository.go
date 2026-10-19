@@ -54,7 +54,8 @@ AND NOT EXISTS (
             OR (c.relname NOT IN ('platform_admin_audit','platform_admin_sessions','platform_admin_contact_disclosure_audit') AND (has_table_privilege(current_user,c.oid,'INSERT') OR has_any_column_privilege(current_user,c.oid,'INSERT')))))
     )
 )
-AND NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname='public' AND f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE'))
+AND NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace WHERE n.nspname='public' AND f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE')
+    AND NOT ($1='audit' AND f.oid=to_regprocedure('public.platform_admin_reveal_contact(uuid,uuid,text)')))
 FROM role r`, kind, safeViews).Scan(&safe)
 	if err != nil || !safe {
 		return errors.New("platform administrator database role has unsafe privileges")
@@ -62,7 +63,13 @@ FROM role r`, kind, safeViews).Scan(&safe)
 	if kind == "read" {
 		for _, v := range safeViews {
 			var granted bool
-			if err := p.QueryRow(ctx, `SELECT has_table_privilege(current_user,c.oid,'SELECT')
+			if err := p.QueryRow(ctx, `SELECT (CASE WHEN c.relname='platform_admin_customers_v1' THEN
+    -- Migration 76: the reader sees the masked forms only, never the raw email or phone columns.
+    NOT has_table_privilege(current_user,c.oid,'SELECT')
+    AND has_column_privilege(current_user,c.oid,'user_id','SELECT') AND has_column_privilege(current_user,c.oid,'email_masked','SELECT')
+    AND has_column_privilege(current_user,c.oid,'phone_masked','SELECT') AND has_column_privilege(current_user,c.oid,'email_hash','SELECT')
+    AND NOT has_column_privilege(current_user,c.oid,'email','SELECT') AND NOT has_column_privilege(current_user,c.oid,'phone_e164','SELECT')
+  ELSE has_table_privilege(current_user,c.oid,'SELECT') END)
 AND c.relkind='v' AND coalesce('security_barrier=true'=ANY(c.reloptions),false)
 AND o.rolname='platform_admin_view_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)
 AND NOT (o.rolcanlogin OR o.rolsuper OR o.rolbypassrls OR o.rolcreaterole OR o.rolcreatedb OR o.rolreplication)

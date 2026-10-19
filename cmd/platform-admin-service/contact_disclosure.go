@@ -36,10 +36,10 @@ type contactDisclosureAudit struct {
 }
 
 // contactDisclosureStore is implemented by pgRepository: disclosure evidence on
-// the INSERT-only audit connection and one narrow read on the reader connection.
+// the audit connection, which also makes the one narrow read through the reveal function.
 type contactDisclosureStore interface {
 	AuditContactDisclosure(ctx context.Context, d contactDisclosureAudit) error
-	CustomerContact(ctx context.Context, customerID, field string) (value string, found bool, err error)
+	CustomerContact(ctx context.Context, disclosureID, customerID, field string) (value string, found bool, err error)
 }
 
 // contactRevealTarget matches customers/{id}/contacts/reveal. The id is
@@ -254,7 +254,7 @@ func (h *handler) serveContactReveal(w http.ResponseWriter, r *http.Request, sub
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	value, found, err := store.CustomerContact(ctx, id, body.Field)
+	value, found, err := store.CustomerContact(ctx, evidence.RequestID, id, body.Field)
 	cancel()
 	if err != nil {
 		if err := record("unavailable"); err != nil {

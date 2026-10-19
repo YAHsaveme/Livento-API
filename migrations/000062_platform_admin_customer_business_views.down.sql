@@ -12,6 +12,8 @@ BEGIN
         public.platform_admin_revenue_v1, public.platform_admin_revenue_by_plan_v1,
         public.platform_admin_revenue_by_merchant_v1, public.platform_admin_growth_v1,
         public.platform_admin_audit_summary_v1;
+    -- Created by 76 (contact isolation); its down leaves them because the view still uses them.
+    DROP FUNCTION IF EXISTS public.platform_admin_mask_email(text), public.platform_admin_mask_phone(text);
     EXECUTE format('SET ROLE %I', migrator);
     DROP POLICY IF EXISTS platform_admin_customer_business_select ON public.tenant_members;
     DROP POLICY IF EXISTS platform_admin_customer_business_select ON public.customer_subscriptions;

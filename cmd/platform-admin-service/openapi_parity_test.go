@@ -254,7 +254,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 34 || operations != 36 {
+	if len(live) != 35 || operations != 37 {
 		t.Fatalf("review changed route inventory: %d paths, %d operations", len(live), operations)
 	}
 }

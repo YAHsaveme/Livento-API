@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: LIVENTO Platform Admin business contracts
-  version: 1.3.0
+  version: 1.4.0
   description: >-
     Existing read-only routes with additive business and mature signup-payment
     contracts. Separate platform_admin authorization, durable audit before read,
@@ -15,6 +15,7 @@ info:
     and GET operations/communications exposes aggregate-only email queue health.
     Version 1.3.0 is additive: revenue groups gain label (plan code for plan groups) and revenue gains
     by_kind (plans vs credit top-ups, from the product kind frozen on each order).
+    Version 1.4.0 is additive: GET revenue/orders lists recent payment orders (masked customer only).
 security:
   - operatorBearer: []
 paths:
@@ -42,6 +43,36 @@ paths:
         '404': {description: Disabled or unsupported method}
         '429': {description: Operator rate limit}
         '503': {description: Audit/read unavailable; no substituted metrics}
+  /api/v1/platform-admin/revenue/orders:
+    get:
+      operationId: getPlatformAdminRevenueOrders
+      x-required-scope: analytics:read
+      summary: Recent payment orders created in the window, newest first
+      description: >-
+        One row per order CREATED in [from,to) in every status, for finding who paid and which orders are stuck
+        (for example a paid order whose credit grant failed). Customers appear only as masked email. Provider
+        references, checkout URLs and grant keys are never returned. order_status and credit_grant are optional
+        closed-enum filters; search, state and plan are rejected.
+      parameters:
+        - {$ref: '#/components/parameters/From'}
+        - {$ref: '#/components/parameters/To'}
+        - {$ref: '#/components/parameters/Bucket'}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Offset'}
+        - {name: order_status, in: query, required: false, schema: {type: string, enum: [paid, pending, failed, cancelled, expired]}}
+        - {name: credit_grant, in: query, required: false, schema: {type: string, enum: [none, pending, granted, failed]}}
+      responses:
+        '200':
+          description: Successful audited read; Cache-Control no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RevenueOrders'}
+        '400': {description: 'Unknown/repeated/empty query key, invalid filter, or bounds exceeded'}
+        '503': {description: Audit or read model unavailable; nothing is returned}
+        '401': {description: Missing/invalid operator authorization}
+        '403': {description: Merchant token or disallowed operator claims}
+        '404': {description: Disabled or unsupported method}
+        '429': {description: Operator rate limit}
   /api/v1/platform-admin/operations/communications:
     get:
       operationId: getPlatformAdminCommunications
@@ -442,6 +473,37 @@ components:
         at: {type: string, format: date-time}
         paid_count: {type: integer, format: int64, minimum: 0}
         revenue_vnd: {type: number, minimum: 0}
+    RevenueOrder:
+      type: object
+      required: [order_id, created_at, paid_at, status, amount_vnd, currency, provider, plan_code, product_kind, credit_grant_status, paid_after_expiry, merchant_id, workspace_name, customer_email_masked]
+      properties:
+        order_id: {type: string, format: uuid}
+        created_at: {type: string, format: date-time}
+        paid_at: {type: string, format: date-time, nullable: true}
+        status: {type: string, enum: [pending, paid, failed, cancelled, expired]}
+        amount_vnd: {type: number, minimum: 0}
+        currency: {type: string}
+        provider: {type: string, enum: [momo, payos]}
+        plan_code: {type: string}
+        product_kind: {type: string, enum: [plan, topup], description: Frozen on the order at checkout}
+        credit_grant_status: {type: string, enum: [none, pending, granted, failed]}
+        paid_after_expiry: {type: boolean}
+        merchant_id: {type: string, format: uuid}
+        workspace_name: {type: string, nullable: true}
+        customer_email_masked: {type: string, nullable: true}
+    RevenueOrders:
+      type: object
+      required: [window, items, total, limit, offset, order_status, credit_grant, time_zone, observed_at]
+      properties:
+        window: {$ref: '#/components/schemas/Window'}
+        items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RevenueOrder'}}
+        total: {type: integer, format: int64, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, minimum: 0, maximum: 10000}
+        order_status: {type: string, enum: ['', paid, pending, failed, cancelled, expired]}
+        credit_grant: {type: string, enum: ['', none, pending, granted, failed]}
+        time_zone: {type: string, enum: [Asia/Ho_Chi_Minh]}
+        observed_at: {type: string, format: date-time}
     RevenueGroup:
       type: object
       required: [id, label, paid_count, revenue_vnd]

@@ -288,6 +288,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route = "analytics-web"
 	case adminPrefix + "operations/communications":
 		route = "operations-communications"
+	case adminPrefix + "revenue/orders":
+		route = "revenue-orders"
 	case adminPrefix + "analytics/studio":
 		route = "analytics-studio"
 	case adminPrefix + "analytics/realtime":
@@ -441,11 +443,28 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		var orderStatus, creditGrant string
+		if route == "revenue-orders" {
+			// Two closed-enum filters of this route only; everything else goes through the shared parser.
+			for _, key := range []string{"order_status", "credit_grant"} {
+				if vs, present := values[key]; present && (len(vs) != 1 || vs[0] == "") {
+					parseErr = errors.New("repeated or empty revenue orders filter")
+				}
+			}
+			orderStatus, creditGrant = values.Get("order_status"), values.Get("credit_grant")
+			values.Del("order_status")
+			values.Del("credit_grant")
+			if !revenueOrderStatuses[orderStatus] || !revenueOrderGrants[creditGrant] {
+				parseErr = errors.New("unsupported revenue orders filter")
+			}
+		}
 		bq, err = parseBusinessQuery(values, now)
+		bq.OrderStatus, bq.CreditGrant = orderStatus, creditGrant
 		if err == nil && route != "users" && (bq.AccountKind != "" || bq.OrganizationKind != "" || bq.OperatingScale != "") {
 			err = errors.New("unsupported route classification filter")
 		}
-		if err == nil && ((route == "revenue" && (bq.Search != "" || bq.State != "")) ||
+		if err == nil && (((route == "revenue" && (bq.Search != "" || bq.State != "")) ||
+			(route == "revenue-orders" && (bq.Search != "" || bq.State != "" || bq.Plan != ""))) ||
 			(route == "audit-security" && (bq.Search != "" || bq.State != "" || bq.Plan != ""))) {
 			err = errors.New("unsupported route filter")
 		}
@@ -486,6 +505,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result, err = h.repo.AdminMerchants(ctx, bq)
 		case "audit-security":
 			result, err = h.repo.AdminAuditSecurity(ctx, bq)
+		case "revenue-orders":
+			if reader, ok := h.repo.(revenueOrdersReader); ok {
+				result, err = reader.AdminRevenueOrders(ctx, bq)
+			} else {
+				err = errors.New("revenue orders reader unavailable")
+			}
 		case "operations-communications":
 			if reader, ok := h.repo.(communicationsReader); ok {
 				result, err = reader.AdminCommunications(ctx, bq)

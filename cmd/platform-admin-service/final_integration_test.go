@@ -139,8 +139,8 @@ func TestV2AuditMigrationsRetainMainRoutes(t *testing.T) {
 			}
 		}
 	}
-	// 14 through migration 74 plus the 74 up/down pair (operations-communications).
-	if checked != 16 {
-		t.Fatalf("expected 16 combined audit allowlists, checked %d", checked)
+	// 14 through migration 74, the 75 pair (operations-communications) and the 78 pair (revenue-orders).
+	if checked != 18 {
+		t.Fatalf("expected 18 combined audit allowlists, checked %d", checked)
 	}
 }

@@ -28,6 +28,7 @@ BEGIN
     EXECUTE format('REVOKE CREATE ON SCHEMA public FROM %I', owner_role);
     EXECUTE format('REVOKE %I FROM %I', owner_role, migrator);
 END $mig$;
+DROP INDEX IF EXISTS public.idx_stream_sessions_actual_start;
 DROP TABLE IF EXISTS public.session_cost_events;
 ALTER TABLE public.platform_admin_audit
     DROP CONSTRAINT platform_admin_audit_route_check,

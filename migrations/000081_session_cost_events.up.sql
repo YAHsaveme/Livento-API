@@ -55,6 +55,9 @@ CREATE TABLE session_cost_events (
 CREATE INDEX idx_session_cost_events_session ON session_cost_events (tenant_id, stream_session_id, cost_kind);
 CREATE INDEX idx_session_cost_events_occurred ON session_cost_events (occurred_at);
 
+-- The admin cost list pages sessions by start time across all tenants; without this it scans stream_sessions.
+CREATE INDEX idx_stream_sessions_actual_start ON stream_sessions (actual_start_at DESC, id DESC) WHERE actual_start_at IS NOT NULL;
+
 ALTER TABLE session_cost_events ENABLE ROW LEVEL SECURITY;
 
 -- Same convention as payment_orders (000018) and email_outbox (000059): ENABLE only, not FORCE. Isolation does

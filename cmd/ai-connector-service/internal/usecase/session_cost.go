@@ -1,10 +1,15 @@
 package usecase
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +20,97 @@ import (
 // forbiddenCostKeys must never appear in a cost event: the Runtime reports measured quantities only, prices live in
 // the API (BR-PRICING-001/002), and nothing here may look like a credit or wallet movement.
 var forbiddenCostKeys = []string{"cost_usd", "cost", "price", "amount", "amount_usd", "billable_quantity", "credit", "credits", "wallet", "balance"}
+
+// Payload contract of Runtime ec45d4c (usage_evidence/envelope.py COST_FIELDS): common keys plus the keys of the kind.
+// Any other key is rejected, so nothing unreviewed can ride along.
+var commonCostKeys = []string{"schema", "cost_kind", "cost_key", "generation", "provider", "model", "usage_source", "occurred_at", "producer_id"}
+var kindCostKeys = map[string][]string{
+	domain.CostKindLLM:     {"input_tokens", "output_tokens"},
+	domain.CostKindTTS:     {"characters", "audio_ms", "synth_ms"},
+	domain.CostKindAvatar:  {"seconds", "window", "provider_session_id"},
+	domain.CostKindLiveKit: {"seconds", "window"},
+}
+
+func costKeyAllowed(kind, key string) bool {
+	return slices.Contains(commonCostKeys, key) || slices.Contains(kindCostKeys[kind], key)
+}
+
+// lengthPrefixed is byte-for-byte the Runtime's length_prefixed (usage_evidence/envelope.py): decimal UTF-8 byte length,
+// ':', the bytes, for every value.
+func lengthPrefixed(values ...string) []byte {
+	var b []byte
+	for _, v := range values {
+		b = append(b, strconv.Itoa(len(v))...)
+		b = append(b, ':')
+		b = append(b, v...)
+	}
+	return b
+}
+
+// CostEventID is the Runtime's cost_event_id: "uk:" + sha256(length_prefixed(tenant, business session, runtime session,
+// generation, cost kind, cost key)).
+func CostEventID(tenant, stream, runtime, generation, kind, key string) string {
+	sum := sha256.Sum256(lengthPrefixed(tenant, stream, runtime, generation, kind, key))
+	return "uk:" + hex.EncodeToString(sum[:])
+}
+
+var allowedCostEnvelopeKeys = map[string]bool{"event_id": true, "event_type": true, "event_version": true, "tenant_id": true,
+	"stream_id": true, "ai_session_id": true, "ai_job_id": true, "request_id": true, "timestamp": true, "payload": true}
+
+// checkCostBody rejects what a map decode would silently collapse: a repeated JSON key at any depth (last-wins would let
+// two different bodies carry the same parsed event) and an undeclared envelope key.
+func checkCostBody(body []byte, envelope map[string]any) error {
+	for k := range envelope {
+		if !allowedCostEnvelopeKeys[k] {
+			return fmt.Errorf("%w: undeclared envelope key", domain.ErrAIWebhookInvalid)
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var walk func() error
+	walk = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		d, ok := tok.(json.Delim)
+		if !ok {
+			return nil
+		}
+		if d == '[' {
+			for dec.More() {
+				if err := walk(); err != nil {
+					return err
+				}
+			}
+			_, err := dec.Token()
+			return err
+		}
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := kt.(string)
+			if seen[key] {
+				return fmt.Errorf("%w: repeated JSON key", domain.ErrAIWebhookInvalid)
+			}
+			seen[key] = true
+			if err := walk(); err != nil {
+				return err
+			}
+		}
+		_, err = dec.Token()
+		return err
+	}
+	if err := walk(); err != nil {
+		if errors.Is(err, domain.ErrAIWebhookInvalid) {
+			return err
+		}
+		return fmt.Errorf("%w: invalid json", domain.ErrAIWebhookInvalid)
+	}
+	return nil
+}
 
 func rejectCost(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", domain.ErrSessionCostRejected, fmt.Sprintf(format, args...))
@@ -34,6 +130,12 @@ func ParseSessionCostEvent(event domain.AIWebhookEvent) (domain.SessionCostEvent
 	}
 	runtime := strings.TrimSpace(event.AISessionID)
 	p := event.Payload
+	kind, _ := p["cost_kind"].(string)
+	for key := range p {
+		if !costKeyAllowed(kind, key) {
+			return out, rejectCost("payload carries undeclared key %q", key)
+		}
+	}
 	for _, key := range forbiddenCostKeys {
 		if _, present := p[key]; present {
 			return out, rejectCost("payload carries forbidden key %q", key)
@@ -97,7 +199,28 @@ func ParseSessionCostEvent(event domain.AIWebhookEvent) (domain.SessionCostEvent
 	if err := checkCostShape(out); err != nil {
 		return out, err
 	}
-	out.ContentHash = costContentHash(out)
+	if w, present := p["window"]; present && w != nil {
+		m, ok := w.(map[string]any)
+		if !ok {
+			return out, rejectCost("window must be an object")
+		}
+		for k := range m {
+			if k != "started_at" && k != "ended_at" {
+				return out, rejectCost("window carries an undeclared key")
+			}
+		}
+	}
+	// The id is derived, never trusted: a wrong id cannot be replayed or conflict-checked meaningfully.
+	if want := CostEventID(out.TenantID, out.StreamID, out.RuntimeSessionID, out.Generation, out.CostKind, out.CostKey); out.EventID != want {
+		return out, rejectCost("event_id does not match the execution identity and cost key")
+	}
+	// Hash of the whole canonical payload (sorted keys, no ambiguity), so changing any byte of any field is a conflict.
+	canonical, err := json.Marshal(p)
+	if err != nil {
+		return out, rejectCost("payload is not canonicalizable")
+	}
+	sum := sha256.Sum256(canonical)
+	out.ContentHash = hex.EncodeToString(sum[:])
 	return out, nil
 }
 
@@ -149,26 +272,8 @@ func costInt(p map[string]any, key string) (*int64, error) {
 func canonicalUUID(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	u, err := uuid.Parse(raw)
-	if err != nil || u.String() != strings.ToLower(raw) {
+	if err != nil || u.String() != raw {
 		return "", fmt.Errorf("not a canonical uuid")
 	}
 	return u.String(), nil
-}
-
-// costContentHash is stable over the measured content only (not the envelope timestamp or signature), so a resend with
-// a fresh envelope is a replay, while a different quantity under the same key is a conflict.
-func costContentHash(e domain.SessionCostEvent) string {
-	n := func(v *int64) string {
-		if v == nil {
-			return "-"
-		}
-		return fmt.Sprint(*v)
-	}
-	sec := "-"
-	if e.Seconds != nil {
-		sec = fmt.Sprintf("%.3f", *e.Seconds)
-	}
-	sum := sha256.Sum256([]byte(strings.Join([]string{e.CostKind, e.CostKey, e.Provider, e.Model, e.UsageSource,
-		n(e.InputTokens), n(e.OutputTokens), n(e.Characters), n(e.AudioMS), sec, e.OccurredAt.Format(time.RFC3339Nano)}, "\x1f")))
-	return hex.EncodeToString(sum[:])
 }

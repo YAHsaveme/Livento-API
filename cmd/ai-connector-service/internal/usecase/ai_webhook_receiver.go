@@ -94,6 +94,12 @@ func (r *AIWebhookReceiver) Accept(ctx context.Context, input domain.AIWebhookAc
 		return nil, fmt.Errorf("%w: invalid json: %v", domain.ErrAIWebhookInvalid, err)
 	}
 
+	if rawEnvelope["event_type"] == domain.AIEventCostReported {
+		if err := checkCostBody(input.Body, rawEnvelope); err != nil {
+			return nil, err
+		}
+	}
+
 	var event domain.AIWebhookEvent
 	if err := json.Unmarshal(input.Body, &event); err != nil {
 		return nil, fmt.Errorf("%w: invalid event envelope: %v", domain.ErrAIWebhookInvalid, err)

@@ -644,6 +644,8 @@ services:
       AI_RUNTIME_GENERATION_ENABLED: ${AI_RUNTIME_GENERATION_ENABLED:-false}
       AI_RUNTIME_VIEWER_TOKEN: ${AI_RUNTIME_VIEWER_TOKEN:-}
       AI_RUNTIME_ADMIN_TOKEN: ${AI_RUNTIME_ADMIN_TOKEN:-}
+      # Shared with the Runtime (AVATAR_INTERNAL_TOKEN): without it a catalog avatar cannot start a session.
+      AI_RUNTIME_INTERNAL_TOKEN: ${AI_RUNTIME_INTERNAL_TOKEN:-}
       AI_RUNTIME_OPERATOR_USER_IDS: ${AI_RUNTIME_OPERATOR_USER_IDS:-}
       AI_RUNTIME_OPERATOR_SECRET: ${AI_RUNTIME_OPERATOR_SECRET:-change-me-internal-ai-runtime-operator-secret}
       AI_RUNTIME_MEDIA_SECRET: ${AI_RUNTIME_MEDIA_SECRET:-change-me-internal-ai-runtime-media-secret}

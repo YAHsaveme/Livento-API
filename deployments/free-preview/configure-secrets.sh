@@ -93,6 +93,7 @@ ai_runtime_url="$(prompt_default "AI runtime HTTPS URL (leave blank until deploy
 ai_runtime_configured=false
 ai_runtime_viewer_token="$(random_urlsafe 48)"
 ai_runtime_admin_token="$(random_urlsafe 48)"
+ai_runtime_internal_token=""
 if [[ -n "${ai_runtime_url}" ]]; then
   if [[ ! "${ai_runtime_url}" =~ ^https:// ]]; then
     echo "AI runtime URL must use HTTPS." >&2
@@ -100,6 +101,7 @@ if [[ -n "${ai_runtime_url}" ]]; then
   fi
   ai_runtime_viewer_token="$(prompt_secret "AI runtime viewer token")"
   ai_runtime_admin_token="$(prompt_secret "AI runtime admin token")"
+  ai_runtime_internal_token="$(prompt_secret "AI runtime internal token (optional, Runtime AVATAR_INTERNAL_TOKEN)")"
   if [[ -z "${ai_runtime_viewer_token}" || -z "${ai_runtime_admin_token}" ]]; then
     echo "AI runtime viewer and admin tokens are required when the AI runtime URL is configured." >&2
     exit 1
@@ -233,7 +235,7 @@ rtmp_allowlist="$(prompt_default "Approved RTMP host suffixes, comma-separated (
 
 for item_name in \
   api_domain livekit_domain public_web_url acme_email image_tag database_url \
-  ai_runtime_url ai_runtime_viewer_token ai_runtime_admin_token \
+  ai_runtime_url ai_runtime_viewer_token ai_runtime_admin_token ai_runtime_internal_token \
   liveavatar_api_key liveavatar_llm_url liveavatar_llm_api_key liveavatar_llm_model \
   liveavatar_tts_url liveavatar_tts_api_key liveavatar_tts_model \
   tiktok_client_key tiktok_client_secret \
@@ -342,6 +344,7 @@ trap cleanup EXIT
   printf 'AI_RUNTIME_BASE_URL=%s\n' "${ai_runtime_url}"
   printf 'AI_RUNTIME_VIEWER_TOKEN=%s\n' "${ai_runtime_viewer_token}"
   printf 'AI_RUNTIME_ADMIN_TOKEN=%s\n' "${ai_runtime_admin_token}"
+  printf 'AI_RUNTIME_INTERNAL_TOKEN=%s\n' "${ai_runtime_internal_token}"
   printf 'AI_RUNTIME_OPERATOR_SECRET=%s\n' "${ai_operator_secret}"
   printf 'AI_RUNTIME_MEDIA_SECRET=%s\n' "${ai_media_secret}"
   printf 'AI_WEBHOOK_SECRET=%s\n' "${ai_webhook_secret}"

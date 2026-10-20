@@ -111,11 +111,14 @@ type StreamSession struct {
 // stream. The legacy ai_host_id fields on StreamSession remain the primary host
 // projection so existing runtime integrations continue to work.
 type StreamCastMember struct {
-	ID              string         `json:"id"`
-	TenantID        string         `json:"tenant_id"`
-	StreamSessionID string         `json:"stream_session_id"`
-	AIHostID        string         `json:"ai_host_id"`
-	AIHostConfigID  string         `json:"ai_host_config_id"`
+	ID              string `json:"id"`
+	TenantID        string `json:"tenant_id"`
+	StreamSessionID string `json:"stream_session_id"`
+	AIHostID        string `json:"ai_host_id"`
+	AIHostConfigID  string `json:"ai_host_config_id"`
+	// AvatarCatalogID and VoiceID are the merchant's per-session choices; empty falls back to the host config.
+	AvatarCatalogID string         `json:"avatar_catalog_id,omitempty"`
+	VoiceID         string         `json:"voice_id,omitempty"`
 	Role            StreamCastRole `json:"role"`
 	Position        int            `json:"position"`
 	CreatedBy       string         `json:"created_by,omitempty"`
@@ -124,10 +127,12 @@ type StreamCastMember struct {
 }
 
 type StreamCastMemberInput struct {
-	AIHostID       string         `json:"ai_host_id"`
-	AIHostConfigID string         `json:"ai_host_config_id"`
-	Role           StreamCastRole `json:"role,omitempty"`
-	Position       int            `json:"position"`
+	AIHostID        string         `json:"ai_host_id"`
+	AIHostConfigID  string         `json:"ai_host_config_id"`
+	AvatarCatalogID string         `json:"avatar_catalog_id,omitempty"`
+	VoiceID         string         `json:"voice_id,omitempty"`
+	Role            StreamCastRole `json:"role,omitempty"`
+	Position        int            `json:"position"`
 }
 
 type ReplaceSessionCastRequest struct {
@@ -260,7 +265,8 @@ type StreamRepository interface {
 	ClaimStaleReadySessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*StreamSession, error)
 	ClaimStaleEndingSessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*StreamSession, error)
 	ListSessionEvents(ctx context.Context, tenantID, sessionID string, limit int) ([]*StatusEvent, error)
-	ReplaceSessionCast(ctx context.Context, tenantID, sessionID, actorID string, members []StreamCastMember, occurredAt time.Time) error
+	// ReplaceSessionCast returns the cast it replaced, read under the session lock, so the audit event is exact.
+	ReplaceSessionCast(ctx context.Context, tenantID, sessionID, actorID string, members []StreamCastMember, occurredAt time.Time) ([]StreamCastMember, error)
 	ListSessionCast(ctx context.Context, tenantID, sessionID string) ([]StreamCastMember, error)
 }
 

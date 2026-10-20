@@ -154,15 +154,19 @@ func (u *streamUsecase) ReplaceSessionCast(
 	if sameStreamCast(session.Cast, cast) {
 		return session, nil
 	}
-	if err := u.repo.ReplaceSessionCast(ctx, session.TenantID, session.ID, strings.TrimSpace(actorID), cast, now); err != nil {
+	previousCast, err := u.repo.ReplaceSessionCast(ctx, session.TenantID, session.ID, strings.TrimSpace(actorID), cast, now)
+	if err != nil {
 		return nil, err
 	}
 	updated, err := u.repo.GetSession(ctx, session.TenantID, session.ID)
 	if err != nil {
 		return nil, err
 	}
+	// The cast is replaced in place, so the event is the audit trail of who changed which presenter and voice.
 	u.publish(ctx, "stream.session.cast_updated", updated, actorID, "cast_updated", map[string]any{
-		"cast_size": len(updated.Cast),
+		"cast_size": len(cast),
+		"before":    castAudit(previousCast),
+		"after":     castAudit(cast), // the cast this call wrote, not a later re-read another change may have replaced
 	})
 	return updated, nil
 }
@@ -341,4 +345,17 @@ func (u *streamUsecase) publish(ctx context.Context, eventType string, session *
 		OccurredAt:   u.clock.Now(),
 		Payload:      payload,
 	})
+}
+
+func castAudit(cast []domain.StreamCastMember) []map[string]any {
+	out := make([]map[string]any, 0, len(cast))
+	for _, member := range cast {
+		out = append(out, map[string]any{
+			"ai_host_id":        member.AIHostID,
+			"avatar_catalog_id": member.AvatarCatalogID,
+			"voice_id":          member.VoiceID,
+			"role":              member.Role,
+		})
+	}
+	return out
 }

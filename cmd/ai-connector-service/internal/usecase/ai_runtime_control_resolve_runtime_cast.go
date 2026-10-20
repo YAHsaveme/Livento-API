@@ -83,9 +83,12 @@ func (u *aiRuntimeControlUsecase) resolveRuntimeCast(
 		}
 		var catalog *domain.AvatarCatalog
 		if u.avatarCatalog != nil {
-			catalog, err = u.avatarCatalog.GetAvatarCatalogForHostConfig(ctx, tenantID, member.AIHostConfigID)
+			catalog, err = u.avatarCatalog.GetAvatarCatalogForHostConfig(ctx, tenantID, member.AIHostConfigID, strings.TrimSpace(member.AvatarCatalogID))
 			if err != nil {
 				return nil, err
+			}
+			if catalog != nil && strings.TrimSpace(member.VoiceID) != "" {
+				catalog.HostVoiceID = strings.TrimSpace(member.VoiceID) // the session's own voice wins
 			}
 		}
 		if avatar == nil && catalog == nil && len(ordered) > 1 {

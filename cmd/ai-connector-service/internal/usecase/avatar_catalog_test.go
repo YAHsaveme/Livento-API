@@ -19,7 +19,7 @@ type fakeAvatarCatalogRepository struct {
 	listTenantID string
 }
 
-func (r *fakeAvatarCatalogRepository) GetAvatarCatalogForHostConfig(context.Context, string, string) (*domain.AvatarCatalog, error) {
+func (r *fakeAvatarCatalogRepository) GetAvatarCatalogForHostConfig(context.Context, string, string, string) (*domain.AvatarCatalog, error) {
 	return r.catalog, nil
 }
 
@@ -47,12 +47,12 @@ func TestAvatarCatalogUsecaseListsPublicRowsForTrimmedTenant(t *testing.T) {
 
 type catalogAvatarRepository struct {
 	*memoryRuntimeControlRepo
-	catalog                    *domain.AvatarCatalog
-	lookupTenant, lookupConfig string
+	catalog                                      *domain.AvatarCatalog
+	lookupTenant, lookupConfig, lookupCastAvatar string
 }
 
-func (r *catalogAvatarRepository) GetAvatarCatalogForHostConfig(_ context.Context, tenantID, configID string) (*domain.AvatarCatalog, error) {
-	r.lookupTenant, r.lookupConfig = tenantID, configID
+func (r *catalogAvatarRepository) GetAvatarCatalogForHostConfig(_ context.Context, tenantID, configID, castAvatarID string) (*domain.AvatarCatalog, error) {
+	r.lookupTenant, r.lookupConfig, r.lookupCastAvatar = tenantID, configID, castAvatarID
 	return r.catalog, nil
 }
 
@@ -184,5 +184,29 @@ func TestAIRuntimeStartFailsWhenRuntimeDoesNotAcknowledgeCatalogOverride(t *test
 	control := NewAIRuntimeControlUsecase(sessions, avatars, provider, AIRuntimeControlOptions{})
 	if _, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("err = %v, want a validation error for an unacknowledged override", err)
+	}
+}
+
+func TestAIRuntimeStartPassesTheSessionsOwnAvatarAndVoice(t *testing.T) {
+	sessions := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+		TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+		Cast: []domain.AIRuntimeCastMember{{
+			AIHostID: "host-1", AIHostConfigID: "config-1", Role: "primary", Position: 0,
+			AvatarCatalogID: "11111111-1111-4111-8111-111111111111", VoiceID: "Trúc Ly",
+		}},
+	}}
+	avatars := &catalogAvatarRepository{memoryRuntimeControlRepo: sessions, catalog: &domain.AvatarCatalog{
+		Kind: "lemonslice_agent", ProviderRef: "agent_908a2978a90d7026", SuggestedVoiceID: "Hải Đăng", HostVoiceID: "host-voice",
+	}}
+	provider := &catalogStartProvider{trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}}
+	control := NewAIRuntimeControlUsecase(sessions, avatars, provider, AIRuntimeControlOptions{})
+	if _, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if avatars.lookupCastAvatar != "11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("the cast member's avatar must be looked up, got %q", avatars.lookupCastAvatar)
+	}
+	if provider.received == nil || provider.received.VoiceID != "Trúc Ly" || provider.received.AvatarAgentID != "agent_908a2978a90d7026" {
+		t.Fatalf("session avatar/voice must win: %#v", provider.received)
 	}
 }

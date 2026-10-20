@@ -244,12 +244,13 @@ func (r *memoryRepo) ListSessionEvents(_ context.Context, tenantID, sessionID st
 	return events, nil
 }
 
-func (r *memoryRepo) ReplaceSessionCast(_ context.Context, tenantID, sessionID, actorID string, members []domain.StreamCastMember, occurredAt time.Time) error {
+func (r *memoryRepo) ReplaceSessionCast(_ context.Context, tenantID, sessionID, actorID string, members []domain.StreamCastMember, occurredAt time.Time) ([]domain.StreamCastMember, error) {
 	session, ok := r.sessions[sessionID]
 	if !ok || session.TenantID != tenantID {
-		return domain.ErrSessionNotFound
+		return nil, domain.ErrSessionNotFound
 	}
 	r.replaceCastCalls++
+	previous := append([]domain.StreamCastMember(nil), session.Cast...)
 	session.Cast = append([]domain.StreamCastMember(nil), members...)
 	for _, member := range members {
 		if member.Role == domain.StreamCastRolePrimary {
@@ -259,7 +260,7 @@ func (r *memoryRepo) ReplaceSessionCast(_ context.Context, tenantID, sessionID, 
 	}
 	session.UpdatedBy = actorID
 	session.UpdatedAt = occurredAt
-	return nil
+	return previous, nil
 }
 
 func (r *memoryRepo) ListSessionCast(_ context.Context, tenantID, sessionID string) ([]domain.StreamCastMember, error) {
@@ -1169,4 +1170,99 @@ func statusAllowedForTest(status domain.StreamStatus, allowed []domain.StreamSta
 		}
 	}
 	return false
+}
+
+func TestCastMemberCarriesAvatarAndVoiceAndRejectsBadValues(t *testing.T) {
+	now := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	base := domain.CreateSessionRequest{
+		AIHostID: "host-1", AIHostConfigID: "config-1", Title: "Avatar per session", PlatformAccountID: "account-1",
+		Status: domain.StatusDraft, ScheduledStartAt: now.Add(time.Hour),
+	}
+	const avatar = "11111111-1111-4111-8111-111111111111"
+	member := func(avatarID, voice string) []domain.StreamCastMemberInput {
+		return []domain.StreamCastMemberInput{{AIHostID: "host-1", AIHostConfigID: "config-1", AvatarCatalogID: avatarID, VoiceID: voice, Position: 0}}
+	}
+
+	good := base
+	good.Cast = member(" "+avatar+" ", " Trúc Ly ")
+	session, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", good)
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if got := session.Cast[0]; got.AvatarCatalogID != avatar || got.VoiceID != "Trúc Ly" {
+		t.Fatalf("cast member = %#v, want trimmed avatar and voice", got)
+	}
+
+	// changing only the avatar or voice is a real change, not an idempotent no-op
+	if _, err := uc.ReplaceSessionCast(context.Background(), "tenant-1", session.ID, "owner-1", domain.ReplaceSessionCastRequest{Members: member(avatar, "Hải Đăng")}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.replaceCastCalls != 1 {
+		t.Fatalf("a voice-only change must be written, replace calls = %d", repo.replaceCastCalls)
+	}
+
+	for name, input := range map[string][]domain.StreamCastMemberInput{
+		"avatar not a uuid": member("not-a-uuid", ""),
+		"voice too long":    member(avatar, strings.Repeat("v", 129)),
+		"voice with a tab":  member(avatar, "a\tb"),
+	} {
+		bad := base
+		bad.Cast = input
+		if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", bad); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want a validation error", name, err)
+		}
+	}
+}
+
+func TestCreateIdempotencyConflictsWhenOnlyTheAvatarOrVoiceDiffers(t *testing.T) {
+	now := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	const avatarA = "11111111-1111-4111-8111-111111111111"
+	const avatarB = "22222222-2222-4222-8222-222222222222"
+	request := func(avatar, voice string) domain.CreateSessionRequest {
+		return domain.CreateSessionRequest{
+			AIHostID: "host-1", AIHostConfigID: "config-1", Title: "Idem", PlatformAccountID: "account-1",
+			Status: domain.StatusDraft, ScheduledStartAt: now.Add(time.Hour), IdempotencyKey: "key-1",
+			Cast: []domain.StreamCastMemberInput{{AIHostID: "host-1", AIHostConfigID: "config-1", AvatarCatalogID: avatar, VoiceID: voice, Position: 0}},
+		}
+	}
+	if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", request(avatarA, "Trúc Ly")); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", request(avatarA, "Trúc Ly")); err != nil {
+		t.Fatalf("an identical retry must replay: %v", err)
+	}
+	for name, req := range map[string]domain.CreateSessionRequest{
+		"different avatar": request(avatarB, "Trúc Ly"),
+		"different voice":  request(avatarA, "Hải Đăng"),
+	} {
+		if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", req); !errors.Is(err, domain.ErrIdempotencyConflict) {
+			t.Errorf("%s with the same key: err = %v, want an idempotency conflict", name, err)
+		}
+	}
+}
+
+func TestDuplicateSessionKeepsTheAvatarAndVoiceOfEveryCastMember(t *testing.T) {
+	now := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	const avatar = "11111111-1111-4111-8111-111111111111"
+	source, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", domain.CreateSessionRequest{
+		AIHostID: "host-1", AIHostConfigID: "config-1", Title: "Source", PlatformAccountID: "account-1",
+		Status: domain.StatusDraft, ScheduledStartAt: now.Add(time.Hour),
+		Cast: []domain.StreamCastMemberInput{{AIHostID: "host-1", AIHostConfigID: "config-1", AvatarCatalogID: avatar, VoiceID: "Trúc Ly", Position: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, err := uc.DuplicateSession(context.Background(), "tenant-1", source.ID, "owner-1", domain.DuplicateSessionRequest{})
+	if err != nil {
+		t.Fatalf("DuplicateSession: %v", err)
+	}
+	if len(copied.Cast) != 1 || copied.Cast[0].AvatarCatalogID != avatar || copied.Cast[0].VoiceID != "Trúc Ly" {
+		t.Fatalf("duplicate cast = %#v, want the source avatar and voice", copied.Cast)
+	}
 }

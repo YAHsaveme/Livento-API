@@ -3931,6 +3931,14 @@ components:
       properties:
         ai_host_id: { type: string, format: uuid }
         ai_host_config_id: { type: string, format: uuid }
+        avatar_catalog_id:
+          type: string
+          format: uuid
+          description: Optional per-session avatar from the catalog (active, visible to the workspace, within its plan). Omit to fall back to the host configuration.
+        voice_id:
+          type: string
+          maxLength: 128
+          description: Optional per-session voice; usually the avatar's suggested voice.
         role: { $ref: "#/components/schemas/StreamCastRole" }
         position: { type: integer, minimum: 0, maximum: 3 }
     StreamCastMember:

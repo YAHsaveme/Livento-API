@@ -1214,3 +1214,54 @@ func TestCastMemberCarriesAvatarAndVoiceAndRejectsBadValues(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateIdempotencyConflictsWhenOnlyTheAvatarOrVoiceDiffers(t *testing.T) {
+	now := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	const avatarA = "11111111-1111-4111-8111-111111111111"
+	const avatarB = "22222222-2222-4222-8222-222222222222"
+	request := func(avatar, voice string) domain.CreateSessionRequest {
+		return domain.CreateSessionRequest{
+			AIHostID: "host-1", AIHostConfigID: "config-1", Title: "Idem", PlatformAccountID: "account-1",
+			Status: domain.StatusDraft, ScheduledStartAt: now.Add(time.Hour), IdempotencyKey: "key-1",
+			Cast: []domain.StreamCastMemberInput{{AIHostID: "host-1", AIHostConfigID: "config-1", AvatarCatalogID: avatar, VoiceID: voice, Position: 0}},
+		}
+	}
+	if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", request(avatarA, "Trúc Ly")); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", request(avatarA, "Trúc Ly")); err != nil {
+		t.Fatalf("an identical retry must replay: %v", err)
+	}
+	for name, req := range map[string]domain.CreateSessionRequest{
+		"different avatar": request(avatarB, "Trúc Ly"),
+		"different voice":  request(avatarA, "Hải Đăng"),
+	} {
+		if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", req); !errors.Is(err, domain.ErrIdempotencyConflict) {
+			t.Errorf("%s with the same key: err = %v, want an idempotency conflict", name, err)
+		}
+	}
+}
+
+func TestDuplicateSessionKeepsTheAvatarAndVoiceOfEveryCastMember(t *testing.T) {
+	now := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	const avatar = "11111111-1111-4111-8111-111111111111"
+	source, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", domain.CreateSessionRequest{
+		AIHostID: "host-1", AIHostConfigID: "config-1", Title: "Source", PlatformAccountID: "account-1",
+		Status: domain.StatusDraft, ScheduledStartAt: now.Add(time.Hour),
+		Cast: []domain.StreamCastMemberInput{{AIHostID: "host-1", AIHostConfigID: "config-1", AvatarCatalogID: avatar, VoiceID: "Trúc Ly", Position: 0}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, err := uc.DuplicateSession(context.Background(), "tenant-1", source.ID, "owner-1", domain.DuplicateSessionRequest{})
+	if err != nil {
+		t.Fatalf("DuplicateSession: %v", err)
+	}
+	if len(copied.Cast) != 1 || copied.Cast[0].AvatarCatalogID != avatar || copied.Cast[0].VoiceID != "Trúc Ly" {
+		t.Fatalf("duplicate cast = %#v, want the source avatar and voice", copied.Cast)
+	}
+}

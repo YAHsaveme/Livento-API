@@ -54,6 +54,7 @@ x-base-environment: &base-environment
   SMTP_USER: ${SMTP_USER:-}
   SMTP_PASS: ${SMTP_PASS:-}
   SMTP_SENDER: ${SMTP_SENDER:-}
+  SMTP_REPLY_TO: ${SMTP_REPLY_TO:-}
   WORKSPACE_INVITATION_TTL: 72h
 
 x-app-service: &app-service

@@ -38,6 +38,8 @@ SMTP_PORT=587
 SMTP_USER=
 SMTP_PASS=
 SMTP_SENDER=noreply@example.com
+# Optional mailbox for replies to invitation and account email.
+SMTP_REPLY_TO=support@example.com
 ```
 
 `PUBLIC_WEB_URL` production phải dùng HTTPS. Nếu SMTP hoặc URL công khai chưa hợp lệ, API gửi lời mời trả `503` và lời mời vừa ghi sẽ được thu hồi.

@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net"
+	"net/mail"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +28,99 @@ func TestMessageCarriesSenderRecipientsSubjectAndHTMLBody(t *testing.T) {
 		if !strings.Contains(buf.String(), want) {
 			t.Fatalf("message is missing %q:\n%s", want, buf.String())
 		}
+	}
+}
+
+func TestMessagesSetReplyToOnlyWhenConfigured(t *testing.T) {
+	for name, replyTo := range map[string]string{
+		"configured": "support@livento.test",
+		"unset":      "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &smtpMailer{sender: "noreply@livento.test", replyTo: replyTo}
+			var buf bytes.Buffer
+			if _, err := m.message([]string{"a@example.test"}, "subject", "<p>body</p>").WriteTo(&buf); err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := mail.ReadMessage(&buf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := parsed.Header.Get("Reply-To"); got != replyTo {
+				t.Fatalf("Reply-To = %q, want %q", got, replyTo)
+			}
+		})
+	}
+}
+
+func TestReplyToRejectsHeaderInjection(t *testing.T) {
+	for name, replyTo := range map[string]string{
+		"CRLF":        "support@livento.test\r\nBcc: evil@invalid.test",
+		"not address": "Support <support@livento.test>",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &smtpMailer{host: "127.0.0.1", port: 1, sender: "noreply@livento.test", replyTo: replyTo}
+			for sendName, send := range map[string]func() error{
+				"HTML": func() error {
+					return m.SendEmail([]string{"a@example.test"}, "subject", "body")
+				},
+				"multipart": func() error {
+					return m.SendEmailMultipart([]string{"a@example.test"}, "subject", "<p>body</p>", "body")
+				},
+				"context": func() error {
+					return m.SendEmailContext(context.Background(), []string{"a@example.test"}, "subject", "body")
+				},
+			} {
+				if err := send(); err == nil || !strings.Contains(err.Error(), "invalid reply-to address") {
+					t.Fatalf("%s send error = %v, want invalid reply-to address", sendName, err)
+				}
+			}
+
+			var buf bytes.Buffer
+			if _, err := m.message([]string{"a@example.test"}, "subject", "body").WriteTo(&buf); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(buf.String(), "Bcc:") || strings.Contains(buf.String(), "Reply-To:") {
+				t.Fatalf("an invalid Reply-To must not reach the message headers:\n%s", buf.String())
+			}
+		})
+	}
+}
+
+func TestMultipartMessageWithReplyToIsValid(t *testing.T) {
+	m := &smtpMailer{sender: "Livento <noreply@livento.test>", replyTo: "support@livento.test"}
+	var buf bytes.Buffer
+	if _, err := m.multipartMessage([]string{"a@example.test"}, "subject", "<p>html marker</p>", "plain marker").WriteTo(&buf); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := mail.ReadMessage(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := msg.Header.Get("Reply-To"); got != "support@livento.test" {
+		t.Fatalf("Reply-To = %q", got)
+	}
+	mediaType, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	if err != nil || mediaType != "multipart/alternative" {
+		t.Fatalf("Content-Type = %q (%v), want multipart/alternative", msg.Header.Get("Content-Type"), err)
+	}
+	parts := multipart.NewReader(msg.Body, params["boundary"])
+	plain, err := parts.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plain.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/plain") {
+		t.Fatalf("first part Content-Type = %q, want text/plain", got)
+	}
+	html, err := parts.NextPart()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := html.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/html") {
+		t.Fatalf("second part Content-Type = %q, want text/html", got)
+	}
+	if extra, err := parts.NextPart(); err != io.EOF || extra != nil {
+		t.Fatalf("unexpected multipart tail: part=%v err=%v", extra, err)
 	}
 }
 
@@ -278,5 +374,8 @@ func TestFromWithANonASCIIDisplayNameKeepsAPlainAddress(t *testing.T) {
 	}
 	if strings.Contains(got, "Việt <") {
 		t.Fatalf("the non-ASCII name must be encoded (RFC 2047), not raw:\n%s", got)
+	}
+	if !strings.Contains(got, "From: =?UTF-8?") {
+		t.Fatalf("the non-ASCII display name must remain RFC 2047 encoded:\n%s", got)
 	}
 }

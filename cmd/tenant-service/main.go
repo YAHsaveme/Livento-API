@@ -62,7 +62,8 @@ func main() {
 	tenantRepo := repository.NewPostgresTenantRepository(dbPool)
 	smtpConfig := config.LoadSMTPConfig()
 	invitationNotifier := notification.NewEmailNotifier(
-		mailer.NewSMTPMailer(smtpConfig.Host, smtpConfig.Port, smtpConfig.Username, smtpConfig.Password, smtpConfig.Sender),
+		mailer.NewSMTPMailer(smtpConfig.Host, smtpConfig.Port, smtpConfig.Username, smtpConfig.Password, smtpConfig.Sender,
+			mailer.WithReplyTo(smtpConfig.ReplyTo)),
 	)
 	tenantUsecase := usecase.NewTenantUsecase(
 		tenantRepo,

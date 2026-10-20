@@ -15,10 +15,10 @@ import (
 
 type avatarCatalogReadStub struct {
 	tenantID string
-	rows     []*domain.AvatarCatalog
+	rows     []domain.AvatarCatalogPublic
 }
 
-func (s *avatarCatalogReadStub) ListActive(_ context.Context, tenantID string) ([]*domain.AvatarCatalog, error) {
+func (s *avatarCatalogReadStub) ListVisible(_ context.Context, tenantID string) ([]domain.AvatarCatalogPublic, error) {
 	s.tenantID = tenantID
 	return s.rows, nil
 }
@@ -65,7 +65,7 @@ func TestAIRuntimeHandlerRegistersDirectorCatalogRoutes(t *testing.T) {
 }
 
 func TestAvatarCatalogRouteListsRowsForWorkspace(t *testing.T) {
-	stub := &avatarCatalogReadStub{rows: []*domain.AvatarCatalog{{Slug: "nhat-anh", VoiceID: "Hải Đăng", TTSTempo: 0.92}}}
+	stub := &avatarCatalogReadStub{rows: []domain.AvatarCatalogPublic{{Slug: "nhat-anh", SuggestedVoiceID: "Hải Đăng", Eligible: true}}}
 	handler := NewAIRuntimeHandler(nil, nil)
 	handler.SetAvatarCatalog(stub)
 	router := chi.NewRouter()
@@ -79,11 +79,14 @@ func TestAvatarCatalogRouteListsRowsForWorkspace(t *testing.T) {
 	}
 	var payload struct {
 		Data struct {
-			Avatars []domain.AvatarCatalog `json:"avatars"`
+			Avatars []domain.AvatarCatalogPublic `json:"avatars"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(recorder.Body.String(), "provider_ref") || strings.Contains(recorder.Body.String(), "agent_") {
+		t.Fatalf("response leaks provider internals: %s", recorder.Body.String())
 	}
 	if len(payload.Data.Avatars) != 1 || payload.Data.Avatars[0].Slug != "nhat-anh" {
 		t.Fatalf("response=%s", recorder.Body.String())

@@ -3,8 +3,10 @@ package usecase
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,19 +23,25 @@ func (r *fakeAvatarCatalogRepository) GetAvatarCatalogForHostConfig(context.Cont
 	return r.catalog, nil
 }
 
-func (r *fakeAvatarCatalogRepository) ListEligibleActiveAvatarCatalog(_ context.Context, tenantID string) ([]*domain.AvatarCatalog, error) {
+func (r *fakeAvatarCatalogRepository) ListVisibleAvatarCatalog(_ context.Context, tenantID string) ([]*domain.AvatarCatalog, error) {
 	r.listTenantID = tenantID
 	return []*domain.AvatarCatalog{r.catalog}, nil
 }
 
-func TestAvatarCatalogUsecaseListsEligibleRowsForTrimmedTenant(t *testing.T) {
-	repo := &fakeAvatarCatalogRepository{catalog: &domain.AvatarCatalog{Slug: "nhat-anh"}}
-	rows, err := NewAvatarCatalogUsecase(repo).ListActive(context.Background(), " tenant-1 ")
+func TestAvatarCatalogUsecaseListsPublicRowsForTrimmedTenant(t *testing.T) {
+	repo := &fakeAvatarCatalogRepository{catalog: &domain.AvatarCatalog{Slug: "nhat-anh", ProviderRef: "agent_secret", MinPlanCode: "pro"}}
+	rows, err := NewAvatarCatalogUsecase(repo).ListVisible(context.Background(), " tenant-1 ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if repo.listTenantID != "tenant-1" || len(rows) != 1 || rows[0].Slug != "nhat-anh" {
 		t.Fatalf("catalog list tenant=%q rows=%#v", repo.listTenantID, rows)
+	}
+	if rows[0].Eligible || rows[0].LockedReason != "plan_required" {
+		t.Fatalf("an unreached plan must come back locked: %#v", rows[0])
+	}
+	if raw, _ := json.Marshal(rows[0]); strings.Contains(string(raw), "agent_secret") || strings.Contains(string(raw), "pro") {
+		t.Fatalf("public row leaks internals: %s", raw)
 	}
 }
 
@@ -48,7 +56,7 @@ func (r *catalogAvatarRepository) GetAvatarCatalogForHostConfig(_ context.Contex
 	return r.catalog, nil
 }
 
-func (r *catalogAvatarRepository) ListEligibleActiveAvatarCatalog(context.Context, string) ([]*domain.AvatarCatalog, error) {
+func (r *catalogAvatarRepository) ListVisibleAvatarCatalog(context.Context, string) ([]*domain.AvatarCatalog, error) {
 	return nil, nil
 }
 
@@ -72,7 +80,7 @@ func TestAIRuntimeStartResolvesHostConfigAvatarCatalog(t *testing.T) {
 		TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
 	}}
 	avatars := &catalogAvatarRepository{memoryRuntimeControlRepo: sessions, catalog: &domain.AvatarCatalog{
-		Kind: "lemonslice_agent", ProviderRef: "agent_093d2f9535db94ef", VoiceID: "Hải Đăng", TTSTempo: 0.92,
+		Kind: "lemonslice_agent", ProviderRef: "agent_093d2f9535db94ef", SuggestedVoiceID: "Hải Đăng", HostVoiceID: "Trúc Ly",
 	}}
 	provider := &catalogStartProvider{trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}}
 	control := NewAIRuntimeControlUsecase(sessions, avatars, provider, AIRuntimeControlOptions{})
@@ -83,7 +91,7 @@ func TestAIRuntimeStartResolvesHostConfigAvatarCatalog(t *testing.T) {
 	if avatars.lookupTenant != "tenant-1" || avatars.lookupConfig != "config-1" {
 		t.Fatalf("catalog lookup tenant=%q config=%q", avatars.lookupTenant, avatars.lookupConfig)
 	}
-	if provider.received == nil || provider.received.AvatarProvider != "lemonslice" || provider.received.AvatarAgentID != "agent_093d2f9535db94ef" || provider.received.AvatarImageURL != "" || provider.received.VoiceID != "Hải Đăng" || provider.received.TTSTempo != 0.92 {
+	if provider.received == nil || provider.received.AvatarProvider != "lemonslice" || provider.received.AvatarAgentID != "agent_093d2f9535db94ef" || provider.received.AvatarImageURL != "" || provider.received.VoiceID != "Trúc Ly" {
 		t.Fatalf("catalog start fields = %#v", provider.received)
 	}
 }
@@ -97,17 +105,44 @@ func TestHTTPAIRuntimeClientSendsAvatarCatalogStartContract(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body["avatar_provider"] != "lemonslice" || body["avatar_agent_id"] != "agent_093d2f9535db94ef" || body["avatar_image_url"] != nil || body["voice_id"] != "Hải Đăng" || body["tts_tempo"] != 0.92 {
+		if body["avatar_provider"] != "lemonslice" || body["avatar_agent_id"] != "agent_093d2f9535db94ef" || body["avatar_image_url"] != nil || body["voice_id"] != "Hải Đăng" || body["tts_tempo"] != nil {
 			t.Fatalf("catalog request body = %#v", body)
+		}
+		if r.Header.Get("X-Livento-Internal-Token") != "internal-secret" {
+			t.Fatalf("internal token header = %q", r.Header.Get("X-Livento-Internal-Token"))
 		}
 		_, _ = w.Write([]byte(`{"session_id":"runtime-1"}`))
 	}))
 	defer server.Close()
 
-	client := NewHTTPAIRuntimeClient(server.URL, "viewer", time.Second, nil)
+	client := NewHTTPAIRuntimeClientWithOptions(AIRuntimeClientOptions{BaseURL: server.URL, ViewerKey: "viewer", InternalToken: "internal-secret", Timeout: time.Second})
 	if _, err := client.StartRuntimeSessionWithAvatarCatalog(context.Background(), "", true, RuntimeAvatarCatalogStart{
-		AvatarProvider: "lemonslice", AvatarAgentID: "agent_093d2f9535db94ef", VoiceID: "Hải Đăng", TTSTempo: 0.92,
+		AvatarProvider: "lemonslice", AvatarAgentID: "agent_093d2f9535db94ef", VoiceID: "Hải Đăng",
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHTTPAIRuntimeClientRefusesCatalogStartWithoutInternalToken(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
+	defer server.Close()
+	client := NewHTTPAIRuntimeClient(server.URL, "viewer", time.Second, nil)
+	_, err := client.StartRuntimeSessionWithAvatarCatalog(context.Background(), "", true, RuntimeAvatarCatalogStart{
+		AvatarProvider: "lemonslice", AvatarAgentID: "agent_093d2f9535db94ef",
+	})
+	if !errors.Is(err, domain.ErrValidation) || called {
+		t.Fatalf("err=%v called=%v, want a validation error before any request", err, called)
+	}
+}
+
+func TestCatalogRuntimeStartVoiceFallsBackToSuggested(t *testing.T) {
+	start := catalogRuntimeStart(&domain.AvatarCatalog{Kind: "lemonslice_agent", ProviderRef: "agent_x", SuggestedVoiceID: "Hải Đăng"})
+	if start == nil || start.VoiceID != "Hải Đăng" {
+		t.Fatalf("start=%#v", start)
+	}
+	start = catalogRuntimeStart(&domain.AvatarCatalog{Kind: "lemonslice_agent", ProviderRef: "agent_x", SuggestedVoiceID: "Hải Đăng", HostVoiceID: " Trúc Ly "})
+	if start == nil || start.VoiceID != "Trúc Ly" {
+		t.Fatalf("host voice must win: %#v", start)
 	}
 }

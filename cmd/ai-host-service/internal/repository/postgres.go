@@ -117,8 +117,8 @@ func (r *postgresAIHostRepo) CreateConfig(ctx context.Context, config *domain.AI
 	config.Version = currentMaxVersion + 1
 
 	query := `
-		INSERT INTO ai_host_configs (id, ai_host_id, tenant_id, version, status, media_profile, prompt_config, created_by, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`
+		INSERT INTO ai_host_configs (id, ai_host_id, tenant_id, version, status, media_profile, prompt_config, created_by, created_at, updated_at, avatar_catalog_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
 
 	mediaProfileJSON, err := json.Marshal(config.MediaProfile)
 	if err != nil {
@@ -131,7 +131,7 @@ func (r *postgresAIHostRepo) CreateConfig(ctx context.Context, config *domain.AI
 
 	_, err = tx.Exec(ctx, query,
 		config.ID, config.AIHostID, config.TenantID, config.Version, config.Status,
-		mediaProfileJSON, promptConfigJSON, config.CreatedBy, config.CreatedAt, config.UpdatedAt)
+		mediaProfileJSON, promptConfigJSON, config.CreatedBy, config.CreatedAt, config.UpdatedAt, nilIfEmpty(config.AvatarCatalogID))
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func (r *postgresAIHostRepo) CreateConfig(ctx context.Context, config *domain.AI
 
 func (r *postgresAIHostRepo) GetConfigByID(ctx context.Context, id string) (*domain.AIHostConfig, error) {
 	query := `
-		SELECT id, ai_host_id, tenant_id, version, status, media_profile, prompt_config, created_by, created_at, updated_at
+		SELECT id, ai_host_id, tenant_id, version, status, media_profile, prompt_config, created_by, created_at, updated_at, avatar_catalog_id::text
 		FROM ai_host_configs WHERE id = $1`
 
 	return r.scanConfig(ctx, r.db.QueryRow(ctx, query, id))
@@ -149,7 +149,7 @@ func (r *postgresAIHostRepo) GetConfigByID(ctx context.Context, id string) (*dom
 
 func (r *postgresAIHostRepo) GetConfigsByHostID(ctx context.Context, hostID string) ([]*domain.AIHostConfig, error) {
 	query := `
-		SELECT id, ai_host_id, tenant_id, version, status, media_profile, prompt_config, created_by, created_at, updated_at
+		SELECT id, ai_host_id, tenant_id, version, status, media_profile, prompt_config, created_by, created_at, updated_at, avatar_catalog_id::text
 		FROM ai_host_configs WHERE ai_host_id = $1 ORDER BY version DESC`
 
 	rows, err := r.db.Query(ctx, query, hostID)
@@ -171,7 +171,7 @@ func (r *postgresAIHostRepo) GetConfigsByHostID(ctx context.Context, hostID stri
 
 func (r *postgresAIHostRepo) GetActiveConfig(ctx context.Context, hostID string) (*domain.AIHostConfig, error) {
 	query := `
-		SELECT id, ai_host_id, tenant_id, version, status, media_profile, prompt_config, created_by, created_at, updated_at
+		SELECT id, ai_host_id, tenant_id, version, status, media_profile, prompt_config, created_by, created_at, updated_at, avatar_catalog_id::text
 		FROM ai_host_configs WHERE ai_host_id = $1 AND status = 'active' LIMIT 1`
 
 	return r.scanConfig(ctx, r.db.QueryRow(ctx, query, hostID))
@@ -214,10 +214,11 @@ func (r *postgresAIHostRepo) ActivateConfigTransaction(ctx context.Context, host
 func (r *postgresAIHostRepo) scanConfig(ctx context.Context, row pgx.Row) (*domain.AIHostConfig, error) {
 	c := &domain.AIHostConfig{}
 	var mediaProfileJSON, promptConfigJSON []byte
+	var avatarCatalogID *string
 
 	err := row.Scan(
 		&c.ID, &c.AIHostID, &c.TenantID, &c.Version, &c.Status,
-		&mediaProfileJSON, &promptConfigJSON, &c.CreatedBy, &c.CreatedAt, &c.UpdatedAt,
+		&mediaProfileJSON, &promptConfigJSON, &c.CreatedBy, &c.CreatedAt, &c.UpdatedAt, &avatarCatalogID,
 	)
 
 	if err != nil {
@@ -237,16 +238,20 @@ func (r *postgresAIHostRepo) scanConfig(ctx context.Context, row pgx.Row) (*doma
 			return nil, err
 		}
 	}
+	if avatarCatalogID != nil {
+		c.AvatarCatalogID = *avatarCatalogID
+	}
 	return c, nil
 }
 
 func (r *postgresAIHostRepo) scanConfigFromRows(rows pgx.Rows) (*domain.AIHostConfig, error) {
 	c := &domain.AIHostConfig{}
 	var mediaProfileJSON, promptConfigJSON []byte
+	var avatarCatalogID *string
 
 	err := rows.Scan(
 		&c.ID, &c.AIHostID, &c.TenantID, &c.Version, &c.Status,
-		&mediaProfileJSON, &promptConfigJSON, &c.CreatedBy, &c.CreatedAt, &c.UpdatedAt,
+		&mediaProfileJSON, &promptConfigJSON, &c.CreatedBy, &c.CreatedAt, &c.UpdatedAt, &avatarCatalogID,
 	)
 	if err != nil {
 		return nil, err
@@ -262,5 +267,40 @@ func (r *postgresAIHostRepo) scanConfigFromRows(rows pgx.Rows) (*domain.AIHostCo
 			return nil, err
 		}
 	}
+	if avatarCatalogID != nil {
+		c.AvatarCatalogID = *avatarCatalogID
+	}
 	return c, nil
+}
+
+// AvatarCatalogSelectable mirrors the picker's rule: active, platform-wide or owned by the tenant, and (when a minimum
+// plan is set) the tenant holds an active subscription whose service_plans.sort_order reaches that plan's.
+func (r *postgresAIHostRepo) AvatarCatalogSelectable(ctx context.Context, tenantID, avatarCatalogID string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM avatar_catalog catalog
+			WHERE catalog.id = $2
+			  AND catalog.status = 'active'
+			  AND (catalog.owner_tenant_id IS NULL OR catalog.owner_tenant_id = $1)
+			  AND (catalog.min_plan_code IS NULL OR EXISTS (
+				SELECT 1
+				FROM customer_subscriptions subscription
+				JOIN service_plans owned ON owned.id = subscription.plan_id
+				JOIN service_plans minimum ON minimum.code = catalog.min_plan_code
+				WHERE subscription.tenant_id = $1
+				  AND subscription.status = 'active'
+				  AND (subscription.current_period_end IS NULL OR subscription.current_period_end > CURRENT_TIMESTAMP)
+				  AND owned.sort_order >= minimum.sort_order
+			  ))
+		)`, tenantID, avatarCatalogID).Scan(&ok)
+	return ok, err
+}
+
+func nilIfEmpty(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }

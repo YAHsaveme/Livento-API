@@ -116,7 +116,7 @@ func (h *AIRuntimeHandler) ListAvatarCatalog(w http.ResponseWriter, r *http.Requ
 		response.Error(w, r, http.StatusServiceUnavailable, "AVATAR_CATALOG_DISABLED", "Avatar catalog is not configured")
 		return
 	}
-	catalog, err := h.avatarCatalog.ListActive(r.Context(), tenantID)
+	catalog, err := h.avatarCatalog.ListVisible(r.Context(), tenantID)
 	if err != nil {
 		h.writeError(w, r, err)
 		return

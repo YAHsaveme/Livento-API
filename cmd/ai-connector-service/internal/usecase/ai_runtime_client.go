@@ -25,8 +25,11 @@ type HTTPAIRuntimeClient struct {
 	baseURL     string
 	apiKey      string
 	adminAPIKey string
-	httpClient  *http.Client
-	logger      *slog.Logger
+	// internalToken authorises per-session avatar/voice overrides at the Runtime (X-Livento-Internal-Token); it is a
+	// secret separate from the viewer token.
+	internalToken string
+	httpClient    *http.Client
+	logger        *slog.Logger
 }
 
 func NewHTTPAIRuntimeClient(baseURL, apiKey string, timeout time.Duration, logger *slog.Logger) *HTTPAIRuntimeClient {
@@ -42,8 +45,10 @@ type AIRuntimeClientOptions struct {
 	BaseURL   string
 	ViewerKey string
 	AdminKey  string
-	Timeout   time.Duration
-	Logger    *slog.Logger
+	// InternalToken is sent as X-Livento-Internal-Token with catalog avatar starts.
+	InternalToken string
+	Timeout       time.Duration
+	Logger        *slog.Logger
 }
 
 func NewHTTPAIRuntimeClientWithOptions(opts AIRuntimeClientOptions) *HTTPAIRuntimeClient {
@@ -56,9 +61,10 @@ func NewHTTPAIRuntimeClientWithOptions(opts AIRuntimeClientOptions) *HTTPAIRunti
 		logger = slog.Default()
 	}
 	return &HTTPAIRuntimeClient{
-		baseURL:     normalizeAIRuntimeBaseURL(opts.BaseURL),
-		apiKey:      strings.TrimSpace(opts.ViewerKey),
-		adminAPIKey: strings.TrimSpace(opts.AdminKey),
+		baseURL:       normalizeAIRuntimeBaseURL(opts.BaseURL),
+		apiKey:        strings.TrimSpace(opts.ViewerKey),
+		adminAPIKey:   strings.TrimSpace(opts.AdminKey),
+		internalToken: strings.TrimSpace(opts.InternalToken),
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},

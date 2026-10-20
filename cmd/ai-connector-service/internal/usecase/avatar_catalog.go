@@ -15,6 +15,14 @@ func NewAvatarCatalogUsecase(repo domain.AvatarCatalogRepository) domain.AvatarC
 	return &avatarCatalogUsecase{repo: repo}
 }
 
-func (u *avatarCatalogUsecase) ListActive(ctx context.Context, tenantID string) ([]*domain.AvatarCatalog, error) {
-	return u.repo.ListEligibleActiveAvatarCatalog(ctx, strings.TrimSpace(tenantID))
+func (u *avatarCatalogUsecase) ListVisible(ctx context.Context, tenantID string) ([]domain.AvatarCatalogPublic, error) {
+	rows, err := u.repo.ListVisibleAvatarCatalog(ctx, strings.TrimSpace(tenantID))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.AvatarCatalogPublic, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.Public())
+	}
+	return out, nil
 }

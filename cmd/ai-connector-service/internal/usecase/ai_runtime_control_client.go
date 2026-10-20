@@ -55,17 +55,18 @@ type RuntimeAvatarCatalogStart struct {
 	AvatarAgentID  string
 	AvatarImageURL string
 	VoiceID        string
-	TTSTempo       float64
 }
 
+// catalogRuntimeStart builds the per-session identity sent to the Runtime. The voice is the host's own (media_profile
+// voice_id); only when the host stores none is the avatar's suggested voice used. The speaking pace is a fixed Runtime
+// setting and is never sent.
 func catalogRuntimeStart(catalog *domain.AvatarCatalog) *RuntimeAvatarCatalogStart {
 	if catalog == nil {
 		return nil
 	}
-	start := &RuntimeAvatarCatalogStart{
-		AvatarProvider: "lemonslice",
-		VoiceID:        strings.TrimSpace(catalog.VoiceID),
-		TTSTempo:       catalog.TTSTempo,
+	start := &RuntimeAvatarCatalogStart{AvatarProvider: "lemonslice", VoiceID: strings.TrimSpace(catalog.HostVoiceID)}
+	if start.VoiceID == "" {
+		start.VoiceID = strings.TrimSpace(catalog.SuggestedVoiceID)
 	}
 	switch catalog.Kind {
 	case "lemonslice_agent":
@@ -75,7 +76,7 @@ func catalogRuntimeStart(catalog *domain.AvatarCatalog) *RuntimeAvatarCatalogSta
 	default:
 		return nil
 	}
-	if (start.AvatarAgentID == "" && start.AvatarImageURL == "") || start.VoiceID == "" || start.TTSTempo < 0.5 || start.TTSTempo > 1.5 {
+	if start.AvatarAgentID == "" && start.AvatarImageURL == "" {
 		return nil
 	}
 	return start
@@ -219,6 +220,7 @@ func (c *HTTPAIRuntimeClient) StartRuntimeSessionWithAvatarCatalog(ctx context.C
 
 func (c *HTTPAIRuntimeClient) startRuntimeSession(ctx context.Context, avatarID string, isSandbox bool, avatar *RuntimeAvatarCatalogStart, identity *executioncontract.Identity, rescue bool) (AIRuntimeProviderSessionStart, error) {
 	var response AIRuntimeProviderSessionStart
+	var headers http.Header
 	payload := map[string]any{
 		"avatar_id":  emptyStringAsNil(avatarID),
 		"is_sandbox": isSandbox,
@@ -231,8 +233,13 @@ func (c *HTTPAIRuntimeClient) startRuntimeSession(ctx context.Context, avatarID 
 		if avatar.AvatarImageURL != "" {
 			payload["avatar_image_url"] = avatar.AvatarImageURL
 		}
-		payload["voice_id"] = avatar.VoiceID
-		payload["tts_tempo"] = avatar.TTSTempo
+		if avatar.VoiceID != "" {
+			payload["voice_id"] = avatar.VoiceID
+		}
+		if c.internalToken == "" {
+			return AIRuntimeProviderSessionStart{}, fmt.Errorf("%w: AI_RUNTIME_INTERNAL_TOKEN is required to start a catalog avatar", domain.ErrValidation)
+		}
+		headers = http.Header{"X-Livento-Internal-Token": []string{c.internalToken}}
 	}
 	if identity != nil {
 		payload["execution_contract"] = executioncontract.Version
@@ -241,7 +248,7 @@ func (c *HTTPAIRuntimeClient) startRuntimeSession(ctx context.Context, avatarID 
 		payload["generation"] = identity.Generation
 		payload["rescue_commands"] = rescue
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", payload, &response, runtimeAuthViewer, "", "")
+	err := c.doJSONWithHeaders(ctx, http.MethodPost, "/api/v1/sessions", payload, &response, runtimeAuthViewer, "", "", headers)
 	if err != nil {
 		return AIRuntimeProviderSessionStart{}, err
 	}

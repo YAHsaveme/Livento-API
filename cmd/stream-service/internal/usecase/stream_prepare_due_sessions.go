@@ -166,7 +166,7 @@ func (u *streamUsecase) ReplaceSessionCast(
 	u.publish(ctx, "stream.session.cast_updated", updated, actorID, "cast_updated", map[string]any{
 		"cast_size": len(updated.Cast),
 		"before":    castAudit(previousCast),
-		"after":     castAudit(updated.Cast),
+		"after":     castAudit(cast), // the cast this call wrote, not a later re-read another change may have replaced
 	})
 	return updated, nil
 }

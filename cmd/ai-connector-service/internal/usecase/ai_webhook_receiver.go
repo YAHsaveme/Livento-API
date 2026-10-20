@@ -94,7 +94,8 @@ func (r *AIWebhookReceiver) Accept(ctx context.Context, input domain.AIWebhookAc
 		return nil, fmt.Errorf("%w: invalid json: %v", domain.ErrAIWebhookInvalid, err)
 	}
 
-	if rawEnvelope["event_type"] == domain.AIEventCostReported {
+	// Strict cost validation only when ingest is on; flag off keeps the event on the old path (recorded, nothing else).
+	if r.opts.Costs != nil && rawEnvelope["event_type"] == domain.AIEventCostReported {
 		if err := checkCostBody(input.Body, rawEnvelope); err != nil {
 			return nil, err
 		}

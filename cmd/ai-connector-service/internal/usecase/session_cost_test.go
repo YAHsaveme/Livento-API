@@ -369,3 +369,23 @@ func TestCostPayloadKeysAreAllowlistedPerKind(t *testing.T) {
 		t.Fatalf("LLM unknown usage: %v", err)
 	}
 }
+
+// Flag off (no cost store): a malformed or extended cost envelope takes the old path, exactly like any unknown event type.
+func TestCostFlagOffAcceptsMalformedEnvelopeLikeAnyUnknownEvent(t *testing.T) {
+	body := []byte(`{"event_id":"e-1","event_type":"ai.cost.reported","tenant_id":"t","request_id":"r","extra":1,"payload":{"a":1,"a":2}}`)
+	for name, costs := range map[string]domain.SessionCostStore{"off": nil, "on": &fakeCostStore{}} {
+		store, publisher := &fakeAIWebhookStore{}, &fakeAIWebhookPublisher{}
+		r := NewAIWebhookReceiver(nil, store, publisher, nil, AIWebhookReceiverOptions{Costs: costs, Clock: func() time.Time { return time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC) }})
+		res, err := r.Accept(context.Background(), domain.AIWebhookAcceptInput{Body: body, SignatureVerified: true})
+		if name == "off" {
+			if err != nil || !res.Acquired || store.claimedRecord == nil {
+				t.Fatalf("flag off must accept and claim: %v %+v", err, res)
+			}
+			if err := r.Process(context.Background(), res.Event); err != nil || len(publisher.topics) != 0 {
+				t.Fatalf("flag off must process quietly without publishing: %v %v", err, publisher.topics)
+			}
+		} else if !errors.Is(err, domain.ErrAIWebhookInvalid) {
+			t.Fatalf("flag on must reject the malformed envelope: %v", err)
+		}
+	}
+}

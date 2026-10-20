@@ -164,7 +164,7 @@ func (u *streamUsecase) ReplaceSessionCast(
 	}
 	// The cast is replaced in place, so the event is the audit trail of who changed which presenter and voice.
 	u.publish(ctx, "stream.session.cast_updated", updated, actorID, "cast_updated", map[string]any{
-		"cast_size": len(updated.Cast),
+		"cast_size": len(cast),
 		"before":    castAudit(previousCast),
 		"after":     castAudit(cast), // the cast this call wrote, not a later re-read another change may have replaced
 	})

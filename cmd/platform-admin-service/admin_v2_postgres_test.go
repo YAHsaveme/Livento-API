@@ -165,7 +165,8 @@ func TestAdminV2SafeViews(t *testing.T) {
 		"platform_admin_feedback_v1":            true, "platform_admin_survey_eligible_v1": true,
 		"platform_admin_business_profiles_v1": true, "platform_admin_workspace_context_v1": true, "platform_admin_customer_support_context_v1": true,
 		"platform_admin_support_cases_v1": true, "platform_admin_support_events_v1": true,
-		"platform_admin_email_outbox_v1": true, // latest operations, migration 000075
+		"platform_admin_email_outbox_v1":  true, // latest operations, migration 000075
+		"platform_admin_session_costs_v1": true, // session costs, migration 000081
 	}
 	for view := range a2Columns {
 		approved[view] = true

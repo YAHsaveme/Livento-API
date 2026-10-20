@@ -96,12 +96,18 @@ func main() {
 	webhookSecret := firstNonEmptyString(os.Getenv("AI_WEBHOOK_SECRET"), os.Getenv("AI_SIGNATURE_SECRET"))
 	webhookRequireSignature := getEnvBool("AI_WEBHOOK_SIGNATURE_REQUIRED", strings.EqualFold(os.Getenv("APP_ENV"), "production"))
 	webhookTimestampTolerance := config.GetEnvDuration("AI_WEBHOOK_TIMESTAMP_TOLERANCE", 5*time.Minute)
+	// Cost evidence ingest is off by default: when off, ai.cost.reported is recorded like any unknown event and nothing else.
+	var sessionCosts domain.SessionCostStore
+	if getEnvBool("LIVENTO_COST_EVENTS_ENABLED", false) {
+		sessionCosts = repository.NewPostgresSessionCostRepository(dbPool)
+	}
 	webhookReceiver := usecase.NewAIWebhookReceiver(jobUsecase, aiWebhookRepo, aiWebhookPublisher, logger, usecase.AIWebhookReceiverOptions{
 		Secret:             webhookSecret,
 		RequireSignature:   webhookRequireSignature,
 		TimestampTolerance: webhookTimestampTolerance,
 		LockTTL:            config.GetEnvDuration("AI_WEBHOOK_LOCK_TTL", 2*time.Minute),
 		ProcessingTimeout:  config.GetEnvDuration("AI_WEBHOOK_PROCESSING_TIMEOUT", 30*time.Second),
+		Costs:              sessionCosts,
 	})
 	webhookSignatureMiddleware := liventomw.AIHMACSignature(liventomw.AIHMACSignatureOptions{
 		Secret:             webhookSecret,

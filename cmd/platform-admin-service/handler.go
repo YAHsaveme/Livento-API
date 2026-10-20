@@ -290,6 +290,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route = "operations-communications"
 	case adminPrefix + "revenue/orders":
 		route = "revenue-orders"
+	case adminPrefix + "costs/sessions":
+		route = "costs-sessions"
 	case adminPrefix + "analytics/studio":
 		route = "analytics-studio"
 	case adminPrefix + "analytics/realtime":
@@ -443,6 +445,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if route == "costs-sessions" {
+			// Only the window and the page; the audit CHECK for this route allows 31 days.
+			for key := range values {
+				if key != "from" && key != "to" && key != "limit" && key != "offset" {
+					parseErr = errors.New("unsupported costs query")
+				}
+			}
+		}
 		var orderStatus, creditGrant string
 		if route == "revenue-orders" {
 			// Two closed-enum filters of this route only; everything else goes through the shared parser.
@@ -460,6 +470,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		bq, err = parseBusinessQuery(values, now)
 		bq.OrderStatus, bq.CreditGrant = orderStatus, creditGrant
+		if err == nil && route == "costs-sessions" && bq.To.Sub(bq.From) > costMaxWindow {
+			err = errors.New("costs window exceeds 31 days")
+		}
 		if err == nil && route != "users" && (bq.AccountKind != "" || bq.OrganizationKind != "" || bq.OperatingScale != "") {
 			err = errors.New("unsupported route classification filter")
 		}
@@ -510,6 +523,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				result, err = reader.AdminRevenueOrders(ctx, bq)
 			} else {
 				err = errors.New("revenue orders reader unavailable")
+			}
+		case "costs-sessions":
+			if reader, ok := h.repo.(costsReader); ok {
+				var data sessionCostData
+				if data, err = reader.AdminSessionCosts(ctx, bq); err == nil {
+					result = computeSessionCosts(data, h.cfg.CostRates, bq)
+				}
+			} else {
+				err = errors.New("costs reader unavailable")
 			}
 		case "operations-communications":
 			if reader, ok := h.repo.(communicationsReader); ok {

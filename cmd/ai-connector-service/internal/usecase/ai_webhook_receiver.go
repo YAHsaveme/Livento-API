@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -27,6 +28,9 @@ type AIWebhookReceiverOptions struct {
 	LockTTL            time.Duration
 	ProcessingTimeout  time.Duration
 	Clock              func() time.Time
+	// Costs stores ai.cost.reported events. nil (the default, flag off) leaves such events exactly as before the
+	// feature: recorded in webhook_events and ai_responses, nothing else.
+	Costs domain.SessionCostStore
 }
 
 type AIWebhookReceiver struct {
@@ -88,6 +92,13 @@ func (r *AIWebhookReceiver) Accept(ctx context.Context, input domain.AIWebhookAc
 	var rawEnvelope map[string]any
 	if err := json.Unmarshal(input.Body, &rawEnvelope); err != nil {
 		return nil, fmt.Errorf("%w: invalid json: %v", domain.ErrAIWebhookInvalid, err)
+	}
+
+	// Strict cost validation only when ingest is on; flag off keeps the event on the old path (recorded, nothing else).
+	if r.opts.Costs != nil && rawEnvelope["event_type"] == domain.AIEventCostReported {
+		if err := checkCostBody(input.Body, rawEnvelope); err != nil {
+			return nil, err
+		}
 	}
 
 	var event domain.AIWebhookEvent
@@ -240,6 +251,12 @@ func (r *AIWebhookReceiver) process(ctx context.Context, event domain.AIWebhookE
 		}
 	}
 
+	if event.EventType == domain.AIEventCostReported {
+		if err := r.ingestCost(ctx, event); err != nil {
+			return err
+		}
+	}
+
 	if err := r.publishWebhookEvent(ctx, event); err != nil {
 		return err
 	}
@@ -251,6 +268,28 @@ func (r *AIWebhookReceiver) process(ctx context.Context, event domain.AIWebhookE
 		"request_id", event.RequestID,
 	)
 	return nil
+}
+
+// ingestCost never publishes: topicForAIWebhookEvent returns "" for ai.cost.reported, and nothing here may change that.
+func (r *AIWebhookReceiver) ingestCost(ctx context.Context, event domain.AIWebhookEvent) error {
+	if r.opts.Costs == nil {
+		return nil
+	}
+	cost, err := ParseSessionCostEvent(event)
+	if err == nil {
+		var outcome domain.SessionCostOutcome
+		outcome, err = r.opts.Costs.IngestSessionCost(ctx, cost)
+		if err == nil {
+			r.logger.Info("session cost event", "event_id", event.EventID, "tenant_id", event.TenantID, "outcome", outcome)
+			return nil
+		}
+	}
+	if errors.Is(err, domain.ErrSessionCostRejected) {
+		// Permanent: retrying cannot make a wrong identity right. Processed, logged, never a 5xx loop.
+		r.logger.Warn("session cost event rejected", "event_id", event.EventID, "tenant_id", event.TenantID, "reason", err.Error())
+		return nil
+	}
+	return err
 }
 
 func (r *AIWebhookReceiver) verifySignature(input domain.AIWebhookAcceptInput) (bool, error) {

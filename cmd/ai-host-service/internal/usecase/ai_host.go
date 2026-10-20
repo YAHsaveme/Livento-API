@@ -123,28 +123,41 @@ func (u *aiHostUsecase) CreateConfigVersion(ctx context.Context, tenantID, hostI
 
 	// 3. Resolve the avatar pin. A new pick must be selectable now; a pin inherited from the active configuration is
 	// kept as is, so a host keeps working if its avatar is later hidden or retired.
+	configs, err := u.repo.GetConfigsByHostID(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	var active *domain.AIHostConfig
+	for _, c := range configs {
+		if c.Status == domain.ConfigStatusActive {
+			active = c
+			break
+		}
+	}
 	pin := ""
-	if avatarCatalogID == nil {
-		configs, err := u.repo.GetConfigsByHostID(ctx, hostID)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range configs {
-			if c.Status == domain.ConfigStatusActive {
-				pin = c.AvatarCatalogID
-				break
+	if active != nil {
+		pin = active.AvatarCatalogID
+	}
+	if avatarCatalogID != nil {
+		pin = strings.TrimSpace(*avatarCatalogID)
+		if pin != "" {
+			if _, err := uuid.Parse(pin); err != nil {
+				return nil, ErrAvatarNotSelectable
 			}
-		}
-	} else if pin = strings.TrimSpace(*avatarCatalogID); pin != "" {
-		if _, err := uuid.Parse(pin); err != nil {
-			return nil, ErrAvatarNotSelectable
-		}
-		ok, err := u.repo.AvatarCatalogSelectable(ctx, tenantID, pin)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			return nil, ErrAvatarNotSelectable
+			suggested, ok, err := u.repo.AvatarCatalogSelectable(ctx, tenantID, pin)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, ErrAvatarNotSelectable
+			}
+			// Picking a different avatar re-suggests its voice, unless the client changed the voice itself in this save.
+			// The voice stays changeable afterwards; it is only never left silently mismatched to a fresh pick.
+			changedPin := active == nil || active.AvatarCatalogID != pin
+			voiceUntouched := active == nil || mediaProfile.VoiceID == active.MediaProfile.VoiceID
+			if changedPin && voiceUntouched && suggested != "" {
+				mediaProfile.VoiceID = suggested
+			}
 		}
 	}
 

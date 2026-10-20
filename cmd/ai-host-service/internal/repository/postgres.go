@@ -275,11 +275,10 @@ func (r *postgresAIHostRepo) scanConfigFromRows(rows pgx.Rows) (*domain.AIHostCo
 
 // AvatarCatalogSelectable mirrors the picker's rule: active, platform-wide or owned by the tenant, and (when a minimum
 // plan is set) the tenant holds an active subscription whose service_plans.sort_order reaches that plan's.
-func (r *postgresAIHostRepo) AvatarCatalogSelectable(ctx context.Context, tenantID, avatarCatalogID string) (bool, error) {
-	var ok bool
+func (r *postgresAIHostRepo) AvatarCatalogSelectable(ctx context.Context, tenantID, avatarCatalogID string) (string, bool, error) {
+	var suggested string
 	err := r.db.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1
+		SELECT COALESCE(catalog.suggested_voice_id, '')
 			FROM avatar_catalog catalog
 			WHERE catalog.id = $2
 			  AND catalog.status = 'active'
@@ -293,9 +292,11 @@ func (r *postgresAIHostRepo) AvatarCatalogSelectable(ctx context.Context, tenant
 				  AND subscription.status = 'active'
 				  AND (subscription.current_period_end IS NULL OR subscription.current_period_end > CURRENT_TIMESTAMP)
 				  AND owned.sort_order >= minimum.sort_order
-			  ))
-		)`, tenantID, avatarCatalogID).Scan(&ok)
-	return ok, err
+			  ))`, tenantID, avatarCatalogID).Scan(&suggested)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return suggested, err == nil, err
 }
 
 func nilIfEmpty(value string) any {

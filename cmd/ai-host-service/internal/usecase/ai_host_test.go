@@ -11,7 +11,7 @@ import (
 type fakeAIHostRepo struct {
 	hosts             map[string]*domain.AIHost
 	configs           map[string]*domain.AIHostConfig
-	selectableAvatars map[string]bool
+	selectableAvatars map[string]string
 
 	createHostErr   error
 	updateHostErr   error
@@ -75,8 +75,9 @@ func (r *fakeAIHostRepo) CreateConfig(_ context.Context, config *domain.AIHostCo
 	return nil
 }
 
-func (r *fakeAIHostRepo) AvatarCatalogSelectable(_ context.Context, _, avatarCatalogID string) (bool, error) {
-	return r.selectableAvatars[avatarCatalogID], nil
+func (r *fakeAIHostRepo) AvatarCatalogSelectable(_ context.Context, _, avatarCatalogID string) (string, bool, error) {
+	voice, ok := r.selectableAvatars[avatarCatalogID]
+	return voice, ok, nil
 }
 
 func (r *fakeAIHostRepo) GetConfigByID(_ context.Context, id string) (*domain.AIHostConfig, error) {
@@ -196,7 +197,7 @@ func TestCreateConfigVersionAvatarPin(t *testing.T) {
 	const picked = "11111111-1111-4111-8111-111111111111"
 	const retired = "22222222-2222-4222-8222-222222222222"
 	repo, uc, host := aiHostFixture(t)
-	repo.selectableAvatars = map[string]bool{picked: true}
+	repo.selectableAvatars = map[string]string{picked: "Hai Dang"}
 	ctx := context.Background()
 	pin := func(v string) *string { return &v }
 
@@ -209,6 +210,9 @@ func TestCreateConfigVersionAvatarPin(t *testing.T) {
 	config, err := uc.CreateConfigVersion(ctx, "tenant-1", host.ID, "user-1", validMediaProfile(), validPromptConfig(), pin(picked))
 	if err != nil || config.AvatarCatalogID != picked {
 		t.Fatalf("pinned config = %#v err = %v", config, err)
+	}
+	if config.MediaProfile.VoiceID != "Hai Dang" {
+		t.Fatalf("a fresh pick must re-suggest the avatar voice, got %q", config.MediaProfile.VoiceID)
 	}
 	config.Status = domain.ConfigStatusActive
 

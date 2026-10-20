@@ -80,8 +80,8 @@ type AIHostRepository interface {
 	ArchiveActiveConfig(ctx context.Context, hostID string) error
 	ActivateConfigTransaction(ctx context.Context, hostID, configID string) error
 	// AvatarCatalogSelectable reports whether the catalog row is active, visible to the tenant (platform row or its own
-	// private row) and within the tenant's plan.
-	AvatarCatalogSelectable(ctx context.Context, tenantID, avatarCatalogID string) (bool, error)
+	// private row) and within the tenant's plan, and returns the voice the avatar suggests (may be empty).
+	AvatarCatalogSelectable(ctx context.Context, tenantID, avatarCatalogID string) (suggestedVoiceID string, ok bool, err error)
 }
 
 // AIHostUsecase handles business logic

@@ -338,7 +338,11 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		var started AIRuntimeProviderSessionStart
 		var startErr error
 		catalogStart := catalogRuntimeStart(spec.AvatarCatalog)
-		if p0Execution {
+		_, catalogCapable := u.runtime().(RuntimeAvatarCatalogStartClient)
+		if spec.AvatarCatalog != nil && (catalogStart == nil || !catalogCapable) {
+			// Falling back to the default avatar would silently show the wrong host (and skip the internal-token check).
+			startErr = fmt.Errorf("%w: the host's catalog avatar cannot be started by this runtime", domain.ErrValidation)
+		} else if p0Execution {
 			starter := u.runtime().(interface {
 				StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
 			})

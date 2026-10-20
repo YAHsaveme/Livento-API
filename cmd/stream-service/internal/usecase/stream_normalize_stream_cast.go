@@ -41,6 +41,16 @@ func normalizeStreamCast(
 		if hostID == "" || configID == "" {
 			return nil, fmt.Errorf("%w: every cast member needs ai_host_id and ai_host_config_id", domain.ErrValidation)
 		}
+		avatarID := strings.TrimSpace(raw.AvatarCatalogID)
+		if avatarID != "" {
+			if _, err := uuid.Parse(avatarID); err != nil {
+				return nil, fmt.Errorf("%w: avatar_catalog_id must be a UUID", domain.ErrValidation)
+			}
+		}
+		voiceID := strings.TrimSpace(raw.VoiceID)
+		if len(voiceID) > 128 || strings.ContainsFunc(voiceID, func(r rune) bool { return r < 32 || r == 127 }) {
+			return nil, fmt.Errorf("%w: voice_id must be bounded printable text", domain.ErrValidation)
+		}
 		if !role.Valid() {
 			return nil, fmt.Errorf("%w: unsupported cast role %q", domain.ErrValidation, role)
 		}
@@ -66,6 +76,8 @@ func normalizeStreamCast(
 			StreamSessionID: session.ID,
 			AIHostID:        hostID,
 			AIHostConfigID:  configID,
+			AvatarCatalogID: avatarID,
+			VoiceID:         voiceID,
 			Role:            role,
 			Position:        raw.Position,
 			CreatedBy:       strings.TrimSpace(actorID),
@@ -89,6 +101,8 @@ func sameStreamCast(current, next []domain.StreamCastMember) bool {
 			if existing.Position == expected.Position &&
 				existing.AIHostID == expected.AIHostID &&
 				existing.AIHostConfigID == expected.AIHostConfigID &&
+				existing.AvatarCatalogID == expected.AvatarCatalogID &&
+				existing.VoiceID == expected.VoiceID &&
 				existing.Role == expected.Role {
 				matched = true
 				break

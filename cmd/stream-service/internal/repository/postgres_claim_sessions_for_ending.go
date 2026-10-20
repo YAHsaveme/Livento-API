@@ -186,7 +186,7 @@ func listSessionCastTx(ctx context.Context, tx pgx.Tx, tenantID, sessionID strin
 
 func listSessionCastQuery(ctx context.Context, querier castRowsQuerier, tenantID, sessionID string) ([]domain.StreamCastMember, error) {
 	rows, err := querier.Query(ctx, `
-		SELECT id, tenant_id, stream_session_id, ai_host_id, ai_host_config_id, role, position, created_by, created_at, updated_at
+		SELECT id, tenant_id, stream_session_id, ai_host_id, ai_host_config_id, role, position, created_by, created_at, updated_at, avatar_catalog_id::text, voice_id
 		FROM stream_session_cast_members
 		WHERE tenant_id = $1 AND stream_session_id = $2
 		ORDER BY position ASC, created_at ASC`, tenantID, sessionID)
@@ -220,7 +220,7 @@ func (r *postgresStreamRepo) hydrateSessionCasts(ctx context.Context, tenantID s
 		byID[session.ID] = session
 	}
 	query := fmt.Sprintf(`
-		SELECT id, tenant_id, stream_session_id, ai_host_id, ai_host_config_id, role, position, created_by, created_at, updated_at
+		SELECT id, tenant_id, stream_session_id, ai_host_id, ai_host_config_id, role, position, created_by, created_at, updated_at, avatar_catalog_id::text, voice_id
 		FROM stream_session_cast_members
 		WHERE tenant_id = $1 AND stream_session_id IN (%s)
 		ORDER BY stream_session_id, position ASC`, strings.Join(placeholders, ","))
@@ -243,12 +243,14 @@ func (r *postgresStreamRepo) hydrateSessionCasts(ctx context.Context, tenantID s
 
 func insertSessionCast(ctx context.Context, tx pgx.Tx, members []domain.StreamCastMember) error {
 	for _, member := range members {
+		// A chosen catalog avatar must be active, visible to the tenant (platform row or its own) and within its plan:
+		// the same rule as the picker and ai-host-service.
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO stream_session_cast_members (
 				id, tenant_id, stream_session_id, ai_host_id, ai_host_config_id,
-				role, position, created_by, created_at, updated_at
+				role, position, created_by, created_at, updated_at, avatar_catalog_id, voice_id
 			)
-			SELECT $1, $2, $3, host.id, config.id, $6, $7, $8, $9, $10
+			SELECT $1, $2, $3, host.id, config.id, $6, $7, $8, $9, $10, $11::uuid, $12
 			FROM ai_hosts AS host
 			JOIN ai_host_configs AS config
 				ON config.id = $5
@@ -256,7 +258,24 @@ func insertSessionCast(ctx context.Context, tx pgx.Tx, members []domain.StreamCa
 				AND config.tenant_id = host.tenant_id
 			WHERE host.id = $4
 				AND host.tenant_id = $2
-				AND config.status = 'active'`,
+				AND config.status = 'active'
+				AND ($11::uuid IS NULL OR EXISTS (
+					SELECT 1
+					FROM avatar_catalog catalog
+					WHERE catalog.id = $11::uuid
+					  AND catalog.status = 'active'
+					  AND (catalog.owner_tenant_id IS NULL OR catalog.owner_tenant_id = $2)
+					  AND (catalog.min_plan_code IS NULL OR EXISTS (
+						SELECT 1
+						FROM customer_subscriptions subscription
+						JOIN service_plans owned ON owned.id = subscription.plan_id
+						JOIN service_plans minimum ON minimum.code = catalog.min_plan_code
+						WHERE subscription.tenant_id = $2
+						  AND subscription.status = 'active'
+						  AND (subscription.current_period_end IS NULL OR subscription.current_period_end > CURRENT_TIMESTAMP)
+						  AND owned.sort_order >= minimum.sort_order
+					  ))
+				))`,
 			member.ID,
 			member.TenantID,
 			member.StreamSessionID,
@@ -267,12 +286,14 @@ func insertSessionCast(ctx context.Context, tx pgx.Tx, members []domain.StreamCa
 			nullableString(member.CreatedBy),
 			member.CreatedAt.UTC(),
 			member.UpdatedAt.UTC(),
+			nullableString(member.AvatarCatalogID),
+			nullableString(member.VoiceID),
 		)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return fmt.Errorf("%w: cast host/config must be active and belong to the tenant", domain.ErrValidation)
+			return fmt.Errorf("%w: cast host/config must be active and belong to the tenant, and a chosen avatar must be available to this workspace", domain.ErrValidation)
 		}
 	}
 	return nil
@@ -285,7 +306,7 @@ type scanner interface {
 func scanStreamCastMember(row scanner) (domain.StreamCastMember, error) {
 	var member domain.StreamCastMember
 	var role string
-	var createdBy sql.NullString
+	var createdBy, avatarCatalogID, voiceID sql.NullString
 	err := row.Scan(
 		&member.ID,
 		&member.TenantID,
@@ -297,8 +318,12 @@ func scanStreamCastMember(row scanner) (domain.StreamCastMember, error) {
 		&createdBy,
 		&member.CreatedAt,
 		&member.UpdatedAt,
+		&avatarCatalogID,
+		&voiceID,
 	)
 	member.Role = domain.StreamCastRole(role)
 	member.CreatedBy = createdBy.String
+	member.AvatarCatalogID = avatarCatalogID.String
+	member.VoiceID = voiceID.String
 	return member, err
 }

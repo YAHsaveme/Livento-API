@@ -69,8 +69,11 @@ type AIRuntimeStreamBinding struct {
 type AIRuntimeCastMember struct {
 	AIHostID       string `json:"ai_host_id"`
 	AIHostConfigID string `json:"ai_host_config_id"`
-	Role           string `json:"role"`
-	Position       int    `json:"position"`
+	// AvatarCatalogID and VoiceID are the per-session choices of the merchant; they win over the host config's pin.
+	AvatarCatalogID string `json:"avatar_catalog_id,omitempty"`
+	VoiceID         string `json:"voice_id,omitempty"`
+	Role            string `json:"role"`
+	Position        int    `json:"position"`
 }
 
 type AIRuntimeSession struct {
@@ -239,9 +242,10 @@ func (c *AvatarCatalog) Public() AvatarCatalogPublic {
 }
 
 type AvatarCatalogRepository interface {
-	// GetAvatarCatalogForHostConfig returns the row a host configuration references (any status: a host that already
-	// points at a retired avatar keeps working) together with the voice stored on that configuration; nil when none.
-	GetAvatarCatalogForHostConfig(ctx context.Context, tenantID, aiHostConfigID string) (*AvatarCatalog, error)
+	// GetAvatarCatalogForHostConfig returns the avatar a session member uses (any status: a pinned avatar that is
+	// later retired keeps working) together with the voice stored on the host configuration; nil when none.
+	// castAvatarCatalogID, when set, is the session's own choice and wins over the configuration's pin.
+	GetAvatarCatalogForHostConfig(ctx context.Context, tenantID, aiHostConfigID, castAvatarCatalogID string) (*AvatarCatalog, error)
 	// ListVisibleAvatarCatalog returns the active rows the tenant may see: platform rows and its own private rows.
 	ListVisibleAvatarCatalog(ctx context.Context, tenantID string) ([]*AvatarCatalog, error)
 }

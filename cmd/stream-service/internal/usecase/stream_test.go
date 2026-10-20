@@ -1170,3 +1170,47 @@ func statusAllowedForTest(status domain.StreamStatus, allowed []domain.StreamSta
 	}
 	return false
 }
+
+func TestCastMemberCarriesAvatarAndVoiceAndRejectsBadValues(t *testing.T) {
+	now := time.Date(2026, 6, 14, 10, 0, 0, 0, time.UTC)
+	repo := newMemoryRepo()
+	uc := NewStreamUsecase(repo, &recordingPublisher{}, nil, Options{Clock: fixedClock{now: now}})
+	base := domain.CreateSessionRequest{
+		AIHostID: "host-1", AIHostConfigID: "config-1", Title: "Avatar per session", PlatformAccountID: "account-1",
+		Status: domain.StatusDraft, ScheduledStartAt: now.Add(time.Hour),
+	}
+	const avatar = "11111111-1111-4111-8111-111111111111"
+	member := func(avatarID, voice string) []domain.StreamCastMemberInput {
+		return []domain.StreamCastMemberInput{{AIHostID: "host-1", AIHostConfigID: "config-1", AvatarCatalogID: avatarID, VoiceID: voice, Position: 0}}
+	}
+
+	good := base
+	good.Cast = member(" "+avatar+" ", " Trúc Ly ")
+	session, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", good)
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if got := session.Cast[0]; got.AvatarCatalogID != avatar || got.VoiceID != "Trúc Ly" {
+		t.Fatalf("cast member = %#v, want trimmed avatar and voice", got)
+	}
+
+	// changing only the avatar or voice is a real change, not an idempotent no-op
+	if _, err := uc.ReplaceSessionCast(context.Background(), "tenant-1", session.ID, "owner-1", domain.ReplaceSessionCastRequest{Members: member(avatar, "Hải Đăng")}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.replaceCastCalls != 1 {
+		t.Fatalf("a voice-only change must be written, replace calls = %d", repo.replaceCastCalls)
+	}
+
+	for name, input := range map[string][]domain.StreamCastMemberInput{
+		"avatar not a uuid": member("not-a-uuid", ""),
+		"voice too long":    member(avatar, strings.Repeat("v", 129)),
+		"voice with a tab":  member(avatar, "a\tb"),
+	} {
+		bad := base
+		bad.Cast = input
+		if _, err := uc.CreateSession(context.Background(), "tenant-1", "owner-1", bad); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("%s: err = %v, want a validation error", name, err)
+		}
+	}
+}

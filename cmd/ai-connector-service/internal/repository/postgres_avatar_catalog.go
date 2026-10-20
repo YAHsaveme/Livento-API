@@ -14,14 +14,14 @@ const avatarCatalogColumns = `
 	catalog.provider_ref, catalog.suggested_voice_id, catalog.sample_line, catalog.tier, catalog.status, catalog.sort_order,
 	catalog.min_plan_code, catalog.owner_tenant_id`
 
-func (r *postgresAIRuntimeControlRepository) GetAvatarCatalogForHostConfig(ctx context.Context, tenantID, aiHostConfigID string) (*domain.AvatarCatalog, error) {
+func (r *postgresAIRuntimeControlRepository) GetAvatarCatalogForHostConfig(ctx context.Context, tenantID, aiHostConfigID, castAvatarCatalogID string) (*domain.AvatarCatalog, error) {
 	row := r.db.QueryRow(ctx, `
 		SELECT `+avatarCatalogColumns+`, COALESCE(config.media_profile->>'voice_id', '')
 		FROM ai_host_configs config
-		JOIN avatar_catalog catalog ON catalog.id = config.avatar_catalog_id
+		JOIN avatar_catalog catalog ON catalog.id = COALESCE(NULLIF($3, '')::uuid, config.avatar_catalog_id)
 		WHERE config.tenant_id = $1
 		  AND config.id = $2
-		  AND (catalog.owner_tenant_id IS NULL OR catalog.owner_tenant_id = config.tenant_id)`, tenantID, aiHostConfigID)
+		  AND (catalog.owner_tenant_id IS NULL OR catalog.owner_tenant_id = config.tenant_id)`, tenantID, aiHostConfigID, castAvatarCatalogID)
 	var hostVoice string
 	catalog, err := scanAvatarCatalog(row, &hostVoice)
 	if errors.Is(err, pgx.ErrNoRows) {

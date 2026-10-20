@@ -67,12 +67,16 @@ type catalogStartProvider struct {
 
 func (p *catalogStartProvider) StartRuntimeSessionWithAvatarCatalog(ctx context.Context, avatarID string, sandbox bool, avatar RuntimeAvatarCatalogStart) (AIRuntimeProviderSessionStart, error) {
 	p.received = &avatar
-	return p.StartRuntimeSession(ctx, avatarID, sandbox)
+	started, err := p.StartRuntimeSession(ctx, avatarID, sandbox)
+	started.AvatarOverrideApplied = true
+	return started, err
 }
 
 func (p *catalogStartProvider) StartRuntimeExecutionWithAvatarCatalog(ctx context.Context, avatarID string, sandbox bool, _ executioncontract.Identity, _ bool, avatar RuntimeAvatarCatalogStart) (AIRuntimeProviderSessionStart, error) {
 	p.received = &avatar
-	return p.StartRuntimeSession(ctx, avatarID, sandbox)
+	started, err := p.StartRuntimeSession(ctx, avatarID, sandbox)
+	started.AvatarOverrideApplied = true
+	return started, err
 }
 
 func TestAIRuntimeStartResolvesHostConfigAvatarCatalog(t *testing.T) {
@@ -111,7 +115,7 @@ func TestHTTPAIRuntimeClientSendsAvatarCatalogStartContract(t *testing.T) {
 		if r.Header.Get("X-Livento-Internal-Token") != "internal-secret" {
 			t.Fatalf("internal token header = %q", r.Header.Get("X-Livento-Internal-Token"))
 		}
-		_, _ = w.Write([]byte(`{"session_id":"runtime-1"}`))
+		_, _ = w.Write([]byte(`{"session_id":"runtime-1","avatar_override_applied":true}`))
 	}))
 	defer server.Close()
 
@@ -160,5 +164,25 @@ func TestAIRuntimeStartRefusesCatalogHostOnRuntimeWithoutCatalogSupport(t *testi
 	_, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{})
 	if !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("err = %v, want a validation error instead of starting with the default avatar", err)
+	}
+}
+
+type unacknowledgedCatalogProvider struct{ *catalogStartProvider }
+
+func (p *unacknowledgedCatalogProvider) StartRuntimeSessionWithAvatarCatalog(ctx context.Context, avatarID string, sandbox bool, avatar RuntimeAvatarCatalogStart) (AIRuntimeProviderSessionStart, error) {
+	return p.trackingRuntimeProvider.StartRuntimeSession(ctx, avatarID, sandbox)
+}
+
+func TestAIRuntimeStartFailsWhenRuntimeDoesNotAcknowledgeCatalogOverride(t *testing.T) {
+	sessions := &memoryRuntimeControlRepo{binding: &domain.AIRuntimeStreamBinding{
+		TenantID: "tenant-1", StreamSessionID: "stream-1", AIHostID: "host-1", AIHostConfigID: "config-1", StreamStatus: "preparing",
+	}}
+	avatars := &catalogAvatarRepository{memoryRuntimeControlRepo: sessions, catalog: &domain.AvatarCatalog{
+		Kind: "lemonslice_agent", ProviderRef: "agent_093d2f9535db94ef", SuggestedVoiceID: "Hải Đăng",
+	}}
+	provider := &unacknowledgedCatalogProvider{&catalogStartProvider{trackingRuntimeProvider: &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}}}
+	control := NewAIRuntimeControlUsecase(sessions, avatars, provider, AIRuntimeControlOptions{})
+	if _, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "actor", "key", domain.StartAIRuntimeSessionRequest{}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want a validation error for an unacknowledged override", err)
 	}
 }

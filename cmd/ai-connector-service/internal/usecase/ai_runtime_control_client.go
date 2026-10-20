@@ -95,6 +95,9 @@ type AIRuntimeProviderSessionStart struct {
 	// RescueCommands echoes whether the Runtime accepted the per-session rescue
 	// marker (R4-R2); the API marks the session from this, never from its request.
 	RescueCommands bool `json:"rescue_commands"`
+	// AvatarOverrideApplied is the Runtime's acknowledgement that it applied the per-session avatar/voice override. A
+	// Runtime that predates the override ignores the fields and starts its default avatar, so the API must see this.
+	AvatarOverrideApplied bool `json:"avatar_override_applied"`
 }
 
 type AIRuntimeProviderAvatarRequest struct {

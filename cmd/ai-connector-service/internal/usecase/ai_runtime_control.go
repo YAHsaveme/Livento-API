@@ -246,7 +246,8 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			"cast_size":                  len(cast),
 		},
 	}
-	if primarySpec.Avatar != nil {
+	// A catalog-pinned host starts without the legacy runtime avatar (see the start path), so it is not recorded either.
+	if primarySpec.Avatar != nil && primarySpec.AvatarCatalog == nil {
 		record.RuntimeAvatarMappingID = primarySpec.Avatar.ID
 		record.RuntimeAvatarID = primarySpec.Avatar.RuntimeAvatarID
 	}
@@ -373,6 +374,13 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			Mode: started.Mode, LiveKitURL: started.LiveKitURL,
 		}
 		startedMembers = append(startedMembers, member)
+		if catalogStart != nil && !started.AvatarOverrideApplied {
+			u.compensateRuntimeMembers(startedMembers, streamSessionID)
+			overrideErr := fmt.Errorf("%w: the Runtime did not acknowledge the avatar override (is it up to date?)", domain.ErrValidation)
+			u.markStartFailed(ctx, tenantID, streamSessionID, overrideErr)
+			u.releaseRuntimeBudget(ctx, tenantID, budgetRequestID, "ai_runtime_cast_override_unacknowledged")
+			return nil, overrideErr
+		}
 		source := domain.AIRuntimeMediaSource{
 			AIHostID: member.AIHostID, Role: member.Role, Position: member.Position,
 			Primary: member.Role == "primary", LiveKitURL: started.LiveKitURL,

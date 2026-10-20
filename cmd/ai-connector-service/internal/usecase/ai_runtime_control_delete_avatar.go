@@ -45,7 +45,7 @@ func hashRuntimeStartRequest(streamSessionID string, isSandbox bool, members []r
 	cast := make([]hashMember, 0, len(members))
 	for _, member := range members {
 		avatarID := ""
-		if member.Avatar != nil {
+		if member.Avatar != nil && member.AvatarCatalog == nil {
 			avatarID = member.Avatar.ID
 		}
 		catalogID, providerRef, voiceID := "", "", ""

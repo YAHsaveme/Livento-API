@@ -154,7 +154,8 @@ func (u *streamUsecase) ReplaceSessionCast(
 	if sameStreamCast(session.Cast, cast) {
 		return session, nil
 	}
-	if err := u.repo.ReplaceSessionCast(ctx, session.TenantID, session.ID, strings.TrimSpace(actorID), cast, now); err != nil {
+	previousCast, err := u.repo.ReplaceSessionCast(ctx, session.TenantID, session.ID, strings.TrimSpace(actorID), cast, now)
+	if err != nil {
 		return nil, err
 	}
 	updated, err := u.repo.GetSession(ctx, session.TenantID, session.ID)
@@ -164,7 +165,7 @@ func (u *streamUsecase) ReplaceSessionCast(
 	// The cast is replaced in place, so the event is the audit trail of who changed which presenter and voice.
 	u.publish(ctx, "stream.session.cast_updated", updated, actorID, "cast_updated", map[string]any{
 		"cast_size": len(updated.Cast),
-		"before":    castAudit(session.Cast),
+		"before":    castAudit(previousCast),
 		"after":     castAudit(updated.Cast),
 	})
 	return updated, nil

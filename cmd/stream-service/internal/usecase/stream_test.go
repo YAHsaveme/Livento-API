@@ -244,12 +244,13 @@ func (r *memoryRepo) ListSessionEvents(_ context.Context, tenantID, sessionID st
 	return events, nil
 }
 
-func (r *memoryRepo) ReplaceSessionCast(_ context.Context, tenantID, sessionID, actorID string, members []domain.StreamCastMember, occurredAt time.Time) error {
+func (r *memoryRepo) ReplaceSessionCast(_ context.Context, tenantID, sessionID, actorID string, members []domain.StreamCastMember, occurredAt time.Time) ([]domain.StreamCastMember, error) {
 	session, ok := r.sessions[sessionID]
 	if !ok || session.TenantID != tenantID {
-		return domain.ErrSessionNotFound
+		return nil, domain.ErrSessionNotFound
 	}
 	r.replaceCastCalls++
+	previous := append([]domain.StreamCastMember(nil), session.Cast...)
 	session.Cast = append([]domain.StreamCastMember(nil), members...)
 	for _, member := range members {
 		if member.Role == domain.StreamCastRolePrimary {
@@ -259,7 +260,7 @@ func (r *memoryRepo) ReplaceSessionCast(_ context.Context, tenantID, sessionID, 
 	}
 	session.UpdatedBy = actorID
 	session.UpdatedAt = occurredAt
-	return nil
+	return previous, nil
 }
 
 func (r *memoryRepo) ListSessionCast(_ context.Context, tenantID, sessionID string) ([]domain.StreamCastMember, error) {

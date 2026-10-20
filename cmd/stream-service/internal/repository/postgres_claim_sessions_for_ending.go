@@ -111,25 +111,29 @@ func (r *postgresStreamRepo) ReplaceSessionCast(
 	actorID string,
 	members []domain.StreamCastMember,
 	occurredAt time.Time,
-) error {
+) ([]domain.StreamCastMember, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 
 	lockedSession, err := getSessionForUpdate(ctx, tx, tenantID, sessionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if lockedSession.Status != domain.StatusDraft && lockedSession.Status != domain.StatusScheduled {
-		return fmt.Errorf("%w: cast can only change while session is draft or scheduled", domain.ErrInvalidStatusTransition)
+		return nil, fmt.Errorf("%w: cast can only change while session is draft or scheduled", domain.ErrInvalidStatusTransition)
+	}
+	previous, err := listSessionCastTx(ctx, tx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM stream_session_cast_members WHERE tenant_id = $1 AND stream_session_id = $2`, tenantID, sessionID); err != nil {
-		return err
+		return nil, err
 	}
 	if err := insertSessionCast(ctx, tx, members); err != nil {
-		return err
+		return nil, err
 	}
 
 	var primary *domain.StreamCastMember
@@ -141,11 +145,11 @@ func (r *postgresStreamRepo) ReplaceSessionCast(
 		}
 	}
 	if primary == nil {
-		return fmt.Errorf("%w: primary cast member is required", domain.ErrValidation)
+		return nil, fmt.Errorf("%w: primary cast member is required", domain.ErrValidation)
 	}
 	hostIDsJSON, err := json.Marshal(hostIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE stream_sessions
@@ -164,12 +168,15 @@ func (r *postgresStreamRepo) ReplaceSessionCast(
 		sessionID,
 	)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
-		return domain.ErrSessionNotFound
+		return nil, domain.ErrSessionNotFound
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return previous, nil
 }
 
 func (r *postgresStreamRepo) ListSessionCast(ctx context.Context, tenantID, sessionID string) ([]domain.StreamCastMember, error) {

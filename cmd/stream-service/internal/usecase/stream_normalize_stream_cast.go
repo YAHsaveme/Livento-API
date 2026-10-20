@@ -44,9 +44,11 @@ func normalizeStreamCast(
 		}
 		avatarID := strings.TrimSpace(raw.AvatarCatalogID)
 		if avatarID != "" {
-			if _, err := uuid.Parse(avatarID); err != nil {
+			parsed, err := uuid.Parse(avatarID)
+			if err != nil {
 				return nil, fmt.Errorf("%w: avatar_catalog_id must be a UUID", domain.ErrValidation)
 			}
+			avatarID = parsed.String() // one canonical spelling: PostgreSQL stores upper and lower case as the same uuid
 		}
 		if avatarID != "" {
 			// Two differently named KOLs must not look like the same presenter on stream.

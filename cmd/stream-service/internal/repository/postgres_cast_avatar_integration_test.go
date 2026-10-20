@@ -44,7 +44,8 @@ func TestReplaceSessionCastValidatesAndStoresAvatarAndVoice(t *testing.T) {
 		}}
 	}
 	replace := func(avatar, voice string) error {
-		return repo.ReplaceSessionCast(t.Context(), e.tenant, session, e.user, member(avatar, voice), time.Now().UTC())
+		_, err := repo.ReplaceSessionCast(t.Context(), e.tenant, session, e.user, member(avatar, voice), time.Now().UTC())
+		return err
 	}
 
 	if err := replace(seeded, "Trúc Ly"); err != nil {
@@ -54,8 +55,12 @@ func TestReplaceSessionCastValidatesAndStoresAvatarAndVoice(t *testing.T) {
 	if err != nil || len(cast) != 1 || cast[0].AvatarCatalogID != seeded || cast[0].VoiceID != "Trúc Ly" {
 		t.Fatalf("stored cast = %#v err = %v", cast, err)
 	}
-	if err := replace("", ""); err != nil {
+	previous, err := repo.ReplaceSessionCast(t.Context(), e.tenant, session, e.user, member("", ""), time.Now().UTC())
+	if err != nil {
 		t.Fatalf("no choice must stay valid: %v", err)
+	}
+	if len(previous) != 1 || previous[0].AvatarCatalogID != seeded {
+		t.Fatalf("the replaced cast must be returned for the audit event: %#v", previous)
 	}
 	cast, _ = repo.ListSessionCast(t.Context(), e.tenant, session)
 	if cast[0].AvatarCatalogID != "" || cast[0].VoiceID != "" {

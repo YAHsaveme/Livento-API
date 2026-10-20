@@ -265,7 +265,8 @@ type StreamRepository interface {
 	ClaimStaleReadySessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*StreamSession, error)
 	ClaimStaleEndingSessions(ctx context.Context, now time.Time, cutoff time.Time, limit int) ([]*StreamSession, error)
 	ListSessionEvents(ctx context.Context, tenantID, sessionID string, limit int) ([]*StatusEvent, error)
-	ReplaceSessionCast(ctx context.Context, tenantID, sessionID, actorID string, members []StreamCastMember, occurredAt time.Time) error
+	// ReplaceSessionCast returns the cast it replaced, read under the session lock, so the audit event is exact.
+	ReplaceSessionCast(ctx context.Context, tenantID, sessionID, actorID string, members []StreamCastMember, occurredAt time.Time) ([]StreamCastMember, error)
 	ListSessionCast(ctx context.Context, tenantID, sessionID string) ([]StreamCastMember, error)
 }
 

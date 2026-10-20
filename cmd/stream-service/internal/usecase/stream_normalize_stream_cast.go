@@ -26,6 +26,7 @@ func normalizeStreamCast(
 	members := make([]domain.StreamCastMember, 0, len(input))
 	seenHosts := make(map[string]struct{}, len(input))
 	seenPositions := make(map[int]struct{}, len(input))
+	seenAvatars := make(map[string]struct{}, len(input))
 	primaryCount := 0
 	for index, raw := range input {
 		hostID := strings.TrimSpace(raw.AIHostID)
@@ -46,6 +47,13 @@ func normalizeStreamCast(
 			if _, err := uuid.Parse(avatarID); err != nil {
 				return nil, fmt.Errorf("%w: avatar_catalog_id must be a UUID", domain.ErrValidation)
 			}
+		}
+		if avatarID != "" {
+			// Two differently named KOLs must not look like the same presenter on stream.
+			if _, exists := seenAvatars[avatarID]; exists {
+				return nil, fmt.Errorf("%w: each KOL in the cast needs a different avatar", domain.ErrValidation)
+			}
+			seenAvatars[avatarID] = struct{}{}
 		}
 		voiceID := strings.TrimSpace(raw.VoiceID)
 		if len(voiceID) > 128 || strings.ContainsFunc(voiceID, func(r rune) bool { return r < 32 || r == 127 }) {

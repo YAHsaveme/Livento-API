@@ -161,8 +161,11 @@ func (u *streamUsecase) ReplaceSessionCast(
 	if err != nil {
 		return nil, err
 	}
+	// The cast is replaced in place, so the event is the audit trail of who changed which presenter and voice.
 	u.publish(ctx, "stream.session.cast_updated", updated, actorID, "cast_updated", map[string]any{
 		"cast_size": len(updated.Cast),
+		"before":    castAudit(session.Cast),
+		"after":     castAudit(updated.Cast),
 	})
 	return updated, nil
 }
@@ -341,4 +344,17 @@ func (u *streamUsecase) publish(ctx context.Context, eventType string, session *
 		OccurredAt:   u.clock.Now(),
 		Payload:      payload,
 	})
+}
+
+func castAudit(cast []domain.StreamCastMember) []map[string]any {
+	out := make([]map[string]any, 0, len(cast))
+	for _, member := range cast {
+		out = append(out, map[string]any{
+			"ai_host_id":        member.AIHostID,
+			"avatar_catalog_id": member.AvatarCatalogID,
+			"voice_id":          member.VoiceID,
+			"role":              member.Role,
+		})
+	}
+	return out
 }

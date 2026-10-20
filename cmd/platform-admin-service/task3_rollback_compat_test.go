@@ -33,6 +33,12 @@ var latestOperationsSourceGrants = map[string][]string{
 	"payment_orders": {"credit_grant_status", "last_reconciled_at", "paid_after_expiry", "product_kind", "provider", "settled_at"},
 }
 
+// Exact extra source column migration 81 gives the shared view owner (live end time for the session cost view).
+// session_cost_events itself is not an a2Grants table; its grant is asserted by TestSessionCostsPostgres.
+var sessionCostSourceGrants = map[string][]string{
+	"stream_sessions": {"actual_end_at"},
+}
+
 // Owner grants migration 72 restates verbatim from earlier migrations; they
 // must already be granted by 51-70 and add no exposure. The 71 down keeps
 // them, since migration 51 still owns stream_sessions.tenant_id.
@@ -44,6 +50,7 @@ var task3RestatedGrants = map[string][]string{
 // migration whose projections read A2-revoked sources is unwound first and
 // replayed after, so its views are absent, never broken, in between.
 var a2RoundTripDown = []string{
+	"000081_session_cost_events.down.sql",
 	"000076_platform_admin_contact_isolation.down.sql",
 	"000075_platform_admin_latest_operations.down.sql",
 	"000074_customer_support_cases.down.sql",
@@ -61,6 +68,7 @@ var a2RoundTripUp = []string{
 	"000074_customer_support_cases.up.sql",
 	"000075_platform_admin_latest_operations.up.sql",
 	"000076_platform_admin_contact_isolation.up.sql",
+	"000081_session_cost_events.up.sql",
 }
 
 var (
@@ -291,6 +299,7 @@ func assertOwnerSourceGrants(t *testing.T, ctx context.Context, db a2RowQuerier,
 		}
 		allowed = append(allowed, task3SourceGrants[table]...)
 		allowed = append(allowed, latestOperationsSourceGrants[table]...)
+		allowed = append(allowed, sessionCostSourceGrants[table]...)
 		var actual []string
 		if err := db.QueryRow(ctx, `SELECT array_agg(attname::text ORDER BY attname) FROM pg_attribute
 WHERE attrelid=$2::regclass AND attnum>0 AND NOT attisdropped AND has_column_privilege($1,attrelid,attname,'SELECT')`, owner, "public."+table).Scan(&actual); err != nil {

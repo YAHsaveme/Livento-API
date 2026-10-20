@@ -254,7 +254,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 35 || operations != 37 {
+	if len(live) != 36 || operations != 38 {
 		t.Fatalf("review changed route inventory: %d paths, %d operations", len(live), operations)
 	}
 }
@@ -264,7 +264,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 func TestAdminOpenAPIResponseFields(t *testing.T) {
 	responses := map[string]any{
 		"dashboard": dashboard{}, "overview": AdminOverviewResult{}, "users": AdminUsersResult{},
-		"revenue": AdminRevenueResult{}, "operations/communications": AdminCommunicationsResult{}, "merchants": AdminMerchantsResult{}, "audit-security": AdminAuditSecurityResult{},
+		"revenue": AdminRevenueResult{}, "costs/sessions": AdminSessionCostsResult{}, "operations/communications": AdminCommunicationsResult{}, "merchants": AdminMerchantsResult{}, "audit-security": AdminAuditSecurityResult{},
 		"analytics/web": AnalyticsSurfaceReport{}, "analytics/studio": AnalyticsSurfaceReport{},
 		"analytics/realtime": AnalyticsRealtimeReport{}, "analytics/geography": AnalyticsGeographyReport{},
 		"data-quality": foundationQualityReport{}, "feedback/summary": FeedbackSummaryResult{},
@@ -371,7 +371,7 @@ func TestAdminOpenAPIMetricCategories(t *testing.T) {
 func TestAdminOpenAPIQueryParameters(t *testing.T) {
 	queries := map[string]string{
 		"dashboard": "from to limit offset", "overview": "from to bucket limit offset search state plan",
-		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan", "operations/communications": "from to bucket limit offset",
+		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan", "costs/sessions": "from to limit offset", "operations/communications": "from to bucket limit offset",
 		"merchants": "from to bucket limit offset search state plan", "audit-security": "from to bucket limit offset",
 		"analytics/web": "from to bucket", "analytics/studio": "from to bucket", "analytics/realtime": "",
 		"analytics/geography": "from to bucket", "data-quality": "from to bucket", "me": "", "fx": "amount_usd",

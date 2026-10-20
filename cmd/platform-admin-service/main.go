@@ -48,7 +48,9 @@ type adminConfig struct {
 	SupportReadSubjects, SupportManageSubjects map[string]bool
 	CustomerBaseURL, AuthBaseURL               string
 	InternalServiceSecret                      string
-	FXProviderURL                              string // Frankfurter v2 compatible base URL; empty = FX unknown
+	FXProviderURL                              string    // Frankfurter v2 compatible base URL; empty = FX unknown
+	CostRates                                  *rateCard // operator rate card for session costs; nil = every price unknown
+	CostRatesError                             error
 }
 
 func loadConfig() adminConfig {
@@ -97,6 +99,7 @@ func loadConfig() adminConfig {
 	}
 	c.Profiles, c.ProfilesError = parseProfiles(os.Getenv("LIVENTO_PLATFORM_ADMIN_PROFILES_JSON"), c.Subjects)
 	c.FXProviderURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_FX_PROVIDER_URL"))
+	c.CostRates, c.CostRatesError = loadRateCard(os.Getenv("LIVENTO_COST_RATES_FILE"))
 	c.ProfileManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_PROFILE_MANAGE_SUBJECTS"))
 	c.UserManageSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_USER_MANAGE_SUBJECTS"))
 	c.SupportReadSubjects = admincommand.SubjectSet(os.Getenv("LIVENTO_PLATFORM_ADMIN_SUPPORT_READ_SUBJECTS"))
@@ -167,6 +170,9 @@ func (c adminConfig) validate() error {
 	}
 	if c.ProfilesError != nil {
 		return c.ProfilesError
+	}
+	if c.CostRatesError != nil {
+		return c.CostRatesError
 	}
 	if c.FXProviderURL != "" {
 		if _, err := normalizeFXProviderURL(c.FXProviderURL, c.Production); err != nil {

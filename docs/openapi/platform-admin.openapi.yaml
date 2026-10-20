@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Livento Platform Administrator Dashboard
-  version: 1.4.0
+  version: 1.5.0
   description: >-
     Cross-tenant system dashboard with explicit audited contact reveal for allowlisted platform operators (P0-FB-028).
     Default off: when LIVENTO_PLATFORM_ADMIN_ENABLED is false every path returns a plain-text 404.
@@ -31,6 +31,7 @@ info:
     POST login, logout and contact reveal. JSON responses carry Cache-Control no-store. Error bodies are
     {"error": {"code", "message"}} with a fixed localized message; 401 responses for reads and
     logout use code PLATFORM_ADMIN_FORBIDDEN.
+    Version 1.5.0 is additive: GET costs/sessions (estimated cost per live session, unknown never zero).
 servers:
   - url: http://localhost:8080
 security:
@@ -335,6 +336,8 @@ paths:
     $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1revenue'
   /api/v1/platform-admin/revenue/orders:
     $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1revenue~1orders'
+  /api/v1/platform-admin/costs/sessions:
+    $ref: './platform-admin-costs.openapi.yaml#/paths/~1api~1v1~1platform-admin~1costs~1sessions'
   /api/v1/platform-admin/operations/communications:
     $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1operations~1communications'
   /api/v1/platform-admin/merchants:

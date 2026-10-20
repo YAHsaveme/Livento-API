@@ -18,6 +18,7 @@ import (
 type AIRuntimeHandler struct {
 	control             domain.AIRuntimeControlUsecase
 	avatars             domain.AIRuntimeAvatarUsecase
+	avatarCatalog       domain.AvatarCatalogUsecase
 	catalog             usecase.RuntimeCatalogManager
 	merchantPreparation usecase.MerchantPreparationManager
 	outcomes            usecase.MerchantOutcomesReader
@@ -28,6 +29,14 @@ type AIRuntimeHandler struct {
 func (h *AIRuntimeHandler) SetMerchantPreparation(manager usecase.MerchantPreparationManager) {
 	if h != nil {
 		h.merchantPreparation = manager
+	}
+}
+
+// SetAvatarCatalog wires the platform-owned picker read model without
+// widening the established runtime-control constructor contract.
+func (h *AIRuntimeHandler) SetAvatarCatalog(catalog domain.AvatarCatalogUsecase) {
+	if h != nil {
+		h.avatarCatalog = catalog
 	}
 }
 
@@ -48,6 +57,7 @@ func NewAIRuntimeHandler(
 func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/health", h.Health)
 	r.Get("/ready", h.Readiness)
+	r.Get("/avatar-catalog", h.ListAvatarCatalog)
 
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)
@@ -95,6 +105,23 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 			r.With(requireAIRuntimeOperator).Post("/idle/regenerate", h.RegenerateAvatarIdle)
 		})
 	})
+}
+
+func (h *AIRuntimeHandler) ListAvatarCatalog(w http.ResponseWriter, r *http.Request) {
+	tenantID, ok := runtimeTenantIdentity(w, r)
+	if !ok {
+		return
+	}
+	if h.avatarCatalog == nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "AVATAR_CATALOG_DISABLED", "Avatar catalog is not configured")
+		return
+	}
+	catalog, err := h.avatarCatalog.ListVisible(r.Context(), tenantID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"avatars": catalog})
 }
 
 func (h *AIRuntimeHandler) Health(w http.ResponseWriter, r *http.Request) {
@@ -498,6 +525,20 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 	default:
 		response.Error(w, r, http.StatusInternalServerError, "AI_RUNTIME_ERROR", "AI runtime operation failed")
 	}
+}
+
+func runtimeTenantIdentity(w http.ResponseWriter, r *http.Request) (string, bool) {
+	tenantID := strings.TrimSpace(chi.URLParam(r, "tenantID"))
+	actorID := strings.TrimSpace(middleware.GetUserID(r.Context()))
+	if tenantID == "" {
+		response.Error(w, r, http.StatusBadRequest, "MISSING_PARAMS", "tenantID is required")
+		return "", false
+	}
+	if actorID == "" {
+		response.Error(w, r, http.StatusUnauthorized, "UNAUTHORIZED", "authenticated user is required")
+		return "", false
+	}
+	return tenantID, true
 }
 
 func runtimeIdentity(w http.ResponseWriter, r *http.Request) (string, string, string, bool) {

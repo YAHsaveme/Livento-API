@@ -36,18 +36,30 @@ func hashRuntimeStartRequest(streamSessionID string, isSandbox bool, members []r
 		AIHostID       string `json:"ai_host_id"`
 		AIHostConfigID string `json:"ai_host_config_id"`
 		AvatarID       string `json:"avatar_id,omitempty"`
+		CatalogID      string `json:"avatar_catalog_id,omitempty"`
+		ProviderRef    string `json:"avatar_catalog_provider_ref,omitempty"`
+		VoiceID        string `json:"avatar_catalog_voice_id,omitempty"`
 		Role           string `json:"role"`
 		Position       int    `json:"position"`
 	}
 	cast := make([]hashMember, 0, len(members))
 	for _, member := range members {
 		avatarID := ""
-		if member.Avatar != nil {
+		if member.Avatar != nil && member.AvatarCatalog == nil {
 			avatarID = member.Avatar.ID
+		}
+		catalogID, providerRef, voiceID := "", "", ""
+		if member.AvatarCatalog != nil {
+			catalogID = member.AvatarCatalog.ID
+			providerRef = member.AvatarCatalog.ProviderRef
+			if start := catalogRuntimeStart(member.AvatarCatalog); start != nil {
+				voiceID = start.VoiceID
+			}
 		}
 		cast = append(cast, hashMember{
 			AIHostID: member.Cast.AIHostID, AIHostConfigID: member.Cast.AIHostConfigID,
-			AvatarID: avatarID, Role: member.Cast.Role, Position: member.Cast.Position,
+			AvatarID: avatarID, CatalogID: catalogID, ProviderRef: providerRef, VoiceID: voiceID,
+			Role: member.Cast.Role, Position: member.Cast.Position,
 		})
 	}
 	payload, err := json.Marshal(struct {

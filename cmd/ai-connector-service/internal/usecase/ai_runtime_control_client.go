@@ -43,6 +43,45 @@ type AIRuntimeProviderClient interface {
 	AdminHealth(ctx context.Context) (domain.AIRuntimeHealth, error)
 }
 
+// RuntimeAvatarCatalogStartClient is deliberately optional so legacy test and
+// non-HTTP providers keep the existing start path unchanged.
+type RuntimeAvatarCatalogStartClient interface {
+	StartRuntimeSessionWithAvatarCatalog(ctx context.Context, avatarID string, isSandbox bool, avatar RuntimeAvatarCatalogStart) (AIRuntimeProviderSessionStart, error)
+	StartRuntimeExecutionWithAvatarCatalog(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity, rescue bool, avatar RuntimeAvatarCatalogStart) (AIRuntimeProviderSessionStart, error)
+}
+
+type RuntimeAvatarCatalogStart struct {
+	AvatarProvider string
+	AvatarAgentID  string
+	AvatarImageURL string
+	VoiceID        string
+}
+
+// catalogRuntimeStart builds the per-session identity sent to the Runtime. The voice is the host's own (media_profile
+// voice_id); only when the host stores none is the avatar's suggested voice used. The speaking pace is a fixed Runtime
+// setting and is never sent.
+func catalogRuntimeStart(catalog *domain.AvatarCatalog) *RuntimeAvatarCatalogStart {
+	if catalog == nil {
+		return nil
+	}
+	start := &RuntimeAvatarCatalogStart{AvatarProvider: "lemonslice", VoiceID: strings.TrimSpace(catalog.HostVoiceID)}
+	if start.VoiceID == "" {
+		start.VoiceID = strings.TrimSpace(catalog.SuggestedVoiceID)
+	}
+	switch catalog.Kind {
+	case "lemonslice_agent":
+		start.AvatarAgentID = strings.TrimSpace(catalog.ProviderRef)
+	case "lemonslice_image":
+		start.AvatarImageURL = strings.TrimSpace(catalog.ProviderRef)
+	default:
+		return nil
+	}
+	if start.AvatarAgentID == "" && start.AvatarImageURL == "" {
+		return nil
+	}
+	return start
+}
+
 type RuntimeExecutionClient interface {
 	GetExecution(ctx context.Context, runtimeSessionID string) (executioncontract.State, executioncontract.Capabilities, error)
 	RequestExecutionCommand(ctx context.Context, runtimeSessionID string, req executioncontract.CommandRequest) (executioncontract.CommandOutcome, bool, error)
@@ -56,6 +95,9 @@ type AIRuntimeProviderSessionStart struct {
 	// RescueCommands echoes whether the Runtime accepted the per-session rescue
 	// marker (R4-R2); the API marks the session from this, never from its request.
 	RescueCommands bool `json:"rescue_commands"`
+	// AvatarOverrideApplied is the Runtime's acknowledgement that it applied the per-session avatar/voice override. A
+	// Runtime that predates the override ignores the fields and starts its default avatar, so the API must see this.
+	AvatarOverrideApplied bool `json:"avatar_override_applied"`
 }
 
 type AIRuntimeProviderAvatarRequest struct {
@@ -172,11 +214,44 @@ func (c *HTTPAIRuntimeClient) Readiness(ctx context.Context) (domain.AIRuntimeHe
 }
 
 func (c *HTTPAIRuntimeClient) StartRuntimeSession(ctx context.Context, avatarID string, isSandbox bool) (AIRuntimeProviderSessionStart, error) {
+	return c.startRuntimeSession(ctx, avatarID, isSandbox, nil, nil, false)
+}
+
+func (c *HTTPAIRuntimeClient) StartRuntimeSessionWithAvatarCatalog(ctx context.Context, avatarID string, isSandbox bool, avatar RuntimeAvatarCatalogStart) (AIRuntimeProviderSessionStart, error) {
+	return c.startRuntimeSession(ctx, avatarID, isSandbox, &avatar, nil, false)
+}
+
+func (c *HTTPAIRuntimeClient) startRuntimeSession(ctx context.Context, avatarID string, isSandbox bool, avatar *RuntimeAvatarCatalogStart, identity *executioncontract.Identity, rescue bool) (AIRuntimeProviderSessionStart, error) {
 	var response AIRuntimeProviderSessionStart
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", map[string]any{
+	var headers http.Header
+	payload := map[string]any{
 		"avatar_id":  emptyStringAsNil(avatarID),
 		"is_sandbox": isSandbox,
-	}, &response, runtimeAuthViewer, "", "")
+	}
+	if avatar != nil {
+		payload["avatar_provider"] = avatar.AvatarProvider
+		if avatar.AvatarAgentID != "" {
+			payload["avatar_agent_id"] = avatar.AvatarAgentID
+		}
+		if avatar.AvatarImageURL != "" {
+			payload["avatar_image_url"] = avatar.AvatarImageURL
+		}
+		if avatar.VoiceID != "" {
+			payload["voice_id"] = avatar.VoiceID
+		}
+		if c.internalToken == "" {
+			return AIRuntimeProviderSessionStart{}, fmt.Errorf("%w: AI_RUNTIME_INTERNAL_TOKEN is required to start a catalog avatar", domain.ErrValidation)
+		}
+		headers = http.Header{"X-Livento-Internal-Token": []string{c.internalToken}}
+	}
+	if identity != nil {
+		payload["execution_contract"] = executioncontract.Version
+		payload["tenant_id"] = identity.TenantID
+		payload["business_session_id"] = identity.BusinessSessionID
+		payload["generation"] = identity.Generation
+		payload["rescue_commands"] = rescue
+	}
+	err := c.doJSONWithHeaders(ctx, http.MethodPost, "/api/v1/sessions", payload, &response, runtimeAuthViewer, "", "", headers)
 	if err != nil {
 		return AIRuntimeProviderSessionStart{}, err
 	}
@@ -189,23 +264,15 @@ func (c *HTTPAIRuntimeClient) StartRuntimeSession(ctx context.Context, avatarID 
 // StartRuntimeExecution sends the Livento-owned identity before runtime work
 // begins. A legacy runtime cannot silently accept a P0 start.
 func (c *HTTPAIRuntimeClient) StartRuntimeExecution(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity, rescue bool) (AIRuntimeProviderSessionStart, error) {
-	var response AIRuntimeProviderSessionStart
 	// Marked sessions need the admin key for internal cleanup (R4-R3): without
 	// it never ask the Runtime to mark, so the session stays fully legacy.
 	rescue = rescue && c.adminAPIKey != ""
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", map[string]any{
-		"avatar_id": emptyStringAsNil(avatarID), "is_sandbox": isSandbox,
-		"execution_contract": executioncontract.Version,
-		"tenant_id":          identity.TenantID, "business_session_id": identity.BusinessSessionID,
-		"generation": identity.Generation, "rescue_commands": rescue,
-	}, &response, runtimeAuthViewer, "", "")
-	if err != nil {
-		return AIRuntimeProviderSessionStart{}, err
-	}
-	if strings.TrimSpace(response.SessionID) == "" {
-		return AIRuntimeProviderSessionStart{}, fmt.Errorf("AI runtime start response missing session_id")
-	}
-	return response, nil
+	return c.startRuntimeSession(ctx, avatarID, isSandbox, nil, &identity, rescue)
+}
+
+func (c *HTTPAIRuntimeClient) StartRuntimeExecutionWithAvatarCatalog(ctx context.Context, avatarID string, isSandbox bool, identity executioncontract.Identity, rescue bool, avatar RuntimeAvatarCatalogStart) (AIRuntimeProviderSessionStart, error) {
+	rescue = rescue && c.adminAPIKey != ""
+	return c.startRuntimeSession(ctx, avatarID, isSandbox, &avatar, &identity, rescue)
 }
 
 func (c *HTTPAIRuntimeClient) GetExecution(ctx context.Context, runtimeSessionID string) (executioncontract.State, executioncontract.Capabilities, error) {

@@ -185,6 +185,71 @@ type AIRuntimeAvatarRepository interface {
 	DeleteRuntimeAvatar(ctx context.Context, tenantID, avatarID string, deletedAt time.Time) error
 }
 
+// AvatarCatalog is a platform-owned, ready-to-use avatar (or, with OwnerTenantID, one workspace's private avatar). It is
+// not tenant data; a host configuration references it. The voice is not part of it: SuggestedVoiceID is only what the
+// picker preselects, the host keeps its own voice.
+type AvatarCatalog struct {
+	ID               string
+	Slug             string
+	DisplayName      string
+	Gender           string
+	Language         string
+	ThumbnailURL     string
+	Kind             string
+	ProviderRef      string
+	SuggestedVoiceID string
+	SampleLine       string
+	Tier             string
+	Status           string
+	SortOrder        int
+	MinPlanCode      string
+	OwnerTenantID    string
+	// Eligible is filled for the asking tenant: its active plan reaches MinPlanCode (always true without one).
+	Eligible bool
+	// HostVoiceID is the voice stored on the host configuration the row was resolved for (empty when none).
+	HostVoiceID string
+}
+
+// AvatarCatalogPublic is the only shape a merchant client sees: no provider reference, kind, status or plan internals.
+type AvatarCatalogPublic struct {
+	ID               string `json:"id"`
+	Slug             string `json:"slug"`
+	DisplayName      string `json:"display_name"`
+	Gender           string `json:"gender"`
+	Language         string `json:"language"`
+	ThumbnailURL     string `json:"thumbnail_url,omitempty"`
+	SampleLine       string `json:"sample_line"`
+	Tier             string `json:"tier"`
+	SuggestedVoiceID string `json:"suggested_voice_id,omitempty"`
+	Eligible         bool   `json:"eligible"`
+	LockedReason     string `json:"locked_reason,omitempty"`
+}
+
+// Public projects a catalog row for the asking tenant; a row the plan does not reach is returned locked, not hidden.
+func (c *AvatarCatalog) Public() AvatarCatalogPublic {
+	out := AvatarCatalogPublic{
+		ID: c.ID, Slug: c.Slug, DisplayName: c.DisplayName, Gender: c.Gender, Language: c.Language,
+		ThumbnailURL: c.ThumbnailURL, SampleLine: c.SampleLine, Tier: c.Tier,
+		SuggestedVoiceID: c.SuggestedVoiceID, Eligible: c.Eligible,
+	}
+	if !c.Eligible {
+		out.LockedReason = "plan_required"
+	}
+	return out
+}
+
+type AvatarCatalogRepository interface {
+	// GetAvatarCatalogForHostConfig returns the row a host configuration references (any status: a host that already
+	// points at a retired avatar keeps working) together with the voice stored on that configuration; nil when none.
+	GetAvatarCatalogForHostConfig(ctx context.Context, tenantID, aiHostConfigID string) (*AvatarCatalog, error)
+	// ListVisibleAvatarCatalog returns the active rows the tenant may see: platform rows and its own private rows.
+	ListVisibleAvatarCatalog(ctx context.Context, tenantID string) ([]*AvatarCatalog, error)
+}
+
+type AvatarCatalogUsecase interface {
+	ListVisible(ctx context.Context, tenantID string) ([]AvatarCatalogPublic, error)
+}
+
 type AIRuntimeProduct struct {
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`

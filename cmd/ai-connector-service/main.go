@@ -213,6 +213,7 @@ func main() {
 
 	webhookHandler := aihttp.NewAIWebhookHandler(webhookReceiver, logger)
 	runtimeHandler := aihttp.NewAIRuntimeHandler(runtimeControlUsecase, runtimeAvatarUsecase, runtimeCatalogPreparer)
+	runtimeHandler.SetAvatarCatalog(usecase.NewAvatarCatalogUsecase(aiRuntimeRepo))
 	runtimeHandler.SetMerchantPreparation(merchantPreparation)
 	liveAvatarHandler := aihttp.NewLiveAvatarHandler(liveAvatarUsecase)
 	ttsVoiceProfileHandler := aihttp.NewTTSVoiceProfileHandler(
@@ -427,8 +428,10 @@ func buildAIRuntime(logger *slog.Logger) interface {
 		BaseURL:   baseURL,
 		ViewerKey: viewerToken,
 		AdminKey:  adminToken,
-		Timeout:   config.GetEnvDuration("AI_RUNTIME_TIMEOUT", 30*time.Second),
-		Logger:    logger,
+		// Secret shared with the Runtime's AVATAR_INTERNAL_TOKEN; without it catalog avatars cannot start.
+		InternalToken: os.Getenv("AI_RUNTIME_INTERNAL_TOKEN"),
+		Timeout:       config.GetEnvDuration("AI_RUNTIME_TIMEOUT", 30*time.Second),
+		Logger:        logger,
 	})
 }
 

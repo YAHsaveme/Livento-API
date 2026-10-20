@@ -138,13 +138,15 @@ func (h *aiHostHandler) CreateConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		MediaProfile domain.MediaProfile `json:"media_profile"`
 		PromptConfig domain.PromptConfig `json:"prompt_config"`
+		// Absent keeps the host's current avatar; "" clears it; a value pins that catalog avatar.
+		AvatarCatalogID *string `json:"avatar_catalog_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
 
-	config, err := h.usecase.CreateConfigVersion(r.Context(), tenantID, hostID, userID, req.MediaProfile, req.PromptConfig)
+	config, err := h.usecase.CreateConfigVersion(r.Context(), tenantID, hostID, userID, req.MediaProfile, req.PromptConfig, req.AvatarCatalogID)
 	if err != nil {
 		respondError(w, http.StatusBadRequest, err.Error()) // Often validation error
 		return

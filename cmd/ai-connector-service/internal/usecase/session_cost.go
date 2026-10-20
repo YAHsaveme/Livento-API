@@ -28,7 +28,7 @@ var kindCostKeys = map[string][]string{
 	domain.CostKindLLM:     {"input_tokens", "output_tokens"},
 	domain.CostKindTTS:     {"characters", "audio_ms", "synth_ms"},
 	domain.CostKindAvatar:  {"seconds", "window", "provider_session_id"},
-	domain.CostKindLiveKit: {"seconds", "window"},
+	domain.CostKindLiveKit: {"seconds"},
 }
 
 func costKeyAllowed(kind, key string) bool {
@@ -108,6 +108,37 @@ func checkCostBody(body []byte, envelope map[string]any) error {
 			return err
 		}
 		return fmt.Errorf("%w: invalid json", domain.ErrAIWebhookInvalid)
+	}
+	return nil
+}
+
+// checkCostWindow: an AVATAR event always carries window.started_at and window.ended_at (RFC3339, started <= ended);
+// anything missing, empty, partial or not a timestamp is rejected. Other kinds carry no window at all.
+func checkCostWindow(kind string, w any) error {
+	if kind != domain.CostKindAvatar {
+		if w != nil {
+			return rejectCost("window belongs to AVATAR only")
+		}
+		return nil
+	}
+	m, ok := w.(map[string]any)
+	if !ok || len(m) != 2 {
+		return rejectCost("AVATAR needs window with started_at and ended_at")
+	}
+	var at [2]time.Time
+	for i, k := range []string{"started_at", "ended_at"} {
+		raw, ok := m[k].(string)
+		if !ok || raw == "" {
+			return rejectCost("window.%s missing or empty", k)
+		}
+		t, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			return rejectCost("window.%s is not RFC3339", k)
+		}
+		at[i] = t
+	}
+	if at[1].Before(at[0]) {
+		return rejectCost("window ends before it starts")
 	}
 	return nil
 }
@@ -199,16 +230,8 @@ func ParseSessionCostEvent(event domain.AIWebhookEvent) (domain.SessionCostEvent
 	if err := checkCostShape(out); err != nil {
 		return out, err
 	}
-	if w, present := p["window"]; present && w != nil {
-		m, ok := w.(map[string]any)
-		if !ok {
-			return out, rejectCost("window must be an object")
-		}
-		for k := range m {
-			if k != "started_at" && k != "ended_at" {
-				return out, rejectCost("window carries an undeclared key")
-			}
-		}
+	if err := checkCostWindow(out.CostKind, p["window"]); err != nil {
+		return out, err
 	}
 	// The id is derived, never trusted: a wrong id cannot be replayed or conflict-checked meaningfully.
 	if want := CostEventID(out.TenantID, out.StreamID, out.RuntimeSessionID, out.Generation, out.CostKind, out.CostKey); out.EventID != want {

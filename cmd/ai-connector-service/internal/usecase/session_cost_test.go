@@ -108,7 +108,8 @@ func TestParseSessionCostEvent(t *testing.T) {
 	}
 	avatar, err := ParseSessionCostEvent(costEvent(func(e *domain.AIWebhookEvent) {
 		e.Payload = map[string]any{"schema": domain.CostSchemaV1, "cost_kind": "AVATAR", "cost_key": "ls-1:0", "generation": "gen-1",
-			"provider": "lemonslice", "usage_source": "measured", "seconds": 59.9996, "occurred_at": "2026-10-20T00:01:00Z"}
+			"provider": "lemonslice", "usage_source": "measured", "seconds": 59.9996, "occurred_at": "2026-10-20T00:01:00Z",
+			"window": map[string]any{"started_at": "2026-10-20T00:00:00Z", "ended_at": "2026-10-20T00:01:00Z"}}
 	}))
 	if err != nil || avatar.Seconds == nil || *avatar.Seconds != 60 {
 		t.Fatalf("avatar slice: %+v %v", avatar, err)
@@ -327,8 +328,32 @@ func TestCostPayloadKeysAreAllowlistedPerKind(t *testing.T) {
 	if _, err := ParseSessionCostEvent(costEvent(avatar("derived", map[string]any{"slice_index": 0.0}))); !errors.Is(err, domain.ErrSessionCostRejected) {
 		t.Fatal("slice_index is not part of the contract")
 	}
-	if _, err := ParseSessionCostEvent(costEvent(avatar("derived", map[string]any{"window": map[string]any{"x": 1.0}}))); !errors.Is(err, domain.ErrSessionCostRejected) {
-		t.Fatal("window keys are started_at and ended_at only")
+	for name, window := range map[string]any{
+		"extra key":         map[string]any{"started_at": "2026-10-20T00:00:00Z", "ended_at": "2026-10-20T00:01:00Z", "x": 1.0},
+		"missing":           nil,
+		"empty object":      map[string]any{},
+		"only started":      map[string]any{"started_at": "2026-10-20T00:00:00Z"},
+		"only ended":        map[string]any{"ended_at": "2026-10-20T00:01:00Z"},
+		"empty started":     map[string]any{"started_at": "", "ended_at": "2026-10-20T00:01:00Z"},
+		"empty ended":       map[string]any{"started_at": "2026-10-20T00:00:00Z", "ended_at": ""},
+		"null ended":        map[string]any{"started_at": "2026-10-20T00:00:00Z", "ended_at": nil},
+		"bad timestamp":     map[string]any{"started_at": "yesterday", "ended_at": "2026-10-20T00:01:00Z"},
+		"number timestamp":  map[string]any{"started_at": 1.0, "ended_at": 2.0},
+		"ends before start": map[string]any{"started_at": "2026-10-20T00:02:00Z", "ended_at": "2026-10-20T00:01:00Z"},
+		"not an object":     "2026-10-20T00:00:00Z",
+	} {
+		e := costEvent(avatar("derived", nil))
+		e.Payload["window"] = window
+		if window == nil {
+			delete(e.Payload, "window")
+		}
+		if _, err := ParseSessionCostEvent(sealCostID(e)); !errors.Is(err, domain.ErrSessionCostRejected) {
+			t.Fatalf("AVATAR window %s must be rejected, got %v", name, err)
+		}
+	}
+	zero := costEvent(avatar("derived", map[string]any{"window": map[string]any{"started_at": "2026-10-20T00:00:00Z", "ended_at": "2026-10-20T00:00:00Z"}}))
+	if _, err := ParseSessionCostEvent(zero); err != nil {
+		t.Fatalf("started == ended is allowed: %v", err)
 	}
 	tts := func(e *domain.AIWebhookEvent) {
 		e.Payload = map[string]any{"schema": domain.CostSchemaV1, "cost_kind": "TTS", "cost_key": "u:1:0", "generation": "gen-1", "provider": "selfhost",

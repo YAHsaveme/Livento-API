@@ -62,6 +62,8 @@ export LIVENTO_028_TEST_READ_DATABASE_URL="postgres://platform_admin_test_reader
 export LIVENTO_028_TEST_AUDIT_DATABASE_URL="postgres://platform_admin_test_auditor:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
 export LIVENTO_028_TEST_SETTINGS_DATABASE_URL="postgres://platform_admin_test_settings:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
 export LIVENTO_M4_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
+export LIVENTO_M73_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
+export LIVENTO_M73_TEST_OWNER_DATABASE_URL="postgres://m73_owner:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
 export LIVENTO_028_GATEWAY_TEST=1
 go test -race -count=1 -v ./cmd/platform-admin-service/... | tee "$log"
 grep -q '^--- PASS: TestPlatformAdminPostgres ' "$log"
@@ -77,5 +79,19 @@ grep -q '^--- PASS: TestOnlyOneUnresolvedCommandExistsPerTenantEvenWhenCreatedCo
 for t in TestTask3ProfileRepositoryPostgresDefaultsCASReplayAudit TestM4SupportPostgresAtomicReplayConcurrencyConsent TestM4SupportPostgresDBGuardsAndLifecycle TestM4SupportPostgresOrdinaryOwnerWritesWithRLS; do
   grep -q "^--- PASS: $t " "$log"
 done
+# M7.3 cost ingest (after the suite above, whose round-trip test recreates the table): the real writer is the table owner (RLS is ENABLE, not FORCE), never a superuser.
+docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 >/dev/null <<SQL
+CREATE ROLE m73_owner LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$password';
+-- Production's service role owns its tables (RLS is ENABLE, not FORCE), so it reads the session tables without a tenant GUC.
+ALTER TABLE session_cost_events OWNER TO m73_owner;
+ALTER TABLE stream_sessions OWNER TO m73_owner;
+ALTER TABLE ai_runtime_sessions OWNER TO m73_owner;
+SQL
+# The cost-ingest suite lives in ai-connector-service and needs the same isolated database.
+(cd cmd/ai-connector-service && go test -race -count=1 -v -run 'TestSessionCost' ./internal/repository) | tee -a "$log"
+for t in TestSessionCostReplayDoesNotDoubleCountAndConflictIsAnError TestSessionCostConcurrentReplayStoresOneRow TestSessionCostWrongTenantOrIdentityIsRejected TestSessionCostTwoParallelSessionsSumSeparatelyAndByTenant TestSessionCostRowLevelSecurityIsolatesTenantScopedRoles TestSessionCostIsNotBillingOrLiveCredit; do
+  grep -q "^--- PASS: $t " "$log"
+done
+grep -q '^--- PASS: TestSessionCostsPostgres ' "$log"
 if grep -q -- '--- SKIP:' "$log"; then echo '028 proof must not skip tests' >&2; exit 1; fi
 echo 'PASS: real PostgreSQL two-tenant aggregates, restricted roles, audit, flag-off and both runtime gateways; migration down/up preserves audit'

@@ -19,6 +19,7 @@ type AIRuntimeHandler struct {
 	control             domain.AIRuntimeControlUsecase
 	avatars             domain.AIRuntimeAvatarUsecase
 	avatarCatalog       domain.AvatarCatalogUsecase
+	ttsVoices           domain.TTSVoiceUsecase
 	catalog             usecase.RuntimeCatalogManager
 	merchantPreparation usecase.MerchantPreparationManager
 	outcomes            usecase.MerchantOutcomesReader
@@ -40,6 +41,13 @@ func (h *AIRuntimeHandler) SetAvatarCatalog(catalog domain.AvatarCatalogUsecase)
 	}
 }
 
+// SetTTSVoices wires the cached Runtime voice list; without it the endpoint reports available=false.
+func (h *AIRuntimeHandler) SetTTSVoices(voices domain.TTSVoiceUsecase) {
+	if h != nil {
+		h.ttsVoices = voices
+	}
+}
+
 func NewAIRuntimeHandler(
 	control domain.AIRuntimeControlUsecase,
 	avatars domain.AIRuntimeAvatarUsecase,
@@ -58,6 +66,7 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/health", h.Health)
 	r.Get("/ready", h.Readiness)
 	r.Get("/avatar-catalog", h.ListAvatarCatalog)
+	r.Get("/tts-voices", h.ListTTSVoices)
 
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)
@@ -122,6 +131,21 @@ func (h *AIRuntimeHandler) ListAvatarCatalog(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	response.JSON(w, r, http.StatusOK, map[string]any{"avatars": catalog})
+}
+
+// ListTTSVoices is a read-only picker feed for any workspace member (membership is enforced by the route middleware);
+// a down or unconfigured TTS is still 200 with available=false.
+func (h *AIRuntimeHandler) ListTTSVoices(w http.ResponseWriter, r *http.Request) {
+	if _, ok := runtimeTenantIdentity(w, r); !ok {
+		return
+	}
+	voices, available := []domain.TTSVoice{}, false
+	if h.ttsVoices != nil {
+		if v, ok := h.ttsVoices.List(r.Context()); ok {
+			voices, available = v, true
+		}
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"voices": voices, "available": available})
 }
 
 func (h *AIRuntimeHandler) Health(w http.ResponseWriter, r *http.Request) {

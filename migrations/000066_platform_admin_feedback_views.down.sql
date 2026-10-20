@@ -1,4 +1,4 @@
-﻿DO $mig$
+DO $mig$
 DECLARE
     owner_role text := 'platform_admin_view_' || left(encode(sha256(convert_to(current_database(), 'UTF8')), 'hex'), 16);
     migrator text := current_user;

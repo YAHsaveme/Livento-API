@@ -1,4 +1,4 @@
-﻿SET LOCAL lock_timeout = '5s';
+SET LOCAL lock_timeout = '5s';
 DO $mig$
 DECLARE
     suffix text := left(encode(sha256(convert_to(current_database(), 'UTF8')), 'hex'), 16);

@@ -215,6 +215,9 @@ func main() {
 	runtimeHandler := aihttp.NewAIRuntimeHandler(runtimeControlUsecase, runtimeAvatarUsecase, runtimeCatalogPreparer)
 	runtimeHandler.SetAvatarCatalog(usecase.NewAvatarCatalogUsecase(aiRuntimeRepo))
 	runtimeHandler.SetMerchantPreparation(merchantPreparation)
+	if voiceSource, ok := aiRuntime.(domain.TTSVoiceSource); ok {
+		runtimeHandler.SetTTSVoices(usecase.NewTTSVoiceUsecase(voiceSource))
+	}
 	liveAvatarHandler := aihttp.NewLiveAvatarHandler(liveAvatarUsecase)
 	ttsVoiceProfileHandler := aihttp.NewTTSVoiceProfileHandler(
 		ttsVoiceProfileUsecase,

@@ -690,6 +690,34 @@ paths:
       responses:
         "200": { description: Approved script binding snapshot installed }
         "409": { description: Script set is not approved or incompatible with the session plan }
+  /api/v1/workspaces/{tenantID}/ai-runtime/tts-voices:
+    get:
+      tags: [AI Runtime]
+      summary: List the TTS voices a merchant can pick per session
+      description: Cached for 60 s (10 s when unavailable). A down or unconfigured TTS is 200 with available=false and no voices.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Voices, or available=false
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIEnvelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [voices, available]
+                        properties:
+                          voices:
+                            type: array
+                            maxItems: 200
+                            items:
+                              $ref: "#/components/schemas/TTSVoice"
+                          available: { type: boolean }
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{sessionID}/media/sources:
     post:
       tags: [AI Runtime]
@@ -3925,6 +3953,14 @@ components:
     StreamStatus:
       type: string
       enum: [draft, scheduled, preparing, ready, live, paused, ending, ended, canceled, failed]
+    TTSVoice:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, maxLength: 128, description: Usable as voice_id on a cast member }
+        name: { type: string, maxLength: 128 }
+        language: { type: string, maxLength: 128, description: Omitted when unknown }
+        gender: { type: string, maxLength: 128, description: Omitted when unknown }
     StreamCastMemberInput:
       type: object
       required: [ai_host_id, ai_host_config_id, role, position]

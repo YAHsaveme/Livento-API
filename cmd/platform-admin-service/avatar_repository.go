@@ -154,6 +154,31 @@ func (p *pgRepository) ApplyAvatarWrite(ctx context.Context, w avatarWrite) (ava
 	return avatarWriteResult{Status: status, Result: result}, nil
 }
 
+// FindAvatarWrite checks a stored idempotency answer before the handler spends its write budget. ApplyAvatarWrite
+// repeats this check while holding the global lock, so concurrent first attempts still have exactly-once semantics.
+func (p *pgRepository) FindAvatarWrite(ctx context.Context, w avatarWrite) (avatarWriteResult, bool, error) {
+	pool, err := p.avatarPool()
+	if err != nil {
+		return avatarWriteResult{}, false, err
+	}
+	var prevOperator, prevHash string
+	var prevStatus int
+	var prevResult []byte
+	err = pool.QueryRow(ctx, `SELECT operator, request_hash, result_status, result FROM avatar_catalog_history WHERE idempotency_key = $1::uuid`, w.Key).
+		Scan(&prevOperator, &prevHash, &prevStatus, &prevResult)
+	switch {
+	case err == nil:
+		if prevOperator != w.Operator || prevHash != w.RequestHash {
+			return avatarWriteResult{}, false, &avatarErr{Status: 409, Code: "IDEMPOTENCY_CONFLICT"}
+		}
+		return avatarWriteResult{Status: prevStatus, Result: prevResult, Replayed: true}, true, nil
+	case errors.Is(err, pgx.ErrNoRows):
+		return avatarWriteResult{}, false, nil
+	default:
+		return avatarWriteResult{}, false, err
+	}
+}
+
 // mapAvatarDBError turns the database's own refusals into business answers; anything else stays an outage.
 func mapAvatarDBError(err error) error {
 	var ae *avatarErr
@@ -167,6 +192,8 @@ func mapAvatarDBError(err error) error {
 			return &avatarErr{Status: 409, Code: "AVATAR_REFERENCED_IMMUTABLE"}
 		case pg.Code == "AV002":
 			return &avatarErr{Status: 409, Code: "AVATAR_IMMUTABLE_FIELD"}
+		case pg.Code == "AV003":
+			return &avatarErr{Status: 409, Code: "AVATAR_LAST_ACTIVE"}
 		case pg.Code == "23505" && pg.ConstraintName == "avatar_catalog_slug_key":
 			return &avatarErr{Status: 409, Code: "AVATAR_SLUG_TAKEN", Fields: map[string]string{"slug": "AVATAR_SLUG_TAKEN"}}
 		case pg.Code == "23505" && pg.ConstraintName == "avatar_catalog_history_key_unique":

@@ -353,6 +353,13 @@ func TestAvatarRoleCannotDeleteTruncateOrTouchProtectedColumns(t *testing.T) {
 	private := uuid.NewString()
 	e.exec(`INSERT INTO avatar_catalog (id, slug, display_name, gender, language, kind, provider_ref, sample_line, tier, status, owner_tenant_id)
 		VALUES ($1, $2, 'P', 'male', 'vi', 'lemonslice_agent', 'agent_fedcba9876543210', 's', 'standard', 'active', $3)`, private, newSlug(), tenant)
+	var visible int
+	if err := e.login.QueryRow(ctx, `SELECT count(*) FROM avatar_catalog WHERE id = $1::uuid`, private).Scan(&visible); err != nil || visible != 0 {
+		t.Fatalf("the restricted role must not see a private avatar: visible=%d err=%v", visible, err)
+	}
+	if tag, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'hidden' WHERE id = $1::uuid`, private); err != nil || tag.RowsAffected() != 0 {
+		t.Fatalf("the restricted role must not update a private avatar: rows=%d err=%v", tag.RowsAffected(), err)
+	}
 	if _, err := e.repo.GetAvatar(ctx, private); avatarCode(err) != "AVATAR_NOT_FOUND" {
 		t.Fatalf("%v", err)
 	}
@@ -368,6 +375,81 @@ func TestAvatarRoleCannotDeleteTruncateOrTouchProtectedColumns(t *testing.T) {
 	e.exec(`DELETE FROM tenants WHERE id = $1`, tenant)
 	if e.count(`SELECT count(*) FROM avatar_catalog WHERE id = $1::uuid`, private) != 0 {
 		t.Fatal("tenant deletion cascades to its private avatar")
+	}
+}
+
+func TestAvatarLastActiveTriggerGuardsDirectAndMultiRowStatusUpdates(t *testing.T) {
+	e := newAvatarEnv(t)
+	ctx := context.Background()
+	// Isolate the final-state checks from seeded active avatars without exercising the trigger during setup/cleanup.
+	setStatus := func(ids []string, status string) {
+		tx, err := e.admin.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE avatar_catalog SET status = $2 WHERE id = ANY($1::uuid[])`, ids, status); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := e.admin.Query(ctx, `SELECT id::text FROM avatar_catalog WHERE owner_tenant_id IS NULL AND status = 'active'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parked []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		parked = append(parked, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	setStatus(parked, "hidden")
+	t.Cleanup(func() { setStatus(parked, "active") })
+
+	a, b := e.create(goodFields()), e.create(goodFields())
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'active' WHERE id = $1::uuid`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'active' WHERE id = $1::uuid`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Direct SQL is allowed while another platform avatar remains active.
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'retired' WHERE id = $1::uuid`, a.ID); err != nil {
+		t.Fatalf("a normal single retire with another active avatar must work: %v", err)
+	}
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'active' WHERE id = $1::uuid`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A direct, single-row update that would retire the only active avatar is rejected at the database boundary.
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'hidden' WHERE id = $1::uuid`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'retired' WHERE id = $1::uuid`, a.ID)
+	if pgCode(err) != "AV003" {
+		t.Fatalf("direct retirement of every active avatar must fail with AV003: %v", err)
+	}
+	if avatarCode(mapAvatarDBError(err)) != "AVATAR_LAST_ACTIVE" {
+		t.Fatalf("AV003 must map to the API last-active answer: %v", mapAvatarDBError(err))
+	}
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'active' WHERE id = $1::uuid`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The statement-level transition-table trigger evaluates the final state of a multi-row update.
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'retired' WHERE id = ANY($1::uuid[])`, []string{a.ID, b.ID}); pgCode(err) != "AV003" {
+		t.Fatalf("multi-row retirement of every active avatar must fail with AV003: %v", err)
+	}
+	if e.count(`SELECT count(*) FROM avatar_catalog WHERE owner_tenant_id IS NULL AND status = 'active' AND id = ANY($1::uuid[])`, []string{a.ID, b.ID}) != 2 {
+		t.Fatal("the rejected multi-row update must leave both avatars active")
 	}
 }
 
@@ -663,7 +745,7 @@ func TestAvatarAuditRouteCheckIsTheLastMigrationPlusTwoAndRoundTrips(t *testing.
 	}
 }
 
-func TestAvatarDownMigrationRefusesEvidenceKeepsTheRoleAndReplays(t *testing.T) {
+func TestAvatarDownMigrationPreservesEvidenceAndReplays(t *testing.T) {
 	raw := avatarTestURL(t, "LIVENTO_AVATAR_TEST_MIGRATION_DATABASE_URL")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, raw)
@@ -683,35 +765,41 @@ func TestAvatarDownMigrationRefusesEvidenceKeepsTheRoleAndReplays(t *testing.T) 
 			t.Fatalf("%v", err)
 		}
 	}
-	refused := func(name string) {
+	assertEvidencePreserved := func(name string) {
 		t.Helper()
-		if _, err := tx.Exec(ctx, `SAVEPOINT s`); err != nil {
+		var history *string
+		var roles, avatarRoutes, historyRows, auditRows int
+		if err := tx.QueryRow(ctx, `SELECT to_regclass('public.avatar_catalog_history')::text,
+			(SELECT count(*) FROM pg_roles WHERE rolname = 'platform_admin_avatars_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16) AND NOT rolcanlogin),
+			(SELECT count(*) FROM pg_constraint WHERE conname = 'platform_admin_audit_route_check' AND pg_get_constraintdef(oid) LIKE '%avatar%'),
+			(SELECT count(*) FROM avatar_catalog_history),
+			(SELECT count(*) FROM platform_admin_audit WHERE route IN ('avatars', 'avatar-commands'))`).Scan(&history, &roles, &avatarRoutes, &historyRows, &auditRows); err != nil {
 			t.Fatal(err)
 		}
-		_, err := tx.Exec(ctx, down)
-		if err == nil || !strings.Contains(err.Error(), "downgrade refused") {
-			t.Fatalf("%s: the down migration must refuse: %v", name, err)
-		}
-		if _, err := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT s`); err != nil {
-			t.Fatal(err)
+		if history == nil || roles != 1 || avatarRoutes != 1 || (name == "audit row" && auditRows != 1) || (name == "history row" && historyRows != 1) {
+			t.Fatalf("%s: evidence must survive down: history=%v roles=%d avatar-routes=%d history-rows=%d audit-rows=%d", name, history, roles, avatarRoutes, historyRows, auditRows)
 		}
 	}
 	var n int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM avatar_catalog_history`).Scan(&n); err != nil || n != 0 {
 		t.Skipf("the migration database already holds avatar history (%d, %v): use a clean one", n, err)
 	}
-	// 1) evidence: an audit row of the new routes.
+	// 1) An audit row is evidence: down succeeds, preserves it and up can restore the re-creatable guards.
 	must(`SAVEPOINT audit`)
 	must(`INSERT INTO platform_admin_audit (route, outcome) VALUES ('avatar-commands', 'allowed')`)
-	refused("audit row")
+	must(down)
+	assertEvidencePreserved("audit row")
+	must(up)
 	must(`ROLLBACK TO SAVEPOINT audit`)
-	// 2) evidence: a history row.
+	// 2) A history row follows the same safe partial rollback path.
 	must(`SAVEPOINT hist`)
 	must(`INSERT INTO avatar_catalog_history (avatar_id, operator, action, idempotency_key, request_hash, before, after, result_status, result, reason)
 		SELECT id, 'o', 'create', gen_random_uuid(), repeat('a', 64), NULL, '{}', 201, '{}', 'abcd' FROM avatar_catalog LIMIT 1`)
-	refused("history row")
+	must(down)
+	assertEvidencePreserved("history row")
+	must(up)
 	must(`ROLLBACK TO SAVEPOINT hist`)
-	// 3) clean: the down works, keeps the NOLOGIN group role, restores the 000081 CHECK; the up replays.
+	// 3) Without evidence the down fully reverts; the up replays cleanly.
 	must(down)
 	var tbl *string
 	var roles, avatarRoutes int
@@ -719,11 +807,11 @@ func TestAvatarDownMigrationRefusesEvidenceKeepsTheRoleAndReplays(t *testing.T) 
 		(SELECT count(*) FROM pg_constraint WHERE conname = 'platform_admin_audit_route_check' AND pg_get_constraintdef(oid) LIKE '%avatar%')`).Scan(&tbl, &roles, &avatarRoutes); err != nil {
 		t.Fatal(err)
 	}
-	if tbl != nil || roles != 1 || avatarRoutes != 0 {
+	if tbl != nil || roles != 0 || avatarRoutes != 0 {
 		t.Fatalf("history=%v roles=%d avatar routes in CHECK=%d", tbl, roles, avatarRoutes)
 	}
 	must(up)
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'avatar_catalog_%' AND NOT tgisinternal`).Scan(&n); err != nil || n != 5 {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'avatar_catalog_%' AND NOT tgisinternal`).Scan(&n); err != nil || n != 6 {
 		t.Fatalf("triggers after replay: %d %v", n, err)
 	}
 }

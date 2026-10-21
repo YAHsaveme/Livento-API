@@ -29,6 +29,8 @@ func RollbackMigration(databaseURL string, migrationsPath string) error {
 	}
 	defer m.Close()
 
+	// golang-migrate marks the target version dirty before executing its down SQL. Down migrations therefore must be
+	// safe to complete (including evidence-preserving partial rollbacks) rather than deliberately raising to refuse.
 	if err := m.Steps(-1); err != nil {
 		return fmt.Errorf("failed to rollback migration: %w", err)
 	}

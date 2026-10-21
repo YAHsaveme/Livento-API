@@ -4,7 +4,7 @@ SET LOCAL lock_timeout = '5s';
 
 -- Every successful write is recorded here together with the Idempotency-Key, the request hash and the exact answer, so a
 -- retry with the same key returns the original answer without writing again.
-CREATE TABLE avatar_catalog_history (
+CREATE TABLE IF NOT EXISTS avatar_catalog_history (
     id BIGSERIAL PRIMARY KEY,
     avatar_id UUID NOT NULL REFERENCES avatar_catalog(id) ON DELETE RESTRICT,
     operator TEXT NOT NULL CHECK (char_length(operator) BETWEEN 1 AND 100),
@@ -20,14 +20,16 @@ CREATE TABLE avatar_catalog_history (
     CONSTRAINT avatar_catalog_history_key_unique UNIQUE (idempotency_key),
     CONSTRAINT avatar_catalog_history_before_check CHECK ((action = 'create') = (before IS NULL))
 );
-CREATE INDEX idx_avatar_catalog_history_avatar ON avatar_catalog_history (avatar_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_avatar_catalog_history_avatar ON avatar_catalog_history (avatar_id, id DESC);
 
-CREATE FUNCTION avatar_catalog_history_append_only() RETURNS trigger
+CREATE OR REPLACE FUNCTION avatar_catalog_history_append_only() RETURNS trigger
     LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'avatar catalog history is append-only'; END; $$;
 REVOKE ALL ON FUNCTION avatar_catalog_history_append_only() FROM PUBLIC;
+DROP TRIGGER IF EXISTS avatar_catalog_history_no_edit ON public.avatar_catalog_history;
 CREATE TRIGGER avatar_catalog_history_no_edit BEFORE UPDATE OR DELETE ON avatar_catalog_history
     FOR EACH ROW EXECUTE FUNCTION avatar_catalog_history_append_only();
+DROP TRIGGER IF EXISTS avatar_catalog_history_no_truncate ON public.avatar_catalog_history;
 CREATE TRIGGER avatar_catalog_history_no_truncate BEFORE TRUNCATE ON avatar_catalog_history
     FOR EACH STATEMENT EXECUTE FUNCTION avatar_catalog_history_append_only();
 
@@ -48,7 +50,7 @@ BEGIN
     END IF;
 END $guard$;
 
-CREATE FUNCTION avatar_catalog_guard_update() RETURNS trigger
+CREATE OR REPLACE FUNCTION avatar_catalog_guard_update() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     IF NEW.id IS DISTINCT FROM OLD.id OR NEW.slug IS DISTINCT FROM OLD.slug
@@ -65,12 +67,40 @@ BEGIN
     RETURN NEW;
 END; $$;
 REVOKE ALL ON FUNCTION avatar_catalog_guard_update() FROM PUBLIC;
+DROP TRIGGER IF EXISTS avatar_catalog_guard_update ON public.avatar_catalog;
 CREATE TRIGGER avatar_catalog_guard_update BEFORE UPDATE ON avatar_catalog
     FOR EACH ROW EXECUTE FUNCTION avatar_catalog_guard_update();
 
+-- This is the database write boundary for the last-active rule. The API takes the same advisory lock, but direct SQL
+-- through the restricted role can update status too. A statement-level trigger with transition tables evaluates the
+-- final state, so a multi-row UPDATE cannot retire every active platform avatar at once.
+CREATE OR REPLACE FUNCTION avatar_catalog_guard_last_active() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM old_rows old_row
+        JOIN new_rows new_row USING (id)
+        WHERE old_row.owner_tenant_id IS NULL
+          AND old_row.status = 'active'
+          AND new_row.status IS DISTINCT FROM 'active'
+    ) THEN
+        PERFORM pg_advisory_xact_lock(4708022290591403083); -- avatarCatalogLockKey, "AVATARLK"
+        IF NOT EXISTS (SELECT 1 FROM public.avatar_catalog WHERE owner_tenant_id IS NULL AND status = 'active') THEN
+            RAISE EXCEPTION 'the last active platform avatar cannot be hidden or retired' USING ERRCODE = 'AV003';
+        END IF;
+    END IF;
+    RETURN NULL;
+END; $$;
+REVOKE ALL ON FUNCTION avatar_catalog_guard_last_active() FROM PUBLIC;
+DROP TRIGGER IF EXISTS avatar_catalog_guard_last_active ON public.avatar_catalog;
+CREATE TRIGGER avatar_catalog_guard_last_active AFTER UPDATE ON avatar_catalog
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT EXECUTE FUNCTION avatar_catalog_guard_last_active();
+
 -- No hard delete of a platform avatar. A private avatar (owner_tenant_id set, later flow) still goes with its tenant (ON DELETE
 -- CASCADE) so workspace erasure keeps working. Honest limit: the table owner or a superuser can drop these triggers by DDL.
-CREATE FUNCTION avatar_catalog_no_delete() RETURNS trigger
+CREATE OR REPLACE FUNCTION avatar_catalog_no_delete() RETURNS trigger
     LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'TRUNCATE' THEN
@@ -82,8 +112,10 @@ BEGIN
     RETURN OLD;
 END; $$;
 REVOKE ALL ON FUNCTION avatar_catalog_no_delete() FROM PUBLIC;
+DROP TRIGGER IF EXISTS avatar_catalog_no_delete ON public.avatar_catalog;
 CREATE TRIGGER avatar_catalog_no_delete BEFORE DELETE ON avatar_catalog
     FOR EACH ROW EXECUTE FUNCTION avatar_catalog_no_delete();
+DROP TRIGGER IF EXISTS avatar_catalog_no_truncate ON public.avatar_catalog;
 CREATE TRIGGER avatar_catalog_no_truncate BEFORE TRUNCATE ON avatar_catalog
     FOR EACH STATEMENT EXECUTE FUNCTION avatar_catalog_no_delete();
 
@@ -106,6 +138,22 @@ BEGIN
     EXECUTE format('GRANT USAGE ON SEQUENCE avatar_catalog_history_id_seq TO %I', avatar_role);
     EXECUTE format('GRANT SELECT (code) ON service_plans TO %I', avatar_role);
 END $roles$;
+
+-- avatar_catalog has no grants to any other non-owner role in migrations 000079..000081 (and the services use the
+-- owning application role). RLS therefore scopes only this restricted group to platform rows without changing readers:
+-- owners and superusers bypass because this is ENABLE RLS, not FORCE RLS. If a future non-owner reader is granted
+-- SELECT, it needs its own explicit permissive policy before that grant is deployed.
+ALTER TABLE public.avatar_catalog ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS avatar_catalog_platform_admin_select ON public.avatar_catalog;
+DROP POLICY IF EXISTS avatar_catalog_platform_admin_insert ON public.avatar_catalog;
+DROP POLICY IF EXISTS avatar_catalog_platform_admin_update ON public.avatar_catalog;
+DO $rls$
+DECLARE avatar_role text := 'platform_admin_avatars_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16);
+BEGIN
+    EXECUTE format('CREATE POLICY avatar_catalog_platform_admin_select ON public.avatar_catalog FOR SELECT TO %I USING (owner_tenant_id IS NULL)', avatar_role);
+    EXECUTE format('CREATE POLICY avatar_catalog_platform_admin_insert ON public.avatar_catalog FOR INSERT TO %I WITH CHECK (owner_tenant_id IS NULL)', avatar_role);
+    EXECUTE format('CREATE POLICY avatar_catalog_platform_admin_update ON public.avatar_catalog FOR UPDATE TO %I USING (owner_tenant_id IS NULL) WITH CHECK (owner_tenant_id IS NULL)', avatar_role);
+END $rls$;
 
 -- Access log of the new routes: the 000081 list plus 'avatars' (reads) and 'avatar-commands' (writes).
 ALTER TABLE public.platform_admin_audit

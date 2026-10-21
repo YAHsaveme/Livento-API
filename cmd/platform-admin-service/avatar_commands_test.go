@@ -22,6 +22,7 @@ type memAvatarRepo struct {
 	stubRepository
 	calls  int
 	writes []avatarWrite
+	replay map[string]avatarWriteResult
 	err    error
 }
 
@@ -33,6 +34,14 @@ func (m *memAvatarRepo) ListAvatars(context.Context, []string) ([]avatarView, er
 func (m *memAvatarRepo) GetAvatar(context.Context, string) (avatarDetail, error) {
 	m.calls++
 	return avatarDetail{}, m.err
+}
+
+func (m *memAvatarRepo) FindAvatarWrite(_ context.Context, w avatarWrite) (avatarWriteResult, bool, error) {
+	if m.err != nil {
+		return avatarWriteResult{}, false, m.err
+	}
+	res, ok := m.replay[w.Key]
+	return res, ok, nil
 }
 
 func (m *memAvatarRepo) ApplyAvatarWrite(_ context.Context, w avatarWrite) (avatarWriteResult, error) {
@@ -279,6 +288,12 @@ func TestAvatarWriteBudgetIsItsOwnAndLimitedToTenPerMinute(t *testing.T) {
 	}
 	if w := sendAvatar(h, "GET", avatarsPrefix, tok, "", ""); w.Code != 200 {
 		t.Fatalf("reads are not charged to the write budget: %d", w.Code)
+	}
+	// A stored retry is looked up before the limiter and replays even after the tenth new write.
+	repo.replay = map[string]avatarWriteResult{avatarKey1: {Status: 201, Result: json.RawMessage(`{"avatar":{"id":"original"}}`), Replayed: true}}
+	w = sendAvatar(h, "POST", avatarsPrefix, tok, avatarKey1, jsonOf(t, goodCreate()))
+	if w.Code != 201 || w.Header().Get("Idempotent-Replayed") != "true" || w.Body.String() != `{"avatar":{"id":"original"}}` || len(repo.writes) != avatarWritePerMinute {
+		t.Fatalf("a replay after the tenth write must return its original result, not 429: %d %q writes=%d", w.Code, w.Body.String(), len(repo.writes))
 	}
 }
 

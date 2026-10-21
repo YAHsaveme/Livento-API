@@ -11,6 +11,8 @@ avatars in `avatar_catalog` without a deployment. There is no delete. API: `docs
   same key with another request or operator is 409. `expected_updated_at` guards against lost updates (409 `AVATAR_CHANGED`).
 * New avatars are `hidden`. Activation needs a thumbnail. The last active platform avatar cannot be hidden or retired
   (409 `AVATAR_LAST_ACTIVE`; all writes take one advisory lock, so two parallel requests cannot remove the last two).
+  A statement-level database trigger takes that same lock and checks the final statement state, so direct SQL and
+  multi-row `UPDATE`s cannot bypass the rule either.
 * `slug` and `owner_tenant_id` never change (database trigger, unconditional). `provider_ref` and `kind` never change once any
   `ai_host_configs` or `stream_session_cast_members` row references the avatar (409 `AVATAR_REFERENCED_IMMUTABLE`): the Runtime
   reads them live. To replace an avatar, create a new one, let merchants/operators switch, then retire the old one.
@@ -29,7 +31,10 @@ avatars in `avatar_catalog` without a deployment. There is no delete. API: `docs
   (tested). The migrating role must therefore be the owner of those tables (as the application role is today) or a superuser.
 * NOLOGIN group role `platform_admin_avatars_<first 16 hex of sha256(database name)>`: SELECT on `avatar_catalog`, INSERT and
   UPDATE by column only (no `id`, `owner_tenant_id`, timestamps; `slug` at creation only), SELECT/INSERT on the history and
-  USAGE on its sequence, SELECT (code) on `service_plans`.
+  USAGE on its sequence, SELECT (code) on `service_plans`. `avatar_catalog` has ENABLE (not FORCE) RLS with policies for
+  that group that allow only rows where `owner_tenant_id IS NULL`; table owners and superusers keep their normal bypass.
+  Migration 000082 verified that migrations 000079–000081 grant no other non-owner role access to this table. Any future
+  non-owner grant must ship with its own explicit permissive RLS policy.
 
 ## Provisioning (database owner; never in Git)
 
@@ -53,5 +58,8 @@ shared or when the host list is empty.
 ## Order, rollback
 
 Merge API, back up, apply 000082 (additive), create the login and env (flag off), deploy platform-admin-service and check it
-starts, then turn the flag on. Rollback: turn the flag off (instant, merchants unaffected). Do not run the down migration once
-history or `avatars`/`avatar-commands` audit rows exist: it refuses (nothing changes). The NOLOGIN group role is kept by the down.
+starts, then turn the flag on. Rollback: turn the flag off (instant, merchants unaffected). The down migration never refuses:
+when history or `avatars`/`avatar-commands` audit evidence exists, it safely preserves the history, NOLOGIN group role and
+extended audit-route CHECK, while revoking the avatar grants and removing the re-creatable catalog guards/RLS policies; it emits
+a NOTICE. Reapply 000082 to restore those guards and grants. With no evidence, down fully removes the 000082 objects (including
+the group role) and restores the prior audit-route CHECK.

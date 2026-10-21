@@ -141,6 +141,7 @@ type avatarWriteResult struct {
 type avatarRepository interface {
 	ListAvatars(ctx context.Context, statuses []string) ([]avatarView, error)
 	GetAvatar(ctx context.Context, id string) (avatarDetail, error)
+	FindAvatarWrite(ctx context.Context, w avatarWrite) (avatarWriteResult, bool, error)
 	ApplyAvatarWrite(ctx context.Context, w avatarWrite) (avatarWriteResult, error)
 }
 
@@ -365,13 +366,9 @@ func (h *handler) statusAvatar(w http.ResponseWriter, r *http.Request, repo avat
 	}{strings.ToLower(id), in.Status, in.ExpectedUpdatedAt.UTC(), in.Reason})
 }
 
-// avatarWritePrecheck applies the write budget and requires a canonical Idempotency-Key.
+// avatarWritePrecheck requires a canonical Idempotency-Key. The write budget is charged only after an idempotency
+// lookup proves that this is a new write, so a retry can always replay its stored result.
 func (h *handler) avatarWritePrecheck(w http.ResponseWriter, r *http.Request, subject string) (string, bool) {
-	if !h.allowedAvatarWrite(subject, h.now().UTC()) {
-		w.Header().Set("Retry-After", "60")
-		writeError(w, 429, "PLATFORM_ADMIN_RATE_LIMITED")
-		return "", false
-	}
 	raw := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if raw == "" {
 		writeAvatarError(w, &avatarErr{Status: 400, Code: "IDEMPOTENCY_KEY_REQUIRED"})
@@ -385,7 +382,8 @@ func (h *handler) avatarWritePrecheck(w http.ResponseWriter, r *http.Request, su
 	return strings.ToLower(key), true
 }
 
-// finishAvatarWrite hashes the normalized request (operator, method, path and body), then lets the repository apply it.
+// finishAvatarWrite hashes the normalized request (operator, method, path and body), replays an existing answer before
+// charging the write budget, then lets the repository apply a new write.
 func (h *handler) finishAvatarWrite(w http.ResponseWriter, r *http.Request, repo avatarRepository, write avatarWrite, body any) {
 	canonical, err := json.Marshal(struct {
 		Operator, Method, Path string
@@ -399,6 +397,23 @@ func (h *handler) finishAvatarWrite(w http.ResponseWriter, r *http.Request, repo
 	write.RequestHash = hex.EncodeToString(sum[:])
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	if res, found, err := repo.FindAvatarWrite(ctx, write); err != nil {
+		var ae *avatarErr
+		if errors.As(err, &ae) {
+			writeAvatarError(w, ae)
+			return
+		}
+		writeError(w, 503, "AVATAR_ADMIN_UNAVAILABLE")
+		return
+	} else if found {
+		writeAvatarWriteResult(w, res)
+		return
+	}
+	if !h.allowedAvatarWrite(write.Operator, h.now().UTC()) {
+		w.Header().Set("Retry-After", "60")
+		writeError(w, 429, "PLATFORM_ADMIN_RATE_LIMITED")
+		return
+	}
 	res, err := repo.ApplyAvatarWrite(ctx, write)
 	var ae *avatarErr
 	if errors.As(err, &ae) {
@@ -409,6 +424,10 @@ func (h *handler) finishAvatarWrite(w http.ResponseWriter, r *http.Request, repo
 		writeError(w, 503, "AVATAR_ADMIN_UNAVAILABLE")
 		return
 	}
+	writeAvatarWriteResult(w, res)
+}
+
+func writeAvatarWriteResult(w http.ResponseWriter, res avatarWriteResult) {
 	if res.Replayed {
 		w.Header().Set("Idempotent-Replayed", "true")
 	}

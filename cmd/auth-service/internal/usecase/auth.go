@@ -38,6 +38,8 @@ var (
 const maxOTPAttempts = 5
 
 type authUsecase struct {
+	security  AccountSecurity
+	attempts  LoginAttempts
 	userRepo  domain.UserRepository
 	tokenRepo domain.TokenRepository
 	cfg       config.JWTConfig
@@ -50,7 +52,10 @@ type authUsecase struct {
 
 // NewAuthUsecase creates a new auth business logic layer.
 func NewAuthUsecase(userRepo domain.UserRepository, tokenRepo domain.TokenRepository, cfg config.JWTConfig, oauthCfg *oauth2.Config, mailer mailer.Mailer) domain.AuthUsecase {
+	security, _ := userRepo.(AccountSecurity)
+	attempts, _ := tokenRepo.(LoginAttempts)
 	return &authUsecase{
+		security: security, attempts: attempts,
 		userRepo:  userRepo,
 		tokenRepo: tokenRepo,
 		cfg:       cfg,
@@ -61,6 +66,9 @@ func NewAuthUsecase(userRepo domain.UserRepository, tokenRepo domain.TokenReposi
 }
 
 func (u *authUsecase) Register(ctx context.Context, req *domain.RegisterRequest) (*domain.User, error) {
+	if u.security != nil && req.LegalVersion != CurrentLegalVersion {
+		return nil, ErrLegalConsent
+	}
 	// Optional early check, but DB unique constraint is the real safeguard
 	existing, err := u.userRepo.GetUserByEmail(ctx, req.Email)
 	if err != nil {
@@ -77,6 +85,7 @@ func (u *authUsecase) Register(ctx context.Context, req *domain.RegisterRequest)
 
 	user := &domain.User{
 		Email:        req.Email,
+		LegalVersion: req.LegalVersion,
 		PasswordHash: string(hashed),
 		FullName:     req.FullName,
 	}
@@ -88,16 +97,38 @@ func (u *authUsecase) Register(ctx context.Context, req *domain.RegisterRequest)
 		return nil, err
 	}
 
-	u.async(func() { u.sendWelcome(user.Email, user.FullName) })
+	u.async(func() {
+		if u.security != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := u.requestVerificationFor(ctx, user); err != nil {
+				slog.Error("verification mail request failed", "error_kind", "verification_request")
+			}
+		} else {
+			u.sendWelcome(user.Email, user.FullName)
+		}
+	})
 	return user, nil
 }
 
 func (u *authUsecase) Login(ctx context.Context, req *domain.AuthRequest) (*domain.TokenResponse, error) {
+	if u.attempts != nil {
+		if blocked, err := u.attempts.LoginBlocked(ctx, req.Email); err != nil {
+			return nil, err
+		} else if blocked {
+			return nil, ErrLoginThrottled
+		}
+	}
 	user, err := u.userRepo.GetUserByEmail(ctx, req.Email)
 	if err != nil {
 		return nil, err
 	}
 	if user == nil {
+		if u.attempts != nil {
+			if err := u.attempts.LoginFailed(ctx, req.Email); err != nil {
+				return nil, err
+			}
+		}
 		return nil, ErrInvalidCredentials
 	}
 
@@ -106,9 +137,19 @@ func (u *authUsecase) Login(ctx context.Context, req *domain.AuthRequest) (*doma
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
+		if u.attempts != nil {
+			if err := u.attempts.LoginFailed(ctx, req.Email); err != nil {
+				return nil, err
+			}
+		}
 		return nil, ErrInvalidCredentials
 	}
 
+	if u.attempts != nil {
+		if err := u.attempts.LoginSucceeded(ctx, user.Email); err != nil {
+			return nil, err
+		}
+	}
 	pair, err := u.generateTokenPair(ctx, user)
 	if err != nil {
 		return nil, err
@@ -145,15 +186,19 @@ func (u *authUsecase) GoogleLogin(ctx context.Context, code string) (*domain.Tok
 	defer resp.Body.Close()
 
 	var userInfo struct {
-		ID    string `json:"id"`
-		Email string `json:"email"`
-		Name  string `json:"name"`
+		ID            string `json:"id"`
+		VerifiedEmail bool   `json:"verified_email"`
+		Email         string `json:"email"`
+		Name          string `json:"name"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
 		return nil, errors.New("failed to parse user info")
 	}
 
+	if !userInfo.VerifiedEmail {
+		return nil, errors.New("google email is not verified")
+	}
 	if userInfo.Email == "" {
 		return nil, errors.New("google account has no email")
 	}
@@ -186,6 +231,13 @@ func (u *authUsecase) GoogleLogin(ctx context.Context, code string) (*domain.Tok
 		return nil, ErrAccountDisabled
 	}
 
+	if u.security != nil {
+		if err := u.security.VerifyGoogleEmail(ctx, user.ID, user.Email); err != nil {
+			return nil, err
+		}
+		now := time.Now().UTC()
+		user.EmailVerifiedAt = &now
+	}
 	return u.generateTokenPair(ctx, user)
 }
 
@@ -227,6 +279,11 @@ func (u *authUsecase) Refresh(ctx context.Context, refreshToken string) (*domain
 		return nil, ErrInvalidToken
 	}
 
+	if u.attempts != nil {
+		if err := u.attempts.LoginSucceeded(ctx, user.Email); err != nil {
+			return nil, err
+		}
+	}
 	pair, err := u.generateTokenPair(ctx, user)
 	if err != nil {
 		return nil, err
@@ -303,14 +360,16 @@ func (u *authUsecase) generateTokenPair(ctx context.Context, user *domain.User) 
 
 	// Access token — short-lived, carries identity
 	accessClaims := jwt.MapClaims{
-		"user_id":      user.ID,
-		"email":        user.Email,
-		"token_type":   "access",
-		"sub":          user.ID,
-		"iat":          now.Unix(),
-		"exp":          now.Add(u.cfg.AccessTTL).Unix(),
-		"tenant_ids":   tenantIDs,
-		"tenant_roles": tenantRoles,
+		"email_verified": user.EmailVerifiedAt != nil,
+		"legal_version":  user.LegalVersion,
+		"user_id":        user.ID,
+		"email":          user.Email,
+		"token_type":     "access",
+		"sub":            user.ID,
+		"iat":            now.Unix(),
+		"exp":            now.Add(u.cfg.AccessTTL).Unix(),
+		"tenant_ids":     tenantIDs,
+		"tenant_roles":   tenantRoles,
 	}
 	u.addIdentityClaims(accessClaims)
 	accessToken := jwt.NewWithClaims(jwt.SigningMethodHS256, accessClaims)
@@ -534,6 +593,7 @@ func (u *authUsecase) accessUser(ctx context.Context, accessToken string) (*doma
 func meOf(user *domain.User) *domain.MeResponse {
 	return &domain.MeResponse{
 		ID: user.ID, Email: user.Email, FullName: user.FullName,
+		EmailVerified: user.EmailVerifiedAt != nil, LegalVersion: user.LegalVersion, RequiredLegalVersion: CurrentLegalVersion,
 		HasPassword: user.PasswordHash != "", CreatedAt: user.CreatedAt,
 	}
 }

@@ -21,7 +21,8 @@ port=$(docker port "$container" 5432/tcp | awk -F: '{print $NF}')
 # Round-trip proofs (A4, A2, sessions) downgrade schema only in this second
 # fresh database, never in the shared HTTP database with its audit history.
 docker exec "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 -c 'CREATE DATABASE livento_028_migration_verify' >/dev/null
-for database in livento_028_verify livento_028_migration_verify; do
+docker exec "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 -c 'CREATE DATABASE livento_completion_verify' >/dev/null
+for database in livento_028_verify livento_028_migration_verify livento_completion_verify; do
   for migration in migrations/*.up.sql; do
     docker exec -i "$container" psql -X -U postgres -d "$database" -v ON_ERROR_STOP=1 --single-transaction < "$migration" >/dev/null
   done
@@ -100,3 +101,10 @@ done
 grep -q '^--- PASS: TestSessionCostsPostgres ' "$log"
 if grep -q -- '--- SKIP:' "$log"; then echo '028 proof must not skip tests' >&2; exit 1; fi
 echo 'PASS: real PostgreSQL two-tenant aggregates, restricted roles, audit, flag-off and both runtime gateways; migration down/up preserves audit'
+
+# Completion security and customer flows use a third disposable DB, isolated from migration round-trips.
+export LIVENTO_COMPLETION_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_completion_verify?sslmode=disable"
+go test -race -count=1 -v ./cmd/auth-service/... ./cmd/customer-service/... ./pkg/middleware ./pkg/config | tee "$log"
+for required in TestCompletionIssuerRequiresConsentAndVerificationClaims TestCompletionVerificationAttemptsExpiryAndReplay TestCompletionVerificationConcurrentOnceAndPrivateExport TestCompletionLoginBackoffSharedAcrossIPAndEmailCase TestCompletionTerminalEmailReplayRetentionAndBillingIsolation TestRequiredAccountVerificationRejectsLegacyUnverifiedAndWrongTerms; do
+ grep -q "^--- PASS: $required " "$log" || { echo "Required completion proof absent: $required" >&2; exit 1; }
+done

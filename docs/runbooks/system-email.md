@@ -4,10 +4,9 @@ Brief: `FINISH_M5_SYSTEM_EMAIL_BRIEF.md` (spec repo). Migration `000059_email_ou
 (renumber at merge if the chain moved). Service: **customer-service**. This slice adds a durable
 queue, a sending worker and the Vietnamese templates. It does **not** yet wire the producers that
 live outside customer-service. Since part 2a, usage-service also queues `balance_low` / `credit_exhausted`
-(see "Low and exhausted credit"); the `session_ended` message (Kafka consumer, needs the M6 end-reason logic) is still
-not wired.
+(see "Low and exhausted credit"); the `session_ended` consumer is wired by the publish-completion release (see `publish-completion.md`): terminal Kafka events queue a tenant-bound, deduplicated summary from canonical records.
 
-## Status: SENDING DISABLED
+## Sending defaults off; production activation is tracked in operations records
 
 | Variable | Default | Meaning |
 |---|---|---|

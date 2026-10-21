@@ -76,7 +76,7 @@ grep -q '^--- PASS: TestTheDatabaseRefusesRejectionAfterAReconcile ' "$log"
 grep -q '^--- PASS: TestARejectionBlockedOnTheRowLockIsRefusedWhenTheReconcileCommitsFirst ' "$log"
 grep -q '^--- PASS: TestARawReconcileEventSetsTheFenceAndBlocksRejection ' "$log"
 grep -q '^--- PASS: TestOnlyOneUnresolvedCommandExistsPerTenantEvenWhenCreatedConcurrently ' "$log"
-for t in TestAvatarLifecycleIdempotencyAndConflicts TestAvatarRoleCannotDeleteTruncateOrTouchProtectedColumns TestAvatarImmutabilityTriggerAndTempTableShadowing TestAvatarGuardWaitsForAConcurrentReference TestOnlyOneOfTwoLastActiveAvatarsCanBeRetiredConcurrently TestAvatarAuditRouteCheckIsTheLastMigrationPlusTwoAndRoundTrips TestAvatarDownMigrationRefusesEvidenceKeepsTheRoleAndReplays TestAvatarRoleValidationRejectsExtraPrivileges; do
+for t in TestAvatarLifecycleIdempotencyAndConflicts TestAvatarRoleCannotDeleteTruncateOrTouchProtectedColumns TestAvatarImmutabilityTriggerAndTempTableShadowing TestAvatarGuardWaitsForAConcurrentReference TestOnlyOneOfTwoLastActiveAvatarsCanBeRetiredConcurrently TestAvatarAuditRouteCheckIsTheLastMigrationPlusTwoAndRoundTrips TestAvatarDownMigrationPreservesEvidenceAndReplays TestAvatarLastActiveTriggerRejectsRepeatableReadSnapshot TestAvatarWritesStayReadCommittedEvenWhenTheSessionDefaultIsNot TestAvatarRoleValidationRejectsExtraPrivileges; do
   grep -q "^--- PASS: $t " "$log"
 done
 # The support-case suite lives in customer-service and needs this isolated database; the M5 proof cannot run it.

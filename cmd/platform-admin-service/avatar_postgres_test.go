@@ -806,8 +806,10 @@ func TestAvatarAuditRouteCheckIsTheLastMigrationPlusTwoAndRoundTrips(t *testing.
 	if down["avatars"] || down["avatar-commands"] {
 		t.Fatal("down must restore exactly the 000081 list")
 	}
-	// The live constraint agrees.
+	// The live constraint agrees. Earlier suites in the same package (the A2 historical round trip) replay migration 000081
+	// and so rebuild this CHECK without the avatar routes; 000082 up is re-runnable by design, so re-apply it first.
 	e := newAvatarEnv(t)
+	e.exec(a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.up.sql"))
 	var def string
 	if err := e.admin.QueryRow(context.Background(), `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'platform_admin_audit_route_check'`).Scan(&def); err != nil {
 		t.Fatal(err)

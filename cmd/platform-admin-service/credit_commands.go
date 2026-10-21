@@ -222,7 +222,11 @@ type createCommandInput struct {
 }
 
 func decodeStrict(w http.ResponseWriter, r *http.Request, into any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+	return decodeStrictLimit(w, r, into, 2048)
+}
+
+func decodeStrictLimit(w http.ResponseWriter, r *http.Request, into any, limit int64) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(into); err != nil {
 		return false

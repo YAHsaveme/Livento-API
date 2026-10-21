@@ -137,6 +137,15 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 						live[adminPrefix+template] = true
 					}
 				}
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "avatarRouteOf" {
+					for template, route := range map[string]string{"avatars": avatarCommandsRoute, "avatars/{id}": avatarCommandsRoute, "avatars/{id}/status": avatarCommandsRoute} {
+						path := strings.ReplaceAll(template, "{id}", avatarID1)
+						if avatarRouteOf(adminPrefix+path, "POST") != route || avatarRouteOf(adminPrefix+path, "GET") != avatarsRoute {
+							t.Fatalf("runtime avatar route mismatch: %s", template)
+						}
+						live[adminPrefix+template] = true
+					}
+				}
 				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "supportTarget" {
 					for template, route := range map[string]string{"support-cases": "support-list", "support-cases/summary": "support-summary", "support-cases/{id}": "support-detail", "support-cases/{id}/history": "support-history", "support-cases/{id}/commands": "support-command"} {
 						if _, kind, ok := supportTarget(adminPrefix + strings.ReplaceAll(template, "{id}", revealCase)); !ok || kind != route {
@@ -180,6 +189,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 		"authoring-settings": {"get", "put"}, "credit-commands": {"get", "post"},
 		"credit-commands/{id}": {"get"}, "credit-commands/{id}/dispatch": {"post"},
 		"credit-commands/{id}/reconcile": {"post"}, "tenants/{tenantId}/credit-summary": {"get"},
+		"avatars": {"get", "post"}, "avatars/{id}": {"get", "put"}, "avatars/{id}/status": {"post"},
 	}
 	operations := 0
 	for path := range live {
@@ -254,7 +264,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 36 || operations != 38 {
+	if len(live) != 39 || operations != 43 {
 		t.Fatalf("review changed route inventory: %d paths, %d operations", len(live), operations)
 	}
 }

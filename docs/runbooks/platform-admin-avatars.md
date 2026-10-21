@@ -1,0 +1,57 @@
+# Platform administrator: avatar catalog management
+
+Default off. A platform operator can list, create, edit and change the status (active / hidden / retired) of the platform
+avatars in `avatar_catalog` without a deployment. There is no delete. API: `docs/openapi/platform-admin.openapi.yaml`
+(`/api/v1/platform-admin/avatars`). Callers are the existing allowlisted operator subjects (`LIVENTO_PLATFORM_ADMIN_SUBJECTS`).
+
+## Rules enforced
+
+* Every write needs an `Idempotency-Key` (UUID) and a reason (3..64). The key, the request hash and the exact answer are stored
+  in `avatar_catalog_history` in the same transaction as the change; the same key and request returns the original answer, the
+  same key with another request or operator is 409. `expected_updated_at` guards against lost updates (409 `AVATAR_CHANGED`).
+* New avatars are `hidden`. Activation needs a thumbnail. The last active platform avatar cannot be hidden or retired
+  (409 `AVATAR_LAST_ACTIVE`; all writes take one advisory lock, so two parallel requests cannot remove the last two).
+* `slug` and `owner_tenant_id` never change (database trigger, unconditional). `provider_ref` and `kind` never change once any
+  `ai_host_configs` or `stream_session_cast_members` row references the avatar (409 `AVATAR_REFERENCED_IMMUTABLE`): the Runtime
+  reads them live. To replace an avatar, create a new one, let merchants/operators switch, then retire the old one.
+* Thumbnail and image URLs must be https, without user-info or port, on a host listed in
+  `LIVENTO_PLATFORM_ADMIN_AVATAR_ASSET_HOSTS` (the service only checks the string, it never fetches it).
+* Audited before acting: route `avatars` (reads) and `avatar-commands` (writes). 10 writes per minute per operator.
+
+## Database objects (migration 000082)
+
+* `avatar_catalog_history`: append-only (UPDATE, DELETE and TRUNCATE are refused by triggers).
+* Triggers on `avatar_catalog`: update guard, no hard delete of a platform avatar, no TRUNCATE. A private avatar (owner set) still
+  goes with its tenant (workspace erasure). Honest limit: the table owner or a superuser can drop a trigger by DDL.
+* The update guard is `SECURITY DEFINER` because the restricted role cannot read the two referencing tables: owned by the
+  migrator (which must own them, no FORCE RLS; the migration refuses otherwise), `REVOKE ALL ... FROM PUBLIC`,
+  `SET search_path = pg_catalog, pg_temp`, every table written as `public.<name>`. A same-named temp table cannot hide references
+  (tested). The migrating role must therefore be the owner of those tables (as the application role is today) or a superuser.
+* NOLOGIN group role `platform_admin_avatars_<first 16 hex of sha256(database name)>`: SELECT on `avatar_catalog`, INSERT and
+  UPDATE by column only (no `id`, `owner_tenant_id`, timestamps; `slug` at creation only), SELECT/INSERT on the history and
+  USAGE on its sequence, SELECT (code) on `service_plans`.
+
+## Provisioning (database owner; never in Git)
+
+```sql
+CREATE ROLE platform_admin_avatars_login LOGIN PASSWORD '<generated, not in Git>'
+  NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+GRANT platform_admin_avatars_<hash> TO platform_admin_avatars_login;
+```
+
+Environment (flag stays `false` until the service starts cleanly with these):
+
+```
+LIVENTO_PLATFORM_ADMIN_AVATAR_ENABLED=true
+LIVENTO_PLATFORM_ADMIN_AVATAR_DATABASE_URL=<login above; different from read/audit/settings/commands>
+LIVENTO_PLATFORM_ADMIN_AVATAR_ASSET_HOSTS=cdn.example.com,images.example.com
+```
+
+Startup refuses (does not serve) when the role has any privilege beyond the above (`validateAvatarRole`), when the DSN is
+shared or when the host list is empty.
+
+## Order, rollback
+
+Merge API, back up, apply 000082 (additive), create the login and env (flag off), deploy platform-admin-service and check it
+starts, then turn the flag on. Rollback: turn the flag off (instant, merchants unaffected). Do not run the down migration once
+history or `avatars`/`avatar-commands` audit rows exist: it refuses (nothing changes). The NOLOGIN group role is kept by the down.

@@ -362,6 +362,158 @@ paths:
     $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1survey-contacts'
   /api/v1/platform-admin/customers/{id}/contacts/reveal:
     $ref: './platform-admin-contacts.openapi.yaml#/paths/~1api~1v1~1platform-admin~1customers~1{id}~1contacts~1reveal'
+  /api/v1/platform-admin/avatars:
+    get:
+      operationId: listPlatformAvatars
+      x-required-role: platform_admin
+      summary: List the platform avatars (admin only, includes provider_ref)
+      description: >-
+        Default off (LIVENTO_PLATFORM_ADMIN_AVATAR_ENABLED; 404 AVATAR_ADMIN_UNAVAILABLE). Audited on route `avatars`.
+        Optional `status` = active | hidden | retired | all (default active and hidden). Private workspace avatars are never listed.
+      parameters:
+        - {in: query, name: status, schema: {type: string, enum: [active, hidden, retired, all]}}
+      responses:
+        '200': {description: 'Avatars, ordered by sort_order then slug'}
+        '400': {description: AVATAR_QUERY_INVALID}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_ADMIN_UNAVAILABLE (flag off)}
+        '503': {description: Session, audit or avatar store unavailable}
+    post:
+      operationId: createPlatformAvatar
+      x-required-role: platform_admin
+      summary: Create a platform avatar (always created hidden)
+      description: >-
+        Requires an `Idempotency-Key` header (UUID). The same key with the same request returns the original answer
+        (header `Idempotent-Replayed: true`) and writes nothing; the same key with another request or operator is 409
+        IDEMPOTENCY_CONFLICT. Audited on route `avatar-commands`. slug never changes afterwards. Field errors are
+        returned together as `error.fields` (400 AVATAR_INVALID); an unknown min_plan_code is AVATAR_PLAN_UNKNOWN.
+      parameters:
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, display_name, gender, language, kind, provider_ref, sample_line, tier, sort_order, reason]
+              additionalProperties: false
+              properties:
+                slug: {type: string, pattern: '^[a-z][a-z0-9-]{1,79}$'}
+                display_name: {type: string, minLength: 1, maxLength: 120}
+                gender: {type: string, enum: [male, female]}
+                language: {type: string, enum: [vi, en]}
+                kind: {type: string, enum: [lemonslice_agent, lemonslice_image]}
+                provider_ref: {type: string, description: 'agent_ + 16 hex for lemonslice_agent; an https URL on the host allowlist for lemonslice_image. Admin only.'}
+                suggested_voice_id: {type: string, nullable: true, maxLength: 128}
+                sample_line: {type: string, minLength: 1, maxLength: 1000}
+                thumbnail_url: {type: string, nullable: true, maxLength: 2048, description: 'https, no user-info or port, host in LIVENTO_PLATFORM_ADMIN_AVATAR_ASSET_HOSTS'}
+                tier: {type: string, enum: [standard, premium]}
+                min_plan_code: {type: string, nullable: true}
+                sort_order: {type: integer, minimum: 0, maximum: 9999}
+                reason: {type: string, minLength: 3, maxLength: 64}
+      responses:
+        '201': {description: 'Created: {avatar}'}
+        '400': {description: 'IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_INVALID, AVATAR_INVALID or AVATAR_PLAN_UNKNOWN'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_ADMIN_UNAVAILABLE (flag off)}
+        '409': {description: AVATAR_SLUG_TAKEN or IDEMPOTENCY_CONFLICT}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Audit or avatar store unavailable (nothing was done)}
+  /api/v1/platform-admin/avatars/{id}:
+    get:
+      operationId: getPlatformAvatar
+      x-required-role: platform_admin
+      summary: One platform avatar with its last 20 history entries
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: '{avatar, history[]}'}
+        '400': {description: AVATAR_ID_INVALID}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_NOT_FOUND or feature off}
+        '503': {description: Session, audit or avatar store unavailable}
+    put:
+      operationId: updatePlatformAvatar
+      x-required-role: platform_admin
+      summary: Edit a platform avatar (not its slug, not its status)
+      description: >-
+        Same body as create without `status`, plus the required `expected_updated_at` (409 AVATAR_CHANGED when stale) and
+        `Idempotency-Key`. `slug` may be echoed but must be unchanged (409 AVATAR_IMMUTABLE_FIELD). provider_ref and kind
+        cannot change once any host config or session cast member references the avatar (409
+        AVATAR_REFERENCED_IMMUTABLE, enforced by a database trigger); replace an avatar by creating a new one.
+        An active avatar must keep its thumbnail.
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [display_name, gender, language, kind, provider_ref, sample_line, tier, sort_order, expected_updated_at, reason]
+              additionalProperties: false
+              properties:
+                slug: {type: string}
+                display_name: {type: string}
+                gender: {type: string, enum: [male, female]}
+                language: {type: string, enum: [vi, en]}
+                kind: {type: string, enum: [lemonslice_agent, lemonslice_image]}
+                provider_ref: {type: string}
+                suggested_voice_id: {type: string, nullable: true}
+                sample_line: {type: string}
+                thumbnail_url: {type: string, nullable: true}
+                tier: {type: string, enum: [standard, premium]}
+                min_plan_code: {type: string, nullable: true}
+                sort_order: {type: integer, minimum: 0, maximum: 9999}
+                expected_updated_at: {type: string, format: date-time}
+                reason: {type: string, minLength: 3, maxLength: 64}
+      responses:
+        '200': {description: 'Updated: {avatar}'}
+        '400': {description: 'Key or field errors (AVATAR_INVALID, AVATAR_PLAN_UNKNOWN, IDEMPOTENCY_KEY_*)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_NOT_FOUND or feature off}
+        '409': {description: AVATAR_CHANGED, AVATAR_REFERENCED_IMMUTABLE, AVATAR_IMMUTABLE_FIELD or IDEMPOTENCY_CONFLICT}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Audit or avatar store unavailable (nothing was done)}
+  /api/v1/platform-admin/avatars/{id}/status:
+    post:
+      operationId: setPlatformAvatarStatus
+      x-required-role: platform_admin
+      summary: Change an avatar to active, hidden or retired
+      description: >-
+        Body {status, expected_updated_at, reason} and `Idempotency-Key`. Activation needs a thumbnail. Taking the last
+        active platform avatar out of `active` is refused (409 AVATAR_LAST_ACTIVE; serialized by an advisory lock so two
+        parallel requests cannot remove the last two). Saved sessions keep running on a hidden or retired avatar. There
+        is no DELETE.
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, expected_updated_at, reason]
+              additionalProperties: false
+              properties:
+                status: {type: string, enum: [active, hidden, retired]}
+                expected_updated_at: {type: string, format: date-time}
+                reason: {type: string, minLength: 3, maxLength: 64}
+      responses:
+        '200': {description: 'Changed: {avatar}'}
+        '400': {description: Key or field errors}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_NOT_FOUND or feature off}
+        '409': {description: AVATAR_CHANGED, AVATAR_LAST_ACTIVE, AVATAR_STATUS_UNCHANGED or IDEMPOTENCY_CONFLICT}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Audit or avatar store unavailable (nothing was done)}
 components:
   securitySchemes:
     operatorBearer:

@@ -60,15 +60,18 @@ type handler struct {
 	writeStart time.Time
 	writes     map[string]int
 	granter    creditGranter
-	adm        admission
-	denySem    chan struct{} // reserves audit connections for authenticated reads
-	loginMu    sync.Mutex
-	loginMin   time.Time
-	loginFail  int // failed + in-flight attempts in the current minute
-	dummy      []byte
-	sessions   sessionStore
-	fx         *fxSource
-	fxTimeout  time.Duration
+	// Avatar administration: its own write budget, never shared with credit grants.
+	avatarWriteStart time.Time
+	avatarWrites     map[string]int
+	adm              admission
+	denySem          chan struct{} // reserves audit connections for authenticated reads
+	loginMu          sync.Mutex
+	loginMin         time.Time
+	loginFail        int // failed + in-flight attempts in the current minute
+	dummy            []byte
+	sessions         sessionStore
+	fx               *fxSource
+	fxTimeout        time.Duration
 }
 
 // Bounded evidence for denied/unauthenticated/rate-limited traffic. These rows are
@@ -154,7 +157,7 @@ func b2i(b bool) int {
 }
 
 func newHandler(c adminConfig, r repository, now func() time.Time, options ...handlerOption) *handler {
-	h := &handler{cfg: c, repo: r, now: now, rates: map[string]int{}, writes: map[string]int{}, denySem: make(chan struct{}, denyConcurrentDB)}
+	h := &handler{cfg: c, repo: r, now: now, rates: map[string]int{}, writes: map[string]int{}, avatarWrites: map[string]int{}, denySem: make(chan struct{}, denyConcurrentDB)}
 	for _, option := range options {
 		if option != nil {
 			option(h)
@@ -325,6 +328,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if cr := creditRouteOf(r.URL.Path); cr != "" {
 		route = cr
 	}
+	if ar := avatarRouteOf(r.URL.Path, r.Method); ar != "" {
+		route = ar
+	}
 	if r.URL.Path == adminPrefix+"login" {
 		h.login(w, r)
 		return
@@ -375,6 +381,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == creditCommandsRoute || route == creditSummaryRoute {
 		h.creditAPI(w, r, subject, route)
+		return
+	}
+	if route == avatarsRoute || route == avatarCommandsRoute {
+		h.avatarAPI(w, r, subject, route)
 		return
 	}
 	// Reads are GET; contact reveal and owning-service commands use POST.

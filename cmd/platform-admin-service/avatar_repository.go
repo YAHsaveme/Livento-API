@@ -194,6 +194,8 @@ func mapAvatarDBError(err error) error {
 			return &avatarErr{Status: 409, Code: "AVATAR_IMMUTABLE_FIELD"}
 		case pg.Code == "AV003":
 			return &avatarErr{Status: 409, Code: "AVATAR_LAST_ACTIVE"}
+		case pg.Code == "AV004":
+			return &avatarErr{Status: 409, Code: "AVATAR_READ_COMMITTED_REQUIRED"}
 		case pg.Code == "23505" && pg.ConstraintName == "avatar_catalog_slug_key":
 			return &avatarErr{Status: 409, Code: "AVATAR_SLUG_TAKEN", Fields: map[string]string{"slug": "AVATAR_SLUG_TAKEN"}}
 		case pg.Code == "23505" && pg.ConstraintName == "avatar_catalog_history_key_unique":
@@ -293,12 +295,17 @@ func (p *pgRepository) statusAvatarTx(ctx context.Context, tx pgx.Tx, w avatarWr
 
 // validateAvatarRole mirrors validateCommandsRole: the DSN must be a login that is a member of the dedicated group role and has
 // exactly its column grants (INSERT and UPDATE by column, no id/owner/timestamps), no DELETE/TRUNCATE, no other table, no
-// SECURITY DEFINER function it can execute and no ownership.
+// SECURITY DEFINER function it can execute and no ownership. Its login default must be READ COMMITTED: the
+// last-active trigger rejects a status retirement under a snapshot isolation level.
 func validateAvatarRole(ctx context.Context, p *pgxpool.Pool) error {
 	var safe bool
 	err := p.QueryRow(ctx, `WITH r AS (SELECT * FROM pg_roles WHERE rolname=current_user)
  SELECT NOT (rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)
  AND current_user=session_user
+ AND COALESCE(r.rolconfig, ARRAY[]::text[]) @> ARRAY['default_transaction_isolation=read committed']
+ AND NOT EXISTS (SELECT 1 FROM pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) AS c(setting)
+  WHERE s.setrole=r.oid AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname=current_database()))
+    AND c.setting LIKE 'default_transaction_isolation=%' AND c.setting<>'default_transaction_isolation=read committed')
  AND pg_has_role(current_user,'platform_admin_avatars_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16),'USAGE')
  AND NOT EXISTS (SELECT 1 FROM pg_roles x WHERE x.oid<>r.oid
   AND x.rolname<>'platform_admin_avatars_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)

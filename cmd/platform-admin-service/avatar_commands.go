@@ -156,6 +156,16 @@ func (h *handler) allowedAvatarWrite(subject string, now time.Time) bool {
 	return h.avatarWrites[subject] <= avatarWritePerMinute
 }
 
+// refundAvatarWrite returns a provisional write-budget charge when ApplyAvatarWrite discovers that another
+// transaction already stored the same idempotent request. It never refunds an actual new write.
+func (h *handler) refundAvatarWrite(subject string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.avatarWrites[subject] > 0 {
+		h.avatarWrites[subject]--
+	}
+}
+
 // avatarRouteOf maps a path to its audit route: reads are `avatars`, every write `avatar-commands`.
 func avatarRouteOf(path, method string) string {
 	if path != avatarsPrefix && !strings.HasPrefix(path, avatarsPrefix+"/") {
@@ -382,8 +392,9 @@ func (h *handler) avatarWritePrecheck(w http.ResponseWriter, r *http.Request, su
 	return strings.ToLower(key), true
 }
 
-// finishAvatarWrite hashes the normalized request (operator, method, path and body), replays an existing answer before
-// charging the write budget, then lets the repository apply a new write.
+// finishAvatarWrite hashes the normalized request, then serializes the miss/charge/apply sequence locally. The database
+// remains the cross-process idempotency authority; serialization means local concurrent retries observe its stored result
+// before they can consume the rate budget.
 func (h *handler) finishAvatarWrite(w http.ResponseWriter, r *http.Request, repo avatarRepository, write avatarWrite, body any) {
 	canonical, err := json.Marshal(struct {
 		Operator, Method, Path string
@@ -397,6 +408,8 @@ func (h *handler) finishAvatarWrite(w http.ResponseWriter, r *http.Request, repo
 	write.RequestHash = hex.EncodeToString(sum[:])
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	h.avatarWriteMu.Lock()
+	defer h.avatarWriteMu.Unlock()
 	if res, found, err := repo.FindAvatarWrite(ctx, write); err != nil {
 		var ae *avatarErr
 		if errors.As(err, &ae) {
@@ -423,6 +436,9 @@ func (h *handler) finishAvatarWrite(w http.ResponseWriter, r *http.Request, repo
 	if err != nil {
 		writeError(w, 503, "AVATAR_ADMIN_UNAVAILABLE")
 		return
+	}
+	if res.Replayed {
+		h.refundAvatarWrite(write.Operator)
 	}
 	writeAvatarWriteResult(w, res)
 }

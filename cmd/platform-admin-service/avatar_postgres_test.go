@@ -65,6 +65,7 @@ func newAvatarEnv(t *testing.T) *avatarEnv {
 	e.user = "avatar_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	e.exec(`CREATE ROLE ` + e.user + ` LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'avatarpw'`)
 	e.exec(`GRANT ` + e.group + ` TO ` + e.user)
+	e.exec(`ALTER ROLE ` + e.user + ` SET default_transaction_isolation = 'read committed'`)
 	u, _ := url.Parse(raw)
 	u.User = url.UserPassword(e.user, "avatarpw")
 	e.login, err = pgxpool.New(ctx, u.String())
@@ -453,6 +454,79 @@ func TestAvatarLastActiveTriggerGuardsDirectAndMultiRowStatusUpdates(t *testing.
 	}
 }
 
+func TestAvatarLastActiveTriggerRejectsRepeatableReadSnapshot(t *testing.T) {
+	e := newAvatarEnv(t)
+	ctx := context.Background()
+	// Keep only the two test avatars active, without using the trigger while arranging the fixture.
+	var parked []string
+	rows, err := e.admin.Query(ctx, `SELECT id::text FROM avatar_catalog WHERE owner_tenant_id IS NULL AND status = 'active'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		parked = append(parked, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	setStatus := func(ids []string, status string) {
+		tx, err := e.admin.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE avatar_catalog SET status = $2 WHERE id = ANY($1::uuid[])`, ids, status); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setStatus(parked, "hidden")
+	t.Cleanup(func() { setStatus(parked, "active") })
+
+	a, b := e.create(goodFields()), e.create(goodFields())
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'active' WHERE id = $1::uuid`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'active' WHERE id = $1::uuid`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	rr, err := e.login.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rr.Rollback(ctx)
+	var active int
+	if err := rr.QueryRow(ctx, `SELECT count(*) FROM avatar_catalog WHERE owner_tenant_id IS NULL AND status = 'active'`).Scan(&active); err != nil || active != 2 {
+		t.Fatalf("repeatable-read snapshot: active=%d err=%v", active, err)
+	}
+	if _, err := e.admin.Exec(ctx, `UPDATE avatar_catalog SET status = 'hidden' WHERE id = $1::uuid`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = rr.Exec(ctx, `UPDATE avatar_catalog SET status = 'retired' WHERE id = $1::uuid`, a.ID)
+	if pgCode(err) != "AV004" {
+		t.Fatalf("stale repeatable-read snapshot must be rejected with AV004: %v", err)
+	}
+	if avatarCode(mapAvatarDBError(err)) != "AVATAR_READ_COMMITTED_REQUIRED" {
+		t.Fatalf("AV004 must map to the read-committed API error: %v", mapAvatarDBError(err))
+	}
+	if err := rr.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// READ COMMITTED remains governed by the normal final-state check, which sees b's committed hidden status.
+	if _, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'retired' WHERE id = $1::uuid`, a.ID); pgCode(err) != "AV003" {
+		t.Fatalf("read committed must keep the last-active check: %v", err)
+	}
+}
+
 // referencing rows: a real host config (real foreign key) and a cast member (foreign keys off, only its pointer matters).
 func (e *avatarEnv) referenceFromHostConfig(avatarID string) (cleanup func(), commit func()) {
 	e.t.Helper()
@@ -799,7 +873,30 @@ func TestAvatarDownMigrationPreservesEvidenceAndReplays(t *testing.T) {
 	assertEvidencePreserved("history row")
 	must(up)
 	must(`ROLLBACK TO SAVEPOINT hist`)
-	// 3) Without evidence the down fully reverts; the up replays cleanly.
+	// 3) A provisioned login membership also cannot make down fail. The group remains, while the
+	// re-creatable migration objects are removed and can be replayed.
+	must(`SAVEPOINT member`)
+	member := "avatar_down_member_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+	var group string
+	if err := tx.QueryRow(ctx, `SELECT 'platform_admin_avatars_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)`).Scan(&group); err != nil {
+		t.Fatal(err)
+	}
+	must(`CREATE ROLE ` + member + ` NOLOGIN`)
+	must(`GRANT ` + group + ` TO ` + member)
+	must(down)
+	var memberRoles, memberships int
+	if err := tx.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM pg_roles WHERE rolname = 'platform_admin_avatars_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)),
+		(SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid=m.roleid
+		 WHERE r.rolname = 'platform_admin_avatars_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16))`).Scan(&memberRoles, &memberships); err != nil {
+		t.Fatal(err)
+	}
+	if memberRoles != 1 || memberships != 1 {
+		t.Fatalf("member-protected group role must survive down: roles=%d memberships=%d", memberRoles, memberships)
+	}
+	must(up)
+	must(`ROLLBACK TO SAVEPOINT member`)
+	// 4) Without evidence or members the down fully reverts; the up replays cleanly.
 	must(down)
 	var tbl *string
 	var roles, avatarRoutes int
@@ -821,6 +918,14 @@ func TestAvatarRoleValidationRejectsExtraPrivileges(t *testing.T) {
 	ctx := context.Background()
 	if err := validateAvatarRole(ctx, e.login); err != nil {
 		t.Fatalf("the intended login is accepted: %v", err)
+	}
+	e.exec(`ALTER ROLE ` + e.user + ` SET default_transaction_isolation = 'repeatable read'`)
+	if err := validateAvatarRole(ctx, e.login); err == nil {
+		t.Fatal("a login whose default isolation is not read committed is rejected")
+	}
+	e.exec(`ALTER ROLE ` + e.user + ` SET default_transaction_isolation = 'read committed'`)
+	if err := validateAvatarRole(ctx, e.login); err != nil {
+		t.Fatalf("the required default isolation is accepted: %v", err)
 	}
 	other := "avatar_other_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
 	e.exec(`CREATE ROLE ` + other + ` NOLOGIN`)

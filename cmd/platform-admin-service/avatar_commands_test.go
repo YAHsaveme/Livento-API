@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -24,6 +25,33 @@ type memAvatarRepo struct {
 	writes []avatarWrite
 	replay map[string]avatarWriteResult
 	err    error
+}
+
+// replayAfterApplyAvatarRepo models the narrow concurrent window: every precheck misses, but after the first
+// apply commits the repository returns that stored result as a replay.
+type replayAfterApplyAvatarRepo struct {
+	stubRepository
+	mu      sync.Mutex
+	applies int
+}
+
+func (m *replayAfterApplyAvatarRepo) ListAvatars(context.Context, []string) ([]avatarView, error) {
+	return []avatarView{}, nil
+}
+
+func (m *replayAfterApplyAvatarRepo) GetAvatar(context.Context, string) (avatarDetail, error) {
+	return avatarDetail{}, nil
+}
+
+func (m *replayAfterApplyAvatarRepo) FindAvatarWrite(context.Context, avatarWrite) (avatarWriteResult, bool, error) {
+	return avatarWriteResult{}, false, nil
+}
+
+func (m *replayAfterApplyAvatarRepo) ApplyAvatarWrite(_ context.Context, _ avatarWrite) (avatarWriteResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.applies++
+	return avatarWriteResult{Status: 201, Result: json.RawMessage(`{"avatar":{"id":"original"}}`), Replayed: m.applies > 1}, nil
 }
 
 func (m *memAvatarRepo) ListAvatars(context.Context, []string) ([]avatarView, error) {
@@ -294,6 +322,47 @@ func TestAvatarWriteBudgetIsItsOwnAndLimitedToTenPerMinute(t *testing.T) {
 	w = sendAvatar(h, "POST", avatarsPrefix, tok, avatarKey1, jsonOf(t, goodCreate()))
 	if w.Code != 201 || w.Header().Get("Idempotent-Replayed") != "true" || w.Body.String() != `{"avatar":{"id":"original"}}` || len(repo.writes) != avatarWritePerMinute {
 		t.Fatalf("a replay after the tenth write must return its original result, not 429: %d %q writes=%d", w.Code, w.Body.String(), len(repo.writes))
+	}
+}
+
+func TestAvatarConcurrentIdempotentMissesRefundTheirWriteBudget(t *testing.T) {
+	c := testConfig()
+	c.AvatarEnabled = true
+	c.AvatarAssetHosts = []string{"cdn.example.test"}
+	repo := &replayAfterApplyAvatarRepo{}
+	h := newHandler(c, repo, time.Now)
+	token, body := adminToken(t, c), jsonOf(t, goodCreate())
+	const requests = avatarWritePerMinute + 1
+	start := make(chan struct{})
+	responses := make(chan *httptest.ResponseRecorder, requests)
+	var wg sync.WaitGroup
+	for range requests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			responses <- sendAvatar(h, "POST", avatarsPrefix, token, avatarKey1, body)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(responses)
+	for w := range responses {
+		if w.Code == http.StatusTooManyRequests {
+			t.Fatalf("identical concurrent idempotent requests must replay, not return 429: %d %s", w.Code, w.Body)
+		}
+		if w.Code != http.StatusCreated {
+			t.Fatalf("unexpected response: %d %s", w.Code, w.Body)
+		}
+	}
+	if repo.applies != requests {
+		t.Fatalf("the fake must exercise ApplyAvatarWrite for every missed precheck: %d", repo.applies)
+	}
+	h.mu.Lock()
+	charges := h.avatarWrites[operatorSubject]
+	h.mu.Unlock()
+	if charges != 1 {
+		t.Fatalf("only the non-replayed write keeps its budget charge: %d", charges)
 	}
 }
 

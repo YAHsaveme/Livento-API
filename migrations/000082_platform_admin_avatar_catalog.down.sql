@@ -45,6 +45,21 @@ BEGIN
         DROP CONSTRAINT platform_admin_audit_route_check,
         ADD CONSTRAINT platform_admin_audit_route_check CHECK (route IN ('authoring-settings', 'credit-commands', 'credit-summary', 'dashboard','overview','users','revenue','merchants','audit-security','analytics-web','analytics-studio','analytics-realtime','analytics-geography','data-quality','feedback-summary','feedback-list','survey-contacts','me','logout','fx','contacts-reveal','customer-detail','customer-profile','customer-state','support-list','support-detail','support-history','support-summary','support-command','operations-communications','revenue-orders','costs-sessions','unknown'));
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = avatar_role) THEN
-        EXECUTE format('DROP ROLE %I', avatar_role);
+        -- A provisioned LOGIN role is normally a member of this group. DROP ROLE refuses to remove a role
+        -- with members (or any other dependency), so preserve it and let the down migration finish cleanly.
+        IF EXISTS (
+            SELECT 1
+            FROM pg_auth_members m
+            JOIN pg_roles r ON r.oid = m.roleid
+            WHERE r.rolname = avatar_role
+        ) THEN
+            RAISE NOTICE 'avatar admin rollback retained group role % because it still has members', avatar_role;
+        ELSE
+            BEGIN
+                EXECUTE format('DROP ROLE %I', avatar_role);
+            EXCEPTION WHEN OTHERS THEN
+                RAISE NOTICE 'avatar admin rollback retained group role % because DROP ROLE was blocked: %', avatar_role, SQLERRM;
+            END;
+        END IF;
     END IF;
 END $mig$;

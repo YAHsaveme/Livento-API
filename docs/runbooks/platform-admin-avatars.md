@@ -42,6 +42,7 @@ avatars in `avatar_catalog` without a deployment. There is no delete. API: `docs
 CREATE ROLE platform_admin_avatars_login LOGIN PASSWORD '<generated, not in Git>'
   NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
 GRANT platform_admin_avatars_<hash> TO platform_admin_avatars_login;
+ALTER ROLE platform_admin_avatars_login SET default_transaction_isolation = 'read committed';
 ```
 
 Environment (flag stays `false` until the service starts cleanly with these):
@@ -52,8 +53,10 @@ LIVENTO_PLATFORM_ADMIN_AVATAR_DATABASE_URL=<login above; different from read/aud
 LIVENTO_PLATFORM_ADMIN_AVATAR_ASSET_HOSTS=cdn.example.com,images.example.com
 ```
 
-Startup refuses (does not serve) when the role has any privilege beyond the above (`validateAvatarRole`), when the DSN is
-shared or when the host list is empty.
+Startup refuses (does not serve) when the role has any privilege beyond the above (`validateAvatarRole`), when its default
+transaction isolation is not `read committed`, when the DSN is shared or when the host list is empty. The database trigger
+also rejects active-to-hidden/retired status changes from a `REPEATABLE READ` or `SERIALIZABLE` transaction
+(`AVATAR_READ_COMMITTED_REQUIRED`), because an advisory lock cannot refresh such a transaction's snapshot.
 
 ## Order, rollback
 
@@ -61,5 +64,6 @@ Merge API, back up, apply 000082 (additive), create the login and env (flag off)
 starts, then turn the flag on. Rollback: turn the flag off (instant, merchants unaffected). The down migration never refuses:
 when history or `avatars`/`avatar-commands` audit evidence exists, it safely preserves the history, NOLOGIN group role and
 extended audit-route CHECK, while revoking the avatar grants and removing the re-creatable catalog guards/RLS policies; it emits
-a NOTICE. Reapply 000082 to restore those guards and grants. With no evidence, down fully removes the 000082 objects (including
-the group role) and restores the prior audit-route CHECK.
+a NOTICE. Reapply 000082 to restore those guards and grants. With no evidence, down fully removes the 000082 objects and
+restores the prior audit-route CHECK. If the group still has a provisioned login member (or another dependency blocks it), down
+also retains the group role and emits a NOTICE rather than failing; revoke the membership/dependency before removing it manually.

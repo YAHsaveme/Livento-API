@@ -85,6 +85,11 @@ BEGIN
           AND old_row.status = 'active'
           AND new_row.status IS DISTINCT FROM 'active'
     ) THEN
+        -- An advisory lock does not refresh a REPEATABLE READ or SERIALIZABLE snapshot. Refuse the status
+        -- transition rather than let the final-state query make a decision from a stale snapshot.
+        IF current_setting('transaction_isolation') <> 'read committed' THEN
+            RAISE EXCEPTION 'avatar status changes require READ COMMITTED' USING ERRCODE = 'AV004';
+        END IF;
         PERFORM pg_advisory_xact_lock(4708022290591403083); -- avatarCatalogLockKey, "AVATARLK"
         IF NOT EXISTS (SELECT 1 FROM public.avatar_catalog WHERE owner_tenant_id IS NULL AND status = 'active') THEN
             RAISE EXCEPTION 'the last active platform avatar cannot be hidden or retired' USING ERRCODE = 'AV003';

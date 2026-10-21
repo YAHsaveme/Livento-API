@@ -61,6 +61,9 @@ type handler struct {
 	writes     map[string]int
 	granter    creditGranter
 	// Avatar administration: its own write budget, never shared with credit grants.
+	// This also closes the idempotency-miss-to-apply window so concurrent copies of one request
+	// cannot exhaust the local budget before the stored answer is available for replay.
+	avatarWriteMu    sync.Mutex
 	avatarWriteStart time.Time
 	avatarWrites     map[string]int
 	adm              admission

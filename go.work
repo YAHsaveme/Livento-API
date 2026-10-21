@@ -1,4 +1,4 @@
-go 1.26.7
+go 1.26.8
 
 use (
 	./cmd/ai-connector-service
@@ -9,8 +9,8 @@ use (
 	./cmd/auth-service
 	./cmd/customer-service
 	./cmd/moderation-service
-	./cmd/platform-connector-service
 	./cmd/platform-admin-service
+	./cmd/platform-connector-service
 	./cmd/realtime-gateway
 	./cmd/stream-service
 	./cmd/tenant-service

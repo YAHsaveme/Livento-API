@@ -92,7 +92,9 @@ func (p *pgRepository) ApplyAvatarWrite(ctx context.Context, w avatarWrite) (ava
 	if err != nil {
 		return avatarWriteResult{}, err
 	}
-	tx, err := pool.Begin(ctx)
+	// Always READ COMMITTED, whatever the pooled connection's session default is (a DSN runtime parameter could set
+	// repeatable read): the AV003/AV004 last-active guard is only sound under READ COMMITTED.
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return avatarWriteResult{}, err
 	}

@@ -960,3 +960,42 @@ func TestAvatarRoleValidationRejectsExtraPrivileges(t *testing.T) {
 		t.Fatal("a login outside the group is rejected")
 	}
 }
+
+// A DSN runtime parameter can make every pooled connection start at REPEATABLE READ. Avatar writes must still run
+// READ COMMITTED (the AV003/AV004 last-active guard is only sound there), so a legitimate retirement keeps working.
+func TestAvatarWritesStayReadCommittedEvenWhenTheSessionDefaultIsNot(t *testing.T) {
+	e := newAvatarEnv(t)
+	ctx := context.Background()
+	cfg := e.login.Config().Copy()
+	cfg.ConnConfig.RuntimeParams["default_transaction_isolation"] = "repeatable read"
+	rr, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rr.Close()
+	var iso string
+	if err := rr.QueryRow(ctx, `SHOW transaction_isolation`).Scan(&iso); err != nil || iso != "repeatable read" {
+		t.Fatalf("fixture must start at repeatable read, got %q (%v)", iso, err)
+	}
+	repo := &pgRepository{avatars: rr}
+
+	a := e.create(goodFields())
+	b := e.create(goodFields())
+	a, err = e.setStatus(a, "active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.setStatus(b, "active"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := repo.ApplyAvatarWrite(ctx, avatarWrite{
+		Op: "status", ID: a.ID, Status: "retired", Expected: a.UpdatedAt,
+		Key: uuid.NewString(), RequestHash: strings.Repeat("d", 64), Operator: operatorSubject, Reason: "kiểm thử",
+	})
+	if err != nil || res.Status != 200 {
+		t.Fatalf("a legitimate retirement must not fail under a repeatable-read session default: %v", err)
+	}
+	if e.current(a.ID).Status != "retired" {
+		t.Fatal("the avatar was not retired")
+	}
+}

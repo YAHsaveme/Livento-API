@@ -406,10 +406,12 @@ func (h *handler) finishAvatarWrite(w http.ResponseWriter, r *http.Request, repo
 	}
 	sum := sha256.Sum256(canonical)
 	write.RequestHash = hex.EncodeToString(sum[:])
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
+	// Take the local serialization lock first, THEN start the DB deadline: time spent queued behind another write must
+	// not eat this request's own 5 s budget (it would fail its idempotency lookup without ever trying the write).
 	h.avatarWriteMu.Lock()
 	defer h.avatarWriteMu.Unlock()
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
 	if res, found, err := repo.FindAvatarWrite(ctx, write); err != nil {
 		var ae *avatarErr
 		if errors.As(err, &ae) {

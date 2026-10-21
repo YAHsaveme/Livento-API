@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -36,6 +37,9 @@ type adminConfig struct {
 	// Manual credit grants (M4), default off. They need their own restricted DB role (commands and an
 	// append-only event log) and the usage-service internal URL/secret (server side only).
 	CreditEnabled                              bool
+	AvatarEnabled                              bool // avatar administration, default off; own DSN, own restricted role
+	AvatarDSN                                  string
+	AvatarAssetHosts                           []string // exact lower-case hostnames allowed in thumbnail and image URLs
 	CommandsDSN                                string
 	MaxGrantMinutes                            int
 	UsageURL, UsageSecret                      string
@@ -72,6 +76,13 @@ func loadConfig() adminConfig {
 	}
 	c.CreditEnabled = config.GetEnvBool("LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED", false)
 	c.CommandsDSN = os.Getenv("LIVENTO_PLATFORM_ADMIN_COMMANDS_DATABASE_URL")
+	c.AvatarEnabled = config.GetEnvBool("LIVENTO_PLATFORM_ADMIN_AVATAR_ENABLED", false)
+	c.AvatarDSN = os.Getenv("LIVENTO_PLATFORM_ADMIN_AVATAR_DATABASE_URL")
+	for _, host := range strings.Split(os.Getenv("LIVENTO_PLATFORM_ADMIN_AVATAR_ASSET_HOSTS"), ",") {
+		if host = strings.ToLower(strings.TrimSpace(host)); host != "" {
+			c.AvatarAssetHosts = append(c.AvatarAssetHosts, host)
+		}
+	}
 	c.MaxGrantMinutes = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES", defaultMaxGrantMin)
 	c.UsageURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_URL"))
 	c.UsageSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_SECRET"))
@@ -207,8 +218,22 @@ func (c adminConfig) validate() error {
 			return errors.New("credit grants need their own commands DSN, a usage-service URL, a secret of at least 16 characters and a per-grant cap of 1..10080 minutes")
 		}
 	}
+	if c.AvatarEnabled {
+		if c.AvatarDSN == "" || c.AvatarDSN == c.ReadDSN || c.AvatarDSN == c.AuditDSN || c.AvatarDSN == c.SettingsDSN || c.AvatarDSN == c.CommandsDSN || len(c.AvatarAssetHosts) == 0 {
+			return errors.New("avatar administration needs its own DSN and a non-empty asset host allowlist")
+		}
+		for _, host := range c.AvatarAssetHosts {
+			if !validAssetHost(host) {
+				return errors.New("avatar asset hosts must be plain hostnames")
+			}
+		}
+	}
 	return nil
 }
+
+var assetHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+
+func validAssetHost(h string) bool { return len(h) <= 253 && assetHostRE.MatchString(h) }
 
 func openPool(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
@@ -284,6 +309,21 @@ func initialize(ctx context.Context, c adminConfig) (*pgRepository, func(), erro
 		repo.commands = commands
 		prev := closePools
 		closePools = func() { commands.Close(); prev() }
+	}
+	if c.AvatarEnabled {
+		avatars, err := openPool(ctx, c.AvatarDSN)
+		if err != nil {
+			closePools()
+			return nil, nil, err
+		}
+		if err := validateAvatarRole(ctx, avatars); err != nil {
+			avatars.Close()
+			closePools()
+			return nil, nil, err
+		}
+		repo.avatars = avatars
+		prev := closePools
+		closePools = func() { avatars.Close(); prev() }
 	}
 	return repo, closePools, nil
 }

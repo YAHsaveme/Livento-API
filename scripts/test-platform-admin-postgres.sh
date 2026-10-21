@@ -64,6 +64,8 @@ export LIVENTO_028_TEST_SETTINGS_DATABASE_URL="postgres://platform_admin_test_se
 export LIVENTO_M4_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
 export LIVENTO_M73_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
 export LIVENTO_M73_TEST_OWNER_DATABASE_URL="postgres://m73_owner:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
+export LIVENTO_AVATAR_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
+export LIVENTO_AVATAR_TEST_MIGRATION_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_migration_verify?sslmode=disable"
 export LIVENTO_028_GATEWAY_TEST=1
 go test -race -count=1 -v ./cmd/platform-admin-service/... | tee "$log"
 grep -q '^--- PASS: TestPlatformAdminPostgres ' "$log"
@@ -74,6 +76,9 @@ grep -q '^--- PASS: TestTheDatabaseRefusesRejectionAfterAReconcile ' "$log"
 grep -q '^--- PASS: TestARejectionBlockedOnTheRowLockIsRefusedWhenTheReconcileCommitsFirst ' "$log"
 grep -q '^--- PASS: TestARawReconcileEventSetsTheFenceAndBlocksRejection ' "$log"
 grep -q '^--- PASS: TestOnlyOneUnresolvedCommandExistsPerTenantEvenWhenCreatedConcurrently ' "$log"
+for t in TestAvatarLifecycleIdempotencyAndConflicts TestAvatarRoleCannotDeleteTruncateOrTouchProtectedColumns TestAvatarImmutabilityTriggerAndTempTableShadowing TestAvatarGuardWaitsForAConcurrentReference TestOnlyOneOfTwoLastActiveAvatarsCanBeRetiredConcurrently TestAvatarAuditRouteCheckIsTheLastMigrationPlusTwoAndRoundTrips TestAvatarDownMigrationPreservesEvidenceAndReplays TestAvatarLastActiveTriggerRejectsRepeatableReadSnapshot TestAvatarWritesStayReadCommittedEvenWhenTheSessionDefaultIsNot TestAvatarRoleValidationRejectsExtraPrivileges; do
+  grep -q "^--- PASS: $t " "$log"
+done
 # The support-case suite lives in customer-service and needs this isolated database; the M5 proof cannot run it.
 (cd cmd/customer-service && go test -race -count=1 -v -run 'TestM4SupportPostgres|TestTask3ProfileRepositoryPostgres' ./internal/repository) | tee -a "$log"
 for t in TestTask3ProfileRepositoryPostgresDefaultsCASReplayAudit TestM4SupportPostgresAtomicReplayConcurrencyConsent TestM4SupportPostgresDBGuardsAndLifecycle TestM4SupportPostgresOrdinaryOwnerWritesWithRLS; do

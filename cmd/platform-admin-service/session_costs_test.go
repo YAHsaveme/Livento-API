@@ -67,6 +67,23 @@ func TestRateCardIsStrict(t *testing.T) {
 	}
 }
 
+func TestRateCardRequiresExplicitPrices(t *testing.T) {
+	for _, raw := range []string{
+		`{"version":"v","llm":[{"provider":"a","model":"m","input_per_1m_usd":0}]}`,
+		`{"version":"v","llm":[{"provider":"a","model":"m","output_per_1m_usd":0}]}`,
+		`{"version":"v","llm":[{"provider":"a","model":"m","input_per_1m_usd":null,"output_per_1m_usd":0}]}`,
+		`{"version":"v","avatar":[{"provider":"a"}]}`,
+		`{"version":"v","avatar":[{"provider":"a","per_minute_usd":null}]}`,
+	} {
+		if _, err := parseRateCard([]byte(raw)); err == nil {
+			t.Fatalf("missing price accepted: %s", raw)
+		}
+	}
+	if _, err := parseRateCard([]byte(`{"version":"v","llm":[{"provider":"a","model":"m","input_per_1m_usd":0,"output_per_1m_usd":0}],"avatar":[{"provider":"a","per_minute_usd":0}]}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 var (
 	t0   = time.Date(2026, 10, 20, 1, 0, 0, 0, time.UTC)
 	t1   = t0.Add(10 * time.Minute)

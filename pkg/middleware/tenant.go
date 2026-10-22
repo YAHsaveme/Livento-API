@@ -31,6 +31,14 @@ func WorkspaceContext(next http.Handler) http.Handler {
 			return
 		}
 		role := GetTenantRoleFor(r.Context(), tenantID)
+		if lookup, ok := r.Context().Value(workspaceLookupKey).(workspaceLookup); ok {
+			var err error
+			role, err = lookup(r.Context(), tenantID, GetUserID(r.Context()))
+			if err != nil {
+				http.Error(w, "Chưa thể kiểm tra quyền workspace. Vui lòng thử lại.", http.StatusServiceUnavailable)
+				return
+			}
+		}
 		if role == "" {
 			http.Error(w, "Forbidden: workspace role is missing", http.StatusForbidden)
 			return

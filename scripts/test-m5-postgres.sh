@@ -44,12 +44,15 @@ for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwo
   TestPostgresExpiredLeaseIsReclaimedAndSentAgain TestPostgresStaleWorkerCannotResolveANewerClaim \
   TestPostgresCancellationDuringSendWinsAndIsNotResent TestPostgresRetentionDeletesEveryTerminalState \
   TestPostgresRecipientLookupIsPerTenantAndRole TestPostgresEnqueueRollsBackWithItsTransaction \
-  TestPostgresMarkAttemptSchedulesRetryWithMatchingToken TestPostgresIsClaimValidDetectsCancellation \
+  TestPostgresMarkAttemptSchedulesRetryWithMatchingToken TestPostgresIsClaimValidDetectsCancellation TestPostgresQueuedEmailRechecksRecipient \
   TestPostgresDeletedRowIsNeitherValidForSendNorResurrected TestPostgresWorkerNeedsALoginThatIsNotSubjectToTheTenantPolicy \
   TestTopupSettlementGrantsCreditButNeverTouchesTheSubscription TestCatalogAndTopupListsAreSeparate TestATopupWithoutCreditIsRefusedByTheTable \
   TestSettlementHappensOncePerOrderWhateverTheEventKey TestSettlementExtendsOrRestartsTheSubscriptionByItsState; do
   grep -q "^--- PASS: $t " "$log"
 done
+# The same database proves live/connector request membership revocation.
+(cd pkg && go test -race -count=1 -v -run '^TestPostgresWorkspaceRevocation$' ./middleware) | tee -a "$log"
+grep -q '^--- PASS: TestPostgresWorkspaceRevocation ' "$log"
 # Inbox is also exercised with the restored email producer, never exempted from no-SKIP.
 for t in TestOperationalInboxRestoresWarningAfterRoleRestored TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
   grep -q "^--- PASS: $t " "$log"

@@ -35,7 +35,7 @@ func (h *StreamHandler) RegisterRoutes(r chi.Router) {
 		r.Use(middleware.Auth(h.jwtCfg))
 		r.Use(middleware.WorkspaceContext)
 
-		r.With(middleware.RequireRole("owner", "admin")).Post("/", h.CreateSession)
+		r.With(middleware.RequireRole("owner", "admin", "operator")).Post("/", h.CreateSession)
 		r.Get("/", h.ListSessions)
 		if h.history != nil {
 			r.Get("/history", h.ListHistory) // static segment: matched before /{sessionID}
@@ -47,7 +47,7 @@ func (h *StreamHandler) RegisterRoutes(r chi.Router) {
 			r.Get("/readiness", h.GetSessionReadiness)
 			r.Get("/cast", h.ListSessionCast)
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.RequireRole("owner", "admin"))
+				r.Use(middleware.RequireRole("owner", "admin", "operator"))
 				r.Patch("/", h.UpdateSession)
 				r.Post("/duplicate", h.DuplicateSession)
 				r.Put("/cast", h.ReplaceSessionCast)

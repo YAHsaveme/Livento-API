@@ -8,7 +8,7 @@ container="livento-m6-verify-$(openssl rand -hex 6)"
 password=$(openssl rand -hex 24)
 image="${LIVENTO_M6_POSTGRES_IMAGE:-postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54}"
 log=$(mktemp)
-cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; rm -f "$log"; }
+cleanup() { docker rm -fv "$container" >/dev/null 2>&1 || true; rm -f "$log"; }
 trap cleanup EXIT
 docker run -d --name "$container" -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=livento_m6_verify -p 127.0.0.1::5432 "$image" >/dev/null
 ready=false

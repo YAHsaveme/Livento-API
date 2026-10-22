@@ -9,8 +9,9 @@ import (
 )
 
 type fakeAIHostRepo struct {
-	hosts   map[string]*domain.AIHost
-	configs map[string]*domain.AIHostConfig
+	hosts             map[string]*domain.AIHost
+	configs           map[string]*domain.AIHostConfig
+	selectableAvatars map[string]string
 
 	createHostErr   error
 	updateHostErr   error
@@ -72,6 +73,11 @@ func (r *fakeAIHostRepo) CreateConfig(_ context.Context, config *domain.AIHostCo
 	config.Version = len(r.configs) + 1
 	r.configs[config.ID] = config
 	return nil
+}
+
+func (r *fakeAIHostRepo) AvatarCatalogSelectable(_ context.Context, _, avatarCatalogID string) (string, bool, error) {
+	voice, ok := r.selectableAvatars[avatarCatalogID]
+	return voice, ok, nil
 }
 
 func (r *fakeAIHostRepo) GetConfigByID(_ context.Context, id string) (*domain.AIHostConfig, error) {
@@ -187,10 +193,46 @@ func TestAIHostCRUDValidationAndTenantIsolation(t *testing.T) {
 	}
 }
 
+func TestCreateConfigVersionAvatarPin(t *testing.T) {
+	const picked = "11111111-1111-4111-8111-111111111111"
+	const retired = "22222222-2222-4222-8222-222222222222"
+	repo, uc, host := aiHostFixture(t)
+	repo.selectableAvatars = map[string]string{picked: "Hai Dang"}
+	ctx := context.Background()
+	pin := func(v string) *string { return &v }
+
+	if _, err := uc.CreateConfigVersion(ctx, "tenant-1", host.ID, "user-1", validMediaProfile(), validPromptConfig(), pin(retired)); !errors.Is(err, ErrAvatarNotSelectable) {
+		t.Fatalf("an avatar the tenant cannot pick must be refused, err = %v", err)
+	}
+	if _, err := uc.CreateConfigVersion(ctx, "tenant-1", host.ID, "user-1", validMediaProfile(), validPromptConfig(), pin("not-a-uuid")); !errors.Is(err, ErrAvatarNotSelectable) {
+		t.Fatalf("a malformed id must be refused, err = %v", err)
+	}
+	config, err := uc.CreateConfigVersion(ctx, "tenant-1", host.ID, "user-1", validMediaProfile(), validPromptConfig(), pin(picked))
+	if err != nil || config.AvatarCatalogID != picked {
+		t.Fatalf("pinned config = %#v err = %v", config, err)
+	}
+	if config.MediaProfile.VoiceID != "Hai Dang" {
+		t.Fatalf("a fresh pick must re-suggest the avatar voice, got %q", config.MediaProfile.VoiceID)
+	}
+	config.Status = domain.ConfigStatusActive
+
+	// the avatar is retired later: a new version without a choice keeps the pin and is not re-validated
+	repo.selectableAvatars = nil
+	next, err := uc.CreateConfigVersion(ctx, "tenant-1", host.ID, "user-1", validMediaProfile(), validPromptConfig(), nil)
+	if err != nil || next.AvatarCatalogID != picked {
+		t.Fatalf("a new version must keep the active pin, got %#v err = %v", next, err)
+	}
+	// an explicit empty string clears it
+	cleared, err := uc.CreateConfigVersion(ctx, "tenant-1", host.ID, "user-1", validMediaProfile(), validPromptConfig(), pin(" "))
+	if err != nil || cleared.AvatarCatalogID != "" {
+		t.Fatalf("an empty pick must clear the pin, got %#v err = %v", cleared, err)
+	}
+}
+
 func TestCreateConfigVersionValidatesProfileAndCreatesDraft(t *testing.T) {
 	_, uc, host := aiHostFixture(t)
 
-	config, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", validMediaProfile(), validPromptConfig())
+	config, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", validMediaProfile(), validPromptConfig(), nil)
 	if err != nil {
 		t.Fatalf("CreateConfigVersion() error = %v", err)
 	}
@@ -200,31 +242,31 @@ func TestCreateConfigVersionValidatesProfileAndCreatesDraft(t *testing.T) {
 
 	invalidMedia := validMediaProfile()
 	invalidMedia.Resolution = "8k"
-	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", invalidMedia, validPromptConfig()); err == nil {
+	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", invalidMedia, validPromptConfig(), nil); err == nil {
 		t.Fatal("CreateConfigVersion() should reject invalid resolution")
 	}
 
 	invalidMedia = validMediaProfile()
 	invalidMedia.FrameCount = 0
-	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", invalidMedia, validPromptConfig()); err == nil {
+	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", invalidMedia, validPromptConfig(), nil); err == nil {
 		t.Fatal("CreateConfigVersion() should reject invalid frame count")
 	}
 
 	invalidMedia = validMediaProfile()
 	invalidMedia.AudioSettings.VolumeLevel = 101
-	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", invalidMedia, validPromptConfig()); err == nil {
+	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", invalidMedia, validPromptConfig(), nil); err == nil {
 		t.Fatal("CreateConfigVersion() should reject invalid audio volume")
 	}
 
 	invalidPrompt := validPromptConfig()
 	invalidPrompt.MaxDurationSec = 601
-	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", validMediaProfile(), invalidPrompt); err == nil {
+	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", validMediaProfile(), invalidPrompt, nil); err == nil {
 		t.Fatal("CreateConfigVersion() should reject invalid duration")
 	}
 
 	invalidPrompt = validPromptConfig()
 	invalidPrompt.SystemPrompt = ""
-	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", validMediaProfile(), invalidPrompt); err == nil {
+	if _, err := uc.CreateConfigVersion(context.Background(), "tenant-1", host.ID, "user-1", validMediaProfile(), invalidPrompt, nil); err == nil {
 		t.Fatal("CreateConfigVersion() should reject missing system prompt")
 	}
 }

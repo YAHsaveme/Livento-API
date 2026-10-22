@@ -10,7 +10,7 @@ container="livento-m5-verify-$(openssl rand -hex 6)"
 password=$(openssl rand -hex 24)
 image="${LIVENTO_M5_POSTGRES_IMAGE:-postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54}"
 log=$(mktemp)
-cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; rm -f "$log"; }
+cleanup() { docker rm -fv "$container" >/dev/null 2>&1 || true; rm -f "$log"; }
 trap cleanup EXIT
 docker run -d --name "$container" -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=livento_m5_verify -p 127.0.0.1::5432 "$image" >/dev/null
 ready=false
@@ -25,12 +25,18 @@ for migration in migrations/*.up.sql; do
   psqlq -d livento_m5_verify < "$migration"
 done
 # 000059 must survive a down/up cycle (development rollback path) and stay additive.
+# 000075 (platform admin) puts a view and a policy on email_outbox, so it is rolled back first and re-applied last.
+psqlq -d livento_m5_verify < migrations/000075_platform_admin_latest_operations.down.sql
 psqlq -d livento_m5_verify < migrations/000059_email_outbox.down.sql
 psqlq -d livento_m5_verify < migrations/000059_email_outbox.up.sql
+psqlq -d livento_m5_verify < migrations/000075_platform_admin_latest_operations.up.sql
+# Restoring the email table drops its trigger: reapply the additive inbox producer.
+psqlq -d livento_m5_verify < migrations/000085_operational_notification_inbox.up.sql
 export LIVENTO_M5_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_m5_verify?sslmode=disable"
 # The settlement suite shares the database and must keep passing: the real queue writer now sits behind
 # the same port it exercises.
 export LIVENTO_M3_TEST_DATABASE_URL="$LIVENTO_M5_TEST_DATABASE_URL"
+export LIVENTO_INBOX_TEST_DATABASE_URL="$LIVENTO_M5_TEST_DATABASE_URL"
 # The whole repository package: the M5 queue suite (TestPostgres...) AND the M3 settlement suite, which now also proves
 # that a top-up settles credit without touching the subscription.
 (cd cmd/customer-service && go test -race -count=1 -v ./internal/repository) | tee "$log"
@@ -44,6 +50,10 @@ for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwo
   TestSettlementHappensOncePerOrderWhateverTheEventKey TestSettlementExtendsOrRestartsTheSubscriptionByItsState; do
   grep -q "^--- PASS: $t " "$log"
 done
+# Inbox is also exercised with the restored email producer, never exempted from no-SKIP.
+for t in TestOperationalInboxRestoresWarningAfterRoleRestored TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
+  grep -q "^--- PASS: $t " "$log"
+done
 # M5 part 2a: usage-service queues low / exhausted credit notices inside settlement (savepoint, once per day).
 (cd cmd/usage-service && go test -race -count=1 -v -run 'TestPostgresBalanceNotice|TestPostgresGoLiveCheck' ./internal/repository) | tee -a "$log"
 for t in TestPostgresBalanceNoticeLowThenExhaustedOncePerDay TestPostgresBalanceNoticeNeverPoisonsTheSettlementTransaction \
@@ -51,5 +61,6 @@ for t in TestPostgresBalanceNoticeLowThenExhaustedOncePerDay TestPostgresBalance
   TestPostgresGoLiveCheckMatchesTheLeaseAvailability; do
   grep -q "^--- PASS: $t " "$log"
 done
-if grep -q -- '--- SKIP:' "$log"; then echo 'M5 proof must not skip tests' >&2; exit 1; fi
+# TestM4SupportPostgres* and TestTask3ProfileRepositoryPostgres* need the 028 database and is proven by test-platform-admin-postgres.sh.
+if grep -- '--- SKIP:' "$log" | grep -qvE 'TestM4SupportPostgres|TestTask3ProfileRepositoryPostgres'; then echo 'M5 proof must not skip tests' >&2; exit 1; fi
 echo 'PASS: real PostgreSQL email outbox - idempotent enqueue, SKIP LOCKED claim, lease recovery, stale-worker fence, cancellation, retention, tenant-scoped recipients, transactional write'

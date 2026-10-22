@@ -1,0 +1,63 @@
+# LOCAL load-test stack (M7.5). Private network, NO published ports, fake secrets, no real provider.
+# Services: Postgres 16 + stream-service + ai-host-service + usage-service. No Kafka/Redis/Runtime/LiveKit (see run.sh header).
+# Binaries come from ./bin (GOOS=linux static builds of cmd/*), run in a tiny alpine image.
+name: ltest
+x-app: &app
+  image: alpine:3.20
+  networks: [ltnet]
+  depends_on:
+    pg: {condition: service_healthy}
+  mem_limit: 1g
+x-env: &env
+  DATABASE_URL: postgres://app:apppw@pg:5432/livento?sslmode=disable
+  APP_ENV: dev
+  JWT_SECRET: loadtest-fake-jwt-secret-not-real-0123456789
+  JWT_ISSUER: livento-auth
+  JWT_AUDIENCE: livento-api
+  LOG_LEVEL: warn
+  OTEL_ENABLED: "false"
+  OTEL_TRACING_ENABLED: "false"
+  API_RATE_LIMIT_REQUESTS: "1000000"
+  RATE_LIMIT_GLOBAL_PER_MINUTE: "100000000"
+  DB_MAX_OPEN_CONNS: "${DB_MAX_OPEN_CONNS:-20}"
+  STREAM_EVENT_PUBLISHING_ENABLED: "false"
+  STREAM_SCHEDULER_ENABLED: "false"
+  AI_WEBHOOK_EVENT_PUBLISHING_ENABLED: "false"
+  USAGE_BILLING_CONSUMER_ENABLED: "false"
+  USAGE_BILLING_PUBLISH_RECORDED_EVENTS: "false"
+  AI_CHAT_CONSUMER_ENABLED: "false"
+  LIVE_CREDIT_ENABLED: "1"
+  LIVE_CREDIT_ENFORCEMENT: "1"
+  LIVE_CREDIT_INTERNAL_SECRET: loadtest-fake-credit-secret-0123456789ab
+  STREAM_SERVICE_WEBHOOK_SECRET: loadtest-fake-webhook-secret-0123456789
+  AI_CONNECTOR_INTERNAL_URL: http://127.0.0.1:9
+  PLATFORM_CONNECTOR_INTERNAL_URL: http://127.0.0.1:9
+  USAGE_SERVICE_URL: http://usage:8008
+  LIVEKIT_HOST: http://127.0.0.1:9
+  LIVEKIT_API_KEY: ltfakekey
+  LIVEKIT_API_SECRET: ltfakesecret-0123456789abcdef-0123456789abcdef
+services:
+  pg:
+    image: postgres:16
+    networks: [ltnet]
+    mem_limit: 2g
+    environment: {POSTGRES_PASSWORD: ltpw, POSTGRES_DB: livento}
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB", "-c", "track_activities=on"]
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U postgres -d livento"], interval: 2s, retries: 30}
+  stream:
+    <<: *app
+    command: ["/bin/app"]
+    volumes: ["./bin/stream-service:/bin/app:ro"]
+    environment: {<<: *env, PORT: "8004"}
+  aihost:
+    <<: *app
+    command: ["/bin/app"]
+    volumes: ["./bin/ai-host-service:/bin/app:ro"]
+    environment: {<<: *env, PORT: "8003"}
+  usage:
+    <<: *app
+    command: ["/bin/app"]
+    volumes: ["./bin/usage-service:/bin/app:ro"]
+    environment: {<<: *env, PORT: "8008"}
+networks:
+  ltnet: {}

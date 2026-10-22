@@ -26,6 +26,7 @@ func normalizeStreamCast(
 	members := make([]domain.StreamCastMember, 0, len(input))
 	seenHosts := make(map[string]struct{}, len(input))
 	seenPositions := make(map[int]struct{}, len(input))
+	seenAvatars := make(map[string]struct{}, len(input))
 	primaryCount := 0
 	for index, raw := range input {
 		hostID := strings.TrimSpace(raw.AIHostID)
@@ -40,6 +41,25 @@ func normalizeStreamCast(
 		}
 		if hostID == "" || configID == "" {
 			return nil, fmt.Errorf("%w: every cast member needs ai_host_id and ai_host_config_id", domain.ErrValidation)
+		}
+		avatarID := strings.TrimSpace(raw.AvatarCatalogID)
+		if avatarID != "" {
+			parsed, err := uuid.Parse(avatarID)
+			if err != nil {
+				return nil, fmt.Errorf("%w: avatar_catalog_id must be a UUID", domain.ErrValidation)
+			}
+			avatarID = parsed.String() // one canonical spelling: PostgreSQL stores upper and lower case as the same uuid
+		}
+		if avatarID != "" {
+			// Two differently named KOLs must not look like the same presenter on stream.
+			if _, exists := seenAvatars[avatarID]; exists {
+				return nil, fmt.Errorf("%w: each KOL in the cast needs a different avatar", domain.ErrValidation)
+			}
+			seenAvatars[avatarID] = struct{}{}
+		}
+		voiceID := strings.TrimSpace(raw.VoiceID)
+		if len(voiceID) > 128 || strings.ContainsFunc(voiceID, func(r rune) bool { return r < 32 || r == 127 }) {
+			return nil, fmt.Errorf("%w: voice_id must be bounded printable text", domain.ErrValidation)
 		}
 		if !role.Valid() {
 			return nil, fmt.Errorf("%w: unsupported cast role %q", domain.ErrValidation, role)
@@ -66,6 +86,8 @@ func normalizeStreamCast(
 			StreamSessionID: session.ID,
 			AIHostID:        hostID,
 			AIHostConfigID:  configID,
+			AvatarCatalogID: avatarID,
+			VoiceID:         voiceID,
 			Role:            role,
 			Position:        raw.Position,
 			CreatedBy:       strings.TrimSpace(actorID),
@@ -89,6 +111,8 @@ func sameStreamCast(current, next []domain.StreamCastMember) bool {
 			if existing.Position == expected.Position &&
 				existing.AIHostID == expected.AIHostID &&
 				existing.AIHostConfigID == expected.AIHostConfigID &&
+				existing.AvatarCatalogID == expected.AvatarCatalogID &&
+				existing.VoiceID == expected.VoiceID &&
 				existing.Role == expected.Role {
 				matched = true
 				break

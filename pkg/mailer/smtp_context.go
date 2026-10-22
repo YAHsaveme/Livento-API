@@ -61,6 +61,9 @@ func (m *smtpMailer) SendEmailContext(ctx context.Context, to []string, subject 
 	if err != nil {
 		return errors.New("failed to send email: invalid sender address")
 	}
+	if _, err := m.replyToAddress(); err != nil {
+		return fmt.Errorf("failed to send email: %w", err)
+	}
 	plain, _ := ctx.Value(plainTextKey{}).(string)
 	msg := m.multipartMessage(to, subject, body, plain)
 	if id, _ := ctx.Value(messageIDKey{}).(string); id != "" {
@@ -78,6 +81,13 @@ func (m *smtpMailer) SendEmailContext(ctx context.Context, to []string, subject 
 	if err := m.transmit(ctx, deadline, from.Address, to, msg); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr // the connection was closed because the context ended: report that, not "use of closed connection"
+		}
+		// The connection deadline is the context deadline, so a network timeout can surface a moment before ctx.Err()
+		// does; either way the send ran out of time and the caller is told that. Without a context deadline the
+		// default send timeout applies and the real network error is kept.
+		var netErr net.Error
+		if ok && errors.As(err, &netErr) && netErr.Timeout() {
+			return fmt.Errorf("failed to send email: %w", context.DeadlineExceeded)
 		}
 		return fmt.Errorf("failed to send email: %w", err)
 	}

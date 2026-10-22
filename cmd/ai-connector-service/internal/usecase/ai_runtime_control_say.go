@@ -453,6 +453,7 @@ func (u *aiRuntimeControlUsecase) releaseRuntimeBudget(ctx context.Context, tena
 }
 
 type runtimeMemberStartSpec struct {
-	Cast   domain.AIRuntimeCastMember
-	Avatar *domain.AIRuntimeAvatar
+	Cast          domain.AIRuntimeCastMember
+	Avatar        *domain.AIRuntimeAvatar
+	AvatarCatalog *domain.AvatarCatalog
 }

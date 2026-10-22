@@ -16,7 +16,7 @@ func TestCDPublishesImmutableAttestedReleaseManifest(t *testing.T) {
 		"id: build",
 		"provenance: mode=max",
 		"sbom: true",
-		"uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4",
+		"uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4",
 		"subject-digest: ${{ steps.build.outputs.digest }}",
 		"printf '%s@%s\\n'",
 		"Assemble Immutable Release Manifest",
@@ -80,8 +80,8 @@ func TestProductionDockerfilesPinSupportedBaseImagesByDigest(t *testing.T) {
 
 	for _, required := range []string{
 		"docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e",
-		"golang:1.26.7-alpine3.24@sha256:28d89ee9cc0ff9fec75c82ca201e6bf7fdf9a679d4b7b24dfa04f2bb766bb468",
-		"alpine:3.24.1@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b",
+		"golang:1.26.8-alpine3.24@sha256:8ac98ca534ac3f51e1f420a1dd2c15e74c75cfa0f23f3ad27eb5d7236c349a0c",
+		"alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6",
 	} {
 		if !strings.Contains(serviceDockerfile, required) {
 			t.Errorf("service Dockerfile is missing pinned supported base %q", required)

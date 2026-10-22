@@ -14,6 +14,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
+	"github.com/livento/livento/cmd/auth-service/internal/accountstate"
 	deliveryhttp "github.com/livento/livento/cmd/auth-service/internal/delivery/http"
 	"github.com/livento/livento/cmd/auth-service/internal/repository"
 	"github.com/livento/livento/cmd/auth-service/internal/usecase"
@@ -89,7 +90,8 @@ func main() {
 	}
 
 	smtpCfg := config.LoadSMTPConfig()
-	mailerSvc := mailer.NewSMTPMailer(smtpCfg.Host, smtpCfg.Port, smtpCfg.Username, smtpCfg.Password, smtpCfg.Sender)
+	mailerSvc := mailer.NewSMTPMailer(smtpCfg.Host, smtpCfg.Port, smtpCfg.Username, smtpCfg.Password, smtpCfg.Sender,
+		mailer.WithReplyTo(smtpCfg.ReplyTo))
 
 	authUsecase := usecase.NewAuthUsecase(authRepo, tokenRepo, jwtCfg, oauth2Cfg, mailerSvc)
 
@@ -117,6 +119,7 @@ func main() {
 	})
 
 	// Mount auth routes (with their specific local middleware) under /auth or root
+	accountstate.Register(r, dbPool)
 	// Since NewAuthHandler registers directly on the given router, we can wrap it in a group if needed
 	// For now, it registers on root
 	deliveryhttp.NewAuthHandler(
@@ -127,6 +130,7 @@ func main() {
 		// APP_ENV=production (which forces DB/Redis/Kafka TLS) can still mark its cookies Secure.
 		deliveryhttp.WithSecureCookies(config.GetEnvBool("AUTH_COOKIE_SECURE", httpCfg.AppEnv == "production")),
 		deliveryhttp.WithRefreshCookieTTL(jwtCfg.RefreshTTL),
+		deliveryhttp.WithWebBaseURL(config.GetEnv("AUTH_WEB_BASE_URL", "")),
 	)
 
 	addr := fmt.Sprintf(":%s", serverCfg.Port)

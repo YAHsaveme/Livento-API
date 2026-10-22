@@ -2,14 +2,26 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/middleware"
 )
+
+type avatarCatalogReadStub struct {
+	tenantID string
+	rows     []domain.AvatarCatalogPublic
+}
+
+func (s *avatarCatalogReadStub) ListVisible(_ context.Context, tenantID string) ([]domain.AvatarCatalogPublic, error) {
+	s.tenantID = tenantID
+	return s.rows, nil
+}
 
 func TestAIRuntimeHandlerRegistersDirectorCatalogRoutes(t *testing.T) {
 	router := chi.NewRouter()
@@ -24,6 +36,7 @@ func TestAIRuntimeHandlerRegistersDirectorCatalogRoutes(t *testing.T) {
 	}
 
 	for _, route := range []string{
+		"GET /avatar-catalog",
 		"POST /sessions/{sessionID}/attach",
 		"POST /sessions/{sessionID}/plan/create",
 		"POST /sessions/{sessionID}/catalog/prepare",
@@ -48,6 +61,35 @@ func TestAIRuntimeHandlerRegistersDirectorCatalogRoutes(t *testing.T) {
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("catalog prepare without owner/admin role returned %d, want 403", recorder.Code)
+	}
+}
+
+func TestAvatarCatalogRouteListsRowsForWorkspace(t *testing.T) {
+	stub := &avatarCatalogReadStub{rows: []domain.AvatarCatalogPublic{{Slug: "nhat-anh", SuggestedVoiceID: "Hải Đăng", Eligible: true}}}
+	handler := NewAIRuntimeHandler(nil, nil)
+	handler.SetAvatarCatalog(stub)
+	router := chi.NewRouter()
+	router.Route("/workspaces/{tenantID}/ai-runtime", func(r chi.Router) { handler.RegisterRoutes(r) })
+	ctx := context.WithValue(context.Background(), middleware.UserIDKey, "user-1")
+	request := httptest.NewRequest(http.MethodGet, "/workspaces/tenant-1/ai-runtime/avatar-catalog", nil).WithContext(ctx)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || stub.tenantID != "tenant-1" {
+		t.Fatalf("status=%d tenant=%q body=%s", recorder.Code, stub.tenantID, recorder.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			Avatars []domain.AvatarCatalogPublic `json:"avatars"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(recorder.Body.String(), "provider_ref") || strings.Contains(recorder.Body.String(), "agent_") {
+		t.Fatalf("response leaks provider internals: %s", recorder.Body.String())
+	}
+	if len(payload.Data.Avatars) != 1 || payload.Data.Avatars[0].Slug != "nhat-anh" {
+		t.Fatalf("response=%s", recorder.Body.String())
 	}
 }
 

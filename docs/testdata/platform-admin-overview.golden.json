@@ -1,0 +1,130 @@
+{
+  "window": {
+    "from": "1995-01-01T00:00:00Z",
+    "to": "1995-03-02T00:00:00Z"
+  },
+  "registered_users": 1,
+  "new_users": 1,
+  "total_workspaces": 1,
+  "new_workspaces": 1,
+  "active_users": 1,
+  "inactive_users": 0,
+  "customers_with_workspace": 1,
+  "customers_with_phone": 0,
+  "survey_email_eligible": 0,
+  "survey_phone_eligible": 0,
+  "signup_series": [
+    {
+      "at": "1995-01-01T00:00:00+07:00",
+      "users": 1
+    }
+  ],
+  "bucket": "day",
+  "time_zone": "Asia/Ho_Chi_Minh",
+  "observed_at": "1995-03-02T00:00:00Z",
+  "account_state_semantics": "current_account_flags_not_product_activity_or_historical_account_state",
+  "signup_payment_funnel": {
+    "id": "signup_to_first_paid_30d",
+    "availability": "available",
+    "reason": "recorded_signup_to_first_valid_payment_mature_user_cohort_not_marketing_or_trial_conversion",
+    "window": {
+      "from": "1995-01-01T00:00:00Z",
+      "to": "1995-03-02T00:00:00Z"
+    },
+    "observed_at": "1995-03-02T00:00:00Z",
+    "bucket": "day",
+    "time_zone": "Asia/Ho_Chi_Minh",
+    "identity": "canonical_user_id_not_website_session_or_workspace",
+    "conversion_window_seconds": 2592000,
+    "followup_policy": "only_signups_with_complete_30_day_followup_before_window_end_in_denominator",
+    "steps": [
+      {
+        "id": "signup",
+        "count": 1,
+        "conversion_rate": {
+          "availability": "available",
+          "reason": "eligible_mature_cohort_entry",
+          "value": 100,
+          "numerator": 1,
+          "denominator": 1
+        },
+        "source": "platform_admin_customers_v1.signup_at",
+        "population": "canonical_user_id",
+        "availability": "available",
+        "drop_off": {
+          "availability": "unknown",
+          "reason": "cohort_entry_has_no_previous_stage",
+          "value": null,
+          "numerator": null,
+          "denominator": null
+        }
+      },
+      {
+        "id": "first_paid",
+        "count": 1,
+        "conversion_rate": {
+          "availability": "available",
+          "reason": "converted_users_over_mature_signup_users",
+          "value": 100,
+          "numerator": 1,
+          "denominator": 1
+        },
+        "source": "platform_admin_revenue_v1+paidEvidence",
+        "population": "canonical_user_id",
+        "availability": "available",
+        "drop_off": {
+          "availability": "available",
+          "reason": "nonconverting_mature_users_over_mature_signup_users",
+          "value": 0,
+          "numerator": 0,
+          "denominator": 1
+        }
+      }
+    ],
+    "overall_conversion": {
+      "availability": "available",
+      "reason": "converted_users_over_mature_signup_users",
+      "value": 100,
+      "numerator": 1,
+      "denominator": 1
+    },
+    "drop_off_count": {
+      "availability": "available",
+      "reason": "mature_signups_without_valid_first_payment_within_30_days",
+      "value": 0
+    },
+    "drop_off_rate": {
+      "availability": "available",
+      "reason": "nonconverting_mature_users_over_mature_signup_users",
+      "value": 0,
+      "numerator": 0,
+      "denominator": 1
+    },
+    "largest_drop_off": null,
+    "maturing_signups": {
+      "availability": "available",
+      "reason": "excluded_signups_with_less_than_30_days_followup",
+      "value": 0
+    },
+    "p50_time_to_convert_seconds": {
+      "availability": "available",
+      "reason": "median_seconds_signup_to_first_valid_payment_for_mature_converters",
+      "value": 86400
+    },
+    "series": [
+      {
+        "at": "1995-01-01T00:00:00+07:00",
+        "eligible_signups": 1,
+        "converted": 1,
+        "maturing_signups": 0,
+        "conversion_rate": {
+          "availability": "available",
+          "reason": "converted_users_over_mature_signup_users",
+          "value": 100,
+          "numerator": 1,
+          "denominator": 1
+        }
+      }
+    ]
+  }
+}

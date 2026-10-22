@@ -34,27 +34,51 @@ type smtpMailer struct {
 	username string
 	password string
 	sender   string
+	replyTo  string
+}
+
+// SMTPMailerOption configures an SMTP mailer.
+type SMTPMailerOption func(*smtpMailer)
+
+// WithReplyTo adds a Reply-To header to messages sent by the mailer. The address is validated before
+// every send so an invalid or header-injection value is never written to a message.
+func WithReplyTo(address string) SMTPMailerOption {
+	return func(m *smtpMailer) {
+		m.replyTo = address
+	}
 }
 
 // NewSMTPMailer creates a new Mailer that uses SMTP. The concrete value also satisfies ContextMailer,
 // so a caller that needs a deadline can keep the result as one; callers that only send inline are
 // unaffected.
-func NewSMTPMailer(host string, port int, username, password, sender string) ContextMailer {
-	return &smtpMailer{
+func NewSMTPMailer(host string, port int, username, password, sender string, options ...SMTPMailerOption) ContextMailer {
+	m := &smtpMailer{
 		host:     host,
 		port:     port,
 		username: username,
 		password: password,
 		sender:   sender,
 	}
+	for _, option := range options {
+		if option != nil {
+			option(m)
+		}
+	}
+	return m
 }
 
 func (m *smtpMailer) SendEmail(to []string, subject string, body string) error {
+	if _, err := m.replyToAddress(); err != nil {
+		return fmt.Errorf("failed to send email: %w", err)
+	}
 	return m.deliver(m.message(to, subject, body))
 }
 
 // SendEmailMultipart sends the HTML body with its plain-text alternative.
 func (m *smtpMailer) SendEmailMultipart(to []string, subject, html, text string) error {
+	if _, err := m.replyToAddress(); err != nil {
+		return fmt.Errorf("failed to send email: %w", err)
+	}
 	return m.deliver(m.multipartMessage(to, subject, html, text))
 }
 
@@ -66,6 +90,7 @@ func (m *smtpMailer) multipartMessage(to []string, subject, html, text string) *
 	}
 	msg := gomail.NewMessage()
 	m.setFrom(msg)
+	m.setReplyTo(msg)
 	msg.SetHeader("To", to...)
 	msg.SetHeader("Subject", subject)
 	msg.SetBody("text/plain", text)
@@ -76,6 +101,7 @@ func (m *smtpMailer) multipartMessage(to []string, subject, html, text string) *
 func (m *smtpMailer) message(to []string, subject string, body string) *gomail.Message {
 	msg := gomail.NewMessage()
 	m.setFrom(msg)
+	m.setReplyTo(msg)
 	msg.SetHeader("To", to...)
 	msg.SetHeader("Subject", subject)
 	msg.SetBody("text/html", body)
@@ -91,6 +117,26 @@ func (m *smtpMailer) setFrom(msg *gomail.Message) {
 		return
 	}
 	msg.SetHeader("From", m.sender)
+}
+
+func (m *smtpMailer) setReplyTo(msg *gomail.Message) {
+	if replyTo, err := m.replyToAddress(); err == nil && replyTo != "" {
+		msg.SetHeader("Reply-To", replyTo)
+	}
+}
+
+func (m *smtpMailer) replyToAddress() (string, error) {
+	if m.replyTo == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(m.replyTo, "\r\n") {
+		return "", fmt.Errorf("invalid reply-to address")
+	}
+	parsed, err := mail.ParseAddress(m.replyTo)
+	if err != nil || parsed.Address != m.replyTo {
+		return "", fmt.Errorf("invalid reply-to address")
+	}
+	return parsed.Address, nil
 }
 
 func (m *smtpMailer) deliver(msg *gomail.Message) error {

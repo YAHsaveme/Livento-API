@@ -245,6 +245,9 @@ func (u *streamUsecase) DuplicateSession(ctx context.Context, tenantID, sourceSe
 	}
 
 	metadata := cloneMetadata(source.Metadata)
+	if metadata == nil { // a source created without metadata has none to copy
+		metadata = make(map[string]any, 2)
+	}
 	for _, unsafeKey := range []string{
 		"broadcast_destination_ids", "destination_ids", "studio_setup_completed",
 		"external_session_id", "egress_id", "egress_ids", "live_started_at",
@@ -281,6 +284,7 @@ func (u *streamUsecase) DuplicateSession(ctx context.Context, tenantID, sourceSe
 	for _, member := range source.Cast {
 		castInput = append(castInput, domain.StreamCastMemberInput{
 			AIHostID: member.AIHostID, AIHostConfigID: member.AIHostConfigID,
+			AvatarCatalogID: member.AvatarCatalogID, VoiceID: member.VoiceID,
 			Role: member.Role, Position: member.Position,
 		})
 	}
@@ -323,18 +327,22 @@ func hashDuplicateSession(sourceSessionID, title string) string {
 
 func hashCreateSession(session *domain.StreamSession) (string, error) {
 	type hashCastMember struct {
-		AIHostID       string                `json:"ai_host_id"`
-		AIHostConfigID string                `json:"ai_host_config_id"`
-		Role           domain.StreamCastRole `json:"role"`
-		Position       int                   `json:"position"`
+		AIHostID        string                `json:"ai_host_id"`
+		AIHostConfigID  string                `json:"ai_host_config_id"`
+		AvatarCatalogID string                `json:"avatar_catalog_id,omitempty"`
+		VoiceID         string                `json:"voice_id,omitempty"`
+		Role            domain.StreamCastRole `json:"role"`
+		Position        int                   `json:"position"`
 	}
 	cast := make([]hashCastMember, 0, len(session.Cast))
 	for _, member := range session.Cast {
 		cast = append(cast, hashCastMember{
-			AIHostID:       member.AIHostID,
-			AIHostConfigID: member.AIHostConfigID,
-			Role:           member.Role,
-			Position:       member.Position,
+			AIHostID:        member.AIHostID,
+			AIHostConfigID:  member.AIHostConfigID,
+			AvatarCatalogID: member.AvatarCatalogID,
+			VoiceID:         member.VoiceID,
+			Role:            member.Role,
+			Position:        member.Position,
 		})
 	}
 	payload := struct {

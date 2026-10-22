@@ -21,8 +21,8 @@ func NewPostgresAuthRepo(db *pgxpool.Pool) domain.UserRepository {
 
 func (r *postgresAuthRepo) CreateUser(ctx context.Context, user *domain.User) error {
 	query := `
-		INSERT INTO users (email, password_hash, google_id, full_name, is_active, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		INSERT INTO users (email, password_hash, google_id, full_name, is_active, created_at, updated_at, email_verified_at, legal_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		RETURNING id`
 
 	now := time.Now().UTC()
@@ -35,16 +35,29 @@ func (r *postgresAuthRepo) CreateUser(ctx context.Context, user *domain.User) er
 		passwordHash = &user.PasswordHash
 	}
 
-	err := r.db.QueryRow(ctx, query,
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, query,
 		user.Email, passwordHash, user.GoogleID, user.FullName, user.IsActive,
-		user.CreatedAt, user.UpdatedAt,
+		user.CreatedAt, user.UpdatedAt, user.EmailVerifiedAt, user.LegalVersion,
 	).Scan(&user.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	if user.LegalVersion != "" {
+		if _, err = tx.Exec(ctx, `INSERT INTO account_legal_consents(user_id,version) VALUES($1,$2)`, user.ID, user.LegalVersion); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *postgresAuthRepo) GetUserByEmail(ctx context.Context, email string) (*domain.User, error) {
 	query := `
-		SELECT id, email, password_hash, google_id, full_name, is_active, created_at, updated_at
+		SELECT id, email, password_hash, google_id, full_name, is_active, created_at, updated_at, email_verified_at, legal_version
 		FROM users
 		WHERE email = $1`
 
@@ -53,7 +66,7 @@ func (r *postgresAuthRepo) GetUserByEmail(ctx context.Context, email string) (*d
 	err := r.db.QueryRow(ctx, query, email).Scan(
 		&user.ID, &user.Email, &passwordHash, &user.GoogleID,
 		&user.FullName, &user.IsActive,
-		&user.CreatedAt, &user.UpdatedAt,
+		&user.CreatedAt, &user.UpdatedAt, &user.EmailVerifiedAt, &user.LegalVersion,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -69,7 +82,7 @@ func (r *postgresAuthRepo) GetUserByEmail(ctx context.Context, email string) (*d
 
 func (r *postgresAuthRepo) GetUserByGoogleID(ctx context.Context, googleID string) (*domain.User, error) {
 	query := `
-		SELECT id, email, password_hash, google_id, full_name, is_active, created_at, updated_at
+		SELECT id, email, password_hash, google_id, full_name, is_active, created_at, updated_at, email_verified_at, legal_version
 		FROM users
 		WHERE google_id = $1`
 
@@ -78,7 +91,7 @@ func (r *postgresAuthRepo) GetUserByGoogleID(ctx context.Context, googleID strin
 	err := r.db.QueryRow(ctx, query, googleID).Scan(
 		&user.ID, &user.Email, &passwordHash, &user.GoogleID,
 		&user.FullName, &user.IsActive,
-		&user.CreatedAt, &user.UpdatedAt,
+		&user.CreatedAt, &user.UpdatedAt, &user.EmailVerifiedAt, &user.LegalVersion,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -94,7 +107,7 @@ func (r *postgresAuthRepo) GetUserByGoogleID(ctx context.Context, googleID strin
 
 func (r *postgresAuthRepo) GetUserByID(ctx context.Context, id string) (*domain.User, error) {
 	query := `
-		SELECT id, email, password_hash, google_id, full_name, is_active, created_at, updated_at
+		SELECT id, email, password_hash, google_id, full_name, is_active, created_at, updated_at, email_verified_at, legal_version
 		FROM users
 		WHERE id = $1`
 
@@ -103,7 +116,7 @@ func (r *postgresAuthRepo) GetUserByID(ctx context.Context, id string) (*domain.
 	err := r.db.QueryRow(ctx, query, id).Scan(
 		&user.ID, &user.Email, &passwordHash, &user.GoogleID,
 		&user.FullName, &user.IsActive,
-		&user.CreatedAt, &user.UpdatedAt,
+		&user.CreatedAt, &user.UpdatedAt, &user.EmailVerifiedAt, &user.LegalVersion,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

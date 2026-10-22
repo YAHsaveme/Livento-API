@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,29 @@ import (
 	"github.com/livento/livento/pkg/middleware"
 )
 
+func gatewayUpstreamHost(goos string) string {
+	if goos == "linux" {
+		return "127.0.0.1"
+	}
+	return "host.docker.internal"
+}
+
+func gatewayDockerNetworkArgs(goos string, hostPort int) (args []string, rewriteListen bool) {
+	if goos == "linux" {
+		return []string{"--network", "host"}, true
+	}
+	return []string{"--add-host", "host.docker.internal:host-gateway", "-p", fmt.Sprintf("127.0.0.1:%d:8080", hostPort)}, false
+}
+func TestGatewayDockerNetworkPlan(t *testing.T) {
+	desktopArgs, desktopRewrite := gatewayDockerNetworkArgs("windows", 38192)
+	if gatewayUpstreamHost("windows") != "host.docker.internal" || desktopRewrite || !strings.Contains(strings.Join(desktopArgs, " "), "-p 127.0.0.1:38192:8080") {
+		t.Fatalf("Docker Desktop plan invalid: host=%s args=%v rewrite=%v", gatewayUpstreamHost("windows"), desktopArgs, desktopRewrite)
+	}
+	linuxArgs, linuxRewrite := gatewayDockerNetworkArgs("linux", 38192)
+	if gatewayUpstreamHost("linux") != "127.0.0.1" || !linuxRewrite || strings.Join(linuxArgs, " ") != "--network host" {
+		t.Fatalf("native Linux plan invalid: host=%s args=%v rewrite=%v", gatewayUpstreamHost("linux"), linuxArgs, linuxRewrite)
+	}
+}
 func TestPlatformAdminGateway(t *testing.T) {
 	if os.Getenv("LIVENTO_028_GATEWAY_TEST") != "1" {
 		t.Skip("run scripts/test-platform-admin-postgres.sh for mandatory Docker gateway proof")
@@ -55,12 +79,17 @@ func TestPlatformAdminGateway(t *testing.T) {
 				t.Fatal(e)
 			}
 			text := string(data)
+			upstreamHost := gatewayUpstreamHost(runtime.GOOS)
 			text = upstreamPattern.ReplaceAllStringFunc(text, func(line string) string {
-				address := strings.TrimPrefix(merchant.URL, "http://")
+				raw := merchant.URL
 				if strings.Contains(line, "platform-admin-service:") {
-					address = strings.TrimPrefix(service.URL, "http://")
+					raw = service.URL
 				}
-				return "server " + address + ";"
+				_, upstreamPort, err := net.SplitHostPort(strings.TrimPrefix(raw, "http://"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return "server " + net.JoinHostPort(upstreamHost, upstreamPort) + ";"
 			})
 			// Keep the exact route precedence/proxy targets but bypass Nginx's
 			// per-IP limiter in this security proof (service subject limit is tested
@@ -75,14 +104,23 @@ func TestPlatformAdminGateway(t *testing.T) {
 			}
 			port := l.Addr().(*net.TCPAddr).Port
 			_ = l.Close()
-			text = strings.ReplaceAll(text, "listen 8080;", fmt.Sprintf("listen %d;", port))
 			dir := t.TempDir()
 			conf := filepath.Join(dir, "nginx.conf")
 			if e := os.WriteFile(conf, []byte(text), 0644); e != nil {
 				t.Fatal(e)
 			}
 			name := "livento-028-gateway-" + uuid.NewString()
-			cmd := exec.Command("docker", "run", "-d", "--name", name, "--network", "host", "-v", conf+":/etc/nginx/nginx.conf:ro", image)
+			networkArgs, rewriteListen := gatewayDockerNetworkArgs(runtime.GOOS, port)
+			if rewriteListen {
+				text = strings.ReplaceAll(text, "listen 8080;", fmt.Sprintf("listen %d;", port))
+				if e := os.WriteFile(conf, []byte(text), 0644); e != nil {
+					t.Fatal(e)
+				}
+			}
+			args := []string{"run", "-d", "--name", name}
+			args = append(args, networkArgs...)
+			args = append(args, "-v", conf+":/etc/nginx/nginx.conf:ro", image)
+			cmd := exec.Command("docker", args...)
 			if output, e := cmd.CombinedOutput(); e != nil {
 				t.Fatalf("gateway container failed: %v %s", e, output)
 			}

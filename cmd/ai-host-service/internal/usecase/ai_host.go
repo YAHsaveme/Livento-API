@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/go-playground/validator/v10"
@@ -13,6 +14,7 @@ import (
 var (
 	ErrAIHostNotFound           = errors.New("ai host not found")
 	ErrAIHostNameRequired       = errors.New("name is required")
+	ErrAvatarNotSelectable      = errors.New("avatar is not available to this workspace")
 	ErrUnauthorizedAIHost       = errors.New("unauthorized: host does not belong to tenant")
 	ErrUnauthorizedConfig       = errors.New("unauthorized: config does not belong to tenant")
 	ErrConfigMismatch           = errors.New("unauthorized or config mismatch")
@@ -98,7 +100,7 @@ func (u *aiHostUsecase) DeleteAIHost(ctx context.Context, tenantID, hostID strin
 	return u.repo.DeleteAIHost(ctx, hostID)
 }
 
-func (u *aiHostUsecase) CreateConfigVersion(ctx context.Context, tenantID, hostID, createdBy string, mediaProfile domain.MediaProfile, promptConfig domain.PromptConfig) (*domain.AIHostConfig, error) {
+func (u *aiHostUsecase) CreateConfigVersion(ctx context.Context, tenantID, hostID, createdBy string, mediaProfile domain.MediaProfile, promptConfig domain.PromptConfig, avatarCatalogID *string) (*domain.AIHostConfig, error) {
 	// 1. Verify Host exists and belongs to tenant
 	host, err := u.repo.GetAIHostByID(ctx, hostID)
 	if err != nil {
@@ -119,17 +121,58 @@ func (u *aiHostUsecase) CreateConfigVersion(ctx context.Context, tenantID, hostI
 		return nil, err
 	}
 
-	// 3. Create Draft Config
+	// 3. Resolve the avatar pin. A new pick must be selectable now; a pin inherited from the active configuration is
+	// kept as is, so a host keeps working if its avatar is later hidden or retired.
+	configs, err := u.repo.GetConfigsByHostID(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	var active *domain.AIHostConfig
+	for _, c := range configs {
+		if c.Status == domain.ConfigStatusActive {
+			active = c
+			break
+		}
+	}
+	pin := ""
+	if active != nil {
+		pin = active.AvatarCatalogID
+	}
+	if avatarCatalogID != nil {
+		pin = strings.TrimSpace(*avatarCatalogID)
+		if pin != "" {
+			if _, err := uuid.Parse(pin); err != nil {
+				return nil, ErrAvatarNotSelectable
+			}
+			suggested, ok, err := u.repo.AvatarCatalogSelectable(ctx, tenantID, pin)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, ErrAvatarNotSelectable
+			}
+			// Picking a different avatar re-suggests its voice, unless the client changed the voice itself in this save.
+			// The voice stays changeable afterwards; it is only never left silently mismatched to a fresh pick.
+			changedPin := active == nil || active.AvatarCatalogID != pin
+			voiceUntouched := active == nil || mediaProfile.VoiceID == active.MediaProfile.VoiceID
+			if changedPin && voiceUntouched && suggested != "" {
+				mediaProfile.VoiceID = suggested
+			}
+		}
+	}
+
+	// 4. Create Draft Config
 	config := &domain.AIHostConfig{
-		ID:           uuid.New().String(),
-		AIHostID:     hostID,
-		TenantID:     tenantID,
-		Status:       domain.ConfigStatusDraft, // ALWAYS draft initially
-		MediaProfile: mediaProfile,
-		PromptConfig: promptConfig,
-		CreatedBy:    createdBy,
-		CreatedAt:    time.Now().UTC(),
-		UpdatedAt:    time.Now().UTC(),
+		ID:              uuid.New().String(),
+		AIHostID:        hostID,
+		TenantID:        tenantID,
+		Status:          domain.ConfigStatusDraft, // ALWAYS draft initially
+		MediaProfile:    mediaProfile,
+		PromptConfig:    promptConfig,
+		AvatarCatalogID: pin,
+		CreatedBy:       createdBy,
+		CreatedAt:       time.Now().UTC(),
+		UpdatedAt:       time.Now().UTC(),
 	}
 
 	err = u.repo.CreateConfig(ctx, config)

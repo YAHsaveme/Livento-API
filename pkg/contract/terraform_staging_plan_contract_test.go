@@ -15,7 +15,7 @@ func TestTerraformStagingPlanWorkflowIsGatedAndPlanOnly(t *testing.T) {
 		`name: staging`,
 		`id-token: write`,
 		`persist-credentials: false`,
-		`aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c`,
+		`aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd`,
 		`hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e`,
 		`terraform_version: 1.15.9`,
 		`allowed-account-ids:`,

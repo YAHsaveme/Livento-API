@@ -1,0 +1,83 @@
+{
+  "account_state_updated_at": "2026-10-16T00:00:00Z",
+  "customer": {
+    "active": true,
+    "auth_provider": {
+      "availability": "unknown",
+      "reason": "reviewed non-secret auth provider producer unavailable"
+    },
+    "consent_updated_at": null,
+    "email_consent": "unknown",
+    "email_masked": "a***@e***.test",
+    "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "last_activity": {
+      "availability": "unknown",
+      "reason": "verified_product_activity_unavailable",
+      "value": null
+    },
+    "last_paid_at": null,
+    "name": "Fixture customer",
+    "phone_consent": "unknown",
+    "phone_masked": null,
+    "phone_verified_at": null,
+    "signup_at": "2026-10-16T00:00:00Z",
+    "subscriptions_has_more": false,
+    "workspaces": [
+      {
+        "business_profile": {
+          "account_kind": "unknown",
+          "operating_scale": "unknown",
+          "organization_kind": "unknown",
+          "provenance": "unknown",
+          "updated_at": null,
+          "version": 0
+        },
+        "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+        "joined_at": "2026-10-16T00:00:00Z",
+        "name": "Fixture workspace",
+        "role": "owner",
+        "subscriptions": []
+      }
+    ],
+    "workspaces_has_more": false
+  },
+  "livestreams": [
+    {
+      "availability": "available",
+      "last_started_at": null,
+      "started_sessions": 0,
+      "tenant_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    }
+  ],
+  "payments": {
+    "availability": "available",
+    "paid_orders": 0,
+    "paid_revenue_vnd": {
+      "availability": "available",
+      "reason": "recorded_source_value",
+      "value": 0
+    },
+    "population": "paying_account_livento_orders_lifetime",
+    "transactions": 0
+  },
+  "population": "registered_person",
+  "support": {
+    "availability": "available",
+    "cases": {
+      "availability": "unknown",
+      "reason": "support_case_workflow_not_available"
+    },
+    "conversations": 0,
+    "feedback": 0,
+    "inquiries": 0
+  },
+  "usage": {
+    "active_in_window": null,
+    "availability": "unknown",
+    "reason": "verified_product_activity_unavailable",
+    "window": {
+      "from": "2026-09-16T01:00:00Z",
+      "to": "2026-10-16T01:00:00Z"
+    }
+  }
+}

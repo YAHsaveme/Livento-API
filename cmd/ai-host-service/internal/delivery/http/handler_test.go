@@ -14,16 +14,17 @@ import (
 )
 
 type fakeAIHostUsecase struct {
-	createHostFn   func(context.Context, string, string, string) (*domain.AIHost, error)
-	getHostFn      func(context.Context, string, string) (*domain.AIHost, error)
-	listHostsFn    func(context.Context, string) ([]*domain.AIHost, error)
-	updateHostFn   func(context.Context, string, string, string, string) (*domain.AIHost, error)
-	deleteHostFn   func(context.Context, string, string) error
-	createConfigFn func(context.Context, string, string, string, domain.MediaProfile, domain.PromptConfig) (*domain.AIHostConfig, error)
-	listConfigsFn  func(context.Context, string, string) ([]*domain.AIHostConfig, error)
-	activeConfigFn func(context.Context, string, string) (*domain.AIHostConfig, error)
-	approveFn      func(context.Context, string, string, string) error
-	activateFn     func(context.Context, string, string, string) error
+	createHostFn        func(context.Context, string, string, string) (*domain.AIHost, error)
+	getHostFn           func(context.Context, string, string) (*domain.AIHost, error)
+	listHostsFn         func(context.Context, string) ([]*domain.AIHost, error)
+	updateHostFn        func(context.Context, string, string, string, string) (*domain.AIHost, error)
+	deleteHostFn        func(context.Context, string, string) error
+	lastAvatarCatalogID *string
+	createConfigFn      func(context.Context, string, string, string, domain.MediaProfile, domain.PromptConfig) (*domain.AIHostConfig, error)
+	listConfigsFn       func(context.Context, string, string) ([]*domain.AIHostConfig, error)
+	activeConfigFn      func(context.Context, string, string) (*domain.AIHostConfig, error)
+	approveFn           func(context.Context, string, string, string) error
+	activateFn          func(context.Context, string, string, string) error
 }
 
 func (f *fakeAIHostUsecase) CreateAIHost(ctx context.Context, tenantID, name, description string) (*domain.AIHost, error) {
@@ -46,7 +47,8 @@ func (f *fakeAIHostUsecase) DeleteAIHost(ctx context.Context, tenantID, hostID s
 	return f.deleteHostFn(ctx, tenantID, hostID)
 }
 
-func (f *fakeAIHostUsecase) CreateConfigVersion(ctx context.Context, tenantID, hostID, createdBy string, mediaProfile domain.MediaProfile, promptConfig domain.PromptConfig) (*domain.AIHostConfig, error) {
+func (f *fakeAIHostUsecase) CreateConfigVersion(ctx context.Context, tenantID, hostID, createdBy string, mediaProfile domain.MediaProfile, promptConfig domain.PromptConfig, avatarCatalogID *string) (*domain.AIHostConfig, error) {
+	f.lastAvatarCatalogID = avatarCatalogID
 	return f.createConfigFn(ctx, tenantID, hostID, createdBy, mediaProfile, promptConfig)
 }
 
@@ -150,6 +152,33 @@ func TestAIHostCRUDHTTP(t *testing.T) {
 		}
 	})
 }
+
+func TestAIHostCreateConfigAvatarCatalogIDTristate(t *testing.T) {
+	const media = `"media_profile":{"style_preset":"cinematic","resolution":"1080p","frame_count":30,"voice_provider":"openai","voice_id":"voice-1"},"prompt_config":{"system_prompt":"hello","max_duration_sec":60}`
+	for name, tc := range map[string]struct {
+		extra string
+		want  *string
+	}{
+		"absent keeps": {"", nil},
+		"empty clears": {`,"avatar_catalog_id":""`, strPtr("")},
+		"value pins":   {`,"avatar_catalog_id":"abc"`, strPtr("abc")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeAIHostUsecase{}
+			router := aiHostRouter(fake)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, request(http.MethodPost, "/workspaces/tenant-1/ai-hosts/host-1/configs", "{"+media+tc.extra+"}"))
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("status = %d; body=%s", rec.Code, rec.Body.String())
+			}
+			if (fake.lastAvatarCatalogID == nil) != (tc.want == nil) || (tc.want != nil && *fake.lastAvatarCatalogID != *tc.want) {
+				t.Fatalf("avatar_catalog_id passed = %v, want %v", fake.lastAvatarCatalogID, tc.want)
+			}
+		})
+	}
+}
+
+func strPtr(v string) *string { return &v }
 
 func TestAIHostConfigHTTP(t *testing.T) {
 	t.Run("create config passes media and prompt", func(t *testing.T) {

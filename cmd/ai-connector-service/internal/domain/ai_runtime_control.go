@@ -69,8 +69,11 @@ type AIRuntimeStreamBinding struct {
 type AIRuntimeCastMember struct {
 	AIHostID       string `json:"ai_host_id"`
 	AIHostConfigID string `json:"ai_host_config_id"`
-	Role           string `json:"role"`
-	Position       int    `json:"position"`
+	// AvatarCatalogID and VoiceID are the per-session choices of the merchant; they win over the host config's pin.
+	AvatarCatalogID string `json:"avatar_catalog_id,omitempty"`
+	VoiceID         string `json:"voice_id,omitempty"`
+	Role            string `json:"role"`
+	Position        int    `json:"position"`
 }
 
 type AIRuntimeSession struct {
@@ -183,6 +186,72 @@ type AIRuntimeAvatarRepository interface {
 	ListRuntimeAvatars(ctx context.Context, tenantID, aiHostID string) ([]*AIRuntimeAvatar, error)
 	UpdateRuntimeAvatar(ctx context.Context, avatar *AIRuntimeAvatar) error
 	DeleteRuntimeAvatar(ctx context.Context, tenantID, avatarID string, deletedAt time.Time) error
+}
+
+// AvatarCatalog is a platform-owned, ready-to-use avatar (or, with OwnerTenantID, one workspace's private avatar). It is
+// not tenant data; a host configuration references it. The voice is not part of it: SuggestedVoiceID is only what the
+// picker preselects, the host keeps its own voice.
+type AvatarCatalog struct {
+	ID               string
+	Slug             string
+	DisplayName      string
+	Gender           string
+	Language         string
+	ThumbnailURL     string
+	Kind             string
+	ProviderRef      string
+	SuggestedVoiceID string
+	SampleLine       string
+	Tier             string
+	Status           string
+	SortOrder        int
+	MinPlanCode      string
+	OwnerTenantID    string
+	// Eligible is filled for the asking tenant: its active plan reaches MinPlanCode (always true without one).
+	Eligible bool
+	// HostVoiceID is the voice stored on the host configuration the row was resolved for (empty when none).
+	HostVoiceID string
+}
+
+// AvatarCatalogPublic is the only shape a merchant client sees: no provider reference, kind, status or plan internals.
+type AvatarCatalogPublic struct {
+	ID               string `json:"id"`
+	Slug             string `json:"slug"`
+	DisplayName      string `json:"display_name"`
+	Gender           string `json:"gender"`
+	Language         string `json:"language"`
+	ThumbnailURL     string `json:"thumbnail_url,omitempty"`
+	SampleLine       string `json:"sample_line"`
+	Tier             string `json:"tier"`
+	SuggestedVoiceID string `json:"suggested_voice_id,omitempty"`
+	Eligible         bool   `json:"eligible"`
+	LockedReason     string `json:"locked_reason,omitempty"`
+}
+
+// Public projects a catalog row for the asking tenant; a row the plan does not reach is returned locked, not hidden.
+func (c *AvatarCatalog) Public() AvatarCatalogPublic {
+	out := AvatarCatalogPublic{
+		ID: c.ID, Slug: c.Slug, DisplayName: c.DisplayName, Gender: c.Gender, Language: c.Language,
+		ThumbnailURL: c.ThumbnailURL, SampleLine: c.SampleLine, Tier: c.Tier,
+		SuggestedVoiceID: c.SuggestedVoiceID, Eligible: c.Eligible,
+	}
+	if !c.Eligible {
+		out.LockedReason = "plan_required"
+	}
+	return out
+}
+
+type AvatarCatalogRepository interface {
+	// GetAvatarCatalogForHostConfig returns the avatar a session member uses (any status: a pinned avatar that is
+	// later retired keeps working) together with the voice stored on the host configuration; nil when none.
+	// castAvatarCatalogID, when set, is the session's own choice and wins over the configuration's pin.
+	GetAvatarCatalogForHostConfig(ctx context.Context, tenantID, aiHostConfigID, castAvatarCatalogID string) (*AvatarCatalog, error)
+	// ListVisibleAvatarCatalog returns the active rows the tenant may see: platform rows and its own private rows.
+	ListVisibleAvatarCatalog(ctx context.Context, tenantID string) ([]*AvatarCatalog, error)
+}
+
+type AvatarCatalogUsecase interface {
+	ListVisible(ctx context.Context, tenantID string) ([]AvatarCatalogPublic, error)
 }
 
 type AIRuntimeProduct struct {

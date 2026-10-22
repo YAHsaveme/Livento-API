@@ -1,21 +1,193 @@
 openapi: 3.0.3
 info:
   title: Livento Platform Administrator Dashboard
-  version: 1.0.0
+  version: 1.5.0
   description: >-
-    Read-only cross-tenant system dashboard for allowlisted platform operators (P0-FB-028).
-    Default off: when LIVENTO_PLATFORM_ADMIN_ENABLED is false every path returns 404.
+    Cross-tenant system dashboard with explicit audited contact reveal for allowlisted platform operators (P0-FB-028).
+    Default off: when LIVENTO_PLATFORM_ADMIN_ENABLED is false every path returns a plain-text 404.
     Uses a dedicated short-lived operator JWT; merchant tokens are rejected with 403.
     Unknown/unsupported metrics are null with a fixed reason, never zero.
+    Every authenticated request is processed in this order: token verification (401/403),
+    per-operator rate limit (30 requests per minute, 429 with Retry-After), active server-side
+    session check (401 when unknown/revoked/expired, 503 PLATFORM_ADMIN_SESSION_UNAVAILABLE when
+    the shared session store cannot prove it), route/method check (404
+    PLATFORM_ADMIN_ROUTE_UNAVAILABLE for any non-GET read or unknown route), route scope check
+    (403 PLATFORM_ADMIN_INSUFFICIENT_SCOPE), query validation (400) and a durable audit row
+    before any read (503 PLATFORM_ADMIN_AUDIT_UNAVAILABLE when it cannot be written).
+    Route scopes are derived server-side from configuration, never from token claims: every
+    allowlisted operator holds analytics:read; contacts:read is granted only to subjects listed
+    in LIVENTO_PLATFORM_ADMIN_CONTACT_SUBJECTS and is required by the contact-bearing routes
+    users, feedback and survey-contacts. V2 operations declare their scope in x-required-scope.
+    Authoring settings and credit operations retain the allowlisted platform_admin role requirement
+    declared in x-required-role and require the same active server-side operator session.
+    Default users, feedback and survey-contacts responses contain email_masked/phone_masked
+    only; incidental contact text in customer-controlled display fields is also redacted.
+    Raw contact requires POST customers/{id}/contacts/reveal with the separate server-side
+    admin.contacts.reveal grant from LIVENTO_PLATFORM_ADMIN_CONTACT_REVEAL_SUBJECTS (a subset
+    of contact readers), approved field/purpose, and durable audit before disclosure.
+    Bounded profile and account-state commands delegate to their owning services, require
+    separate server-side management grants, purpose, idempotency and optimistic preconditions,
+    and append immutable receipts with the mutation. State-changing operations also include
+    POST login, logout and contact reveal. JSON responses carry Cache-Control no-store. Error bodies are
+    {"error": {"code", "message"}} with a fixed localized message; 401 responses for reads and
+    logout use code PLATFORM_ADMIN_FORBIDDEN.
+    Version 1.5.0 is additive: GET costs/sessions (estimated cost per live session, unknown never zero).
 servers:
   - url: http://localhost:8080
 security:
   - operatorBearer: []
 paths:
+  /api/v1/platform-admin/support-cases:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases'
+  /api/v1/platform-admin/support-cases/summary:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases~1summary'
+  /api/v1/platform-admin/support-cases/{id}:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases~1{id}'
+  /api/v1/platform-admin/support-cases/{id}/history:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases~1{id}~1history'
+  /api/v1/platform-admin/support-cases/{id}/commands:
+    $ref: './platform-admin-support.openapi.yaml#/paths/~1api~1v1~1platform-admin~1support-cases~1{id}~1commands'
+  /api/v1/platform-admin/customers/{id}:
+    $ref: './platform-admin-customers.openapi.yaml#/paths/~1api~1v1~1platform-admin~1customers~1{id}'
+  /api/v1/platform-admin/customers/{id}/state:
+    $ref: './platform-admin-customers.openapi.yaml#/paths/~1api~1v1~1platform-admin~1customers~1{id}~1state'
+  /api/v1/platform-admin/workspaces/{id}/business-profile:
+    $ref: './platform-admin-customers.openapi.yaml#/paths/~1api~1v1~1platform-admin~1workspaces~1{id}~1business-profile'
+  /api/v1/platform-admin/login:
+    post:
+      operationId: loginPlatformAdmin
+      summary: Exchange the configured operator email and password for a 15-minute operator token
+      description: >-
+        Unauthenticated. Available only when LIVENTO_PLATFORM_ADMIN_LOGIN_EMAIL is configured;
+        otherwise, and for any method other than POST, the response is a plain-text 404.
+        The server-side session (keyed by the token's jti) is made durable before the success
+        audit and before the token is returned. Attempts are capped globally at 10 failed or
+        in-flight attempts per minute; successful attempts release their slot.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              description: >-
+                Exactly one JSON object, at most 4096 bytes; unknown fields or trailing data are
+                rejected with 400. The email is trimmed and compared case-insensitively.
+              properties:
+                email: {type: string}
+                password: {type: string, maxLength: 72, description: At most 72 bytes (bcrypt limit)}
+      responses:
+        '200':
+          description: Operator token issued (Cache-Control no-store)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LoginResponse'}
+        '400': {description: 'PLATFORM_ADMIN_INVALID_QUERY (malformed, oversized, unknown-field or trailing-data body; password over 72 bytes)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {description: PLATFORM_ADMIN_LOGIN_FAILED (unknown email or wrong password; indistinguishable and constant-time), content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '404': {description: 'Feature disabled, login not configured or method other than POST (plain-text body)'}
+        '429':
+          description: PLATFORM_ADMIN_RATE_LIMITED (10 failed or in-flight attempts per minute, global)
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503': {description: PLATFORM_ADMIN_SESSION_UNAVAILABLE (session could not be made durable; no token is issued) or PLATFORM_ADMIN_AUDIT_UNAVAILABLE, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /api/v1/platform-admin/logout:
+    post:
+      operationId: logoutPlatformAdmin
+      summary: Revoke the server-side session bound to the presented operator token
+      x-required-scope: analytics:read
+      description: >-
+        Session revocation is a narrow security write. The token is verified
+        exactly like a read (HS256 signature, issuer, audience, operator claims, allowlisted
+        subject) except that an expired token is accepted, so ending an already-dead session is
+        harmless. The not-before time is still enforced. Every authentic operator token receives the same 204 whether its session was
+        active, already revoked, expired or unknown, so the response never reveals session state;
+        repeating the call is idempotent. Revocation is written before the audit row. Any query
+        string and request body are ignored. The route scope check is not applied (every
+        operator holds analytics:read). GET or any other method on this path is treated as an
+        authenticated read of an unsupported route: 401/403 when the token is not accepted,
+        otherwise 404 PLATFORM_ADMIN_ROUTE_UNAVAILABLE.
+      responses:
+        '204':
+          description: Session revoked or already inactive; empty body
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+        '401': {description: 'PLATFORM_ADMIN_FORBIDDEN code with status 401: missing, malformed or unauthentic token (bad signature, issuer or audience)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '403': {description: 'PLATFORM_ADMIN_FORBIDDEN: verified merchant token, non-allowlisted subject, non-operator claims, future not-before or issued-at more than one minute in the future', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/SessionUnavailable'}
+  /api/v1/platform-admin/me:
+    get:
+      operationId: getPlatformAdminMe
+      summary: Read the calling operator's display identity, scopes and session lifetime
+      x-required-scope: analytics:read
+      description: >-
+        Display identity comes from LIVENTO_PLATFORM_ADMIN_PROFILES_JSON; without a configured
+        profile the role fallback name is returned and nothing is guessed. The response never
+        contains the token or its jti. Any query string is rejected with 400.
+      responses:
+        '200':
+          description: Operator identity (Cache-Control no-store)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+        '400': {description: PLATFORM_ADMIN_INVALID_QUERY (any query string), content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/SessionUnavailable'}
+  /api/v1/platform-admin/fx:
+    get:
+      operationId: getPlatformAdminFx
+      summary: USD to VND reference exchange rate for display only
+      x-required-scope: analytics:read
+      description: >-
+        Reference/display only: the rate is never used for stored revenue, billing or any other
+        computed metric. Provider is Frankfurter v2 (`GET /v2/rate/USD/VND` on the origin
+        configured in LIVENTO_PLATFORM_ADMIN_FX_PROVIDER_URL). The provider is refreshed at most
+        hourly (one-minute backoff after a failure, single flight); a failed or malformed refresh
+        never replaces the last good observation. State is available when the observation is at
+        most 6 hours old and the provider date is at most 5 days old; stale (rate still returned,
+        reason fx_observation_stale) when either bound is exceeded but the observation is at most
+        7 days old; otherwise unknown (rate and conversions null). There is no hard-coded or
+        fallback rate: an unconfigured, failing or invalid provider yields state unknown with a
+        reason. The provider outcome never changes the HTTP status (always 200 once audited).
+        Conversions are amount_usd multiplied by the exact rate, rounded half up to integer VND.
+      parameters:
+        - name: amount_usd
+          in: query
+          required: false
+          style: form
+          explode: true
+          description: >-
+            Repeat 0 to 20 times. Each value is a nonnegative decimal with up to 12 integer and
+            6 fractional digits. Any other query parameter is rejected with 400.
+          schema:
+            type: array
+            maxItems: 20
+            items: {type: string, pattern: '^[0-9]{1,12}(\.[0-9]{1,6})?$'}
+      responses:
+        '200':
+          description: Reference rate and conversions (Cache-Control no-store)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FxRate'}
+        '400': {description: 'PLATFORM_ADMIN_INVALID_QUERY (unknown parameter, more than 20 amounts or an amount not matching the pattern)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/SessionUnavailable'}
   /api/v1/platform-admin/dashboard:
     get:
       operationId: getPlatformAdminDashboard
       summary: Read the bounded, audited system dashboard
+      x-required-scope: analytics:read
       parameters:
         - {name: from, in: query, schema: {type: string, format: date-time}, description: Default to minus 24 hours; window at most 31 days}
         - {name: to, in: query, schema: {type: string, format: date-time}, description: Default now; at most about 1 minute of clock skew}
@@ -27,15 +199,56 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Dashboard'}
-        '400': {description: PLATFORM_ADMIN_INVALID_QUERY, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-        '401': {description: Missing or invalid operator token}
-        '403': {description: PLATFORM_ADMIN_FORBIDDEN (merchant token, non-allowlisted subject or bad claims)}
-        '404': {description: Feature disabled or unknown route}
-        '429': {description: PLATFORM_ADMIN_RATE_LIMITED (30 requests/minute/operator; Retry-After)}
-        '503': {description: PLATFORM_ADMIN_AUDIT_UNAVAILABLE or PLATFORM_ADMIN_DATA_UNAVAILABLE}
+        '400': {description: 'PLATFORM_ADMIN_INVALID_QUERY (unknown, repeated or empty parameter, or bounds exceeded)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {$ref: '#/components/responses/DataUnavailable'}
+  /api/v1/platform-admin/authoring-settings:
+    get:
+      operationId: getPlatformAdminAuthoringSettings
+      summary: Read the platform script authoring policy
+      x-required-role: platform_admin
+      description: Requires an active operator session and durable audit. No query parameters are accepted.
+      responses:
+        '200':
+          description: Current policy and optimistic concurrency version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthoringPolicy'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AUTHORING_SETTINGS_UNAVAILABLE}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Session, audit or settings unavailable}
+    put:
+      operationId: updatePlatformAdminAuthoringSettings
+      summary: Replace the authoring policy using its current version
+      x-required-role: platform_admin
+      description: Strict JSON body, no query parameters. The restricted settings role updates policy and appends history atomically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AuthoringPolicy'}
+      responses:
+        '200':
+          description: Saved policy with incremented version
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuthoringPolicy'}
+        '400': {description: AUTHORING_SETTINGS_INVALID}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AUTHORING_SETTINGS_UNAVAILABLE}
+        '409': {description: AUTHORING_SETTINGS_CHANGED; reload before retrying}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Session, audit or settings unavailable}
   /api/v1/platform-admin/credit-commands:
     post:
       operationId: createCreditCommand
+      x-required-role: platform_admin
       summary: Record the intent to grant Live Credit to a tenant (no credit moves yet)
       description: >-
         Default off (LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED). Returns the tenant's single unresolved
@@ -52,7 +265,7 @@ paths:
               properties:
                 tenant_id: {type: string, format: uuid}
                 minutes: {type: integer, minimum: 1, description: At most LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES (default 600)}
-                reason: {type: string, minLength: 3, maxLength: 500}
+                reason: {type: string, minLength: 3, maxLength: 64}
       responses:
         '200': {description: The existing unresolved command}
         '201': {description: Command created}
@@ -62,12 +275,26 @@ paths:
         '503': {description: Audit or command store unavailable (nothing was done)}
     get:
       operationId: listCreditCommands
+      x-required-role: platform_admin
       summary: List credit commands (optional tenant_id and status filters)
       responses:
         '200': {description: Commands}
+  /api/v1/platform-admin/credit-commands/{id}:
+    get:
+      operationId: getCreditCommand
+      x-required-role: platform_admin
+      summary: Read one durable credit command
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: Command}
+        '400': {description: CREDIT_COMMAND_INVALID}
+        '404': {description: CREDIT_COMMAND_NOT_FOUND or feature disabled}
+        '503': {description: Session, audit or command store unavailable}
   /api/v1/platform-admin/credit-commands/{id}/dispatch:
     post:
       operationId: dispatchCreditCommand
+      x-required-role: platform_admin
       summary: Send the grant of a draft command to usage-service
       description: >-
         One transaction records dispatch_requested and moves the command to dispatching BEFORE the call
@@ -83,6 +310,7 @@ paths:
   /api/v1/platform-admin/credit-commands/{id}/reconcile:
     post:
       operationId: reconcileCreditCommand
+      x-required-role: platform_admin
       summary: Re-send the identical grant (same key and actor) of a dispatching or pending_reconciliation command
       parameters:
         - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
@@ -93,27 +321,358 @@ paths:
   /api/v1/platform-admin/tenants/{tenantId}/credit-summary:
     get:
       operationId: getTenantCreditSummary
+      x-required-role: platform_admin
       summary: Read one tenant's credit balance (audited; admin credentials carry no tenant claim)
       parameters:
         - {in: path, name: tenantId, required: true, schema: {type: string, format: uuid}}
       responses:
         '200': {description: balance_ms, granted_ms, used_ms, outstanding_lease_ms}
         '503': {description: CREDIT_SUMMARY_UNAVAILABLE}
+  /api/v1/platform-admin/overview:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1overview'
+  /api/v1/platform-admin/users:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1users'
+  /api/v1/platform-admin/revenue:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1revenue'
+  /api/v1/platform-admin/revenue/orders:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1revenue~1orders'
+  /api/v1/platform-admin/costs/sessions:
+    $ref: './platform-admin-costs.openapi.yaml#/paths/~1api~1v1~1platform-admin~1costs~1sessions'
+  /api/v1/platform-admin/operations/communications:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1operations~1communications'
+  /api/v1/platform-admin/merchants:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1merchants'
+  /api/v1/platform-admin/audit-security:
+    $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1audit-security'
+  /api/v1/platform-admin/analytics/web:
+    $ref: './platform-admin-analytics.openapi.yaml#/paths/~1api~1v1~1platform-admin~1analytics~1web'
+  /api/v1/platform-admin/analytics/studio:
+    $ref: './platform-admin-analytics.openapi.yaml#/paths/~1api~1v1~1platform-admin~1analytics~1studio'
+  /api/v1/platform-admin/analytics/realtime:
+    $ref: './platform-admin-analytics.openapi.yaml#/paths/~1api~1v1~1platform-admin~1analytics~1realtime'
+  /api/v1/platform-admin/analytics/geography:
+    $ref: './platform-admin-analytics.openapi.yaml#/paths/~1api~1v1~1platform-admin~1analytics~1geography'
+  /api/v1/platform-admin/data-quality:
+    $ref: './platform-admin-foundations.openapi.yaml#/paths/~1api~1v1~1platform-admin~1data-quality'
+  /api/v1/platform-admin/feedback/summary:
+    $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1feedback~1summary'
+  /api/v1/platform-admin/feedback:
+    $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1feedback'
+  /api/v1/platform-admin/survey-contacts:
+    $ref: './platform-admin-feedback.openapi.yaml#/paths/~1api~1v1~1platform-admin~1survey-contacts'
+  /api/v1/platform-admin/customers/{id}/contacts/reveal:
+    $ref: './platform-admin-contacts.openapi.yaml#/paths/~1api~1v1~1platform-admin~1customers~1{id}~1contacts~1reveal'
+  /api/v1/platform-admin/avatars:
+    get:
+      operationId: listPlatformAvatars
+      x-required-role: platform_admin
+      summary: List the platform avatars (admin only, includes provider_ref)
+      description: >-
+        Default off (LIVENTO_PLATFORM_ADMIN_AVATAR_ENABLED; 404 AVATAR_ADMIN_UNAVAILABLE). Audited on route `avatars`.
+        Optional `status` = active | hidden | retired | all (default active and hidden). Private workspace avatars are never listed.
+      parameters:
+        - {in: query, name: status, schema: {type: string, enum: [active, hidden, retired, all]}}
+      responses:
+        '200': {description: 'Avatars, ordered by sort_order then slug'}
+        '400': {description: AVATAR_QUERY_INVALID}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_ADMIN_UNAVAILABLE (flag off)}
+        '503': {description: Session, audit or avatar store unavailable}
+    post:
+      operationId: createPlatformAvatar
+      x-required-role: platform_admin
+      summary: Create a platform avatar (always created hidden)
+      description: >-
+        Requires an `Idempotency-Key` header (UUID). The same key with the same request returns the original answer
+        (header `Idempotent-Replayed: true`) and writes nothing; the same key with another request or operator is 409
+        IDEMPOTENCY_CONFLICT. Audited on route `avatar-commands`. slug never changes afterwards. Field errors are
+        returned together as `error.fields` (400 AVATAR_INVALID); an unknown min_plan_code is AVATAR_PLAN_UNKNOWN.
+      parameters:
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, display_name, gender, language, kind, provider_ref, sample_line, tier, sort_order, reason]
+              additionalProperties: false
+              properties:
+                slug: {type: string, pattern: '^[a-z][a-z0-9-]{1,79}$'}
+                display_name: {type: string, minLength: 1, maxLength: 120}
+                gender: {type: string, enum: [male, female]}
+                language: {type: string, enum: [vi, en]}
+                kind: {type: string, enum: [lemonslice_agent, lemonslice_image]}
+                provider_ref: {type: string, description: 'agent_ + 16 hex for lemonslice_agent; an https URL on the host allowlist for lemonslice_image. Admin only.'}
+                suggested_voice_id: {type: string, nullable: true, maxLength: 128}
+                sample_line: {type: string, minLength: 1, maxLength: 1000}
+                thumbnail_url: {type: string, nullable: true, maxLength: 2048, description: 'https, no user-info or port, host in LIVENTO_PLATFORM_ADMIN_AVATAR_ASSET_HOSTS'}
+                tier: {type: string, enum: [standard, premium]}
+                min_plan_code: {type: string, nullable: true}
+                sort_order: {type: integer, minimum: 0, maximum: 9999}
+                reason: {type: string, minLength: 3, maxLength: 64}
+      responses:
+        '201': {description: 'Created: {avatar}'}
+        '400': {description: 'IDEMPOTENCY_KEY_REQUIRED, IDEMPOTENCY_KEY_INVALID, AVATAR_INVALID or AVATAR_PLAN_UNKNOWN'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_ADMIN_UNAVAILABLE (flag off)}
+        '409': {description: AVATAR_SLUG_TAKEN or IDEMPOTENCY_CONFLICT}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Audit or avatar store unavailable (nothing was done)}
+  /api/v1/platform-admin/avatars/{id}:
+    get:
+      operationId: getPlatformAvatar
+      x-required-role: platform_admin
+      summary: One platform avatar with its last 20 history entries
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200': {description: '{avatar, history[]}'}
+        '400': {description: AVATAR_ID_INVALID}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_NOT_FOUND or feature off}
+        '503': {description: Session, audit or avatar store unavailable}
+    put:
+      operationId: updatePlatformAvatar
+      x-required-role: platform_admin
+      summary: Edit a platform avatar (not its slug, not its status)
+      description: >-
+        Same body as create without `status`, plus the required `expected_updated_at` (409 AVATAR_CHANGED when stale) and
+        `Idempotency-Key`. `slug` may be echoed but must be unchanged (409 AVATAR_IMMUTABLE_FIELD). provider_ref and kind
+        cannot change once any host config or session cast member references the avatar (409
+        AVATAR_REFERENCED_IMMUTABLE, enforced by a database trigger); replace an avatar by creating a new one.
+        An active avatar must keep its thumbnail.
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [display_name, gender, language, kind, provider_ref, sample_line, tier, sort_order, expected_updated_at, reason]
+              additionalProperties: false
+              properties:
+                slug: {type: string}
+                display_name: {type: string}
+                gender: {type: string, enum: [male, female]}
+                language: {type: string, enum: [vi, en]}
+                kind: {type: string, enum: [lemonslice_agent, lemonslice_image]}
+                provider_ref: {type: string}
+                suggested_voice_id: {type: string, nullable: true}
+                sample_line: {type: string}
+                thumbnail_url: {type: string, nullable: true}
+                tier: {type: string, enum: [standard, premium]}
+                min_plan_code: {type: string, nullable: true}
+                sort_order: {type: integer, minimum: 0, maximum: 9999}
+                expected_updated_at: {type: string, format: date-time}
+                reason: {type: string, minLength: 3, maxLength: 64}
+      responses:
+        '200': {description: 'Updated: {avatar}'}
+        '400': {description: 'Key or field errors (AVATAR_INVALID, AVATAR_PLAN_UNKNOWN, IDEMPOTENCY_KEY_*)'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_NOT_FOUND or feature off}
+        '409': {description: AVATAR_CHANGED, AVATAR_REFERENCED_IMMUTABLE, AVATAR_IMMUTABLE_FIELD or IDEMPOTENCY_CONFLICT}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Audit or avatar store unavailable (nothing was done)}
+  /api/v1/platform-admin/avatars/{id}/status:
+    post:
+      operationId: setPlatformAvatarStatus
+      x-required-role: platform_admin
+      summary: Change an avatar to active, hidden or retired
+      description: >-
+        Body {status, expected_updated_at, reason} and `Idempotency-Key`. Activation needs a thumbnail. Taking the last
+        active platform avatar out of `active` is refused (409 AVATAR_LAST_ACTIVE; serialized by an advisory lock so two
+        parallel requests cannot remove the last two). Saved sessions keep running on a hidden or retired avatar. There
+        is no DELETE.
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string, format: uuid}}
+        - {in: header, name: Idempotency-Key, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status, expected_updated_at, reason]
+              additionalProperties: false
+              properties:
+                status: {type: string, enum: [active, hidden, retired]}
+                expected_updated_at: {type: string, format: date-time}
+                reason: {type: string, minLength: 3, maxLength: 64}
+      responses:
+        '200': {description: 'Changed: {avatar}'}
+        '400': {description: Key or field errors}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: AVATAR_NOT_FOUND or feature off}
+        '409': {description: AVATAR_CHANGED, AVATAR_LAST_ACTIVE, AVATAR_STATUS_UNCHANGED or IDEMPOTENCY_CONFLICT}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Audit or avatar store unavailable (nothing was done)}
 components:
   securitySchemes:
-    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT, description: 'Issuer livento-platform-admin, aud array [livento-platform-admin-api], role/token_type platform_admin, max 15 minutes'}
+    operatorBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Issuer livento-platform-admin, aud array [livento-platform-admin-api], role/token_type
+        platform_admin, HS256, max 15 minutes, allowlisted subject, no tenant/workspace claims.
+        The token carries a jti (UUID) bound to a durable server-side session registered at
+        issue time; every authenticated request requires that session to be active, and POST logout revokes it,
+        so a logged-out token is rejected with 401 on every instance from the next request.
+  headers:
+    RetryAfter:
+      description: Seconds until the per-minute budget resets
+      schema: {type: integer, enum: [60]}
+  responses:
+    Unauthorized:
+      description: >-
+        Missing, malformed or unauthentic operator token, or a token whose server-side session is
+        unknown, revoked, expired or lacks a jti; these cases are indistinguishable. Body code is
+        PLATFORM_ADMIN_FORBIDDEN with status 401.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Forbidden:
+      description: 'PLATFORM_ADMIN_FORBIDDEN: verified merchant token, non-allowlisted subject or non-operator claims'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    ContactForbidden:
+      description: >-
+        PLATFORM_ADMIN_FORBIDDEN (verified merchant token, non-allowlisted subject or non-operator
+        claims) or PLATFORM_ADMIN_INSUFFICIENT_SCOPE (operator lacks contacts:read because the
+        subject is not listed in LIVENTO_PLATFORM_ADMIN_CONTACT_SUBJECTS; the denial is audited
+        before the response)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: >-
+        Feature disabled (plain-text body, before any authentication) or, for an authenticated
+        operator with an active session, an unsupported method or route (JSON
+        PLATFORM_ADMIN_ROUTE_UNAVAILABLE)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    RateLimited:
+      description: PLATFORM_ADMIN_RATE_LIMITED (30 requests per minute per operator, shared by all routes including logout)
+      headers:
+        Retry-After: {$ref: '#/components/headers/RetryAfter'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    SessionUnavailable:
+      description: PLATFORM_ADMIN_SESSION_UNAVAILABLE (shared session store cannot prove or update the session) or PLATFORM_ADMIN_AUDIT_UNAVAILABLE (durable audit row cannot be written)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    DataUnavailable:
+      description: PLATFORM_ADMIN_SESSION_UNAVAILABLE, PLATFORM_ADMIN_AUDIT_UNAVAILABLE or PLATFORM_ADMIN_DATA_UNAVAILABLE (bounded read failed or exceeded its five-second deadline; no substituted metrics)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    AnalyticsUnavailable:
+      description: PLATFORM_ADMIN_SESSION_UNAVAILABLE, PLATFORM_ADMIN_AUDIT_UNAVAILABLE or PLATFORM_ADMIN_ANALYTICS_UNAVAILABLE (analytics not configured, failed, timed out after four seconds or returned evidence that failed validation)
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
   schemas:
+    AuthoringPolicy:
+      type: object
+      additionalProperties: false
+      required: [version, target_seconds, full_runs, part_runs]
+      properties:
+        version: {type: integer, minimum: 1}
+        target_seconds: {type: integer, minimum: 60, maximum: 1200}
+        full_runs: {type: integer, minimum: 1, maximum: 10}
+        part_runs: {type: integer, minimum: 1, maximum: 100}
     Error:
       type: object
       required: [error]
       properties:
-        error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: >-
+                One of PLATFORM_ADMIN_INVALID_QUERY, PLATFORM_ADMIN_FORBIDDEN,
+                PLATFORM_ADMIN_INSUFFICIENT_SCOPE, PLATFORM_ADMIN_LOGIN_FAILED,
+                PLATFORM_ADMIN_ROUTE_UNAVAILABLE, PLATFORM_ADMIN_RATE_LIMITED,
+                PLATFORM_ADMIN_SESSION_UNAVAILABLE, PLATFORM_ADMIN_AUDIT_UNAVAILABLE,
+                PLATFORM_ADMIN_DATA_UNAVAILABLE, PLATFORM_ADMIN_ANALYTICS_UNAVAILABLE
+            message: {type: string}
+    LoginResponse:
+      type: object
+      required: [access_token, expires_at]
+      properties:
+        access_token: {type: string, description: Operator JWT (15-minute lifetime) carrying the session jti}
+        expires_at: {type: string, format: date-time}
+    Me:
+      type: object
+      required: [subject, display_name, display_name_source, avatar_url, role, scopes, session]
+      description: Never contains the token or its jti.
+      properties:
+        subject: {type: string, format: uuid}
+        display_name: {type: string, minLength: 1, maxLength: 80, description: 'Configured profile name, or "Platform administrator" for role_fallback'}
+        display_name_source: {type: string, enum: [role_fallback, configured]}
+        avatar_url: {type: string, format: uri, nullable: true, description: 'Always present; null unless a configured profile supplies an https URL'}
+        role: {type: string, enum: [platform_admin]}
+        scopes:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items: {type: string, enum: ['analytics:read', 'contacts:read', 'admin.contacts.reveal', 'admin.customers.manage_profile', 'admin.users.manage']}
+        session:
+          type: object
+          required: [issued_at, expires_at]
+          properties:
+            issued_at: {type: string, format: date-time}
+            expires_at: {type: string, format: date-time}
+    FxConversion:
+      type: object
+      required: [amount_usd, amount_vnd, rounding]
+      properties:
+        amount_usd: {type: string, description: The requested amount echoed verbatim}
+        amount_vnd: {type: string, nullable: true, pattern: '^[0-9]+$', description: Integer VND; null unless state is available or stale}
+        rounding: {type: string, enum: [half_up_to_integer_vnd]}
+    FxRate:
+      type: object
+      required: [base, quote, rate, provider, source_url, provider_date, observed_at, age_seconds, state, reason, purpose, conversions]
+      properties:
+        base: {type: string, enum: [USD]}
+        quote: {type: string, enum: [VND]}
+        rate: {type: string, nullable: true, pattern: '^[0-9]+(\.[0-9]+)?$', description: Exact positive decimal VND per USD as published; null when state is unknown}
+        provider: {type: string, enum: [frankfurter]}
+        source_url: {type: string, description: 'Full provider URL (origin + /v2/rate/USD/VND); empty string when the provider is not configured'}
+        provider_date: {type: string, format: date, nullable: true}
+        observed_at: {type: string, format: date-time, nullable: true, description: When this service fetched the observation}
+        age_seconds: {type: integer, format: int64, minimum: 0, nullable: true}
+        state: {type: string, enum: [available, stale, unknown]}
+        reason:
+          type: string
+          nullable: true
+          description: Null when available
+          enum: [fx_provider_not_configured, fx_provider_unavailable, fx_provider_invalid_response, fx_observation_stale, fx_observation_expired, null]
+        purpose: {type: string, enum: [reference_display_only]}
+        conversions:
+          type: array
+          maxItems: 20
+          items: {$ref: '#/components/schemas/FxConversion'}
     Metric:
       type: object
       required: [id, category, availability, value, unit, reason]
       properties:
         id: {type: string}
-        category: {type: string, enum: [operations, live_quality, ai_quality, money, merchants]}
+        category: {type: string, enum: [operations, live_quality, ai_quality, money, merchants, business]}
         availability: {type: string, enum: [available, unknown, unsupported]}
         value: {type: number, nullable: true}
         unit: {type: string}
@@ -134,7 +693,7 @@ components:
         reason: {type: string, enum: [operator_configured_estimate_not_observed_spend, cost_input_not_configured]}
     Dashboard:
       type: object
-      required: [generated_at, measurement_scope, window, metrics, merchants, cost_inputs]
+      required: [generated_at, measurement_scope, window, metrics, merchants, cost_inputs, business_top_merchants]
       properties:
         generated_at: {type: string, format: date-time}
         measurement_scope: {type: string, enum: [local, dev, real]}
@@ -157,3 +716,13 @@ components:
             limit: {type: integer}
             offset: {type: integer}
             has_more: {type: boolean}
+        business_top_merchants:
+          type: array
+          maxItems: 5
+          description: Top five merchants by booked usage-debit minutes in the window (descending, then merchant_id)
+          items:
+            type: object
+            required: [merchant_id, minutes]
+            properties:
+              merchant_id: {type: string, format: uuid}
+              minutes: {type: number, minimum: 0}

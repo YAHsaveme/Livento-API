@@ -7,21 +7,24 @@ import (
 
 // User represents a registered user in the system.
 type User struct {
-	ID           string    `json:"id"`
-	Email        string    `json:"email"`
-	PasswordHash string    `json:"-"`
-	GoogleID     *string   `json:"google_id,omitempty"`
-	FullName     string    `json:"full_name,omitempty"`
-	IsActive     bool      `json:"is_active"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty"`
+	LegalVersion    string     `json:"legal_version"`
+	ID              string     `json:"id"`
+	Email           string     `json:"email"`
+	PasswordHash    string     `json:"-"`
+	GoogleID        *string    `json:"google_id,omitempty"`
+	FullName        string     `json:"full_name,omitempty"`
+	IsActive        bool       `json:"is_active"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // RegisterRequest is the payload for user registration.
 type RegisterRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	FullName string `json:"full_name,omitempty"`
+	LegalVersion string `json:"legal_version"`
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	FullName     string `json:"full_name,omitempty"`
 }
 
 // OAuthGoogleRequest is the payload for Google OAuth callback.
@@ -104,11 +107,14 @@ type TokenRepository interface {
 
 // MeResponse is the signed-in user's own account.
 type MeResponse struct {
-	ID          string    `json:"id"`
-	Email       string    `json:"email"`
-	FullName    string    `json:"full_name"`
-	HasPassword bool      `json:"has_password"`
-	CreatedAt   time.Time `json:"created_at"`
+	EmailVerified        bool      `json:"email_verified"`
+	LegalVersion         string    `json:"legal_version"`
+	RequiredLegalVersion string    `json:"required_legal_version"`
+	ID                   string    `json:"id"`
+	Email                string    `json:"email"`
+	FullName             string    `json:"full_name"`
+	HasPassword          bool      `json:"has_password"`
+	CreatedAt            time.Time `json:"created_at"`
 }
 
 // ChangePasswordRequest is the payload of POST /me/password.

@@ -55,9 +55,11 @@ type AIHostConfig struct {
 	Status       string       `json:"status"` // draft, approved, active, archived
 	MediaProfile MediaProfile `json:"media_profile"`
 	PromptConfig PromptConfig `json:"prompt_config"`
-	CreatedBy    string       `json:"created_by"`
-	CreatedAt    time.Time    `json:"created_at"`
-	UpdatedAt    time.Time    `json:"updated_at"`
+	// AvatarCatalogID pins a ready-made avatar from the platform catalog; empty means the Runtime's default avatar.
+	AvatarCatalogID string    `json:"avatar_catalog_id,omitempty"`
+	CreatedBy       string    `json:"created_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // AIHostRepository handles DB operations for AIHosts and configs
@@ -77,6 +79,9 @@ type AIHostRepository interface {
 	UpdateConfigStatus(ctx context.Context, id string, newStatus string) error
 	ArchiveActiveConfig(ctx context.Context, hostID string) error
 	ActivateConfigTransaction(ctx context.Context, hostID, configID string) error
+	// AvatarCatalogSelectable reports whether the catalog row is active, visible to the tenant (platform row or its own
+	// private row) and within the tenant's plan, and returns the voice the avatar suggests (may be empty).
+	AvatarCatalogSelectable(ctx context.Context, tenantID, avatarCatalogID string) (suggestedVoiceID string, ok bool, err error)
 }
 
 // AIHostUsecase handles business logic
@@ -87,7 +92,8 @@ type AIHostUsecase interface {
 	UpdateAIHost(ctx context.Context, tenantID, hostID, name, description string) (*AIHost, error)
 	DeleteAIHost(ctx context.Context, tenantID, hostID string) error
 
-	CreateConfigVersion(ctx context.Context, tenantID, hostID, createdBy string, mediaProfile MediaProfile, promptConfig PromptConfig) (*AIHostConfig, error)
+	// avatarCatalogID: nil keeps the pin of the host's active configuration, "" clears it, a value pins that avatar.
+	CreateConfigVersion(ctx context.Context, tenantID, hostID, createdBy string, mediaProfile MediaProfile, promptConfig PromptConfig, avatarCatalogID *string) (*AIHostConfig, error)
 	GetConfigs(ctx context.Context, tenantID, hostID string) ([]*AIHostConfig, error)
 	GetActiveConfig(ctx context.Context, tenantID, hostID string) (*AIHostConfig, error)
 

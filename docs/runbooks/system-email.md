@@ -4,10 +4,9 @@ Brief: `FINISH_M5_SYSTEM_EMAIL_BRIEF.md` (spec repo). Migration `000059_email_ou
 (renumber at merge if the chain moved). Service: **customer-service**. This slice adds a durable
 queue, a sending worker and the Vietnamese templates. It does **not** yet wire the producers that
 live outside customer-service. Since part 2a, usage-service also queues `balance_low` / `credit_exhausted`
-(see "Low and exhausted credit"); the `session_ended` message (Kafka consumer, needs the M6 end-reason logic) is still
-not wired.
+(see "Low and exhausted credit"); the `session_ended` consumer is wired by the publish-completion release (see `publish-completion.md`): terminal Kafka events queue a tenant-bound, deduplicated summary from canonical records.
 
-## Status: SENDING DISABLED
+## Sending defaults off; production activation is tracked in operations records
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -64,7 +63,7 @@ at the deadline but left the exchange running, which could also deliver the mess
 scheduled the retry). Every queued message carries `Message-ID: <outbox row id@sender domain>`, so a redelivery after an
 ambiguous failure has the SAME id and a mail client or server can treat it as the duplicate it is. Recipients must be plain
 addresses and a subject may not contain CR/LF (header injection is refused before any connection). The inline `SendEmail`
-used by the OTP and invitation mail is unchanged.
+used by the OTP and invitation mail has the same headers except that it also carries `Reply-To` when `SMTP_REPLY_TO` is set.
 
 ### A stale worker cannot lie about a result
 

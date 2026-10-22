@@ -534,6 +534,23 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "503":
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/tts-voices:
+    get:
+      tags: [AI Runtime Sessions]
+      operationId: listAIRuntimeTTSVoices
+      summary: List the TTS voices a merchant can pick per session
+      description: |
+        Cached for 60 s (10 s when unavailable). A down, unconfigured or
+        malformed Runtime TTS answers 200 with available=false and no voices.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: Voices, or available=false
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TTSVoicesEnvelope"
   /api/v1/workspaces/{tenantID}/ai-runtime/avatars/:
     get:
       tags: [AI Runtime Avatars]
@@ -1362,6 +1379,30 @@ components:
               maxItems: 4
               items:
                 $ref: "#/components/schemas/MediaSource"
+        request_id: {type: string}
+    TTSVoice:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string, maxLength: 128}
+        name: {type: string, maxLength: 128}
+        language: {type: string, maxLength: 128, description: Omitted when unknown}
+        gender: {type: string, maxLength: 128, description: Omitted when unknown}
+    TTSVoicesEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: {type: boolean, enum: [true]}
+        data:
+          type: object
+          required: [voices, available]
+          properties:
+            voices:
+              type: array
+              maxItems: 200
+              items:
+                $ref: "#/components/schemas/TTSVoice"
+            available: {type: boolean}
         request_id: {type: string}
     ChatEnvelope:
       type: object

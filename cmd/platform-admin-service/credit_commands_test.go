@@ -223,11 +223,7 @@ func send(h http.Handler, method, path, token, body string) *httptest.ResponseRe
 
 func tokenFor(t *testing.T, c adminConfig, subject string) string {
 	t.Helper()
-	s, err := issueToken(c, subject, 5*time.Minute, time.Now().UTC())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
+	return subjectToken(t, c, subject)
 }
 
 func createBody(tenant string, minutes int, reason string) string {

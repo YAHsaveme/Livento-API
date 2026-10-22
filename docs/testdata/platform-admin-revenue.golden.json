@@ -1,0 +1,122 @@
+{
+  "window": {
+    "from": "1995-01-01T00:00:00Z",
+    "to": "1995-03-02T00:00:00Z"
+  },
+  "transactions": 1,
+  "pending": 0,
+  "failed": 0,
+  "cancelled": 0,
+  "expired": 0,
+  "paid_count": 1,
+  "paid_revenue_vnd": {
+    "availability": "available",
+    "reason": "recorded_valid_paid_orders_by_paid_at_not_gmv_or_credit_grants",
+    "value": 2000
+  },
+  "aov_vnd": {
+    "availability": "available",
+    "reason": "valid_paid_revenue_over_valid_paid_orders",
+    "value": 2000
+  },
+  "mrr": {
+    "availability": "unknown",
+    "reason": "recurring billing semantics unverified",
+    "value": null
+  },
+  "arr": {
+    "availability": "unknown",
+    "reason": "recurring billing semantics unverified",
+    "value": null
+  },
+  "refunds": {
+    "availability": "unknown",
+    "reason": "refund producer unavailable",
+    "value": null
+  },
+  "series": [
+    {
+      "at": "1995-01-02T00:00:00+07:00",
+      "paid_count": 1,
+      "revenue_vnd": 2000
+    }
+  ],
+  "by_plan": [
+    {
+      "id": "74000000-0000-4000-8000-000000000003",
+      "label": "business_golden",
+      "paid_count": 1,
+      "revenue_vnd": 2000
+    }
+  ],
+  "by_merchant": [
+    {
+      "id": "74000000-0000-4000-8000-000000000002",
+      "label": null,
+      "paid_count": 1,
+      "revenue_vnd": 2000
+    }
+  ],
+  "by_provider": [
+    {
+      "id": "momo",
+      "label": null,
+      "paid_count": 1,
+      "revenue_vnd": 2000
+    }
+  ],
+  "by_kind": [
+    {
+      "id": "plan",
+      "label": null,
+      "paid_count": 1,
+      "revenue_vnd": 2000
+    }
+  ],
+  "payment_operations": {
+    "unsettled_orders": 0,
+    "credit_grant_pending": 0,
+    "credit_grant_failed": 0,
+    "paid_after_expiry": 0,
+    "reconciled_orders": 0
+  },
+  "limit": 25,
+  "offset": 0,
+  "bucket": "day",
+  "time_zone": "Asia/Ho_Chi_Minh",
+  "observed_at": "1995-03-02T00:00:00Z",
+  "transaction_status_semantics": "current_recorded_status_of_orders_created_in_window_not_historical_status_or_provider_attempts",
+  "payment_success_rate": {
+    "availability": "available",
+    "reason": "valid_payments_before_window_end_over_all_orders_created_in_window_including_pending_not_provider_attempts",
+    "value": 100,
+    "numerator": 1,
+    "denominator": 1
+  },
+  "first_time_payers": {
+    "availability": "available",
+    "reason": "first_ever_recorded_valid_payment_all_retained_history_plan_filter_applied_after_first_order",
+    "value": 1
+  },
+  "previous_period": {
+    "window": {
+      "from": "1994-11-02T00:00:00Z",
+      "to": "1995-01-01T00:00:00Z"
+    },
+    "paid_revenue_vnd": {
+      "availability": "available",
+      "reason": "equal_duration_preceding_window_valid_paid_orders",
+      "value": 0
+    },
+    "delta_vnd": {
+      "availability": "available",
+      "reason": "current_minus_previous_valid_paid_revenue",
+      "value": 2000
+    },
+    "delta_percent": {
+      "availability": "unknown",
+      "reason": "nonzero_previous_revenue_required",
+      "value": null
+    }
+  }
+}

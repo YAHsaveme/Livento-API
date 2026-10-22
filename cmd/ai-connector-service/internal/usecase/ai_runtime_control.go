@@ -67,6 +67,7 @@ type AIRuntimeControlOptions struct {
 type aiRuntimeControlUsecase struct {
 	sessions        domain.AIRuntimeSessionRepository
 	avatars         domain.AIRuntimeAvatarRepository
+	avatarCatalog   domain.AvatarCatalogRepository
 	provider        AIRuntimeProviderClient
 	clock           func() time.Time
 	observer        RuntimeSessionObserver
@@ -99,9 +100,11 @@ func NewAIRuntimeControlUsecase(
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	catalog, _ := avatars.(domain.AvatarCatalogRepository)
 	return &aiRuntimeControlUsecase{
 		sessions:        sessions,
 		avatars:         avatars,
+		avatarCatalog:   catalog,
 		provider:        provider,
 		clock:           opts.Clock,
 		observer:        opts.Observer,
@@ -243,7 +246,8 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			"cast_size":                  len(cast),
 		},
 	}
-	if primarySpec.Avatar != nil {
+	// A catalog-pinned host starts without the legacy runtime avatar (see the start path), so it is not recorded either.
+	if primarySpec.Avatar != nil && primarySpec.AvatarCatalog == nil {
 		record.RuntimeAvatarMappingID = primarySpec.Avatar.ID
 		record.RuntimeAvatarID = primarySpec.Avatar.RuntimeAvatarID
 	}
@@ -325,21 +329,36 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	for _, spec := range memberSpecs {
 		avatarID := ""
 		mappingID := ""
-		if spec.Avatar != nil {
+		// A catalog-linked host config is the authoritative per-session
+		// provider identity. Do not also send the legacy Runtime avatar id,
+		// whose allowlist/default semantics could override the catalog choice.
+		if spec.Avatar != nil && spec.AvatarCatalog == nil {
 			avatarID = spec.Avatar.RuntimeAvatarID
 			mappingID = spec.Avatar.ID
 		}
 		var started AIRuntimeProviderSessionStart
 		var startErr error
-		if p0Execution {
+		catalogStart := catalogRuntimeStart(spec.AvatarCatalog)
+		_, catalogCapable := u.runtime().(RuntimeAvatarCatalogStartClient)
+		if spec.AvatarCatalog != nil && (catalogStart == nil || !catalogCapable) {
+			// Falling back to the default avatar would silently show the wrong host (and skip the internal-token check).
+			startErr = fmt.Errorf("%w: the host's catalog avatar cannot be started by this runtime", domain.ErrValidation)
+		} else if p0Execution {
 			starter := u.runtime().(interface {
 				StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
 			})
-			started, startErr = starter.StartRuntimeExecution(ctx, avatarID, isSandbox, executioncontract.Identity{
-				TenantID: tenantID, BusinessSessionID: streamSessionID, Generation: record.ID,
-			}, rescue)
+			identity := executioncontract.Identity{TenantID: tenantID, BusinessSessionID: streamSessionID, Generation: record.ID}
+			if catalogStarter, ok := u.runtime().(RuntimeAvatarCatalogStartClient); ok && catalogStart != nil {
+				started, startErr = catalogStarter.StartRuntimeExecutionWithAvatarCatalog(ctx, avatarID, isSandbox, identity, rescue, *catalogStart)
+			} else {
+				started, startErr = starter.StartRuntimeExecution(ctx, avatarID, isSandbox, identity, rescue)
+			}
 		} else {
-			started, startErr = u.runtime().StartRuntimeSession(ctx, avatarID, isSandbox)
+			if catalogStarter, ok := u.runtime().(RuntimeAvatarCatalogStartClient); ok && catalogStart != nil {
+				started, startErr = catalogStarter.StartRuntimeSessionWithAvatarCatalog(ctx, avatarID, isSandbox, *catalogStart)
+			} else {
+				started, startErr = u.runtime().StartRuntimeSession(ctx, avatarID, isSandbox)
+			}
 		}
 		if startErr != nil {
 			u.compensateRuntimeMembers(startedMembers, streamSessionID)
@@ -355,6 +374,13 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			Mode: started.Mode, LiveKitURL: started.LiveKitURL,
 		}
 		startedMembers = append(startedMembers, member)
+		if catalogStart != nil && !started.AvatarOverrideApplied {
+			u.compensateRuntimeMembers(startedMembers, streamSessionID)
+			overrideErr := fmt.Errorf("%w: the Runtime did not acknowledge the avatar override (is it up to date?)", domain.ErrValidation)
+			u.markStartFailed(ctx, tenantID, streamSessionID, overrideErr)
+			u.releaseRuntimeBudget(ctx, tenantID, budgetRequestID, "ai_runtime_cast_override_unacknowledged")
+			return nil, overrideErr
+		}
 		source := domain.AIRuntimeMediaSource{
 			AIHostID: member.AIHostID, Role: member.Role, Position: member.Position,
 			Primary: member.Role == "primary", LiveKitURL: started.LiveKitURL,

@@ -261,7 +261,7 @@ class Ctx:
         """Browser access token: one owner across several workspaces (same claims as jwt(); per-run secret)."""
         enc = lambda v: base64.urlsafe_b64encode(json.dumps(v).encode()).rstrip(b"=").decode()
         unsigned = enc({"alg": "HS256", "typ": "JWT"}) + "." + enc({
-            "iss": "livento-auth", "aud": "livento-api", "token_type": "access", "user_id": user_id,
+            "iss": "livento-auth", "aud": "livento-api", "token_type": "access", "email_verified": True, "legal_version": "2026-10-21", "user_id": user_id,
             "tenant_ids": tenants, "tenant_roles": {t: "owner" for t in tenants}, "exp": int(time.time()) + 3600})
         sig = hmac.new(self.sec["JWT_SECRET"].encode(), unsigned.encode(), hashlib.sha256).digest()
         return unsigned + "." + base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
@@ -271,7 +271,7 @@ class Ctx:
         enc = lambda v: base64.urlsafe_b64encode(json.dumps(v).encode()).rstrip(b"=").decode()
         t = ident["tenant_id"]
         unsigned = enc({"alg": "HS256", "typ": "JWT"}) + "." + enc({
-            "iss": "livento-auth", "aud": "livento-api", "token_type": "access", "user_id": ident["owner"],
+            "iss": "livento-auth", "aud": "livento-api", "token_type": "access", "email_verified": True, "legal_version": "2026-10-21", "user_id": ident["owner"],
             "tenant_ids": [t], "tenant_roles": {t: "owner"}, "exp": int(time.time()) + 3600})
         sig = hmac.new(self.sec["JWT_SECRET"].encode(), unsigned.encode(), hashlib.sha256).digest()
         return unsigned + "." + base64.urlsafe_b64encode(sig).rstrip(b"=").decode()

@@ -43,12 +43,13 @@ type KafkaConfig struct {
 }
 
 type JWTConfig struct {
-	Secret           string
-	Issuer           string
-	Audience         string
-	RequireTokenType bool
-	AccessTTL        time.Duration
-	RefreshTTL       time.Duration
+	RequireAccountVerification bool
+	Secret                     string
+	Issuer                     string
+	Audience                   string
+	RequireTokenType           bool
+	AccessTTL                  time.Duration
+	RefreshTTL                 time.Duration
 }
 
 type GoogleOAuthConfig struct {
@@ -63,6 +64,7 @@ type SMTPConfig struct {
 	Username string
 	Password string
 	Sender   string
+	ReplyTo  string
 }
 
 type TikTokOAuthConfig struct {
@@ -235,12 +237,13 @@ func LoadKafkaConfig() KafkaConfig {
 
 func LoadJWTConfig() JWTConfig {
 	return JWTConfig{
-		Secret:           GetEnv("JWT_SECRET", ""),
-		Issuer:           GetEnv("JWT_ISSUER", "livento-auth"),
-		Audience:         GetEnv("JWT_AUDIENCE", "livento-api"),
-		RequireTokenType: GetEnvBool("JWT_REQUIRE_TOKEN_TYPE", true),
-		AccessTTL:        GetEnvDuration("JWT_ACCESS_TTL", 15*time.Minute),
-		RefreshTTL:       GetEnvDuration("JWT_REFRESH_TTL", 7*24*time.Hour),
+		RequireAccountVerification: true,
+		Secret:                     GetEnv("JWT_SECRET", ""),
+		Issuer:                     GetEnv("JWT_ISSUER", "livento-auth"),
+		Audience:                   GetEnv("JWT_AUDIENCE", "livento-api"),
+		RequireTokenType:           GetEnvBool("JWT_REQUIRE_TOKEN_TYPE", true),
+		AccessTTL:                  GetEnvDuration("JWT_ACCESS_TTL", 15*time.Minute),
+		RefreshTTL:                 GetEnvDuration("JWT_REFRESH_TTL", 7*24*time.Hour),
 	}
 }
 
@@ -320,6 +323,7 @@ func LoadSMTPConfig() SMTPConfig {
 		Username: GetEnv("SMTP_USER", ""),
 		Password: GetEnv("SMTP_PASS", ""),
 		Sender:   GetEnv("SMTP_SENDER", "noreply@livento.com"),
+		ReplyTo:  GetEnv("SMTP_REPLY_TO", ""),
 	}
 }
 

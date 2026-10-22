@@ -41,7 +41,9 @@ func (r *PostgresRepository) ReconcileInboxConnections(ctx context.Context, curs
   SELECT c.tenant_id,m.user_id,c.kind,encode(sha256(convert_to(c.kind||':'||c.id::text||':'||COALESCE(extract(epoch from c.token_expires_at)::text,'unknown'),'UTF8')),'hex'),c.id,c.label,c.token_expires_at
   FROM candidates c JOIN tenant_members m ON m.tenant_id=c.tenant_id JOIN users u ON u.id=m.user_id
   WHERE m.role IN ('owner','admin') AND u.is_active
-  ON CONFLICT(tenant_id,recipient_user_id,source_key) DO NOTHING RETURNING id
+  ON CONFLICT(tenant_id,recipient_user_id,source_key) DO UPDATE
+  SET resolved_at=NULL,read_at=NULL,created_at=CURRENT_TIMESTAMP,expires_at=CURRENT_TIMESTAMP+interval '90 days',context_label=EXCLUDED.context_label
+  WHERE notification_inbox.resolved_at IS NOT NULL RETURNING id
  ) SELECT (SELECT id::text FROM candidates ORDER BY id DESC LIMIT 1),(SELECT count(*) FROM recorded)`, after).Scan(&last, &inserted)
 	if err != nil {
 		return "", err

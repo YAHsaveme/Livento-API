@@ -106,14 +106,14 @@ echo 'PASS: real PostgreSQL two-tenant aggregates, restricted roles, audit, flag
 # Completion security and customer flows use a third disposable DB, isolated from migration round-trips.
 export LIVENTO_COMPLETION_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_completion_verify?sslmode=disable"
 go test -race -count=1 -v ./cmd/auth-service/... ./cmd/customer-service/... ./pkg/middleware ./pkg/config | tee "$log"
-for required in TestCompletionIssuerRequiresConsentAndVerificationClaims TestCompletionVerificationAttemptsExpiryAndReplay TestCompletionVerificationConcurrentOnceAndPrivateExport TestCompletionLoginBackoffSharedAcrossIPAndEmailCase TestCompletionTerminalEmailReplayRetentionAndBillingIsolation TestRequiredAccountVerificationRejectsLegacyUnverifiedAndWrongTerms; do
+for required in TestTerminalIntentRepairsMissingKafkaWithoutHistoricalBackfill TestCompletionIssuerRequiresConsentAndVerificationClaims TestCompletionVerificationAttemptsExpiryAndReplay TestCompletionVerificationConcurrentOnceAndPrivateExport TestCompletionLoginBackoffSharedAcrossIPAndEmailCase TestCompletionTerminalEmailReplayRetentionAndBillingIsolation TestRequiredAccountVerificationRejectsLegacyUnverifiedAndWrongTerms; do
  grep -q "^--- PASS: $required " "$log" || { echo "Required completion proof absent: $required" >&2; exit 1; }
 done
 
 # Inbox has its own database so earlier migration round-trips cannot drop its producer.
 export LIVENTO_INBOX_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_notifications_verify?sslmode=disable"
 (cd cmd/customer-service && go test -race -count=1 -v -run 'TestOperationalInbox' ./internal/repository) | tee "$log"
-for required in TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
+for required in TestOperationalInboxRestoresWarningAfterRoleRestored TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
  grep -q "^--- PASS: $required " "$log" || { echo "Required inbox proof absent: $required" >&2; exit 1; }
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'Inbox proof must not skip tests' >&2; exit 1; fi

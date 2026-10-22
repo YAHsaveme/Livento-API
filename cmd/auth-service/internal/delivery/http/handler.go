@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -216,6 +217,7 @@ func (h *AuthHandler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := uuid.New().String()
+	http.SetCookie(w, &http.Cookie{Name: "oauth_return_to", Value: url.QueryEscape(safeOAuthReturnPath(r.URL.Query().Get("returnTo"))), Path: "/", HttpOnly: true, Secure: h.secureCookies, SameSite: http.SameSiteLaxMode, MaxAge: 300})
 	http.SetCookie(w, &http.Cookie{
 		Name:     "oauth_state",
 		Value:    state,
@@ -270,7 +272,17 @@ func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeTokenResponse(w, r, tokens, true, true)
+	destination := "/studio"
+	if saved, e := r.Cookie("oauth_return_to"); e == nil {
+		if decoded, e := url.QueryUnescape(saved.Value); e == nil {
+			destination = safeOAuthReturnPath(decoded)
+		}
+	}
+	http.SetCookie(w, &http.Cookie{Name: "oauth_return_to", Value: "", Path: "/", HttpOnly: true, Secure: h.secureCookies, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	h.setAuthCookies(w, tokens.RefreshToken, true)
+	// Browser obtains its short-lived access token through the cookie refresh endpoint.
+	// Never put access or refresh credentials in a browser redirect URL.
+	http.Redirect(w, r, "/dang-nhap?oauth=complete&returnTo="+url.QueryEscape(destination), http.StatusSeeOther)
 }
 
 // ForgotPassword handles POST /forgot-password

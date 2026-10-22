@@ -325,3 +325,35 @@ func TestOperationalInboxHTTPFeatureGateAndIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestOperationalInboxRestoresWarningAfterRoleRestored(t *testing.T) {
+	f := inboxDB(t)
+	ctx := context.Background()
+	id := uuid.NewString()
+	f.exec(t, `INSERT INTO platform_connections(id,tenant_id,platform,external_account_id,account_name,access_token,token_expires_at) VALUES($1,$2,'facebook',$3,'QA Page','fake',CURRENT_TIMESTAMP+interval '2 days')`, id, f.tenant, id)
+	scan := func() {
+		t.Helper()
+		if _, err := f.repo.ReconcileInboxConnections(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan()
+	before, err := f.repo.ListInbox(ctx, f.tenant, f.admin, 10, nil)
+	if err != nil || len(before.Items) != 1 {
+		t.Fatal("setup warning missing", err)
+	}
+	f.exec(t, `UPDATE tenant_members SET role='viewer' WHERE tenant_id=$1 AND user_id=$2`, f.tenant, f.admin)
+	scan()
+	f.exec(t, `UPDATE tenant_members SET role='admin' WHERE tenant_id=$1 AND user_id=$2`, f.tenant, f.admin)
+	scan()
+	after, err := f.repo.ListInbox(ctx, f.tenant, f.admin, 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after.Items) != 1 {
+		t.Fatalf("restored admin must see exactly one current alert, got%d", len(after.Items))
+	}
+	if after.Items[0].ReadAt != nil {
+		t.Fatal("restored warning must be unread")
+	}
+}

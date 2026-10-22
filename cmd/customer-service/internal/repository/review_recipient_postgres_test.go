@@ -37,3 +37,15 @@ func TestPostgresQueuedEmailRechecksRecipient(t *testing.T) {
 		})
 	}
 }
+
+func TestPostgresTenantMembershipRequiresActiveUser(t *testing.T) {
+	e := newOutboxEnv(t)
+	repo := e.repo()
+	if ok, err := repo.CheckTenantMembership(t.Context(), e.tenant, e.user); err != nil || !ok {
+		t.Fatalf("active member: %v/%v", ok, err)
+	}
+	e.exec(`UPDATE users SET is_active=false WHERE id=$1`, e.user)
+	if ok, err := repo.CheckTenantMembership(t.Context(), e.tenant, e.user); err != nil || ok {
+		t.Fatalf("disabled user kept workspace access: %v/%v", ok, err)
+	}
+}

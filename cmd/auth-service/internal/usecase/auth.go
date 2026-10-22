@@ -545,6 +545,12 @@ func (u *authUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswo
 	if err := u.userRepo.UpdatePassword(ctx, user.ID, string(hashed)); err != nil {
 		return err
 	}
+	// The OTP went to this mailbox, so a successful reset proves ownership; the old pre-registration password is gone.
+	if user.EmailVerifiedAt == nil && u.security != nil {
+		if err := u.security.VerifyGoogleEmail(ctx, user.ID, user.Email); err != nil {
+			return err
+		}
+	}
 	// And again after the write, which also covers a login that verified the old password before it (see Login).
 	if _, err = u.signOutEverywhere(ctx, user.ID); err != nil {
 		return err

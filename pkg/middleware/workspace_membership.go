@@ -46,3 +46,21 @@ func withWorkspaceLookup(lookup workspaceLookup) func(http.Handler) http.Handler
 		})
 	}
 }
+
+// CurrentWorkspaceRole returns the caller's present role in tenantID for routes
+// that take the tenant from a body or custom path instead of WorkspaceContext.
+// The token must carry the tenant (so tokens without tenant scope are refused);
+// when CurrentWorkspaceMembership is installed the database is authoritative.
+// ok=false with a nil error means access is denied.
+func CurrentWorkspaceRole(r *http.Request, tenantID string) (role string, ok bool, err error) {
+	if tenantID == "" || GetUserID(r.Context()) == "" || !HasTenant(r.Context(), tenantID) {
+		return "", false, nil
+	}
+	role = GetTenantRoleFor(r.Context(), tenantID)
+	if lookup, has := r.Context().Value(workspaceLookupKey).(workspaceLookup); has {
+		if role, err = lookup(r.Context(), tenantID, GetUserID(r.Context())); err != nil {
+			return "", false, err
+		}
+	}
+	return role, role != "", nil
+}

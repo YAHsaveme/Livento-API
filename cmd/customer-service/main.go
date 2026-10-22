@@ -101,6 +101,10 @@ func main() {
 	repo := repository.NewPostgresRepository(db)
 	startInboxExpiryWorker(rootCtx, repo, logger)
 	startSessionEmailConsumers(rootCtx, db, repo, logger)
+	// Intents exist only for transitions after migration 000086 (no historical backfill); the flag is a kill switch.
+	if config.GetEnvBool("TERMINAL_NOTIFICATION_RECONCILER_ENABLED", true) {
+		startTerminalNotificationWorker(rootCtx, db, notification.NewOutboxNotifier(repo, config.GetEnvBool(domain.EnvEmailOutboxIncludeAdmins, false)), logger)
+	}
 	// Every settlement and credit grant records its email intent in the same transaction it commits.
 	// Installed unconditionally: EMAIL_OUTBOX_ENABLED stops the sending worker, never the recording,
 	// so a message queued while sending is off is delivered once it is switched on.

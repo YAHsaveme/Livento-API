@@ -15,3 +15,23 @@ The Studio bell polls while visible and refreshes on open without marking anythi
 Proofs: real isolated PostgreSQL atomicity, dedupe, paging, concurrent idempotent reads, cross-tenant/recipient denial, revoked membership, restricted-role RLS, expiry supersession and HTTP flag/body rules. `scripts/test-platform-admin-postgres.sh` requires all four named inbox tests on a fourth disposable DB. Studio browser proofs cover390/1280 widths, explicit read, failed refresh, workspace race, revoked permission, identity reset, keyboard focus and overflow. No live customer or provider operation is necessary.
 
 Deferred: marketing/preferences/quiet hours, push/SMS, realtime delivery, global inbox, historical import, provider receipt tracking and automatic purge.
+
+
+## QA repairs (migration 000086)
+
+### Terminal session recovery (QA-05) and rollout
+- A database trigger records an intent row in the SAME transaction as a stream_sessions status change from a NON-terminal status to ended/failed/canceled. Kafka stays the low-latency wake-up; the customer worker (every 15s, <=20 intents, 20s deadline, `FOR UPDATE SKIP LOCKED`) repairs a lost publish. Receipts, email, inbox and the acknowledgement commit atomically; Kafka replay uses the same receipt, so nothing is sent twice.
+- An intent is processed only 30s after creation (Kafka gets first chance; outcome/meter rows settle). A failing intent backs off (30s doubling, max 1h) and does not block others.
+- ROLLOUT MILESTONE = the moment migration 000086 commits. There is no backfill, and a terminal->terminal correction of a historical session creates no intent, so the 52 historical terminal sessions are never mailed. Never add an ad-hoc scan of historical sessions.
+- Kill switch: `TERMINAL_NOTIFICATION_RECONCILER_ENABLED=false` stops the worker (default true; intents keep accumulating and are sent when re-enabled, so re-enable within the dedupe/retention window or delete stale rows first). Sending is still governed by `EMAIL_OUTBOX_ENABLED`.
+- Down is a deliberate no-op that keeps the table and trigger (preserves pending intents); old code leaves new intents pending until the upgrade is redone. Table: RLS enabled without policy and no PUBLIC grant, like the existing service-owned tables; only the owning service role touches it. Up is re-runnable. Back up before applying and verify the trigger and schema version 86 are clean (not dirty).
+
+### Google OAuth browser contract (QA-02)
+`GET /api/v1/auth/google/login?returnTo=<path>` stores a sanitized `returnTo` (HttpOnly cookie, 5 min) and redirects to Google. `GET /api/v1/auth/google/callback` ALWAYS answers a browser 303 (never JSON):
+- Success: sets the HttpOnly refresh/remember cookies (same as password login, Path `/api/v1/auth`) and redirects to `{base}/dang-nhap?oauth=complete&returnTo=<url-encoded internal path>`. The Studio login page must then call `POST /api/v1/auth/refresh` with header `X-Livento-Client: web` to obtain the access token, then navigate to `returnTo`. No token is ever in a URL.
+- Failure (bad/missing state, user denied, code missing, provider/usecase error, disabled account, OAuth not configured): clears oauth cookies and redirects to `{base}/dang-nhap?error=oauth_failed` (single generic code).
+- `returnTo` allow-list: internal absolute path only, whose cleaned path is `/studio`, `/tham-gia` or `/thanh-toan` (or below them); query and fragment kept (invitation token, checkout plan). Anything else (absolute URL, `//`, backslash, control chars, `..` escape, `/dang-nhap`, `/api/...`) becomes `/studio`.
+- `{base}` = env `AUTH_WEB_BASE_URL` (Studio origin only, e.g. `https://livento.vercel.app`, no path); empty (default) = same-origin relative redirect, correct when `/api/*` is served behind the Studio host. The refresh cookie is set on the host that received the callback, so GOOGLE_REDIRECT_URL must point at the Studio host (or a host sharing its cookie scope).
+
+### Facebook alert (QA-09)
+Resolved Facebook expiry alerts reactivate only if the same current saved connection+expiry again qualifies for an active owner/admin. Reactivation becomes unread with a fresh visible 90-day window; still-active alerts keep their read state and are not duplicated. Role loss and reconnect resolution remain unchanged.

@@ -51,7 +51,7 @@ for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwo
   grep -q "^--- PASS: $t " "$log"
 done
 # Inbox is also exercised with the restored email producer, never exempted from no-SKIP.
-for t in TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
+for t in TestOperationalInboxRestoresWarningAfterRoleRestored TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
   grep -q "^--- PASS: $t " "$log"
 done
 # M5 part 2a: usage-service queues low / exhausted credit notices inside settlement (savepoint, once per day).

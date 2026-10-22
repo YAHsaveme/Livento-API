@@ -23,6 +23,7 @@ type AuthHandler struct {
 	authUsecase      domain.AuthUsecase
 	oauthCfg         *oauth2.Config
 	secureCookies    bool
+	webBaseURL       string
 	refreshCookieTTL time.Duration
 }
 
@@ -212,7 +213,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 // GoogleLogin handles GET /google/login
 func (h *AuthHandler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
 	if h.oauthCfg == nil {
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "OAuth is not configured")
+		h.redirectWeb(w, r, "/dang-nhap?error=oauth_failed")
 		return
 	}
 
@@ -232,43 +233,36 @@ func (h *AuthHandler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, url, http.StatusTemporaryRedirect)
 }
 
-// GoogleCallback handles GET /google/callback
+// GoogleCallback handles GET /google/callback. It is a browser navigation, so every outcome is a
+// 303 redirect to the Studio site (never JSON, never credentials in the URL):
+//
+//	success -> {web}/dang-nhap?oauth=complete&returnTo=<safe internal path>  (refresh cookie set)
+//	failure -> {web}/dang-nhap?error=oauth_failed                             (generic code)
 func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
+	clear := func(name string) {
+		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", HttpOnly: true, Secure: h.secureCookies, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	}
+	fail := func() {
+		clear("oauth_state")
+		clear("oauth_return_to")
+		h.redirectWeb(w, r, "/dang-nhap?error=oauth_failed")
+	}
 	cookie, err := r.Cookie("oauth_state")
-	if err != nil {
-		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Missing state cookie")
+	if err != nil || cookie.Value == "" || r.URL.Query().Get("state") != cookie.Value {
+		fail()
 		return
 	}
-
-	state := r.URL.Query().Get("state")
-	if state != cookie.Value {
-		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Invalid state parameter")
-		return
-	}
-
-	http.SetCookie(w, &http.Cookie{
-		Name:     "oauth_state",
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   h.secureCookies,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   -1,
-	})
+	clear("oauth_state")
 
 	code := r.URL.Query().Get("code")
 	if code == "" {
-		response.Error(w, r, http.StatusBadRequest, "BAD_REQUEST", "Code is required")
+		fail()
 		return
 	}
 
 	tokens, err := h.authUsecase.GoogleLogin(r.Context(), code)
 	if err != nil {
-		if errors.Is(err, usecase.ErrAccountDisabled) {
-			response.Error(w, r, http.StatusForbidden, "FORBIDDEN", err.Error())
-			return
-		}
-		response.Error(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Google login failed")
+		fail()
 		return
 	}
 
@@ -278,11 +272,16 @@ func (h *AuthHandler) GoogleCallback(w http.ResponseWriter, r *http.Request) {
 			destination = safeOAuthReturnPath(decoded)
 		}
 	}
-	http.SetCookie(w, &http.Cookie{Name: "oauth_return_to", Value: "", Path: "/", HttpOnly: true, Secure: h.secureCookies, SameSite: http.SameSiteLaxMode, MaxAge: -1})
+	clear("oauth_return_to")
 	h.setAuthCookies(w, tokens.RefreshToken, true)
 	// Browser obtains its short-lived access token through the cookie refresh endpoint.
 	// Never put access or refresh credentials in a browser redirect URL.
-	http.Redirect(w, r, "/dang-nhap?oauth=complete&returnTo="+url.QueryEscape(destination), http.StatusSeeOther)
+	h.redirectWeb(w, r, "/dang-nhap?oauth=complete&returnTo="+url.QueryEscape(destination))
+}
+
+// redirectWeb sends the browser to a fixed internal Studio path, on webBaseURL when configured.
+func (h *AuthHandler) redirectWeb(w http.ResponseWriter, r *http.Request, target string) {
+	http.Redirect(w, r, h.webBaseURL+target, http.StatusSeeOther)
 }
 
 // ForgotPassword handles POST /forgot-password

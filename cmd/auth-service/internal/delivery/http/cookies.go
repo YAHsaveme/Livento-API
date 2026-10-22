@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -27,6 +28,17 @@ type HandlerOption func(*AuthHandler)
 func WithSecureCookies(enabled bool) HandlerOption {
 	return func(handler *AuthHandler) {
 		handler.secureCookies = enabled
+	}
+}
+
+// WithWebBaseURL sets the Studio origin (scheme://host[:port], no path) used for browser redirects after
+// Google OAuth. Empty or invalid keeps same-origin relative redirects (API served behind the Studio host).
+func WithWebBaseURL(raw string) HandlerOption {
+	return func(handler *AuthHandler) {
+		u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+		if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && u.Path == "" && u.RawQuery == "" && u.User == nil {
+			handler.webBaseURL = u.Scheme + "://" + u.Host
+		}
 	}
 }
 

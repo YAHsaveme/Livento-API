@@ -106,7 +106,7 @@ echo 'PASS: real PostgreSQL two-tenant aggregates, restricted roles, audit, flag
 # Completion security and customer flows use a third disposable DB, isolated from migration round-trips.
 export LIVENTO_COMPLETION_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_completion_verify?sslmode=disable"
 go test -race -count=1 -v ./cmd/auth-service/... ./cmd/customer-service/... ./pkg/middleware ./pkg/config | tee "$log"
-for required in TestTerminalIntentRepairsMissingKafkaWithoutHistoricalBackfill TestCompletionIssuerRequiresConsentAndVerificationClaims TestCompletionVerificationAttemptsExpiryAndReplay TestCompletionVerificationConcurrentOnceAndPrivateExport TestCompletionLoginBackoffSharedAcrossIPAndEmailCase TestCompletionTerminalEmailReplayRetentionAndBillingIsolation TestRequiredAccountVerificationRejectsLegacyUnverifiedAndWrongTerms; do
+for required in TestGoogleBrowserCallbackRedirectsWithoutCredentials TestGoogleCallbackFailuresRedirectGenericallyAndConfiguredOrigin TestOAuthReturnPathRejectsExternalAndAmbiguousDestinations TestTerminalIntentRepairsMissingKafkaWithoutHistoricalBackfill TestCompletionIssuerRequiresConsentAndVerificationClaims TestCompletionVerificationAttemptsExpiryAndReplay TestCompletionVerificationConcurrentOnceAndPrivateExport TestCompletionLoginBackoffSharedAcrossIPAndEmailCase TestCompletionTerminalEmailReplayRetentionAndBillingIsolation TestRequiredAccountVerificationRejectsLegacyUnverifiedAndWrongTerms; do
  grep -q "^--- PASS: $required " "$log" || { echo "Required completion proof absent: $required" >&2; exit 1; }
 done
 

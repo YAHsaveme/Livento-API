@@ -61,3 +61,44 @@ func TestOAuthReturnPathRejectsExternalAndAmbiguousDestinations(t *testing.T) {
 		}
 	}
 }
+
+func TestGoogleCallbackFailuresRedirectGenericallyAndConfiguredOrigin(t *testing.T) {
+	boom := &fakeAuthUsecase{googleLoginFn: func(context.Context, string) (*domain.TokenResponse, error) {
+		return nil, context.DeadlineExceeded
+	}}
+	for name, tc := range map[string]struct {
+		url    string
+		cookie string
+	}{
+		"missing state cookie": {"/cb?state=a&code=c", ""},
+		"state mismatch":       {"/cb?state=a&code=c", "b"},
+		"provider denied":      {"/cb?state=a&error=access_denied", "a"},
+		"usecase failure":      {"/cb?state=a&code=c", "a"},
+	} {
+		h := &AuthHandler{authUsecase: boom, webBaseURL: "https://studio.example"}
+		req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+		if tc.cookie != "" {
+			req.AddCookie(&http.Cookie{Name: "oauth_state", Value: tc.cookie})
+		}
+		res := httptest.NewRecorder()
+		h.GoogleCallback(res, req)
+		if res.Code != 303 || res.Header().Get("Location") != "https://studio.example/dang-nhap?error=oauth_failed" {
+			t.Errorf("%s: %d %q", name, res.Code, res.Header().Get("Location"))
+		}
+		for _, c := range res.Result().Cookies() {
+			if c.Name == refreshCookieName {
+				t.Errorf("%s: refresh cookie set on failure", name)
+			}
+		}
+	}
+}
+
+func TestWebBaseURLOptionRejectsUnsafeValues(t *testing.T) {
+	for raw, want := range map[string]string{"https://studio.example/": "https://studio.example", "javascript:alert(1)": "", "https://a.b/path": "", "//evil": "", "": "", "https://u:p@a.b": ""} {
+		h := &AuthHandler{}
+		WithWebBaseURL(raw)(h)
+		if h.webBaseURL != want {
+			t.Errorf("%q -> %q", raw, h.webBaseURL)
+		}
+	}
+}

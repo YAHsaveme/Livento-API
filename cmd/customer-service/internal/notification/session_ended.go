@@ -7,11 +7,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/livento/livento/pkg/eventbus"
 )
 
 type sessionDB interface {
 	Begin(context.Context) (pgx.Tx, error)
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }
 
 // SessionEndedHandler treats Kafka only as a wake-up: identity and rendered facts

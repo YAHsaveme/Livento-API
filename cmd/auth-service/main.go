@@ -130,6 +130,7 @@ func main() {
 		// APP_ENV=production (which forces DB/Redis/Kafka TLS) can still mark its cookies Secure.
 		deliveryhttp.WithSecureCookies(config.GetEnvBool("AUTH_COOKIE_SECURE", httpCfg.AppEnv == "production")),
 		deliveryhttp.WithRefreshCookieTTL(jwtCfg.RefreshTTL),
+		deliveryhttp.WithWebBaseURL(config.GetEnv("AUTH_WEB_BASE_URL", "")),
 	)
 
 	addr := fmt.Sprintf(":%s", serverCfg.Port)

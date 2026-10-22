@@ -17,7 +17,21 @@ Proofs: real isolated PostgreSQL atomicity, dedupe, paging, concurrent idempoten
 Deferred: marketing/preferences/quiet hours, push/SMS, realtime delivery, global inbox, historical import, provider receipt tracking and automatic purge.
 
 
-## QA repairs (migration086)
-Terminal intent is now recorded by a database trigger in the SAME transaction as new terminal status changes. The customer worker consumes at most20 pending intents every15s (20s deadline), locking each with SKIP LOCKED. Recipient receipts, email/inbox and acknowledgement commit atomically. Kafka remains a low-latency wake-up; late/replayed messages use the same receipt. Migration does NOT backfill existing terminal sessions, and terminal INSERTs are not treated as transitions. Do not add an ad-hoc scan of52historical sessions. Sending flag remains independent: recording/reconciliation continues when SMTP worker is off.
-Migration086 down is evidence-preserving and retains the trigger/ledger; old code can leave new intents pending until upgraded again. New table requires the service's owning DB role as the existing worker conventions do; PUBLIC has no privileges and RLS is enabled. Back up before applying and verify schema86clean and trigger presence. No new activation flag/provider calls.
-Resolved Facebook expiry alerts reactivate only if the same current saved connection+expiry again qualifies for an active owner/admin. Reactivation becomes unread with a fresh visible90day window; still-active alerts keep their existing read state and are not duplicated. Role loss and reconnect resolution remain unchanged.
+## QA repairs (migration 000086)
+
+### Terminal session recovery (QA-05) and rollout
+- A database trigger records an intent row in the SAME transaction as a stream_sessions status change from a NON-terminal status to ended/failed/canceled. Kafka stays the low-latency wake-up; the customer worker (every 15s, <=20 intents, 20s deadline, `FOR UPDATE SKIP LOCKED`) repairs a lost publish. Receipts, email, inbox and the acknowledgement commit atomically; Kafka replay uses the same receipt, so nothing is sent twice.
+- An intent is processed only 30s after creation (Kafka gets first chance; outcome/meter rows settle). A failing intent backs off (30s doubling, max 1h) and does not block others.
+- ROLLOUT MILESTONE = the moment migration 000086 commits. There is no backfill, and a terminal->terminal correction of a historical session creates no intent, so the 52 historical terminal sessions are never mailed. Never add an ad-hoc scan of historical sessions.
+- Kill switch: `TERMINAL_NOTIFICATION_RECONCILER_ENABLED=false` stops the worker (default true; intents keep accumulating and are sent when re-enabled, so re-enable within the dedupe/retention window or delete stale rows first). Sending is still governed by `EMAIL_OUTBOX_ENABLED`.
+- Down is a deliberate no-op that keeps the table and trigger (preserves pending intents); old code leaves new intents pending until the upgrade is redone. Table: RLS enabled without policy and no PUBLIC grant, like the existing service-owned tables; only the owning service role touches it. Up is re-runnable. Back up before applying and verify the trigger and schema version 86 are clean (not dirty).
+
+### Google OAuth browser contract (QA-02)
+`GET /api/v1/auth/google/login?returnTo=<path>` stores a sanitized `returnTo` (HttpOnly cookie, 5 min) and redirects to Google. `GET /api/v1/auth/google/callback` ALWAYS answers a browser 303 (never JSON):
+- Success: sets the HttpOnly refresh/remember cookies (same as password login, Path `/api/v1/auth`) and redirects to `{base}/dang-nhap?oauth=complete&returnTo=<url-encoded internal path>`. The Studio login page must then call `POST /api/v1/auth/refresh` with header `X-Livento-Client: web` to obtain the access token, then navigate to `returnTo`. No token is ever in a URL.
+- Failure (bad/missing state, user denied, code missing, provider/usecase error, disabled account, OAuth not configured): clears oauth cookies and redirects to `{base}/dang-nhap?error=oauth_failed` (single generic code).
+- `returnTo` allow-list: internal absolute path only, whose cleaned path is `/studio`, `/tham-gia` or `/thanh-toan` (or below them); query and fragment kept (invitation token, checkout plan). Anything else (absolute URL, `//`, backslash, control chars, `..` escape, `/dang-nhap`, `/api/...`) becomes `/studio`.
+- `{base}` = env `AUTH_WEB_BASE_URL` (Studio origin only, e.g. `https://livento.vercel.app`, no path); empty (default) = same-origin relative redirect, correct when `/api/*` is served behind the Studio host. The refresh cookie is set on the host that received the callback, so GOOGLE_REDIRECT_URL must point at the Studio host (or a host sharing its cookie scope).
+
+### Facebook alert (QA-09)
+Resolved Facebook expiry alerts reactivate only if the same current saved connection+expiry again qualifies for an active owner/admin. Reactivation becomes unread with a fresh visible 90-day window; still-active alerts keep their read state and are not duplicated. Role loss and reconnect resolution remain unchanged.

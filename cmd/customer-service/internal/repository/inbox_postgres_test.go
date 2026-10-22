@@ -356,4 +356,14 @@ func TestOperationalInboxRestoresWarningAfterRoleRestored(t *testing.T) {
 	if after.Items[0].ReadAt != nil {
 		t.Fatal("restored warning must be unread")
 	}
+	// An already-active alert is neither duplicated nor made unread again by later scans.
+	if _, err = f.repo.ReadInbox(ctx, f.tenant, f.admin, after.Items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	scan()
+	final, err := f.repo.ListInbox(ctx, f.tenant, f.admin, 10, nil)
+	if err != nil || len(final.Items) != 1 || final.Items[0].ReadAt == nil {
+		t.Fatal("active alert must stay single and keep read state", err)
+	}
 }

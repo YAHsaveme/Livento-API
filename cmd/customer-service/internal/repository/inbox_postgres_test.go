@@ -37,7 +37,7 @@ func inboxDB(t *testing.T) *inboxFixture {
 		t.Skip("set LIVENTO_INBOX_TEST_DATABASE_URL for isolated inbox proof")
 	}
 	u, err := url.Parse(dsn)
-	if err != nil || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Port() == "5432" || (u.Path != "/notifications_test" && u.Path != "/livento_notifications_verify") {
+	if err != nil || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Port() == "5432" || (u.Path != "/notifications_test" && u.Path != "/livento_notifications_verify" && u.Path != "/livento_m5_verify") {
 		t.Fatal("inbox proof requires isolated loopback non5432 database")
 	}
 	db, err := pgxpool.New(context.Background(), dsn)

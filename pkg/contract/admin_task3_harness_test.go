@@ -18,7 +18,7 @@ func TestTask3PlatformAdminHarnessProvisionsMigrationDatabase(t *testing.T) {
 	}
 	loop := regexp.MustCompile(`(?s)for database in ` + shared + ` ` + migration + ` livento_completion_verify livento_notifications_verify; do\s*for migration in migrations/\*\.up\.sql; do\s*docker exec -i "\$container" psql -X -U postgres -d "\$database" -v ON_ERROR_STOP=1 --single-transaction < "\$migration" >/dev/null\s*done\s*done`)
 	if !loop.MatchString(script) {
-		t.Error("harness must apply every canonical up migration to all three isolated databases")
+		t.Error("harness must apply every canonical up migration to all four isolated databases")
 	}
 	dsn := func(name, database string) string {
 		return `export ` + name + `="postgres://postgres:$password@127.0.0.1:$port/` + database + `?sslmode=disable"`

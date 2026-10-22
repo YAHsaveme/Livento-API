@@ -278,6 +278,7 @@ func main() {
 
 	// 6. Setup Router
 	r := chi.NewRouter()
+	r.Use(liventomw.CurrentWorkspaceMembership(dbPool))
 	r.Use(middleware.RequestID)
 	r.Use(liventomw.TrustedRealIP(strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production")))
 	r.Use(middleware.Logger)

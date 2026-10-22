@@ -182,9 +182,10 @@ func renderSessionEnded(payload map[string]any, brand emailkit.Brand) (string, e
 			emailkit.Facts(
 				"Thời lượng", duration(payload, "duration_ms", "duration_minutes"),
 				"Lý do kết thúc", text(payload, "ended_reason"),
-				"Credit đã dùng", duration(payload, "credit_used_ms", "credit_used_minutes"),
+				"Credit tạm tính", duration(payload, "credit_used_ms", "credit_used_minutes"),
 				"Thời điểm", timeText(payload, "ended_at"),
 			),
+			emailkit.Paragraph("Credit có thể thay đổi khi đối soát hoàn tất. Xem số liệu cập nhật trong lịch sử phiên tại Studio."),
 		},
 		Button: openStudio(brand, "Xem lại phiên live"),
 	}

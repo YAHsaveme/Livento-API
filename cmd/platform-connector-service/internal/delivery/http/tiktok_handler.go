@@ -96,12 +96,7 @@ func (h *TikTokHandler) BuildAuthorizationURLWithTenantBody(w http.ResponseWrite
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id is required")
 		return
 	}
-	if !middleware.HasTenant(r.Context(), req.TenantID) {
-		response.Error(w, r, http.StatusForbidden, "TENANT_FORBIDDEN", "Bạn không có quyền truy cập workspace này")
-		return
-	}
-	if !tenantOperator(r, req.TenantID) {
-		response.Error(w, r, http.StatusForbidden, "FORBIDDEN", "owner or admin workspace role is required")
+	if !bodyTenantOperator(w, r, req.TenantID) {
 		return
 	}
 	result, err := h.usecase.BuildAuthorizationURL(r.Context(), req.TenantID, actorID, req.AuthorizationURLRequest)
@@ -141,13 +136,7 @@ func (h *TikTokHandler) ExchangeTokenWithTenantBody(w http.ResponseWriter, r *ht
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenant_id is required")
 		return
 	}
-	if !middleware.HasTenant(r.Context(), req.TenantID) {
-		response.Error(w, r, http.StatusForbidden, "TENANT_FORBIDDEN", "Bạn không có quyền truy cập workspace này")
-		return
-	}
-
-	if !tenantOperator(r, req.TenantID) {
-		response.Error(w, r, http.StatusForbidden, "FORBIDDEN", "owner or admin workspace role is required")
+	if !bodyTenantOperator(w, r, req.TenantID) {
 		return
 	}
 	exchangeReq := domain.ExchangeCodeRequest{Code: req.Code, State: req.State, RedirectURI: req.RedirectURI}
@@ -422,13 +411,23 @@ func (h *TikTokHandler) identity(w http.ResponseWriter, r *http.Request) (string
 	return tenantID, actorID, true
 }
 
-func tenantOperator(r *http.Request, tenantID string) bool {
-	switch middleware.GetTenantRoleFor(r.Context(), tenantID) {
-	case "owner", "admin":
-		return true
-	default:
+// bodyTenantOperator authorizes a tenant named in a request body against the
+// current database membership, not only the JWT. It writes the error response.
+func bodyTenantOperator(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	role, ok, err := middleware.CurrentWorkspaceRole(r, tenantID)
+	if err != nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "WORKSPACE_CHECK_FAILED", "Chưa thể kiểm tra quyền workspace. Vui lòng thử lại.")
 		return false
 	}
+	if !ok {
+		response.Error(w, r, http.StatusForbidden, "TENANT_FORBIDDEN", "Bạn không có quyền truy cập workspace này")
+		return false
+	}
+	if role != "owner" && role != "admin" {
+		response.Error(w, r, http.StatusForbidden, "FORBIDDEN", "owner or admin workspace role is required")
+		return false
+	}
+	return true
 }
 
 func (h *TikTokHandler) ListPublications(w http.ResponseWriter, r *http.Request) {

@@ -52,7 +52,10 @@ func (h *SSEHandler) StreamEvents(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "tenantID and sessionID are required")
 		return
 	}
-	if allowedTenants := middleware.GetTenantIDs(r.Context()); len(allowedTenants) > 0 && !middleware.HasTenant(r.Context(), tenantID) {
+	if _, ok, err := middleware.CurrentWorkspaceRole(r, tenantID); err != nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "WORKSPACE_CHECK_FAILED", "Chưa thể kiểm tra quyền workspace. Vui lòng thử lại.")
+		return
+	} else if !ok {
 		response.Error(w, r, http.StatusForbidden, "TENANT_FORBIDDEN", "token is not allowed to access this tenant")
 		return
 	}

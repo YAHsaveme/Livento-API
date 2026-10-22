@@ -219,11 +219,10 @@ func (u *authUsecase) GoogleLogin(ctx context.Context, code string) (*domain.Tok
 			return nil, err
 		}
 	} else {
-		// Update existing user's google ID if not set
-		if user.GoogleID == nil || *user.GoogleID != userInfo.ID {
-			// In a real app we might want to run an update query here.
-			// Since we don't have an update method yet, we'll assume they just log in.
-			// It's safe to just log them in if the email matches.
+		// A password chosen before email ownership was proved must never become
+		// a verified credential through automatic OAuth account linking.
+		if user.EmailVerifiedAt == nil && user.PasswordHash != "" {
+			return nil, errors.New("Vui lòng xác minh email hoặc đặt lại mật khẩu trước khi đăng nhập Google")
 		}
 	}
 
@@ -367,6 +366,7 @@ func (u *authUsecase) generateTokenPair(ctx context.Context, user *domain.User) 
 		"token_type":     "access",
 		"sub":            user.ID,
 		"iat":            now.Unix(),
+		"iat_ms":         now.UnixMilli(),
 		"exp":            now.Add(u.cfg.AccessTTL).Unix(),
 		"tenant_ids":     tenantIDs,
 		"tenant_roles":   tenantRoles,
@@ -545,6 +545,12 @@ func (u *authUsecase) ResetPassword(ctx context.Context, req *domain.ResetPasswo
 	if err := u.userRepo.UpdatePassword(ctx, user.ID, string(hashed)); err != nil {
 		return err
 	}
+	// The OTP went to this mailbox, so a successful reset proves ownership; the old pre-registration password is gone.
+	if user.EmailVerifiedAt == nil && u.security != nil {
+		if err := u.security.VerifyGoogleEmail(ctx, user.ID, user.Email); err != nil {
+			return err
+		}
+	}
 	// And again after the write, which also covers a login that verified the old password before it (see Login).
 	if _, err = u.signOutEverywhere(ctx, user.ID); err != nil {
 		return err
@@ -575,6 +581,11 @@ func (u *authUsecase) accessUser(ctx context.Context, accessToken string) (*doma
 	}
 	if tokenType, _ := claims["token_type"].(string); tokenType != "access" {
 		return nil, ErrInvalidToken
+	}
+	if revoked, err := u.issuedBeforeSessionReset(ctx, claims); err != nil {
+		return nil, err
+	} else if revoked {
+		return nil, ErrTokenRevoked
 	}
 	userID, _ := claims["user_id"].(string)
 	user, err := u.userRepo.GetUserByID(ctx, userID)

@@ -244,7 +244,8 @@ func (r *PostgresRepository) CheckTenantMembership(ctx context.Context, tenantID
 	var allowed bool
 	err := r.db.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM tenant_members WHERE tenant_id = $1 AND user_id = $2
+			SELECT 1 FROM tenant_members m JOIN users u ON u.id = m.user_id
+			WHERE m.tenant_id = $1 AND m.user_id = $2 AND u.is_active
 		)`, tenantID, userID).Scan(&allowed)
 	return allowed, err
 }

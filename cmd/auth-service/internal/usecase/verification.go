@@ -93,7 +93,7 @@ func (u *authUsecase) VerifyEmail(ctx context.Context, token, code string) (*dom
 	if err != nil {
 		return nil, err
 	}
-	return u.generateTokenPair(ctx, user)
+	return u.generateFromAccess(ctx, token, user)
 }
 func (u *authUsecase) AcceptLegal(ctx context.Context, token, version string) (*domain.TokenResponse, error) {
 	if version != CurrentLegalVersion {
@@ -110,5 +110,19 @@ func (u *authUsecase) AcceptLegal(ctx context.Context, token, version string) (*
 		return nil, err
 	}
 	user.LegalVersion = version
-	return u.generateTokenPair(ctx, user)
+	return u.generateFromAccess(ctx, token, user)
+}
+
+// Check the source credential again after persisting the new pair: a reset
+// racing consent/verification must not mint a session beyond its cutoff.
+func (u *authUsecase) generateFromAccess(ctx context.Context, source string, user *domain.User) (*domain.TokenResponse, error) {
+	pair, err := u.generateTokenPair(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := u.accessUser(ctx, source); err != nil {
+		u.revokeIssued(ctx, pair.RefreshToken)
+		return nil, err
+	}
+	return pair, nil
 }

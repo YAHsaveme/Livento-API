@@ -147,9 +147,19 @@ func (r *PostgresRepository) ClaimDueEmails(ctx context.Context, now time.Time, 
 func (r *PostgresRepository) IsClaimValid(ctx context.Context, id string, claimToken int) (bool, error) {
 	var exists bool
 	err := r.db.QueryRow(ctx, `
+		WITH eligibility AS (
+			SELECT e.id, (e.tenant_id IS NULL OR EXISTS (
+				SELECT 1 FROM tenant_members m JOIN users u ON u.id=m.user_id
+				WHERE m.tenant_id=e.tenant_id AND m.user_id=e.recipient_user_id
+				AND m.role IN ('owner','admin') AND u.is_active
+			)) AS allowed
+			FROM email_outbox e WHERE e.id=$1 AND e.status='sending' AND e.attempts=$2
+		), cancelled AS (
+			UPDATE email_outbox e SET status='cancelled', locked_until=NULL
+			FROM eligibility v WHERE e.id=v.id AND NOT v.allowed RETURNING e.id
+		)
 		SELECT EXISTS (
-			SELECT 1 FROM email_outbox
-			WHERE id = $1 AND status = 'sending' AND attempts = $2
+			SELECT 1 FROM eligibility WHERE allowed
 		)`, id, claimToken).Scan(&exists)
 	if err != nil {
 		return false, err

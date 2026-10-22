@@ -36,6 +36,7 @@ func NewAuthHandler(r chi.Router, authUsecase domain.AuthUsecase, oauthCfg *oaut
 		option(handler)
 	}
 
+	registerVerificationRoutes(r, handler)
 	// Login and register routes need strict rate limiting (e.g. 10 req/min/IP)
 	r.With(httprate.LimitByIP(10, 1*time.Minute)).Post("/register", handler.Register)
 	r.With(httprate.LimitByIP(10, 1*time.Minute)).Post("/login", handler.Login)
@@ -79,6 +80,10 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.authUsecase.Register(r.Context(), &req)
 	if err != nil {
+		if errors.Is(err, usecase.ErrLegalConsent) {
+			response.Error(w, r, 400, "LEGAL_CONSENT_REQUIRED", "Vui lòng đồng ý điều khoản hiện hành.")
+			return
+		}
 		if errors.Is(err, usecase.ErrEmailAlreadyExists) {
 			response.Error(w, r, http.StatusConflict, "CONFLICT", err.Error())
 			return
@@ -107,6 +112,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	tokens, err := h.authUsecase.Login(r.Context(), &req)
 	if err != nil {
+		if errors.Is(err, usecase.ErrLoginThrottled) {
+			w.Header().Set("Retry-After", "900")
+			response.Error(w, r, http.StatusTooManyRequests, "LOGIN_THROTTLED", "Quá nhiều lần đăng nhập sai. Vui lòng thử lại sau 15 phút.")
+			return
+		}
 		if errors.Is(err, usecase.ErrInvalidCredentials) {
 			response.Error(w, r, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return

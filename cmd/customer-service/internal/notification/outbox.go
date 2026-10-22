@@ -79,6 +79,15 @@ func (n *OutboxNotifier) enqueueForTenant(
 		return err
 	}
 	for _, recipient := range recipients {
+		if event == "session_ended" {
+			tag, err := tx.Exec(ctx, `INSERT INTO session_email_receipts(tenant_id,session_id,recipient_user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, tenantID, orderID, recipient.UserID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				continue
+			}
+		}
 		err := n.outbox.Enqueue(ctx, tx, domain.NewSystemEmail{
 			TenantID:        tenantID,
 			RecipientUserID: recipient.UserID,

@@ -1,0 +1,64 @@
+openapi: 3.0.3
+info:
+  title: Livento required account verification and legal consent
+  version: 1.0.0
+paths:
+  /api/v1/auth/legal-version:
+    get:
+      responses:
+        '200': {description: Current terms and privacy version in an envelope}
+  /api/v1/auth/me/verification:
+    post:
+      security: [{bearerAuth: []}]
+      description: Signed-in active account only. Request a six-digit code, minimum 60 seconds between sends. Hash only is stored; code expires in 10 minutes. No token/code is logged or put in email_outbox.
+      responses:
+        '202': {description: Accepted request; SMTP is separate from transactional outbox}
+        '401': {description: Access token required}
+        '429': {description: Wait 60 seconds before resending}
+  /api/v1/auth/me/verify-email:
+    post:
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string, pattern: '^[0-9]{6}$'}
+      responses:
+        '200': {description: Updated token pair, refresh token in secure HttpOnly cookie for web clients}
+        '400': {description: Invalid/expired/exhausted code; maximum five wrong guesses; one successful consumption}
+        '401': {description: Access token required}
+  /api/v1/auth/me/legal-consent:
+    post:
+      security: [{bearerAuth: []}]
+      description: Records user, server timestamp and exact current terms/privacy version. A repeated acceptance preserves the original receipt.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version: {type: string, example: '2026-10-21'}
+      responses:
+        '200': {description: Updated token pair}
+        '400': {description: Current version required}
+        '401': {description: Access token required}
+  /api/v1/auth/me/export:
+    get:
+      security: [{bearerAuth: []}]
+      description: Active, verified and consenting account only. Own profile/contact preferences, memberships and legal receipts. No other users, passwords, tokens, OAuth ids, products, scripts or media.
+      responses:
+        '200':
+          description: No-store JSON attachment
+          content:
+            application/json:
+              schema: {type: object}
+        '401': {description: Access token required}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}

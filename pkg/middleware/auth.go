@@ -2,11 +2,13 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/livento/livento/pkg/accountpolicy"
 	"github.com/livento/livento/pkg/config"
 )
 
@@ -16,6 +18,8 @@ const (
 )
 
 type Claims struct {
+	EmailVerified bool   `json:"email_verified,omitempty"`
+	LegalVersion  string `json:"legal_version,omitempty"`
 	jwt.RegisteredClaims
 	TokenType    string            `json:"token_type"`
 	UserID       string            `json:"user_id"`
@@ -81,6 +85,12 @@ func Auth(jwtCfg config.JWTConfig) func(http.Handler) http.Handler {
 				return
 			}
 
+			if jwtCfg.RequireAccountVerification && (!claims.EmailVerified || claims.LegalVersion != accountpolicy.CurrentLegalVersion) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": map[string]string{"code": "ACCOUNT_VERIFICATION_REQUIRED", "message": "Vui lòng xác minh email và đồng ý điều khoản trước khi sử dụng."}})
+				return
+			}
 			ctx := context.WithValue(r.Context(), UserIDKey, claims.UserID)
 			ctx = context.WithValue(ctx, UserEmailKey, claims.Email)
 			ctx = context.WithValue(ctx, ClaimsKey, claims)

@@ -99,6 +99,7 @@ func main() {
 	)
 
 	repo := repository.NewPostgresRepository(db)
+	startSessionEmailConsumers(rootCtx, db, repo, logger)
 	// Every settlement and credit grant records its email intent in the same transaction it commits.
 	// Installed unconditionally: EMAIL_OUTBOX_ENABLED stops the sending worker, never the recording,
 	// so a message queued while sending is off is delivered once it is switched on.

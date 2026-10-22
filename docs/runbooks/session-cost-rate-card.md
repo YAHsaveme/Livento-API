@@ -37,8 +37,24 @@ TTS vẫn unknown dù có số ký tự/audio. Khi Gemini đang chạy, chỉ ph
 ## Bật trên server — chỉ Main Management sau review/gate/deploy
 
 1. Giữ nguyên các cờ hiện hữu. PR không đổi compose, env, image hoặc production. `LIVENTO_COST_EVENTS_ENABLED` là ingest ở ai-connector; `USAGE_EVIDENCE_COST_ENABLED` là producer Runtime, mặc định đều OFF trong code. Bàn giao ghi đã ON trên server; phải giữ nguyên trạng thái được duyệt, không bật lại trong công việc rate card.
-2. Trong gói deploy được duyệt, copy đúng JSON đến `/opt/livento/config/cost-rates/2026-10-22.lemonslice-overage.json`, kiểm checksum với file đã review; cho UID 65532 đọc được. File không được Dockerfile đóng vào image.
-3. Bổ sung vào **override đang dùng** của `platform-admin-service` (ghép với env/volumes hiện có):
+2. Trong gói deploy được duyệt, copy đúng JSON đến `/opt/livento/config/cost-rates/2026-10-22.lemonslice-overage.json`, kiểm checksum với file đã review. File không được Dockerfile đóng vào image. **Trước khi recreate**, kiểm quyền và cú pháp/schema trên đúng file:
+
+   ```sh
+   RATE_FILE=/opt/livento/config/cost-rates/2026-10-22.lemonslice-overage.json
+   chmod 0444 "$RATE_FILE"
+   stat -c '%a %u:%g %n' "$RATE_FILE"
+   stat -c '%a %u:%g %n' / /opt /opt/livento /opt/livento/config /opt/livento/config/cost-rates
+   ```
+
+   File phải đọc được bởi UID 65532; **mọi thư mục cha phải có quyền `x` cho UID 65532** để đi qua đường dẫn. Nếu chưa đạt thì dừng, sửa quyền đúng phạm vi rồi kiểm lại; không recreate để thử. Từ checkout đã review, chạy test load chính JSON giao và so byte với file đích (không chỉ kiểm một JSON mẫu khác):
+
+   ```sh
+   (cd cmd/platform-admin-service && GOWORK=off go test . -run '^TestVendorRateCard20261022$' -count=1) &&
+     cmp config/cost-rates/2026-10-22.lemonslice-overage.json "$RATE_FILE"
+   ```
+
+   Chỉ tiếp tục khi cả test strict JSON/schema và `cmp` đều thành công; nếu host không có Go/cache thì thực hiện test ở môi trường kiểm duyệt và xác minh checksum file đích khớp chính file đã test trước khi recreate.
+3. Bổ sung vào **override đang dùng của S1: `/opt/livento/deploy/s1/docker-compose.023.yaml`** của `platform-admin-service` (ghép với env/volumes hiện có):
 
    ```yaml
    services:
@@ -50,7 +66,17 @@ TTS vẫn unknown dù có số ký tự/audio. Khi Gemini đang chạy, chỉ ph
    ```
 
    Chỉ thêm biến vào host `.env` không tự truyền vào container. Không đặt đường dẫn container thành đường dẫn host. Lưu bản cấu hình trước thay đổi.
-4. Kiểm rendered compose, recreate **platform-admin-service** bằng bộ compose/override đúng của release. Không cần đổi Runtime/Web/DB hoặc migration. Card load một lần: sửa file mà không restart không cập nhật giá trong process.
+4. **Trước khi recreate**, kiểm rendered compose bằng đúng bộ compose/override của S1:
+
+   ```sh
+   docker compose -p livento --env-file /opt/livento/deploy/.env.023 \
+     -f /opt/livento/api/docker-compose.yaml \
+     -f /opt/livento/deploy/s1/docker-compose.023.yaml --profile app config | grep COST_RATES
+   ```
+
+   Xác nhận `LIVENTO_COST_RATES_FILE` trỏ đúng đường dẫn container ở bước 3, đồng thời kiểm mount read-only trong rendered config. Chỉ sau khi mọi preflight thành công mới recreate **platform-admin-service** bằng cùng bộ compose/override và kiểm health/startup ngay trong bước này. **Nếu container unhealthy hoặc startup thất bại, rollback ngay**: khôi phục override/env/mount đã lưu (trước ABSENT thì bỏ biến và mount mới), recreate lại cùng service và xác nhận healthy, admin login hoạt động trở lại; không chờ bước kiểm GET. `platform-admin-service` phục vụ chung container với admin login, nên file không đọc được hoặc JSON sai có thể làm sập cả bảng điều khiển admin. Không cần đổi Runtime/Web/DB hoặc migration. Card load một lần: sửa file mà không restart không cập nhật giá trong process.
+
+   **KHÔNG chạy lại `023-prep/dist/release-20261022/api/deploy-s1.sh` sau khi bật rate card**: guard `compose_flags_ok` của script cấm `LIVENTO_COST_RATES_FILE`. Không dùng script release cũ để recreate hoặc rollback thay đổi này; dùng đúng bộ compose và bản override đã lưu ở trên.
 5. Kiểm health/startup và route GET bằng operator đã có quyền theo [runbook platform admin](platform-admin.md). Xác nhận `currency=USD`, `rates_version` đúng. Với evidence 600 giây LemonSlice: AVATAR=$1.90. Qwen 1M input + 0.5M output=$0.095; Gemini vẫn unknown. `known_usd` là $1.995 (Qwen + avatar) hoặc $1.90 (Gemini + avatar); TTS/LiveKit/margin vẫn unknown và tổng partial. Đây là fixture test, không phải dữ liệu production hay bằng chứng live thật; không mở live trả phí để smoke test cấu hình.
 6. Rollback: khôi phục override/env/mount cũ (khi trước ABSENT thì bỏ biến và mount mới), recreate cùng service; `rates_version=null` và giá unknown trở lại. Không xóa event/không rollback DB. Không để biến còn trỏ tới file đã bỏ.
 

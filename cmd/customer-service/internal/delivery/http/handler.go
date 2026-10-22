@@ -57,6 +57,12 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 		router.Get("/entitlements", h.GetSubscription)
 	})
 
+	router.Route("/api/v1/workspaces/{tenantID}/notifications", func(router chi.Router) {
+		router.Use(middleware.Auth(h.jwt))
+		router.Use(middleware.WorkspaceContext)
+		router.Get("/", h.listInbox)
+		router.Put("/{notificationID}/read", h.readInbox)
+	})
 	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
 	router.With(h.requireInternal).Post("/internal/v1/payments/orders/{orderID}/retry-credit", h.RetryCreditGrant)
 	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/workspaces/{tenantID}/business-profile", h.changeBusinessProfile)

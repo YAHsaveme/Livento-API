@@ -18,6 +18,7 @@ type Handler struct {
 	service      *usecase.QueryService
 	metrics      *usecase.MetricsService
 	webTraffic   *usecase.WebTrafficService
+	productUsage *usecase.ProductUsageService
 	maxRangeDays int
 	now          func() time.Time
 }

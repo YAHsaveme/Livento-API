@@ -15,6 +15,7 @@ type InboxAction struct {
 type InboxNotification struct {
 	ID         string      `json:"id"`
 	Kind       string      `json:"kind"`
+	Outcome    string      `json:"outcome"`
 	Title      string      `json:"title"`
 	PlainText  string      `json:"plain_text"`
 	Severity   string      `json:"severity"`

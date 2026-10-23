@@ -43,7 +43,7 @@ func (r *PostgresRepository) ListInbox(ctx context.Context, tenant, user string,
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	query := `SELECT id,kind,resource_id,context_label,created_at,read_at,expires_at FROM notification_inbox WHERE ` + inboxVisible
+	query := `SELECT id,kind,resource_id,context_label,created_at,read_at,expires_at,outcome FROM notification_inbox WHERE ` + inboxVisible
 	args := []any{tenant, user, limit + 1}
 	if cursor != nil {
 		query += ` AND (created_at,id)<($4,$5)`
@@ -58,7 +58,7 @@ func (r *PostgresRepository) ListInbox(ctx context.Context, tenant, user string,
 	for rows.Next() {
 		var n domain.InboxNotification
 		var label string
-		if err = rows.Scan(&n.ID, &n.Kind, &n.Action.ResourceID, &label, &n.CreatedAt, &n.ReadAt, &n.ExpiresAt); err != nil {
+		if err = rows.Scan(&n.ID, &n.Kind, &n.Action.ResourceID, &label, &n.CreatedAt, &n.ReadAt, &n.ExpiresAt, &n.Outcome); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -125,7 +125,7 @@ func renderInbox(n *domain.InboxNotification, label string) {
 		n.Action.Kind = "usage"
 		n.Severity = "error"
 	case "session_ended":
-		n.Title = "Phiên live đã kết thúc"
+		n.Title = domain.SessionOutcomeTitle(n.Outcome)
 		n.PlainText = "Xem lịch sử để kiểm tra kết quả và credit đã ghi nhận."
 		n.Action.Kind = "history"
 	case "facebook_expiring":

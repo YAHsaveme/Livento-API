@@ -45,6 +45,17 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 		router.With(httprate.LimitByIP(120, time.Minute)).Post("/payments/payos/webhook", h.PayOSWebhook)
 	})
 
+	router.With(customerJSONErrors, middleware.Auth(h.jwt)).Get("/api/v1/customer/profile/contact", h.contactProfile)
+	router.With(customerJSONErrors, middleware.Auth(h.jwt)).Put("/api/v1/customer/profile/contact", h.contactProfile)
+	router.Route("/api/v1/workspaces/{tenantID}/customer", func(router chi.Router) {
+		router.Use(customerJSONErrors)
+		router.Use(middleware.Auth(h.jwt))
+		router.Use(middleware.WorkspaceContext)
+		router.With(httprate.Limit(5, 10*time.Minute, httprate.WithKeyFuncs(func(r *http.Request) (string, error) { return middleware.GetUserID(r.Context()), nil }), httprate.WithLimitHandler(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "600")
+			response.Error(w, r, 429, "RATE_LIMITED", "Tối đa 5 góp ý trong 10 phút. Vui lòng thử lại sau.")
+		}))).Post("/feedback", h.submitFeedback)
+	})
 	router.Route("/api/v1/workspaces/{tenantID}/billing", func(router chi.Router) {
 		router.Use(middleware.Auth(h.jwt))
 		router.Use(middleware.WorkspaceContext)
@@ -250,6 +261,13 @@ func (h *Handler) PayOSWebhook(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, domain.ErrFeedbackConflict):
+		response.Error(w, r, 409, "IDEMPOTENCY_CONFLICT", "Khóa retry đã dùng cho góp ý khác")
+	case errors.Is(err, domain.ErrFeedbackRate):
+		w.Header().Set("Retry-After", "600")
+		response.Error(w, r, 429, "RATE_LIMITED", "Tối đa 5 góp ý trong 10 phút. Vui lòng thử lại sau.")
+	case errors.Is(err, domain.ErrPhoneVerificationRequired):
+		response.Error(w, r, 400, "PHONE_VERIFICATION_REQUIRED", "Chưa hỗ trợ đổi số điện thoại hoặc đăng ký khảo sát qua số chưa xác minh")
 	case errors.Is(err, domain.ErrInvalidInput):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Dữ liệu chưa hợp lệ")
 	case errors.Is(err, domain.ErrForbidden):

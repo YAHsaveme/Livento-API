@@ -1,5 +1,17 @@
 # Merchant session history (M6, API part)
 
+UX batch 1 (2026-10-23): the list order, the `[from,to)` filter, summary and keyset cursor use one immutable clock,
+`created_at`: it never changes when a session is scheduled, prepared, goes live or ends, so rows cannot move between
+pages. `display_at` and `time_kind` are labels only (finished sessions that went live: actual end; pre-live failed or
+canceled: actual end or creation; live: actual start; scheduled: the schedule; otherwise creation). The fake
+`scheduled_start_at` of manual sessions never orders or filters anything; `updated_at` is never used. Date boundaries
+are RFC3339 instants (Studio sends midnight +07:00 to next midnight +07:00), meaning "sessions created that day".
+Cursors are versioned (`v2`): a cursor from the previous API returns 400 `HISTORY_CURSOR_STALE` ("Danh sách đã được cập
+nhật, hãy tải lại."); the current Studio shows its generic load error with retry and a reload starts at page one.
+No migration and no new index: the page query filters one tenant (a few dozen to hundreds of rows today) and may seq-scan;
+add an index on `(tenant_id, created_at DESC, id DESC) WHERE status <> 'draft'` with CREATE INDEX CONCURRENTLY outside a
+transaction when the table grows. No historical data is rewritten.
+
 Read-only and additive: one new route in stream-service, one index migration (`000058`, additive), no flag (the Web page comes later behind
 `VITE_SESSION_HISTORY_ENABLED`). Rolling the service back removes the route and nothing else.
 

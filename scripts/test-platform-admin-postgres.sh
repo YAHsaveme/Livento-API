@@ -112,8 +112,8 @@ done
 
 # Inbox has its own database so earlier migration round-trips cannot drop its producer.
 export LIVENTO_INBOX_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_notifications_verify?sslmode=disable"
-(cd cmd/customer-service && go test -race -count=1 -v -run 'TestOperationalInbox' ./internal/repository) | tee "$log"
-for required in TestOperationalInboxRestoresWarningAfterRoleRestored TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
+(cd cmd/customer-service && go test -race -count=1 -v -run 'TestOperationalInbox|TestCustomerContact|TestCustomerFeedback' ./internal/repository) | tee "$log"
+for required in TestCustomerFeedbackPostgresRetryRateAndMembership TestCustomerContactPostgresPrivateConsentAndVerification TestCustomerContactFeedbackHTTPPostgres TestOperationalInboxRestoresWarningAfterRoleRestored TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
  grep -q "^--- PASS: $required " "$log" || { echo "Required inbox proof absent: $required" >&2; exit 1; }
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'Inbox proof must not skip tests' >&2; exit 1; fi

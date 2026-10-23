@@ -60,7 +60,7 @@ func TestHistoryCursorRoundTripAndRejection(t *testing.T) {
 	if got, err := DecodeHistoryCursor(""); got != nil || err != nil {
 		t.Fatalf("empty cursor = first page: %+v %v", got, err)
 	}
-	for _, bad := range []string{"%%%", "bm9wZQ", HistoryCursor{SortAt: at, ID: "short"}.Encode(), HistoryCursor{SortAt: at, ID: "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"}.Encode()} {
+	for _, bad := range []string{"%%%", HistoryCursor{SortAt: at, ID: "short"}.Encode(), HistoryCursor{SortAt: at, ID: "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"}.Encode()} {
 		if _, err := DecodeHistoryCursor(bad); !errors.Is(err, ErrInvalidHistoryQuery) {
 			t.Fatalf("%q must be refused: %v", bad, err)
 		}

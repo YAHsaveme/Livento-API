@@ -25,6 +25,9 @@ const (
 
 var errAnalyticsUnavailable = errors.New("platform analytics unavailable")
 
+// errAnalyticsNotEnabled: the producer answered 404 because the capability is switched off.
+var errAnalyticsNotEnabled = errors.New("platform analytics not enabled")
+
 type analyticsReader interface {
 	Surface(context.Context, string, time.Time, time.Time, string) (AnalyticsSurfaceReport, error)
 	Realtime(context.Context) (AnalyticsRealtimeReport, error)
@@ -115,6 +118,9 @@ func (c *analyticsClient) request(ctx context.Context, method, path string, quer
 		return errAnalyticsUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errAnalyticsNotEnabled
+	}
 	if resp.StatusCode != http.StatusOK {
 		return errAnalyticsUnavailable
 	}

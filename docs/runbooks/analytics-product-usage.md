@@ -71,10 +71,10 @@ Website cookie/consent độc lập, cờ Studio không bật website. Cấu hì
 ## Checklist bật và rollback
 
 1. Chốt policy version "1", salt, TTL, scope/domain và nơi lưu; kiểm tra log không ghi body/token/PII. Provision quyền DB/TLS và Redis.
-2. Áp dụng PG87 + CH13, kiểm tra quyền runtime, query thật và TTL trên staging. Chạy `scripts/test-product-usage-postgres.sh` với DSN database test đã migrate; script yêu cầu PASS, không nhận SKIP.
+2. Áp dụng PG88 + CH13, kiểm tra quyền runtime, query thật và TTL trên staging. Chạy `scripts/test-product-usage-postgres.sh` với DSN database test đã migrate; script yêu cầu PASS, không nhận SKIP.
 3. Kiểm tra nginx: `/api/v1/analytics/product-usage/` → analytics-service:8009; `/api/v1/workspaces/*/analytics/` → analytics-service:8009 (đã có). Website `/api/v1/analytics/web-traffic/` giữ nguyên. Kiểm tra cả proxy/gateway đang sử dụng, không chỉ template nginx trong repo.
 4. Sửa consent Web gửi Bearer, GET sync choice, ẩn prompt khi disabled, phản hồi lỗi; admin hiển thị coverage/no_data/unknown đúng metadata. Smoke: 401, 403 chưa consent, grant → event → report, replay không tăng số, revoke → 403, gỡ membership → 403, Redis mất → 503.
 5. Chỉ bật cờ Studio sau smoke; website bật riêng sau checklist tương ứng. Theo dõi 4xx/5xx, freshness và tỷ lệ consent, không suy tổng từ mẫu.
-6. Rollback: tắt cờ Studio/website tương ứng, tắt prompt/collector; không đổi salt, không xóa consent (down PG87 giữ evidence). Giữ CH13 để xử lý/xóa theo TTL và yêu cầu chủ thể; không tự chạy down ClickHouse vì sẽ xóa events. Salt rotation/xóa user cần kế hoạch xóa hash cũ bằng mapping HMAC với salt đang giữ; hạn chế truy cập salt và backup.
+6. Rollback: tắt cờ Studio/website tương ứng, tắt prompt/collector; không đổi salt, không xóa consent (down PG88 giữ evidence). Giữ CH13 để xử lý/xóa theo TTL và yêu cầu chủ thể; không tự chạy down ClickHouse vì sẽ xóa events. Salt rotation/xóa user cần kế hoạch xóa hash cũ bằng mapping HMAC với salt đang giữ; hạn chế truy cập salt và backup.
 
 Giới hạn kiểm thử local: PG thật + fake repository/driver và kiểm tra tĩnh migration ClickHouse; không xác nhận execution plan/cú pháp ClickHouse bằng server thật, nginx runtime, cookie/proxy hay production.

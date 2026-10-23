@@ -67,3 +67,21 @@ func TestProductUsageStudioClientCoverageAndFunnelContract(t *testing.T) {
 		t.Fatal("unknown business metric carried a number")
 	}
 }
+
+func TestAnalyticsProducerDisabledIsNotEnabledNotOutage(t *testing.T) {
+	code := http.StatusNotFound
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+	defer server.Close()
+	client, err := newAnalyticsClient(server.URL, strings.Repeat("s", 32), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err = client.Surface(context.Background(), "studio", now.Add(-time.Hour), now, "day"); err != errAnalyticsNotEnabled {
+		t.Fatalf("404 must read as not enabled, got %v", err)
+	}
+	code = http.StatusServiceUnavailable
+	if _, err = client.Surface(context.Background(), "studio", now.Add(-time.Hour), now, "day"); err != errAnalyticsUnavailable {
+		t.Fatalf("503 must stay an outage, got %v", err)
+	}
+}

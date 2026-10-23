@@ -93,7 +93,7 @@ func (h *Handler) studioSummary(s domain.ProductUsageStats, p domain.TimeRange, 
 	return sum
 }
 func (h *Handler) platformAdminStudio(w http.ResponseWriter, r *http.Request) {
-	if !h.productEnabled(w) {
+	if !h.productAdminEnabled(w) {
 		return
 	}
 	q := r.URL.Query()
@@ -133,7 +133,7 @@ func (h *Handler) platformAdminStudio(w http.ResponseWriter, r *http.Request) {
 	h.writeResult(w, domain.AnalyticsSurfaceReport{TimeZone: "Asia/Ho_Chi_Minh", Bucket: p.Bucket, Summary: summary, Series: series}, nil)
 }
 func (h *Handler) platformAdminRealtime(w http.ResponseWriter, r *http.Request) {
-	if !h.productEnabled(w) {
+	if !h.productAdminEnabled(w) {
 		return
 	}
 	if r.URL.RawQuery != "" {

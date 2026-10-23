@@ -45,20 +45,27 @@ func SessionEndedHandler(db sessionDB, notifier *OutboxNotifier) eventbus.Messag
 
 func enqueueSessionEnded(ctx context.Context, tx pgx.Tx, notifier *OutboxNotifier, event eventbus.Event) error {
 	var err error
-	if _, err = tx.Exec(ctx, `SELECT set_config('app.tenant_id',$1,true)`, event.TenantID); err != nil {
+	if _, err = tx.Exec(ctx, `SELECT set_config('app.tenant_id',$1,true),set_config('app.current_tenant',$1,true)`, event.TenantID); err != nil {
 		return err
 	}
 	var status string
 	var started, ended *time.Time
 	var credit *int64
+	var creditFinal bool
 	var reason *string
-	err = tx.QueryRow(ctx, `SELECT s.status, s.actual_start_at, s.actual_end_at, o.reason_code,
+	var failure *string
+	var title string
+	var channel *string
+	err = tx.QueryRow(ctx, `SELECT s.status, s.actual_start_at, COALESCE(s.actual_end_at,o.terminal_at), o.reason_code, o.failure_class, s.title, pc.account_name,
     (SELECT SUM(m.billed_ms_total)::bigint FROM live_credit_session_meters m
-      WHERE m.tenant_id=s.tenant_id AND m.business_session_id=s.id::text)
+      WHERE m.tenant_id=s.tenant_id AND m.business_session_id=s.id::text),
+    COALESCE((SELECT bool_and(m.finalized_at IS NOT NULL AND NOT m.needs_settle)
+      FROM live_credit_session_meters m WHERE m.tenant_id=s.tenant_id AND m.business_session_id=s.id::text),false)
    FROM stream_sessions s LEFT JOIN LATERAL (
-    SELECT reason_code FROM ai_runtime_terminal_outcomes t WHERE t.tenant_id=s.tenant_id
+    SELECT reason_code,failure_class,terminal_at FROM ai_runtime_terminal_outcomes t WHERE t.tenant_id=s.tenant_id
      AND t.stream_session_id=s.id ORDER BY terminal_at DESC LIMIT 1) o ON true
-   WHERE s.tenant_id=$1 AND s.id=$2`, event.TenantID, event.SessionID).Scan(&status, &started, &ended, &reason, &credit)
+   LEFT JOIN platform_connections pc ON pc.tenant_id=s.tenant_id AND pc.id=s.platform_connection_id
+   WHERE s.tenant_id=$1 AND s.id=$2`, event.TenantID, event.SessionID).Scan(&status, &started, &ended, &reason, &failure, &title, &channel, &credit, &creditFinal)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errors.New("session notification identity not found")
 	}
@@ -68,14 +75,18 @@ func enqueueSessionEnded(ctx context.Context, tx pgx.Tx, notifier *OutboxNotifie
 	if status != "ended" && status != "failed" && status != "canceled" {
 		return errors.New("session notification not terminal yet")
 	}
-	payload := map[string]any{}
-	// Only public, finite labels go to a customer. Provider errors never do.
-	labels := map[string]string{"normal_end": "Kết thúc bình thường", "merchant_emergency_end": "Bạn đã dừng phiên", "entitlement_exhausted": "Hết credit live", "pre_live_cancel": "Đã hủy trước khi phát", "execution_failed": "Phiên kết thúc do lỗi hệ thống"}
-	if reason != nil {
-		if label, ok := labels[*reason]; ok {
-			payload["ended_reason"] = label
+	outcome := sessionOutcome(status, started != nil, reason)
+	payload := map[string]any{"outcome": outcome, "session_id": event.SessionID, "session_title": title, "went_live": started != nil}
+	if channel != nil {
+		payload["channel_name"] = *channel
+	}
+	if outcome == "failed_to_start" || outcome == "interrupted" {
+		payload["failure_label"] = publicFailure(failure)
+		if reason != nil && *reason == "entitlement_exhausted" {
+			payload["failure_label"] = "Credit hiện không đủ để bắt đầu phiên. Hãy nạp thêm credit rồi tạo lại."
 		}
 	}
+	payload["credit_finalized"] = creditFinal
 	if ended != nil {
 		payload["ended_at"] = ended.UTC().Format(time.RFC3339)
 	}

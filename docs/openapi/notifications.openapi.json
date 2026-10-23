@@ -117,6 +117,7 @@
         "required": [
           "id",
           "kind",
+          "outcome",
           "title",
           "plain_text",
           "severity",
@@ -141,6 +142,7 @@
             ]
           },
           "title": { "type": "string" },
+          "outcome": { "type": "string", "description": "Empty string means unknown: rows created before migration 000087 and non-session notifications.", "enum": ["", "completed", "failed_to_start", "stopped", "canceled", "credit_exhausted", "interrupted", "terminal_unknown"] },
           "plain_text": { "type": "string" },
           "severity": { "type": "string", "enum": ["info", "warning", "error"] },
           "created_at": { "type": "string", "format": "date-time" },

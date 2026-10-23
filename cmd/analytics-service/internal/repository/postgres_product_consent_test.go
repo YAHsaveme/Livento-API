@@ -129,7 +129,7 @@ func TestProductUsageConsentPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Evidence-preserving down/up and additive replay must retain a withdrawal.
-	for _, path := range []string{"../../../../migrations/000087_studio_product_usage_consent.down.sql", "../../../../migrations/000087_studio_product_usage_consent.up.sql"} {
+	for _, path := range []string{"../../../../migrations/000088_studio_product_usage_consent.down.sql", "../../../../migrations/000088_studio_product_usage_consent.up.sql"} {
 		body, e := os.ReadFile(path)
 		if e != nil {
 			t.Fatal(e)

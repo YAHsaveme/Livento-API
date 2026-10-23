@@ -10,7 +10,7 @@ Hai pipeline opt-in độc lập, mặc định tắt. Không SSH/deploy trong t
 - `ANALYTICS_PRODUCT_USAGE_RATE_LIMIT_PER_MINUTE=60`: 1–600 request/phút/identity JWT, tối đa 20 event/batch, body 32 KiB. Redis dùng cấu hình `REDIS_*` hiện có, luôn fail-closed cho Studio. Consent tối đa 1 KiB. Đọc/ghi consent dùng chung limiter; khi 429 phải retry withdrawal, collector dừng ngay tại client.
 - Analytics-service cần `DATABASE_URL` và cấu hình TLS Postgres hiện có, ClickHouse, Redis, JWT cùng issuer/audience/account-verification với auth-service. Khi dùng compose phải truyền các biến này vào analytics-service; không chỉ thêm `.env`.
 
-Áp dụng Postgres `migrations/000087_studio_product_usage_consent.up.sql` bằng migrator/owner. Không backfill consent. Login runtime riêng, không owner/superuser/BYPASSRLS, chỉ cấp:
+Áp dụng Postgres `migrations/000088_studio_product_usage_consent.up.sql` bằng migrator/owner. Không backfill consent. Login runtime riêng, không owner/superuser/BYPASSRLS, chỉ cấp:
 
 ```sql
 -- Thay analytics_runtime bằng login đã provision; không cấp reader admin quyền rộng.

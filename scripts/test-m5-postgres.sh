@@ -32,6 +32,7 @@ psqlq -d livento_m5_verify < migrations/000059_email_outbox.up.sql
 psqlq -d livento_m5_verify < migrations/000075_platform_admin_latest_operations.up.sql
 # Restoring the email table drops its trigger: reapply the additive inbox producer.
 psqlq -d livento_m5_verify < migrations/000085_operational_notification_inbox.up.sql
+psqlq -d livento_m5_verify < migrations/000087_inbox_session_outcome.up.sql
 export LIVENTO_M5_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_m5_verify?sslmode=disable"
 # The settlement suite shares the database and must keep passing: the real queue writer now sits behind
 # the same port it exercises.
@@ -40,7 +41,7 @@ export LIVENTO_INBOX_TEST_DATABASE_URL="$LIVENTO_M5_TEST_DATABASE_URL"
 # The whole repository package: the M5 queue suite (TestPostgres...) AND the M3 settlement suite, which now also proves
 # that a top-up settles credit without touching the subscription.
 (cd cmd/customer-service && go test -race -count=1 -v ./internal/repository) | tee "$log"
-for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwoWorkersNeverClaimTheSameMessage \
+for t in TestCustomerFeedbackPostgresRetryRateAndMembership TestCustomerContactPostgresPrivateConsentAndVerification TestCustomerContactFeedbackHTTPPostgres TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwoWorkersNeverClaimTheSameMessage \
   TestPostgresExpiredLeaseIsReclaimedAndSentAgain TestPostgresStaleWorkerCannotResolveANewerClaim \
   TestPostgresCancellationDuringSendWinsAndIsNotResent TestPostgresRetentionDeletesEveryTerminalState \
   TestPostgresRecipientLookupIsPerTenantAndRole TestPostgresEnqueueRollsBackWithItsTransaction \

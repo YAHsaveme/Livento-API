@@ -117,3 +117,7 @@ for required in TestOperationalInboxRestoresWarningAfterRoleRestored TestOperati
  grep -q "^--- PASS: $required " "$log" || { echo "Required inbox proof absent: $required" >&2; exit 1; }
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'Inbox proof must not skip tests' >&2; exit 1; fi
+
+# Studio consent uses its own table and a dedicated restricted-role proof.
+export LIVENTO_PRODUCT_USAGE_TEST_DATABASE_URL="$LIVENTO_COMPLETION_TEST_DATABASE_URL"
+bash scripts/test-product-usage-postgres.sh

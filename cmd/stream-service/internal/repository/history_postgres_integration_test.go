@@ -106,7 +106,8 @@ func TestHistoryListsTheOwnTenantOnlyWithReasonsCreditsAndMissingDataAsNil(t *te
 	noData := e.session(t, "Phiên thiếu dữ liệu", "ended", tp(base.Add(2*time.Hour)), nil, base.Add(2*time.Hour)) // no end time, no meter, no terminal
 	canceled := e.session(t, "Huỷ trước", "canceled", nil, tp(base.Add(3*time.Hour)), base.Add(3*time.Hour))
 	e.terminal(t, canceled, "ended", "pre_live_cancel", "", "CANCELED", base.Add(3*time.Hour))
-	e.session(t, "Dự án nháp", "draft", nil, nil, base.Add(4*time.Hour)) // drafts are projects, never listed
+	e.exec(t, `UPDATE stream_sessions SET created_at=$2 WHERE id=$1`, canceled, base.Add(3*time.Hour)) // never-live sessions sort by creation
+	e.session(t, "Dự án nháp", "draft", nil, nil, base.Add(4*time.Hour))                               // drafts are projects, never listed
 
 	// another tenant with its own session in the same window
 	other := &historyEnv{db: e.db, repo: e.repo}

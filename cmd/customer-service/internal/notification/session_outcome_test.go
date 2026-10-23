@@ -86,3 +86,17 @@ func TestSessionOutcomeGolden(t *testing.T) {
 		t.Fatal(plain)
 	}
 }
+
+func TestFormatCreditEdges(t *testing.T) {
+	for ms, want := range map[int64]string{-1: "0 credit", -600000: "0 credit"} {
+		if got := formatCredit(ms); got != want {
+			t.Errorf("formatCredit(%d)=%q want %q", ms, got, want)
+		}
+	}
+	if got := formatCredit(9223372036854775807); !strings.HasSuffix(got, " credit") || strings.ContainsAny(strings.TrimSuffix(got, " credit"), "-eE") {
+		t.Fatalf("huge value %q", got)
+	}
+	if got := formatCredit(60000000000); got != "1.000.000 credit" {
+		t.Fatalf("large %q", got)
+	}
+}

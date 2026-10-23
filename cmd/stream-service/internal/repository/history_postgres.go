@@ -21,11 +21,12 @@ const historyBase = `
  timed AS (
   SELECT s.id, s.title, s.status, s.platform_connection_id, s.actual_start_at, s.actual_end_at,
          s.scheduled_start_at,
+         COALESCE(s.actual_start_at, s.created_at) AS sort_at,
          CASE WHEN s.actual_start_at IS NOT NULL AND s.status IN ('ended','failed','canceled') THEN COALESCE(s.actual_end_at,s.actual_start_at)
               WHEN s.status IN ('ended','failed','canceled') THEN COALESCE(s.actual_end_at, s.created_at)
               WHEN s.actual_start_at IS NOT NULL THEN s.actual_start_at
               WHEN s.status = 'scheduled' THEN s.scheduled_start_at
-              ELSE s.created_at END AS sort_at,
+              ELSE s.created_at END AS display_at,
          CASE WHEN s.actual_start_at IS NOT NULL AND s.actual_end_at IS NOT NULL AND s.status IN ('ended','failed','canceled') THEN 'ended'
               WHEN s.actual_start_at IS NOT NULL THEN 'started'
               WHEN s.status = 'failed' THEN 'failed'
@@ -51,7 +52,7 @@ const historyBase = `
 
 const historyPageSQL = `WITH` + historyBase + `
 SELECT j.id::text, j.title, j.status, COALESCE(j.platform_connection_id::text, ''), pc.account_name,
-       j.actual_start_at, j.actual_end_at, j.scheduled_start_at, j.sort_at, j.time_kind,
+       j.actual_start_at, j.actual_end_at, j.scheduled_start_at, j.sort_at, j.display_at, j.time_kind,
        COALESCE(j.reason_code, ''), COALESCE(j.failure_class, ''), j.billed_ms
   FROM joined j
   LEFT JOIN platform_connections pc ON pc.tenant_id = $1 AND pc.id = j.platform_connection_id
@@ -103,7 +104,7 @@ func (r *postgresHistoryRepository) ListHistory(ctx context.Context, f domain.Hi
 			pageName        *string
 		)
 		if err := rows.Scan(&it.ID, &it.Title, &status, &it.PlatformConnection, &pageName, &start, &end,
-			&it.ScheduledStartAt, &it.SortAt, &it.TimeKind, &reason, &failure, &billed); err != nil {
+			&it.ScheduledStartAt, &it.SortAt, &it.DisplayAt, &it.TimeKind, &reason, &failure, &billed); err != nil {
 			rows.Close()
 			return nil, err
 		}

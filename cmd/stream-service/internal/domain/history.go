@@ -113,7 +113,8 @@ type HistoryItem struct {
 	EndReasonLabel     string       `json:"end_reason_label"`
 	NextStep           string       `json:"next_step,omitempty"`
 	CreditUsedMS       *int64       `json:"credit_used_ms"`
-	SortAt             time.Time    `json:"display_at"`
+	SortAt             time.Time    `json:"-"` // stable keyset/filter clock, never shown
+	DisplayAt          time.Time    `json:"display_at"`
 	TimeKind           string       `json:"time_kind"`
 }
 
@@ -160,8 +161,13 @@ type HistoryCursor struct {
 
 var ErrInvalidHistoryQuery = errors.New("invalid history query")
 
+// ErrStaleHistoryCursor marks a cursor from before the current sort-clock definition (no "v2" prefix).
+var ErrStaleHistoryCursor = errors.New("stale history cursor")
+
+const historyCursorVersion = "v2"
+
 func (c HistoryCursor) Encode() string {
-	return base64.RawURLEncoding.EncodeToString([]byte(c.SortAt.UTC().Format(time.RFC3339Nano) + "|" + c.ID))
+	return base64.RawURLEncoding.EncodeToString([]byte(historyCursorVersion + "|" + c.SortAt.UTC().Format(time.RFC3339Nano) + "|" + c.ID))
 }
 
 func DecodeHistoryCursor(raw string) (*HistoryCursor, error) {
@@ -172,10 +178,12 @@ func DecodeHistoryCursor(raw string) (*HistoryCursor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: cursor", ErrInvalidHistoryQuery)
 	}
-	parts := strings.SplitN(string(b), "|", 2)
-	if len(parts) != 2 {
-		return nil, fmt.Errorf("%w: cursor", ErrInvalidHistoryQuery)
+	parts := strings.SplitN(string(b), "|", 3)
+	if len(parts) != 3 || parts[0] != historyCursorVersion {
+		// Old cursors were "time|id" under a different sort clock; applying them would silently drop rows.
+		return nil, ErrStaleHistoryCursor
 	}
+	parts = parts[1:]
 	if _, err := uuid.Parse(parts[1]); err != nil || len(parts[1]) != 36 {
 		return nil, fmt.Errorf("%w: cursor", ErrInvalidHistoryQuery)
 	}

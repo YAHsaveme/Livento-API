@@ -62,6 +62,11 @@ export LIVENTO_COMPLETION_TEST_DATABASE_URL="postgres://postgres:$password@127.0
 for t in TestCompletionTerminalEmailReplayRetentionAndBillingIsolation TestTerminalIntentRepairsMissingKafkaWithoutHistoricalBackfill; do
   grep -q "^--- PASS: $t " "$log"
 done
+# Pure outcome/golden/formatter tests are required too, never silently filtered out.
+(cd cmd/customer-service && go test -race -count=1 -v -run '^(TestSessionOutcomeClassificationAndPublicReasons|TestSessionOutcomeGolden|TestFormatCreditEdges)$' ./internal/notification) | tee -a "$log"
+for t in TestSessionOutcomeClassificationAndPublicReasons TestSessionOutcomeGolden TestFormatCreditEdges; do
+  grep -q "^--- PASS: $t " "$log"
+done
 # The same database proves live/connector request membership revocation.
 (cd pkg && go test -race -count=1 -v -run '^TestPostgresWorkspaceRevocation$' ./middleware) | tee -a "$log"
 grep -q '^--- PASS: TestPostgresWorkspaceRevocation ' "$log"

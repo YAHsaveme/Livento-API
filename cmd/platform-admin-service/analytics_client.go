@@ -283,6 +283,9 @@ func (c *analyticsClient) Surface(ctx context.Context, surface string, from, to 
 	values := url.Values{"from": {from.UTC().Format(time.RFC3339Nano)}, "to": {to.UTC().Format(time.RFC3339Nano)}, "bucket": {bucket}}
 	var envelope analyticsEnvelope[AnalyticsSurfaceReport]
 	if err := c.request(ctx, http.MethodGet, analyticsInternalPrefix+"/"+surface, values, nil, &envelope); err != nil || !envelope.Success {
+		if err == errAnalyticsNotEnabled {
+			return AnalyticsSurfaceReport{}, err
+		}
 		return AnalyticsSurfaceReport{}, errAnalyticsUnavailable
 	}
 	expectedSurface := surface
@@ -310,6 +313,9 @@ func (c *analyticsClient) Surface(ctx context.Context, surface string, from, to 
 func (c *analyticsClient) Realtime(ctx context.Context) (AnalyticsRealtimeReport, error) {
 	var envelope analyticsEnvelope[AnalyticsRealtimeReport]
 	if err := c.request(ctx, http.MethodGet, analyticsInternalPrefix+"/realtime", nil, nil, &envelope); err != nil || !envelope.Success || envelope.Data.Now.IsZero() {
+		if err == errAnalyticsNotEnabled {
+			return AnalyticsRealtimeReport{}, err
+		}
 		return AnalyticsRealtimeReport{}, errAnalyticsUnavailable
 	}
 	now := time.Now().UTC()

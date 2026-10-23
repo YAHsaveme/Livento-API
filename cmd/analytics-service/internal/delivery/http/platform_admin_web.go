@@ -13,7 +13,7 @@ import (
 // RegisterPlatformAdminRoutes reuses the Platform Admin analytics client's
 // service-secret convention. This guard never authorizes workspace JWT routes.
 func (h *Handler) RegisterPlatformAdminRoutes(r chi.Router, secret string) {
-	r.With(func(next http.Handler) http.Handler {
+	guard := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			provided := req.Header.Get("X-Livento-Platform-Admin-Secret")
 			if len(secret) < 32 || strings.TrimSpace(secret) != secret || subtle.ConstantTimeCompare([]byte(provided), []byte(secret)) != 1 {
@@ -22,7 +22,10 @@ func (h *Handler) RegisterPlatformAdminRoutes(r chi.Router, secret string) {
 			}
 			next.ServeHTTP(w, req)
 		})
-	}).Get("/internal/v1/platform-admin/analytics/web", h.platformAdminWeb)
+	}
+	r.With(guard).Get("/internal/v1/platform-admin/analytics/web", h.platformAdminWeb)
+	r.With(guard).Get("/internal/v1/platform-admin/analytics/studio", h.platformAdminStudio)
+	r.With(guard).Get("/internal/v1/platform-admin/analytics/realtime", h.platformAdminRealtime)
 }
 
 type platformWebMetric struct {

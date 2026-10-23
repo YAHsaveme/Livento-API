@@ -119,7 +119,16 @@ func (c *analyticsClient) request(ctx context.Context, method, path string, quer
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return errAnalyticsNotEnabled
+		// Only the producer's explicit switch-off answer counts; a bare 404 (missing route, proxy) stays an outage.
+		var off struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&off) == nil && off.Error.Code == "PRODUCT_USAGE_DISABLED" {
+			return errAnalyticsNotEnabled
+		}
+		return errAnalyticsUnavailable
 	}
 	if resp.StatusCode != http.StatusOK {
 		return errAnalyticsUnavailable

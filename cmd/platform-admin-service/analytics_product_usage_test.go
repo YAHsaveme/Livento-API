@@ -69,19 +69,33 @@ func TestProductUsageStudioClientCoverageAndFunnelContract(t *testing.T) {
 }
 
 func TestAnalyticsProducerDisabledIsNotEnabledNotOutage(t *testing.T) {
-	code := http.StatusNotFound
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+	status, body := http.StatusNotFound, `{"success":false,"error":{"code":"PRODUCT_USAGE_DISABLED","message":"off"}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
 	defer server.Close()
 	client, err := newAnalyticsClient(server.URL, strings.Repeat("s", 32), time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if _, err = client.Surface(context.Background(), "studio", now.Add(-time.Hour), now, "day"); err != errAnalyticsNotEnabled {
-		t.Fatalf("404 must read as not enabled, got %v", err)
-	}
-	code = http.StatusServiceUnavailable
-	if _, err = client.Surface(context.Background(), "studio", now.Add(-time.Hour), now, "day"); err != errAnalyticsUnavailable {
-		t.Fatalf("503 must stay an outage, got %v", err)
+	studio := func() error { _, e := client.Surface(context.Background(), "studio", now.Add(-time.Hour), now, "day"); return e }
+	realtime := func() error { _, e := client.Realtime(context.Background()); return e }
+	for name, call := range map[string]func() error{"studio": studio, "realtime": realtime} {
+		if err = call(); err != errAnalyticsNotEnabled {
+			t.Fatalf("%s: explicit switch-off must read as not enabled, got %v", name, err)
+		}
+		for _, c := range []struct {
+			status int
+			body   string
+		}{{404, ``}, {404, `<html>nope</html>`}, {404, `{"error":{"code":"OTHER"}}`}, {503, `{"error":{"code":"PRODUCT_USAGE_DISABLED"}}`}} {
+			status, body = c.status, c.body
+			if err = call(); err != errAnalyticsUnavailable {
+				t.Fatalf("%s: %d %q must stay an outage, got %v", name, c.status, c.body, err)
+			}
+		}
+		status, body = 404, `{"success":false,"error":{"code":"PRODUCT_USAGE_DISABLED"}}`
 	}
 }

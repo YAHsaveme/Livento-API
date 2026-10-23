@@ -104,7 +104,7 @@ func TestHistoryListsTheOwnTenantOnlyWithReasonsCreditsAndMissingDataAsNil(t *te
 	e.terminal(t, failed, "failed", "execution_failed", "platform_failed", "FAILED", base.Add(time.Hour+time.Minute))
 
 	noData := e.session(t, "Phiên thiếu dữ liệu", "ended", tp(base.Add(2*time.Hour)), nil, base.Add(2*time.Hour)) // no end time, no meter, no terminal
-	canceled := e.session(t, "Huỷ trước", "canceled", nil, nil, base.Add(3*time.Hour))
+	canceled := e.session(t, "Huỷ trước", "canceled", nil, tp(base.Add(3*time.Hour)), base.Add(3*time.Hour))
 	e.terminal(t, canceled, "ended", "pre_live_cancel", "", "CANCELED", base.Add(3*time.Hour))
 	e.session(t, "Dự án nháp", "draft", nil, nil, base.Add(4*time.Hour)) // drafts are projects, never listed
 
@@ -308,7 +308,7 @@ func TestHistoryCountsAStartedSessionWithoutAnEndAsDurationUnknown(t *testing.T)
 }
 
 // With sequential scans disabled the planner must choose the history index for the page query: proves the index
-// matches the predicate and order (COALESCE(actual_start_at, scheduled_start_at) DESC, id DESC).
+// matches the state-aware display timestamp predicate and order.
 func TestHistoryPageQueryCanUseTheHistoryIndex(t *testing.T) {
 	e := newHistoryEnv(t)
 	ctx := context.Background()
@@ -334,7 +334,7 @@ func TestHistoryPageQueryCanUseTheHistoryIndex(t *testing.T) {
 		plan.WriteString(line + "\n")
 	}
 	rows.Close()
-	if !strings.Contains(plan.String(), "idx_stream_sessions_history") {
+	if !strings.Contains(plan.String(), "idx_stream_sessions_history_display") {
 		t.Fatalf("the page query does not use the history index:\n%s", plan.String())
 	}
 }

@@ -113,7 +113,8 @@ type HistoryItem struct {
 	EndReasonLabel     string       `json:"end_reason_label"`
 	NextStep           string       `json:"next_step,omitempty"`
 	CreditUsedMS       *int64       `json:"credit_used_ms"`
-	SortAt             time.Time    `json:"-"`
+	SortAt             time.Time    `json:"display_at"`
+	TimeKind           string       `json:"time_kind"`
 }
 
 // HistorySummary covers the same window and filter as the list (not just the current page). The *Unknown counts

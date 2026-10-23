@@ -18,16 +18,26 @@ func NewPostgresHistoryRepository(db *pgxpool.Pool) domain.HistoryRepository {
 // historyBase is the one definition of "the sessions of this window and filter" shared by the page and the summary,
 // so the totals always describe exactly the list the merchant is looking at. Drafts are projects, not sessions.
 const historyBase = `
- base AS (
+ timed AS (
   SELECT s.id, s.title, s.status, s.platform_connection_id, s.actual_start_at, s.actual_end_at,
-         s.scheduled_start_at, COALESCE(s.actual_start_at, s.scheduled_start_at) AS sort_at
+         s.scheduled_start_at,
+         CASE WHEN s.actual_start_at IS NOT NULL AND s.status IN ('ended','failed','canceled') THEN COALESCE(s.actual_end_at,s.actual_start_at)
+              WHEN s.status IN ('ended','failed','canceled') THEN COALESCE(s.actual_end_at, s.created_at)
+              WHEN s.actual_start_at IS NOT NULL THEN s.actual_start_at
+              WHEN s.status = 'scheduled' THEN s.scheduled_start_at
+              ELSE s.created_at END AS sort_at,
+         CASE WHEN s.actual_start_at IS NOT NULL AND s.actual_end_at IS NOT NULL AND s.status IN ('ended','failed','canceled') THEN 'ended'
+              WHEN s.actual_start_at IS NOT NULL THEN 'started'
+              WHEN s.status = 'failed' THEN 'failed'
+              WHEN s.status = 'canceled' THEN 'canceled'
+              WHEN s.status = 'scheduled' THEN 'scheduled'
+              ELSE 'created' END AS time_kind
     FROM stream_sessions s
    WHERE s.tenant_id = $1
      AND s.status <> 'draft'
-     AND COALESCE(s.actual_start_at, s.scheduled_start_at) >= $2
-     AND COALESCE(s.actual_start_at, s.scheduled_start_at) < $3
      AND ($4::text = '' OR s.status = $4)
  ),
+ base AS (SELECT * FROM timed WHERE sort_at >= $2 AND sort_at < $3),
  joined AS (
   SELECT b.*, t.reason_code, t.failure_class, m.billed_ms
     FROM base b
@@ -41,7 +51,7 @@ const historyBase = `
 
 const historyPageSQL = `WITH` + historyBase + `
 SELECT j.id::text, j.title, j.status, COALESCE(j.platform_connection_id::text, ''), pc.account_name,
-       j.actual_start_at, j.actual_end_at, j.scheduled_start_at, j.sort_at,
+       j.actual_start_at, j.actual_end_at, j.scheduled_start_at, j.sort_at, j.time_kind,
        COALESCE(j.reason_code, ''), COALESCE(j.failure_class, ''), j.billed_ms
   FROM joined j
   LEFT JOIN platform_connections pc ON pc.tenant_id = $1 AND pc.id = j.platform_connection_id
@@ -62,7 +72,7 @@ SELECT count(*),
   FROM joined`
 
 func (r *postgresHistoryRepository) ListHistory(ctx context.Context, f domain.HistoryFilter) (*domain.HistoryResult, error) {
-	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +103,7 @@ func (r *postgresHistoryRepository) ListHistory(ctx context.Context, f domain.Hi
 			pageName        *string
 		)
 		if err := rows.Scan(&it.ID, &it.Title, &status, &it.PlatformConnection, &pageName, &start, &end,
-			&it.ScheduledStartAt, &it.SortAt, &reason, &failure, &billed); err != nil {
+			&it.ScheduledStartAt, &it.SortAt, &it.TimeKind, &reason, &failure, &billed); err != nil {
 			rows.Close()
 			return nil, err
 		}

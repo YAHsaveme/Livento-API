@@ -1,5 +1,16 @@
 # Merchant session history (M6, API part)
 
+UX batch 1 (2026-10-23): `display_at` and `time_kind` are now authoritative for
+list order, the `[from,to)` filter, summary and keyset cursor. Finished sessions
+that went live use actual end (actual start if end is missing). Pre-live failed
+or canceled sessions use actual end or creation time; generic `updated_at` may
+reflect later edits and is never treated as terminal evidence. Scheduled sessions
+use the schedule, other pre-live states use creation time. Drafts remain excluded
+from the results history. No historical data is rewritten. Date boundaries are
+instants supplied as RFC3339; the Studio sends midnight +07:00 through the next
+day's midnight +07:00. Apply additive index migration 000088 before rollout.
+Do not resume old cursors across the API rollout because the clock definition changed.
+
 Read-only and additive: one new route in stream-service, one index migration (`000058`, additive), no flag (the Web page comes later behind
 `VITE_SESSION_HISTORY_ENABLED`). Rolling the service back removes the route and nothing else.
 

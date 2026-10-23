@@ -31,6 +31,10 @@ func (h *StreamHandler) ListHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cursor, err := domain.DecodeHistoryCursor(r.URL.Query().Get("cursor"))
+	if errors.Is(err, domain.ErrStaleHistoryCursor) {
+		response.Error(w, r, http.StatusBadRequest, "HISTORY_CURSOR_STALE", "Danh sách đã được cập nhật, hãy tải lại.")
+		return
+	}
 	if err != nil {
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "cursor is invalid")
 		return

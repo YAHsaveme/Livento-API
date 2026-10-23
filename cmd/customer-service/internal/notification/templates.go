@@ -6,9 +6,12 @@ package notification
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/google/uuid"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/pkg/emailkit"
@@ -96,7 +99,7 @@ func renderPaymentReceived(payload map[string]any, brand emailkit.Brand) (string
 	}
 	productLabel, closing := "Gói", "Nếu gói của bạn có kèm credit live, bạn sẽ nhận thêm một email xác nhận khi credit được cộng vào tài khoản."
 	if topup {
-		productLabel, closing = "Sản phẩm", "Số phút bạn vừa nạp sẽ được cộng vào tài khoản trong ít phút, bạn sẽ nhận thêm một email xác nhận. Gói đang dùng của bạn không thay đổi."
+		productLabel, closing = "Sản phẩm", "Số credit bạn vừa nạp sẽ được cộng vào tài khoản trong ít phút, bạn sẽ nhận thêm một email xác nhận. Gói đang dùng của bạn không thay đổi."
 	}
 	return subject, emailkit.Message{
 		Title:     "Đã nhận thanh toán",
@@ -121,7 +124,7 @@ func renderCreditGranted(payload map[string]any, brand emailkit.Brand) (string, 
 	balance := duration(payload, "balance_ms", "balance_minutes")
 	subject := "[Livento] Đã cộng credit vào tài khoản"
 	if known(minutes) {
-		subject = "[Livento] Đã cộng " + minutes + " credit vào tài khoản"
+		subject = "[Livento] Đã cộng " + minutes + " vào tài khoản"
 	}
 	return subject, emailkit.Message{
 		Title:     "Credit đã được cộng",
@@ -174,21 +177,99 @@ func renderCreditExhausted(payload map[string]any, brand emailkit.Brand) (string
 }
 
 func renderSessionEnded(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
-	return "[Livento] Phiên live đã kết thúc", emailkit.Message{
-		Title:     "Phiên live đã kết thúc",
-		Preheader: "Tóm tắt phiên live của bạn.",
-		Blocks: []emailkit.Block{
-			emailkit.Paragraph("Phiên live của bạn đã kết thúc. Dưới đây là tóm tắt."),
-			emailkit.Facts(
-				"Thời lượng", duration(payload, "duration_ms", "duration_minutes"),
-				"Lý do kết thúc", text(payload, "ended_reason"),
-				"Credit tạm tính", duration(payload, "credit_used_ms", "credit_used_minutes"),
-				"Thời điểm", timeText(payload, "ended_at"),
-			),
-			emailkit.Paragraph("Credit có thể thay đổi khi đối soát hoàn tất. Xem số liệu cập nhật trong lịch sử phiên tại Studio."),
-		},
-		Button: openStudio(brand, "Xem lại phiên live"),
+	outcome := text(payload, "outcome")
+	title := domain.SessionOutcomeTitle(outcome)
+	sentence, label, module := title+".", "Xem kết quả phiên", "analytics"
+	failureLabel := text(payload, "failure_label")
+	if !known(failureLabel) {
+		failureLabel = publicFailure(nil)
 	}
+	switch outcome {
+	case "failed_to_start":
+		sentence = "Phiên chưa lên sóng. " + failureLabel
+		label = "Kiểm tra và tạo lại"
+	case "canceled":
+		sentence = "Phiên đã được hủy trước khi lên sóng."
+		label = "Kiểm tra và tạo lại"
+	case "interrupted":
+		sentence = "Phiên đang phát đã bị gián đoạn. " + failureLabel
+		label = "Kiểm tra và tạo lại"
+	case "credit_exhausted":
+		label = "Nạp thêm credit"
+		module = "usage"
+	}
+	session := text(payload, "session_title")
+	if !known(session) {
+		session = "Đang cập nhật"
+	}
+	if channel := text(payload, "channel_name"); known(channel) {
+		session += " · " + channel
+	}
+	pending := func(s string) string {
+		if !known(s) {
+			return "Đang cập nhật"
+		}
+		return s
+	}
+	facts := []string{"Thời điểm", pending(timeText(payload, "ended_at")), "Thời lượng", elapsedDuration(payload)}
+	// Never claim free usage just because an unmeasured field is absent.
+	noLive := outcome == "failed_to_start" || outcome == "canceled"
+	if !noLive {
+		creditLabel := "Credit tạm tính"
+		if payload["credit_finalized"] == true {
+			creditLabel = "Credit đã dùng"
+		}
+		facts = append(facts, creditLabel, pending(duration(payload, "credit_used_ms", "credit_used_minutes")))
+	} else if credit, ok := number(payload, "credit_used_ms"); ok && credit == 0 && payload["credit_finalized"] == true {
+		facts = append(facts, "Credit đã dùng", "Không trừ credit")
+	}
+	button := openStudio(brand, label)
+	if id := text(payload, "session_id"); known(id) {
+		if _, err := uuid.Parse(id); err == nil {
+			u, err := url.Parse(brand.StudioURL())
+			if err == nil {
+				q := u.Query()
+				q.Set("module", module)
+				q.Set("session", id)
+				u.RawQuery = q.Encode()
+				button.URL = u.String()
+			}
+		}
+	}
+	return "[Livento] " + title, emailkit.Message{Title: title, Preheader: sentence, Blocks: []emailkit.Block{emailkit.Paragraph(session), emailkit.Paragraph(sentence), emailkit.Facts(facts...)}, Button: button, Note: "Xem số liệu cập nhật trong lịch sử phiên tại Studio. Credit có thể thay đổi khi đối soát hoàn tất."}
+}
+
+func elapsedDuration(payload map[string]any) string {
+	ms, ok := number(payload, "duration_ms")
+	if !ok {
+		if minutes, yes := number(payload, "duration_minutes"); yes {
+			ms, ok = minutes*60000, true
+		}
+	}
+	if !ok || ms < 0 {
+		return "Đang cập nhật"
+	}
+	if ms < 60000 {
+		return fmt.Sprintf("%d giây", ms/1000)
+	}
+	return fmt.Sprintf("%d phút %d giây", ms/60000, (ms/1000)%60)
+}
+
+// formatCredit is the sole presentation policy for email credit quantities:
+// 1 credit = 1 billed live minute, floored to one vi-VN decimal. Ledger milliseconds are unchanged.
+func formatCredit(ms int64) string {
+	if ms <= 0 {
+		return "0 credit"
+	}
+	tenths := ms / 6000
+	if tenths == 0 {
+		return "<0,1 credit"
+	}
+	out := groupDigits(fmt.Sprintf("%d", tenths/10))
+	if tenths%10 != 0 {
+		out += fmt.Sprintf(",%d", tenths%10)
+	}
+	return out + " credit"
 }
 
 // text reads a string payload field. A missing or blank field is not empty in the rendered message:
@@ -215,20 +296,21 @@ func money(payload map[string]any, key string) string {
 	return groupDigits(fmt.Sprintf("%d", value)) + " ₫"
 }
 
-// duration renders durations as whole minutes. If the payload supplies a millisecond value
-// (ending in _ms), it converts to whole minutes; if already in minutes (ending in _minutes), it is
-// formatted directly without double-converting.
+// duration reads credit quantities in either legacy minutes or ledger milliseconds.
+// Session elapsed time uses elapsedDuration instead.
 func duration(payload map[string]any, keys ...string) string {
 	for _, key := range keys {
 		value, ok := number(payload, key)
 		if !ok {
 			continue
 		}
-		minutes := value
-		if strings.HasSuffix(key, "_ms") {
-			minutes = value / 60000
+		if value < 0 {
+			continue
 		}
-		return groupDigits(fmt.Sprintf("%d", minutes)) + " phút"
+		if strings.HasSuffix(key, "_minutes") {
+			value *= 60000
+		}
+		return formatCredit(value)
 	}
 	return domain.UnknownValue
 }

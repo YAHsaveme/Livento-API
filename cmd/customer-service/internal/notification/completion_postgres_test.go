@@ -77,6 +77,30 @@ func TestCompletionTerminalEmailReplayRetentionAndBillingIsolation(t *testing.T)
 	if strings.Contains(string(payload), "secret provider") || strings.Contains(string(payload), "credit_used_ms") {
 		t.Fatal("untrusted event or unknown quantity became a customer fact")
 	}
+	if !strings.Contains(string(payload), `"outcome": "terminal_unknown"`) {
+		t.Fatalf("unknown reason must not claim completion: %s", payload)
+	}
+	// Failed preparation keeps the existing inbox kind and dedupe contract.
+	prelive := uuid.NewString()
+	exec(`INSERT INTO stream_sessions(id,tenant_id,ai_host_id,ai_host_config_id,title,platform,platform_account_id,status,scheduled_start_at,actual_end_at)
+ VALUES($1,$2,$3,$4,'Failed preparation','tiktok','fixture','failed',now()+interval '30 minutes',now())`, prelive, tenant, host, cfg)
+	failedEvent := event
+	failedEvent.SessionID = prelive
+	failedEvent.EventType = "stream.session.failed"
+	if err = handler(ctx, failedEvent); err != nil {
+		t.Fatal(err)
+	}
+	if err = handler(ctx, failedEvent); err != nil {
+		t.Fatal(err)
+	}
+	var inboxOutcome string
+	if err = db.QueryRow(ctx, `SELECT outcome FROM notification_inbox WHERE tenant_id=$1 AND resource_id=$2`, tenant, prelive).Scan(&inboxOutcome); err != nil || inboxOutcome != "failed_to_start" {
+		t.Fatalf("prelive inbox %q %v", inboxOutcome, err)
+	}
+	var failedCount int
+	if err = db.QueryRow(ctx, `SELECT count(*) FROM session_email_receipts WHERE tenant_id=$1 AND session_id=$2`, tenant, prelive).Scan(&failedCount); err != nil || failedCount != 1 {
+		t.Fatalf("dedupe %d %v", failedCount, err)
+	}
 	exec(`DELETE FROM email_outbox WHERE tenant_id=$1`, tenant)
 	event.EventType = "stream.session.failed"
 	if err = handler(ctx, event); err != nil {

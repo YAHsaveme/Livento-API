@@ -81,7 +81,10 @@ func TestAnalyticsProducerDisabledIsNotEnabledNotOutage(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	studio := func() error { _, e := client.Surface(context.Background(), "studio", now.Add(-time.Hour), now, "day"); return e }
+	studio := func() error {
+		_, e := client.Surface(context.Background(), "studio", now.Add(-time.Hour), now, "day")
+		return e
+	}
 	realtime := func() error { _, e := client.Realtime(context.Background()); return e }
 	for name, call := range map[string]func() error{"studio": studio, "realtime": realtime} {
 		if err = call(); err != errAnalyticsNotEnabled {

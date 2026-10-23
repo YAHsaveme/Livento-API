@@ -75,6 +75,7 @@ func (h *Handler) productEnabled(w http.ResponseWriter) bool {
 	}
 	return true
 }
+
 // productAdminEnabled answers internal admin report routes: 404 (not 503) when the producer is off, so
 // the admin bridge can tell "not enabled" from a real outage.
 func (h *Handler) productAdminEnabled(w http.ResponseWriter) bool {

@@ -3,16 +3,17 @@ package main
 import "time"
 
 type AnalyticsMetric struct {
-	Availability           string   `json:"availability"`
-	Value                  *float64 `json:"value"`
-	Reason                 string   `json:"reason,omitempty"`
-	Source                 string   `json:"source,omitempty"`
-	Population             string   `json:"population,omitempty"`
-	WindowSeconds          *int64   `json:"window_seconds,omitempty"`
-	SourceFreshnessSeconds *int64   `json:"source_freshness_seconds,omitempty"`
-	CoveredSessions        *uint64  `json:"covered_sessions,omitempty"`
-	TotalSessions          *uint64  `json:"total_sessions,omitempty"`
-	IntervalCapSeconds     *int64   `json:"interval_cap_seconds,omitempty"`
+	ConsentCoverage        *AnalyticsConsentCoverage `json:"consent_coverage,omitempty"`
+	Availability           string                    `json:"availability"`
+	Value                  *float64                  `json:"value"`
+	Reason                 string                    `json:"reason,omitempty"`
+	Source                 string                    `json:"source,omitempty"`
+	Population             string                    `json:"population,omitempty"`
+	WindowSeconds          *int64                    `json:"window_seconds,omitempty"`
+	SourceFreshnessSeconds *int64                    `json:"source_freshness_seconds,omitempty"`
+	CoveredSessions        *uint64                   `json:"covered_sessions,omitempty"`
+	TotalSessions          *uint64                   `json:"total_sessions,omitempty"`
+	IntervalCapSeconds     *int64                    `json:"interval_cap_seconds,omitempty"`
 }
 
 type AnalyticsBreakdown struct {
@@ -21,9 +22,10 @@ type AnalyticsBreakdown struct {
 }
 
 type AnalyticsRanking struct {
-	Availability string               `json:"availability"`
-	Items        []AnalyticsBreakdown `json:"items"`
-	Reason       string               `json:"reason,omitempty"`
+	ConsentCoverage *AnalyticsConsentCoverage `json:"consent_coverage,omitempty"`
+	Availability    string                    `json:"availability"`
+	Items           []AnalyticsBreakdown      `json:"items"`
+	Reason          string                    `json:"reason,omitempty"`
 }
 
 type AnalyticsRetention struct {
@@ -35,23 +37,25 @@ type AnalyticsRetention struct {
 }
 
 type AnalyticsSummary struct {
-	Surface               string             `json:"surface"`
-	Population            string             `json:"population"`
-	From                  time.Time          `json:"from"`
-	To                    time.Time          `json:"to"`
-	Now                   time.Time          `json:"now"`
-	Users                 AnalyticsMetric    `json:"users"`
-	Sessions              AnalyticsMetric    `json:"sessions"`
-	SessionsPerUser       AnalyticsMetric    `json:"sessions_per_user"`
-	AverageEngagedSeconds AnalyticsMetric    `json:"average_engaged_seconds"`
-	ActiveNow             AnalyticsMetric    `json:"active_now"`
-	Active30m             AnalyticsMetric    `json:"active_30m"`
-	DAU                   AnalyticsMetric    `json:"dau"`
-	WAU                   AnalyticsMetric    `json:"wau"`
-	MAU                   AnalyticsMetric    `json:"mau"`
-	TopRoutes             AnalyticsRanking   `json:"top_routes"`
-	TopFeatures           AnalyticsRanking   `json:"top_features"`
-	RetentionD7           AnalyticsRetention `json:"retention_d7"`
+	ActiveWorkspaces      *AnalyticsMetric        `json:"active_workspaces,omitempty"`
+	Funnel                *AnalyticsProductFunnel `json:"funnel,omitempty"`
+	Surface               string                  `json:"surface"`
+	Population            string                  `json:"population"`
+	From                  time.Time               `json:"from"`
+	To                    time.Time               `json:"to"`
+	Now                   time.Time               `json:"now"`
+	Users                 AnalyticsMetric         `json:"users"`
+	Sessions              AnalyticsMetric         `json:"sessions"`
+	SessionsPerUser       AnalyticsMetric         `json:"sessions_per_user"`
+	AverageEngagedSeconds AnalyticsMetric         `json:"average_engaged_seconds"`
+	ActiveNow             AnalyticsMetric         `json:"active_now"`
+	Active30m             AnalyticsMetric         `json:"active_30m"`
+	DAU                   AnalyticsMetric         `json:"dau"`
+	WAU                   AnalyticsMetric         `json:"wau"`
+	MAU                   AnalyticsMetric         `json:"mau"`
+	TopRoutes             AnalyticsRanking        `json:"top_routes"`
+	TopFeatures           AnalyticsRanking        `json:"top_features"`
+	RetentionD7           AnalyticsRetention      `json:"retention_d7"`
 }
 
 type AnalyticsPoint struct {
@@ -149,4 +153,19 @@ type AnalyticsUserActivityReport struct {
 	To           time.Time               `json:"to"`
 	Items        []AnalyticsUserActivity `json:"items"`
 	Reason       string                  `json:"reason,omitempty"`
+}
+
+type AnalyticsProductFunnel struct {
+	ProjectCreate AnalyticsMetric `json:"project_create"`
+	LivePrepare   AnalyticsMetric `json:"live_prepare"`
+	LiveStarted   AnalyticsMetric `json:"live_started"`
+	LiveSucceeded AnalyticsMetric `json:"live_succeeded"`
+}
+type AnalyticsConsentCoverage struct {
+	Availability string    `json:"availability"`
+	GrantedUsers *uint64   `json:"granted_users"`
+	TotalUsers   *uint64   `json:"total_users"`
+	Reason       string    `json:"reason,omitempty"`
+	Scope        string    `json:"scope"`
+	AsOf         time.Time `json:"as_of"`
 }

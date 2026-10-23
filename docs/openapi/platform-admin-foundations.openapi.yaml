@@ -66,6 +66,8 @@ components:
       required: [availability, value]
       description: Only available evidence has a finite nonnegative value; other states are null
       properties:
+        consent_coverage:
+          $ref: './platform-admin-analytics.openapi.yaml#/components/schemas/AnalyticsConsentCoverage'
         availability: {type: string, enum: [available, unknown, unavailable, unsupported]}
         value: {type: number, minimum: 0, nullable: true}
         reason: {type: string}

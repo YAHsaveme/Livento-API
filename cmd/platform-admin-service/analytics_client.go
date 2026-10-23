@@ -161,6 +161,9 @@ func validAvailability(value string) bool {
 }
 
 func validateMetric(m AnalyticsMetric) error {
+	if err := validateConsentCoverage(m.ConsentCoverage); err != nil {
+		return err
+	}
 	if !validAvailability(m.Availability) {
 		return errAnalyticsUnavailable
 	}
@@ -177,6 +180,9 @@ func validateMetric(m AnalyticsMetric) error {
 }
 
 func validateRanking(r AnalyticsRanking, limit int) error {
+	if err := validateConsentCoverage(r.ConsentCoverage); err != nil {
+		return err
+	}
 	if !validAvailability(r.Availability) || len(r.Items) > limit || (r.Availability != "available" && len(r.Items) > 0) {
 		return errAnalyticsUnavailable
 	}
@@ -189,6 +195,18 @@ func validateRanking(r AnalyticsRanking, limit int) error {
 }
 
 func validateSummary(s AnalyticsSummary, surface string, from, to time.Time) error {
+	if s.ActiveWorkspaces != nil {
+		if err := validateMetric(*s.ActiveWorkspaces); err != nil {
+			return err
+		}
+	}
+	if s.Funnel != nil {
+		for _, m := range []AnalyticsMetric{s.Funnel.ProjectCreate, s.Funnel.LivePrepare, s.Funnel.LiveStarted, s.Funnel.LiveSucceeded} {
+			if err := validateMetric(m); err != nil {
+				return err
+			}
+		}
+	}
 	if s.Surface != surface || analyticsPopulation(surface) == "" || s.Population != analyticsPopulation(surface) || !s.From.Equal(from) || !s.To.Equal(to) || s.Now.IsZero() || !validAnalyticsWindow(from, to) {
 		return errAnalyticsUnavailable
 	}

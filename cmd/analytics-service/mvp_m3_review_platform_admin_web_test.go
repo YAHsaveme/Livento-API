@@ -39,16 +39,17 @@ const (
 // Mirror of platform-admin-service analytics_types.go. Parity is enforced by
 // TestMVPM3ReviewPlatformAdminWireMirrorMatchesClientTypes.
 type m3wMetric struct {
-	Availability           string   `json:"availability"`
-	Value                  *float64 `json:"value"`
-	Reason                 string   `json:"reason,omitempty"`
-	Source                 string   `json:"source,omitempty"`
-	Population             string   `json:"population,omitempty"`
-	WindowSeconds          *int64   `json:"window_seconds,omitempty"`
-	SourceFreshnessSeconds *int64   `json:"source_freshness_seconds,omitempty"`
-	CoveredSessions        *uint64  `json:"covered_sessions,omitempty"`
-	TotalSessions          *uint64  `json:"total_sessions,omitempty"`
-	IntervalCapSeconds     *int64   `json:"interval_cap_seconds,omitempty"`
+	ConsentCoverage        *domain.ProductConsentCoverage `json:"consent_coverage,omitempty"`
+	Availability           string                         `json:"availability"`
+	Value                  *float64                       `json:"value"`
+	Reason                 string                         `json:"reason,omitempty"`
+	Source                 string                         `json:"source,omitempty"`
+	Population             string                         `json:"population,omitempty"`
+	WindowSeconds          *int64                         `json:"window_seconds,omitempty"`
+	SourceFreshnessSeconds *int64                         `json:"source_freshness_seconds,omitempty"`
+	CoveredSessions        *uint64                        `json:"covered_sessions,omitempty"`
+	TotalSessions          *uint64                        `json:"total_sessions,omitempty"`
+	IntervalCapSeconds     *int64                         `json:"interval_cap_seconds,omitempty"`
 }
 
 type m3wBreakdown struct {
@@ -57,9 +58,10 @@ type m3wBreakdown struct {
 }
 
 type m3wRanking struct {
-	Availability string         `json:"availability"`
-	Items        []m3wBreakdown `json:"items"`
-	Reason       string         `json:"reason,omitempty"`
+	ConsentCoverage *domain.ProductConsentCoverage `json:"consent_coverage,omitempty"`
+	Availability    string                         `json:"availability"`
+	Items           []m3wBreakdown                 `json:"items"`
+	Reason          string                         `json:"reason,omitempty"`
 }
 
 type m3wRetention struct {
@@ -71,23 +73,25 @@ type m3wRetention struct {
 }
 
 type m3wSummary struct {
-	Surface               string       `json:"surface"`
-	Population            string       `json:"population"`
-	From                  time.Time    `json:"from"`
-	To                    time.Time    `json:"to"`
-	Now                   time.Time    `json:"now"`
-	Users                 m3wMetric    `json:"users"`
-	Sessions              m3wMetric    `json:"sessions"`
-	SessionsPerUser       m3wMetric    `json:"sessions_per_user"`
-	AverageEngagedSeconds m3wMetric    `json:"average_engaged_seconds"`
-	ActiveNow             m3wMetric    `json:"active_now"`
-	Active30m             m3wMetric    `json:"active_30m"`
-	DAU                   m3wMetric    `json:"dau"`
-	WAU                   m3wMetric    `json:"wau"`
-	MAU                   m3wMetric    `json:"mau"`
-	TopRoutes             m3wRanking   `json:"top_routes"`
-	TopFeatures           m3wRanking   `json:"top_features"`
-	RetentionD7           m3wRetention `json:"retention_d7"`
+	ActiveWorkspaces      *m3wMetric                     `json:"active_workspaces,omitempty"`
+	Funnel                *domain.AnalyticsProductFunnel `json:"funnel,omitempty"`
+	Surface               string                         `json:"surface"`
+	Population            string                         `json:"population"`
+	From                  time.Time                      `json:"from"`
+	To                    time.Time                      `json:"to"`
+	Now                   time.Time                      `json:"now"`
+	Users                 m3wMetric                      `json:"users"`
+	Sessions              m3wMetric                      `json:"sessions"`
+	SessionsPerUser       m3wMetric                      `json:"sessions_per_user"`
+	AverageEngagedSeconds m3wMetric                      `json:"average_engaged_seconds"`
+	ActiveNow             m3wMetric                      `json:"active_now"`
+	Active30m             m3wMetric                      `json:"active_30m"`
+	DAU                   m3wMetric                      `json:"dau"`
+	WAU                   m3wMetric                      `json:"wau"`
+	MAU                   m3wMetric                      `json:"mau"`
+	TopRoutes             m3wRanking                     `json:"top_routes"`
+	TopFeatures           m3wRanking                     `json:"top_features"`
+	RetentionD7           m3wRetention                   `json:"retention_d7"`
 }
 
 type m3wPoint struct {

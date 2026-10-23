@@ -80,8 +80,10 @@ func (r *ClickHouseRepository) ProductUsageReport(ctx context.Context, p domain.
 	if err != nil {
 		return s, err
 	}
-	err = r.db.QueryRowContext(ctx, `SELECT uniqExactIf(`+pairs+`,occurred_at>=?),uniqExact(`+pairs+`),uniqExactIf(session_id_hash,occurred_at>=?),uniqExact(session_id_hash)
- FROM `+productUsageLogicalEvents+` WHERE event_type='activity_heartbeat' AND occurred_at>=? AND occurred_at<?`, now.Add(-120*time.Second), now.Add(-120*time.Second), now.Add(-30*time.Minute), now).Scan(&s.ActiveNow, &s.Active30m, &s.Sessions2m, &s.Sessions30m)
+	err = r.db.QueryRowContext(ctx, `SELECT uniqExactIf(`+pairs+`,event_type='activity_heartbeat' AND occurred_at>=?),uniqExactIf(`+pairs+`,event_type='activity_heartbeat'),
+ uniqExactIf(session_id_hash,event_type='activity_heartbeat' AND occurred_at>=?),uniqExactIf(session_id_hash,event_type='activity_heartbeat'),
+ uniqExactIf(session_id_hash,occurred_at>=?),uniqExact(session_id_hash)
+ FROM `+productUsageLogicalEvents+` WHERE occurred_at>=? AND occurred_at<?`, now.Add(-120*time.Second), now.Add(-120*time.Second), now.Add(-120*time.Second), now.Add(-30*time.Minute), now).Scan(&s.ActiveNow, &s.Active30m, &s.Sessions2m, &s.Sessions30m, &s.TotalSessions2m, &s.TotalSessions30m)
 	if err != nil {
 		return s, err
 	}

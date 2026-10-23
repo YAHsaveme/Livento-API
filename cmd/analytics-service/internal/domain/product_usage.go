@@ -57,6 +57,7 @@ type ProductUsagePoint struct {
 	Events    uint64    `json:"events"`
 }
 type ProductUsageStats struct {
+	TotalSessions2m, TotalSessions30m                        uint64
 	Events, Users, Sessions, ActiveWorkspaces, DAU, WAU, MAU uint64
 	ActiveNow, Active30m, Sessions2m, Sessions30m            uint64
 	Projects, LivePrepare                                    uint64

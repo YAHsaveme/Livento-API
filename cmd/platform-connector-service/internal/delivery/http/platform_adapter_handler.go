@@ -52,13 +52,7 @@ func (h *PlatformAdapterHandler) RouteLivestreamEvent(w http.ResponseWriter, r *
 		return
 	}
 	req.Platform = strings.TrimSpace(chi.URLParam(r, "platform"))
-	if !middleware.HasTenant(r.Context(), req.TenantID) {
-		response.Error(w, r, http.StatusForbidden, "TENANT_FORBIDDEN", "Bạn không có quyền gửi sự kiện cho không gian làm việc này")
-		return
-	}
-
-	if !tenantOperator(r, req.TenantID) {
-		response.Error(w, r, http.StatusForbidden, "ROLE_FORBIDDEN", "Only workspace owners and admins can simulate platform events")
+	if !bodyTenantOperator(w, r, req.TenantID) {
 		return
 	}
 

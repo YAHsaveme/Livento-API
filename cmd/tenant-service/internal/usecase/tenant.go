@@ -249,7 +249,7 @@ func (u *tenantUsecase) RemoveMember(ctx context.Context, actorID, tenantID, tar
 	if err != nil {
 		return err
 	}
-	if actor == nil {
+	if actor == nil || !actor.IsActive {
 		return ErrPermissionDenied
 	}
 	if actor.Role == domain.RoleAdmin && target.Role == domain.RoleAdmin {
@@ -379,7 +379,7 @@ func (u *tenantUsecase) CheckPermission(ctx context.Context, userID, tenantID, p
 	if err != nil {
 		return err
 	}
-	if member == nil {
+	if member == nil || !member.IsActive {
 		return ErrPermissionDenied
 	}
 	if !roleHasPermission(member.Role, permission) {
@@ -395,7 +395,7 @@ func (u *tenantUsecase) requireMembership(ctx context.Context, tenantID, userID 
 	if err != nil {
 		return err
 	}
-	if member == nil {
+	if member == nil || !member.IsActive {
 		return ErrPermissionDenied
 	}
 	return nil
@@ -406,7 +406,7 @@ func (u *tenantUsecase) requireRole(ctx context.Context, tenantID, userID string
 	if err != nil {
 		return err
 	}
-	if member == nil {
+	if member == nil || !member.IsActive {
 		return ErrPermissionDenied
 	}
 

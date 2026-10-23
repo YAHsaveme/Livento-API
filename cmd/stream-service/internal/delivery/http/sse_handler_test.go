@@ -33,7 +33,7 @@ func TestSSEHandlerRejectsTenantClaimMismatch(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/workspaces/tenant-1/streams/sess-1/events/", nil)
 	req.Header.Set("Authorization", "Bearer "+signStreamSSEToken(t, cfg, middleware.Claims{
 		UserID:   "user-1",
-		TenantID: "tenant-2",
+		TenantID: "tenant-2", TenantIDs: []string{"tenant-2"}, TenantRoles: map[string]string{"tenant-2": "owner"},
 	}))
 	rec := httptest.NewRecorder()
 
@@ -60,7 +60,7 @@ func TestSSEHandlerStreamsOnlyTenantSessionEvents(t *testing.T) {
 	}
 	req.Header.Set("Authorization", "Bearer "+signStreamSSEToken(t, cfg, middleware.Claims{
 		UserID:   "user-1",
-		TenantID: "tenant-1",
+		TenantID: "tenant-1", TenantIDs: []string{"tenant-1"}, TenantRoles: map[string]string{"tenant-1": "owner"},
 	}))
 
 	resp, err := server.Client().Do(req)
@@ -102,7 +102,7 @@ func TestSSEHandlerReplaysAfterLastEventID(t *testing.T) {
 	}
 	req.Header.Set("Authorization", "Bearer "+signStreamSSEToken(t, cfg, middleware.Claims{
 		UserID:   "user-1",
-		TenantID: "tenant-1",
+		TenantID: "tenant-1", TenantIDs: []string{"tenant-1"}, TenantRoles: map[string]string{"tenant-1": "owner"},
 	}))
 	req.Header.Set("Last-Event-ID", acknowledgedID)
 
@@ -150,7 +150,7 @@ func TestSSEHandlerReportsReplayGap(t *testing.T) {
 	}
 	req.Header.Set("Authorization", "Bearer "+signStreamSSEToken(t, cfg, middleware.Claims{
 		UserID:   "user-1",
-		TenantID: "tenant-1",
+		TenantID: "tenant-1", TenantIDs: []string{"tenant-1"}, TenantRoles: map[string]string{"tenant-1": "owner"},
 	}))
 
 	resp, err := server.Client().Do(req)

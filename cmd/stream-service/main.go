@@ -235,6 +235,7 @@ func main() {
 	}
 
 	r := chi.NewRouter()
+	r.Use(middleware.CurrentWorkspaceMembership(dbPool))
 	r.Use(middleware.RequestID)
 	r.Use(middleware.TrustedRealIP(strings.EqualFold(config.GetEnv("APP_ENV", "development"), "production")))
 	r.Use(middleware.Logger(logger))

@@ -31,10 +31,10 @@ var costKinds = []string{costKindLLM, costKindTTS, costKindAvatar, costKindLiveK
 // ---- rate card ------------------------------------------------------------------------------------------------
 
 type llmRate struct {
-	Provider       string  `json:"provider"`
-	Model          string  `json:"model"`
-	InputPer1MUSD  float64 `json:"input_per_1m_usd"`
-	OutputPer1MUSD float64 `json:"output_per_1m_usd"`
+	Provider       string   `json:"provider"`
+	Model          string   `json:"model"`
+	InputPer1MUSD  *float64 `json:"input_per_1m_usd"`
+	OutputPer1MUSD *float64 `json:"output_per_1m_usd"`
 }
 type ttsRate struct {
 	Provider          string   `json:"provider"`
@@ -42,8 +42,8 @@ type ttsRate struct {
 	PerAudioSecondUSD *float64 `json:"per_audio_second_usd"`
 }
 type avatarRate struct {
-	Provider     string  `json:"provider"`
-	PerMinuteUSD float64 `json:"per_minute_usd"`
+	Provider     string   `json:"provider"`
+	PerMinuteUSD *float64 `json:"per_minute_usd"`
 }
 
 // rateCard is operator configuration (LIVENTO_COST_RATES_FILE). There is no built-in price list and no FX: amounts are USD.
@@ -92,7 +92,7 @@ func parseRateCard(raw []byte) (*rateCard, error) {
 		if err := once("llm", r.Provider, r.Model); err != nil {
 			return nil, err
 		}
-		if !validRate(r.InputPer1MUSD) || !validRate(r.OutputPer1MUSD) {
+		if r.InputPer1MUSD == nil || r.OutputPer1MUSD == nil || !validRate(*r.InputPer1MUSD) || !validRate(*r.OutputPer1MUSD) {
 			return nil, errors.New("cost rate card prices must be finite and non-negative")
 		}
 	}
@@ -113,7 +113,7 @@ func parseRateCard(raw []byte) (*rateCard, error) {
 		if err := once("avatar", r.Provider); err != nil {
 			return nil, err
 		}
-		if !validRate(r.PerMinuteUSD) {
+		if r.PerMinuteUSD == nil || !validRate(*r.PerMinuteUSD) {
 			return nil, errors.New("cost rate card prices must be finite and non-negative")
 		}
 	}
@@ -287,7 +287,7 @@ func priceGroup(c *rateCard, g costGroup) (float64, string) {
 		if c != nil {
 			for _, r := range c.LLM {
 				if r.Provider == g.Provider && r.Model == g.Model {
-					return float64(g.Input)/1e6*r.InputPer1MUSD + float64(g.Output)/1e6*r.OutputPer1MUSD, ""
+					return float64(g.Input)/1e6**r.InputPer1MUSD + float64(g.Output)/1e6**r.OutputPer1MUSD, ""
 				}
 			}
 		}
@@ -316,7 +316,7 @@ func priceGroup(c *rateCard, g costGroup) (float64, string) {
 					if g.SecondsN != g.Events {
 						return 0, "usage_missing"
 					}
-					return g.Seconds / 60 * r.PerMinuteUSD, ""
+					return g.Seconds / 60 * *r.PerMinuteUSD, ""
 				}
 			}
 		}

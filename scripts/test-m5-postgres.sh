@@ -44,12 +44,26 @@ for t in TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient TestPostgresTwo
   TestPostgresExpiredLeaseIsReclaimedAndSentAgain TestPostgresStaleWorkerCannotResolveANewerClaim \
   TestPostgresCancellationDuringSendWinsAndIsNotResent TestPostgresRetentionDeletesEveryTerminalState \
   TestPostgresRecipientLookupIsPerTenantAndRole TestPostgresEnqueueRollsBackWithItsTransaction \
-  TestPostgresMarkAttemptSchedulesRetryWithMatchingToken TestPostgresIsClaimValidDetectsCancellation \
+  TestPostgresMarkAttemptSchedulesRetryWithMatchingToken TestPostgresIsClaimValidDetectsCancellation TestPostgresQueuedEmailRechecksRecipient TestPostgresTenantMembershipRequiresActiveUser \
   TestPostgresDeletedRowIsNeitherValidForSendNorResurrected TestPostgresWorkerNeedsALoginThatIsNotSubjectToTheTenantPolicy \
   TestTopupSettlementGrantsCreditButNeverTouchesTheSubscription TestCatalogAndTopupListsAreSeparate TestATopupWithoutCreditIsRefusedByTheTable \
   TestSettlementHappensOncePerOrderWhateverTheEventKey TestSettlementExtendsOrRestartsTheSubscriptionByItsState; do
   grep -q "^--- PASS: $t " "$log"
 done
+# Terminal-session email and its Kafka repair run on the same database and must PASS, never SKIP.
+# They insist on their own database name, so give them one with every migration applied.
+docker exec -i "$container" psql -X -U postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE livento_completion_verify' >/dev/null
+for migration in migrations/*.up.sql; do
+  psqlq -d livento_completion_verify < "$migration"
+done
+export LIVENTO_COMPLETION_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_completion_verify?sslmode=disable"
+(cd cmd/customer-service && go test -race -count=1 -v -run '^(TestCompletionTerminalEmailReplayRetentionAndBillingIsolation|TestTerminalIntentRepairsMissingKafkaWithoutHistoricalBackfill)$' ./internal/notification) | tee -a "$log"
+for t in TestCompletionTerminalEmailReplayRetentionAndBillingIsolation TestTerminalIntentRepairsMissingKafkaWithoutHistoricalBackfill; do
+  grep -q "^--- PASS: $t " "$log"
+done
+# The same database proves live/connector request membership revocation.
+(cd pkg && go test -race -count=1 -v -run '^TestPostgresWorkspaceRevocation$' ./middleware) | tee -a "$log"
+grep -q '^--- PASS: TestPostgresWorkspaceRevocation ' "$log"
 # Inbox is also exercised with the restored email producer, never exempted from no-SKIP.
 for t in TestOperationalInboxRestoresWarningAfterRoleRestored TestOperationalInboxAtomicPrivatePagingAndRead TestOperationalInboxExpiryDedupeResolveAndNoSecrets TestOperationalInboxRecipientRLSSupportsRestrictedRole TestOperationalInboxHTTPFeatureGateAndIsolation; do
   grep -q "^--- PASS: $t " "$log"

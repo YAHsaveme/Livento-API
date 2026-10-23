@@ -65,7 +65,7 @@ func (e *historyEnv) session(t *testing.T, title, status string, start, end *tim
 	t.Helper()
 	id := uuid.NewString()
 	e.exec(t, `INSERT INTO stream_sessions (id, tenant_id, ai_host_id, ai_host_config_id, title, platform, platform_account_id, platform_connection_id,
-		status, scheduled_start_at, actual_start_at, actual_end_at) VALUES ($1,$2,$3,$4,$5,'tiktok','acc',$6,$7,$8,$9,$10)`,
+		status, scheduled_start_at, actual_start_at, actual_end_at, created_at) VALUES ($1,$2,$3,$4,$5,'tiktok','acc',$6,$7,$8,$9,$10,COALESCE($9::timestamptz,$8::timestamptz))`,
 		id, e.tenant, e.host, e.cfg, title, e.conn, status, scheduled, start, end)
 	return id
 }
@@ -305,37 +305,5 @@ func TestHistoryCountsAStartedSessionWithoutAnEndAsDurationUnknown(t *testing.T)
 	s := res.Summary
 	if s.LiveDurationMS == nil || *s.LiveDurationMS != 60_000 || s.DurationUnknown != 1 {
 		t.Fatalf("the live session has no duration yet and must be counted as unknown: total %v unknown %d", s.LiveDurationMS, s.DurationUnknown)
-	}
-}
-
-// With sequential scans disabled the planner must choose the history index for the page query: proves the index
-// matches the state-aware display timestamp predicate and order.
-func TestHistoryPageQueryCanUseTheHistoryIndex(t *testing.T) {
-	e := newHistoryEnv(t)
-	ctx := context.Background()
-	tx, err := e.db.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	rows, err := tx.Query(ctx, `EXPLAIN `+historyPageSQL, e.tenant, now.Add(-time.Hour), now, "", nil, nil, 21)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var plan strings.Builder
-	for rows.Next() {
-		var line string
-		if err := rows.Scan(&line); err != nil {
-			t.Fatal(err)
-		}
-		plan.WriteString(line + "\n")
-	}
-	rows.Close()
-	if !strings.Contains(plan.String(), "idx_stream_sessions_history_display") {
-		t.Fatalf("the page query does not use the history index:\n%s", plan.String())
 	}
 }

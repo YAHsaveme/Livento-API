@@ -21,7 +21,7 @@ const historyBase = `
  timed AS (
   SELECT s.id, s.title, s.status, s.platform_connection_id, s.actual_start_at, s.actual_end_at,
          s.scheduled_start_at,
-         COALESCE(s.actual_start_at, s.created_at) AS sort_at,
+         s.created_at AS sort_at,
          CASE WHEN s.actual_start_at IS NOT NULL AND s.status IN ('ended','failed','canceled') THEN COALESCE(s.actual_end_at,s.actual_start_at)
               WHEN s.status IN ('ended','failed','canceled') THEN COALESCE(s.actual_end_at, s.created_at)
               WHEN s.actual_start_at IS NOT NULL THEN s.actual_start_at

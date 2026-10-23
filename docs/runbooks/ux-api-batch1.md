@@ -57,10 +57,8 @@ canonical session ID. Studio's current workspace must also match that session.
 
 ## Release notes
 
-Apply 000087 before deploying customer-service and 000088 before stream-service.
-Both are additive, transactional and have a 5-second lock timeout. The index
-build uses the repository's normal CREATE INDEX path, so schedule a low-traffic
-migration window; retry if lock acquisition times out. No new environment keys.
+Apply 000087 before deploying customer-service. It is additive, transactional and has a 5-second lock
+timeout. Session history needs no migration. No new environment keys.
 000087 down refuses to discard populated outcome evidence; prefer roll forward.
 Deploy gateway nginx config to route workspace customer paths to customer-service.
 Studio frontend nginx already forwards /api/ to gateway preserving the path;

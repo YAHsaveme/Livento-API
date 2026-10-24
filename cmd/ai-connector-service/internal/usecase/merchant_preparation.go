@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -59,13 +60,13 @@ type MerchantDraft struct {
 }
 
 type MerchantDraftPart struct {
-	PartID      string `json:"part_id"`
+	PartID      string `json:"part_id,omitempty"`    // empty for a newly added part (server issues it)
 	SegmentID   string `json:"segment_id,omitempty"` // empty for a newly added part
 	DisplayText string `json:"display_text"`
 }
 
 const (
-	maxDraftParts     = 300
+	maxDraftParts     = 200 // matches Runtime
 	maxDraftPartRunes = 8000
 	maxDraftRunes     = 100000
 )
@@ -82,12 +83,39 @@ func (d MerchantDraft) structured() bool {
 	return len(d.Parts) > 0 || d.ExpectedVersionID != ""
 }
 
+// Runtime ids are "version:<hex>", "part:<hex>", "segment:<hex>"; plain UUIDs stay accepted.
+var runtimeIDPattern = regexp.MustCompile(`^(version|part|segment):[0-9a-f]{8,64}$`)
+
+func validRuntimeID(id string) bool {
+	if runtimeIDPattern.MatchString(id) {
+		return true
+	}
+	_, err := uuid.Parse(id)
+	return err == nil
+}
+
+// ValidateMerchantDrafts is the request-boundary check shared by the HTTP
+// handler and SaveDrafts. A structured save is one product per request so the
+// Runtime per-product transaction is the atomicity unit.
+func ValidateMerchantDrafts(drafts []MerchantDraft) error {
+	for _, d := range drafts {
+		if !d.structured() {
+			continue
+		}
+		if len(drafts) != 1 {
+			return fmt.Errorf("%w: a structured parts save must contain exactly one product draft", domain.ErrValidation)
+		}
+		return validateStructuredDraft(d)
+	}
+	return nil
+}
+
 func validateStructuredDraft(d MerchantDraft) error {
 	if strings.TrimSpace(d.DisplayText) != "" || strings.TrimSpace(d.SpokenText) != "" || d.Revision != nil {
 		return fmt.Errorf("%w: structured draft cannot mix whole-text fields", domain.ErrValidation)
 	}
-	if _, err := uuid.Parse(d.ExpectedVersionID); err != nil {
-		return fmt.Errorf("%w: expected_version_id must be a UUID", domain.ErrValidation)
+	if !validRuntimeID(d.ExpectedVersionID) {
+		return fmt.Errorf("%w: expected_version_id is not a valid version id", domain.ErrValidation)
 	}
 	if len(d.IdempotencyKey) > 128 {
 		return fmt.Errorf("%w: idempotency_key too long", domain.ErrValidation)
@@ -98,18 +126,20 @@ func validateStructuredDraft(d MerchantDraft) error {
 	seen := map[string]struct{}{}
 	total := 0
 	for _, part := range d.Parts {
-		if _, err := uuid.Parse(part.PartID); err != nil {
-			return fmt.Errorf("%w: part_id must be a UUID", domain.ErrValidation)
+		if part.PartID != "" {
+			if !validRuntimeID(part.PartID) {
+				return fmt.Errorf("%w: part_id is not a valid part id", domain.ErrValidation)
+			}
+			if _, dup := seen[part.PartID]; dup {
+				return fmt.Errorf("%w: duplicate part_id", domain.ErrValidation)
+			}
+			seen[part.PartID] = struct{}{}
 		}
 		if part.SegmentID != "" {
-			if _, err := uuid.Parse(part.SegmentID); err != nil {
-				return fmt.Errorf("%w: segment_id must be a UUID", domain.ErrValidation)
+			if part.PartID == "" || !validRuntimeID(part.SegmentID) {
+				return fmt.Errorf("%w: segment_id is invalid or has no part_id", domain.ErrValidation)
 			}
 		}
-		if _, dup := seen[part.PartID]; dup {
-			return fmt.Errorf("%w: duplicate part_id", domain.ErrValidation)
-		}
-		seen[part.PartID] = struct{}{}
 		n := utf8.RuneCountInString(part.DisplayText)
 		if strings.TrimSpace(part.DisplayText) == "" || n > maxDraftPartRunes || !utf8.ValidString(part.DisplayText) {
 			return fmt.Errorf("%w: part text must be non-empty valid text up to %d characters", domain.ErrValidation, maxDraftPartRunes)
@@ -274,6 +304,9 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 		return nil, fmt.Errorf("%w: at least one draft is required", domain.ErrValidation)
 	}
 	allowed := scriptSetProducts(set)
+	if err := ValidateMerchantDrafts(drafts); err != nil {
+		return nil, err
+	}
 	// Validate every draft before the first Runtime write.
 	for _, draft := range drafts {
 		if _, ok := allowed[draft.ProductID]; !ok {
@@ -284,9 +317,6 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 				return nil, fmt.Errorf("%w: draft product and text must be present in this preparation", domain.ErrValidation)
 			}
 			continue
-		}
-		if err := validateStructuredDraft(draft); err != nil {
-			return nil, err
 		}
 		if item, _ := set["items"].(map[string]any)[draft.ProductID].(map[string]any); item != nil {
 			if cur, _ := item["current_version_id"].(string); cur != "" && cur != draft.ExpectedVersionID {
@@ -322,7 +352,10 @@ func (m *merchantPreparationManager) saveParts(ctx context.Context, set map[stri
 	}
 	parts := make([]map[string]any, 0, len(draft.Parts))
 	for _, part := range draft.Parts {
-		entry := map[string]any{"part_id": part.PartID, "display_text": part.DisplayText}
+		entry := map[string]any{"display_text": part.DisplayText}
+		if part.PartID != "" {
+			entry["part_id"] = part.PartID
+		}
 		if part.SegmentID != "" {
 			entry["segment_id"] = part.SegmentID
 		}

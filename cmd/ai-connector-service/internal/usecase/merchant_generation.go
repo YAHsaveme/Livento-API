@@ -393,7 +393,7 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 		}
 	}
 	products := make([]map[string]any, 0, len(order))
-	done, total := 0, 0
+	done, total, knownAll := 0, 0, true
 	for _, id := range order {
 		state, msg := "pending", "Đang chờ"
 		switch perProduct[id] {
@@ -421,6 +421,8 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 			entry["needs_attention_part_ids"] = ids
 			entry["needs_attention_segment_indexes"] = idx
 			total += attn
+		} else {
+			knownAll = false
 		}
 		if issues, ok := details[id]["issues"].([]any); ok && len(issues) > 0 {
 			issue, _ := issues[0].(map[string]any)
@@ -436,7 +438,11 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 		}
 		products = append(products, entry)
 	}
-	return map[string]any{"status": status, "total": len(order), "done": done, "needs_attention_count": total, "products": products}
+	view := map[string]any{"status": status, "total": len(order), "done": done, "products": products}
+	if knownAll && len(order) > 0 { // never report a fabricated 0 when any product is unknown
+		view["needs_attention_count"] = total
+	}
+	return view
 }
 
 // selectedAttention counts parts of the SELECTED version that need review

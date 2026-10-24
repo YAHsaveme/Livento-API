@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/usecase"
@@ -74,9 +75,15 @@ func (h *AIRuntimeHandler) SaveMerchantDrafts(w http.ResponseWriter, r *http.Req
 		response.Error(w, r, http.StatusServiceUnavailable, "MERCHANT_PREPARATION_DISABLED", "merchant preparation is not configured")
 		return
 	}
+	if err := usecase.ValidateMerchantDrafts(req.Drafts); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	result, err := h.merchantPreparation.SaveDrafts(r.Context(), tenantID, sessionID, req.Drafts)
 	if err != nil {
-		h.writeError(w, r, err)
+		if !h.writeScriptSaveError(w, r, err) {
+			h.writeError(w, r, err)
+		}
 		return
 	}
 	response.JSON(w, r, http.StatusOK, result)
@@ -141,6 +148,26 @@ func (h *AIRuntimeHandler) BindMerchantPreparation(w http.ResponseWriter, r *htt
 		return
 	}
 	response.JSON(w, r, http.StatusOK, result)
+}
+
+// writeScriptSaveError maps Runtime's structured-save outcomes to distinct API
+// codes and keeps the upstream code in the message.
+func (h *AIRuntimeHandler) writeScriptSaveError(w http.ResponseWriter, r *http.Request, err error) bool {
+	var runtimeErr *usecase.AIRuntimeHTTPError
+	if !errors.As(err, &runtimeErr) {
+		return false
+	}
+	switch {
+	case strings.Contains(runtimeErr.Detail, "stale_revision"):
+		response.Error(w, r, http.StatusConflict, "SCRIPT_STALE_REVISION", "stale_revision: kịch bản đã thay đổi, tải lại trước khi lưu")
+	case strings.Contains(runtimeErr.Detail, "illegal_transition"):
+		response.Error(w, r, http.StatusConflict, "SCRIPT_ILLEGAL_TRANSITION", "illegal_transition: kịch bản đang ở trạng thái không cho phép sửa")
+	case strings.Contains(runtimeErr.Detail, "invalid_parts"):
+		response.Error(w, r, http.StatusBadRequest, "SCRIPT_INVALID_PARTS", "invalid_parts: danh sách phần lời thoại không hợp lệ")
+	default:
+		return false
+	}
+	return true
 }
 
 type merchantGenerationCall func(usecase.MerchantPreparationManager, context.Context, string, string) (map[string]any, error)

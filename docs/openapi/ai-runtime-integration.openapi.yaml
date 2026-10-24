@@ -446,7 +446,7 @@ paths:
                       Either whole-text (display_text, legacy) or structured
                       (parts + expected_version_id), never both. Source is
                       never client-supplied; Runtime marks changed parts manual.
-                      A stale expected_version_id returns 409. Per-part fields
+                      A structured save must contain exactly one product draft (else 400). Runtime outcomes map to 409 SCRIPT_STALE_REVISION, 409 SCRIPT_ILLEGAL_TRANSITION, 400 SCRIPT_INVALID_PARTS. Per-part fields
                       returned in current_version.parts (part_id, segment_id,
                       segment_index, display_text, source, fallback_reason_code,
                       brief, repeated_opening, needs_regeneration) are passed
@@ -457,18 +457,18 @@ paths:
                       display_text: { type: string }
                       spoken_text: { type: string }
                       revision: { type: integer }
-                      expected_version_id: { type: string, format: uuid }
+                      expected_version_id: { type: string, pattern: '^(version|part|segment):[0-9a-f]{8,64}$' }
                       idempotency_key: { type: string, maxLength: 128 }
                       parts:
                         type: array
                         minItems: 1
-                        maxItems: 300
+                        maxItems: 200
                         items:
                           type: object
-                          required: [part_id, display_text]
+                          required: [display_text]
                           properties:
-                            part_id: { type: string, format: uuid }
-                            segment_id: { type: string, format: uuid, description: Omit for a newly added part }
+                            part_id: { type: string, pattern: '^(version|part|segment):[0-9a-f]{8,64}$', description: Runtime id (UUID also accepted); omit for a newly added part }
+                            segment_id: { type: string, pattern: '^(version|part|segment):[0-9a-f]{8,64}$', description: Omit for a newly added part }
                             display_text: { type: string, minLength: 1, maxLength: 8000 }
       responses:
         "200": { $ref: "#/components/responses/MerchantPreparationResponse" }

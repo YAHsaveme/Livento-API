@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	partUUID1 = "11111111-1111-4111-8111-111111111111"
-	partUUID2 = "22222222-2222-4222-8222-222222222222"
-	segUUID1  = "33333333-3333-4333-8333-333333333333"
-	verUUID   = "44444444-4444-4444-8444-444444444444"
+	// Real Runtime id format (not UUIDs).
+	partUUID1 = "part:a1b2c3d4e5f60718"
+	partUUID2 = "part:0123456789abcdef0123456789abcdef"
+	segUUID1  = "segment:fedcba9876543210"
+	verUUID   = "version:00112233445566778899aabbccddeeff"
 )
 
 // runtimeFixture is the Runtime GET shape (additive per-part fields) decoded
@@ -134,8 +135,8 @@ func TestGenerationViewLegacyRuntimeWithoutVersionHasNoCountFields(t *testing.T)
 	if _, ok := view["products"].([]map[string]any)[0]["needs_attention_count"]; ok {
 		t.Fatal("legacy payload gained a misleading count")
 	}
-	if view["needs_attention_count"] != 0 {
-		t.Fatal("total must be 0")
+	if _, ok := view["needs_attention_count"]; ok {
+		t.Fatal("total must be absent when no product is known")
 	}
 	// summary-only Runtime version (no parts)
 	set = map[string]any{"product_ids": []any{"a"}, "items": map[string]any{"a": map[string]any{
@@ -202,6 +203,11 @@ func TestStructuredSaveValidation(t *testing.T) {
 		"too long part":        func(d *MerchantDraft) { d.Parts[0].DisplayText = long },
 		"invalid utf8":         func(d *MerchantDraft) { d.Parts[0].DisplayText = "a\xffb" },
 		"too many parts":       func(d *MerchantDraft) { d.Parts = many },
+		"uppercase hex":        func(d *MerchantDraft) { d.Parts[0].PartID = "part:ABCDEF0123" },
+		"short hex":            func(d *MerchantDraft) { d.Parts[0].PartID = "part:abc" },
+		"unknown prefix":       func(d *MerchantDraft) { d.Parts[0].PartID = "other:abcdef0123" },
+		"injection":            func(d *MerchantDraft) { d.Parts[0].SegmentID = "segment:abcdef0123/../x" },
+		"segment without part": func(d *MerchantDraft) { d.Parts[0].PartID = "" },
 		"no parts":             func(d *MerchantDraft) { d.Parts = nil },
 		"mixed whole text":     func(d *MerchantDraft) { d.DisplayText = "whole" },
 		"long idempotency":     func(d *MerchantDraft) { d.IdempotencyKey = strings.Repeat("k", 129) },
@@ -222,7 +228,7 @@ func TestStructuredSaveValidation(t *testing.T) {
 func TestStructuredSaveStaleVersionAndForeignProduct(t *testing.T) {
 	m, a := fixtureManager(t)
 	d := validStructured()
-	d.ExpectedVersionID = "55555555-5555-4555-8555-555555555555"
+	d.ExpectedVersionID = "version:ffffffffffffffff"
 	if _, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{d}); !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) {
 		t.Fatalf("stale err = %v", err)
 	}
@@ -272,5 +278,76 @@ func TestTextOnlySaveStillWorks(t *testing.T) {
 	}
 	if len(a.saved) != 0 || a.whole != 1 {
 		t.Fatal("legacy save took the structured path")
+	}
+}
+
+func TestStructuredSaveAcceptsUUIDsAndNewPartsWithoutIDs(t *testing.T) {
+	m, a := fixtureManager(t)
+	d := MerchantDraft{ProductID: "zeta", ExpectedVersionID: "44444444-4444-4444-8444-444444444444", Parts: []MerchantDraftPart{
+		{PartID: "11111111-1111-4111-8111-111111111111", SegmentID: "33333333-3333-4333-8333-333333333333", DisplayText: "a"},
+		{DisplayText: "new part, server issues the id"},
+	}}
+	d.ExpectedVersionID = verUUID // matches the selected version in the fixture
+	if _, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{d}); err != nil {
+		t.Fatal(err)
+	}
+	parts := a.saved[0]["body"].(map[string]any)["parts"].([]map[string]any)
+	if _, ok := parts[1]["part_id"]; ok {
+		t.Fatal("new part must be sent without part_id")
+	}
+}
+
+func TestStructuredSaveLimits(t *testing.T) {
+	mk := func(n, size int) MerchantDraft {
+		d := MerchantDraft{ProductID: "zeta", ExpectedVersionID: verUUID}
+		for i := 0; i < n; i++ {
+			d.Parts = append(d.Parts, MerchantDraftPart{DisplayText: strings.Repeat("x", size)})
+		}
+		return d
+	}
+	for n, ok := range map[int]bool{200: true, 201: false, 300: false, 301: false} {
+		if err := ValidateMerchantDrafts([]MerchantDraft{mk(n, 10)}); (err == nil) != ok {
+			t.Fatalf("%d parts: err=%v", n, err)
+		}
+	}
+	// total 100000 runes: 12 x 8000 = 96000 ok, 13 x 8000 = 104000 rejected, exactly 100000 ok
+	if err := ValidateMerchantDrafts([]MerchantDraft{mk(12, 8000)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateMerchantDrafts([]MerchantDraft{mk(13, 8000)}); err == nil {
+		t.Fatal("total over 100000 accepted")
+	}
+	d := mk(12, 8000)
+	d.Parts = append(d.Parts, MerchantDraftPart{DisplayText: strings.Repeat("x", 4000)})
+	if err := ValidateMerchantDrafts([]MerchantDraft{d}); err != nil {
+		t.Fatalf("exactly 100000 must pass: %v", err)
+	}
+	d.Parts = append(d.Parts, MerchantDraftPart{DisplayText: "x"})
+	if err := ValidateMerchantDrafts([]MerchantDraft{d}); err == nil {
+		t.Fatal("100001 accepted")
+	}
+}
+
+func TestStructuredSaveMustBeSingleProduct(t *testing.T) {
+	m, a := fixtureManager(t)
+	other := MerchantDraft{ProductID: "alpha", DisplayText: "plain"}
+	for _, drafts := range [][]MerchantDraft{{validStructured(), other}, {other, validStructured()}, {validStructured(), validStructured()}} {
+		_, err := m.SaveDrafts(context.Background(), "t1", "s1", drafts)
+		if !errors.Is(err, domain.ErrValidation) || len(a.saved) != 0 || a.whole != 0 {
+			t.Fatalf("err=%v saved=%d whole=%d", err, len(a.saved), a.whole)
+		}
+	}
+}
+
+func TestGenerationViewTotalOnlyWhenAllProductsKnown(t *testing.T) {
+	set := map[string]any{"product_ids": []any{"a", "b"}, "items": map[string]any{
+		"a": map[string]any{"current_version": map[string]any{"parts": []any{}}},
+	}}
+	view := generationView(set, nil, "idle")
+	if _, ok := view["needs_attention_count"]; ok {
+		t.Fatal("total reported although product b is unknown")
+	}
+	if _, ok := view["products"].([]map[string]any)[0]["needs_attention_count"]; !ok {
+		t.Fatal("known product lost its own count")
 	}
 }

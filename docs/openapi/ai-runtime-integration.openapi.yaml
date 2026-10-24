@@ -106,6 +106,26 @@ paths:
           $ref: "#/components/responses/ObjectResponse"
         "409":
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/live-follow:
+    get:
+      tags: [AI Runtime Sessions]
+      operationId: getAIRuntimeLiveFollow
+      summary: Read the Runtime live-follow snapshot (script position and per-comment fate) for recovery
+      description: >
+        Any workspace member. Returns the Runtime snapshot unchanged (see docs/contracts/live-follow-v1.md), or
+        {schema_version:1, enabled:false, reason} when the Runtime switch is off, the session is not attached or has
+        no execution contract. 409 LIVE_FOLLOW_SESSION_MISMATCH when the Runtime answers for another
+        tenant/session/generation; 503 LIVE_FOLLOW_UNAVAILABLE on Runtime error or timeout (4s).
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/execution/commands:
     post:
       tags: [AI Runtime Sessions]

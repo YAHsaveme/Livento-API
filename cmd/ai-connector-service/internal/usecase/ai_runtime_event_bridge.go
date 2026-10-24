@@ -43,6 +43,34 @@ func isScriptCompleteEvent(event map[string]any) bool {
 	return kind == "coordinator.speak_finished" && action == "close" && state == "completed"
 }
 
+// liveFollowEventInScope guards the relay: a live_follow.* event is published under the tenant/session the bridge was
+// started for, so one whose own envelope names another tenant, business session, runtime session or generation must
+// not reach that session's Studio. Null/absent envelope fields (non-P0 session) are scoped by the bridge alone. Other
+// event types are not touched; the event itself is relayed unchanged.
+func liveFollowEventInScope(session *domain.AIRuntimeSession, event map[string]any) bool {
+	kind, _ := event["type"].(string)
+	if !strings.HasPrefix(kind, "live_follow.") {
+		return true
+	}
+	generation, _ := session.Metadata["execution_generation"].(string)
+	for field, want := range map[string]string{
+		"tenant_id":           session.TenantID,
+		"business_session_id": session.StreamSessionID,
+		"runtime_session_id":  session.RuntimeSessionID,
+		"generation":          generation,
+	} {
+		raw, present := event[field]
+		if raw == nil || !present {
+			continue
+		}
+		got, isString := raw.(string)
+		if !isString || (want != "" && got != want) {
+			return false
+		}
+	}
+	return true
+}
+
 type RuntimeControlEventBridgeOptions struct {
 	BaseURL        string
 	ViewerToken    string
@@ -306,6 +334,13 @@ func (b *RuntimeControlEventBridge) consume(ctx context.Context, session *domain
 		}
 		if isScriptCompleteEvent(providerEvent) {
 			b.scriptCompleted(session)
+		}
+		if !liveFollowEventInScope(session, providerEvent) {
+			b.logger.Warn("dropped a live-follow event that does not belong to this session",
+				"tenant_id", session.TenantID,
+				"stream_session_id", session.StreamSessionID,
+			)
+			continue
 		}
 		if err := b.publish(ctx, session, providerEvent); err != nil {
 			b.logger.Error("failed to publish AI runtime control event",

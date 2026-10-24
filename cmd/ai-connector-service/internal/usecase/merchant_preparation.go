@@ -11,7 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/authoringpolicy"
 	"github.com/livento/livento/pkg/executioncontract"
@@ -48,6 +50,75 @@ type MerchantDraft struct {
 	DisplayText string `json:"display_text"`
 	SpokenText  string `json:"spoken_text,omitempty"`
 	Revision    *int   `json:"revision,omitempty"`
+	// Structured save: ordered parts plus the version they were edited from.
+	// Mutually exclusive with DisplayText/SpokenText. The client can never
+	// declare a part source; Runtime marks changed parts manual.
+	Parts             []MerchantDraftPart `json:"parts,omitempty"`
+	ExpectedVersionID string              `json:"expected_version_id,omitempty"`
+	IdempotencyKey    string              `json:"idempotency_key,omitempty"`
+}
+
+type MerchantDraftPart struct {
+	PartID      string `json:"part_id"`
+	SegmentID   string `json:"segment_id,omitempty"` // empty for a newly added part
+	DisplayText string `json:"display_text"`
+}
+
+const (
+	maxDraftParts     = 300
+	maxDraftPartRunes = 8000
+	maxDraftRunes     = 100000
+)
+
+// merchantPartsAuthoringClient is optional so legacy clients/fakes keep
+// compiling; a runtime without it reports unavailable for structured saves.
+// ASSUMED Runtime route: PUT /api/v1/script-sets/{set}/products/{product}/draft-parts
+// body {expected_version_id, parts[{part_id,segment_id?,display_text}], idempotency_key?}.
+type merchantPartsAuthoringClient interface {
+	SaveMerchantParts(context.Context, string, string, map[string]any) (map[string]any, error)
+}
+
+func (d MerchantDraft) structured() bool {
+	return len(d.Parts) > 0 || d.ExpectedVersionID != ""
+}
+
+func validateStructuredDraft(d MerchantDraft) error {
+	if strings.TrimSpace(d.DisplayText) != "" || strings.TrimSpace(d.SpokenText) != "" || d.Revision != nil {
+		return fmt.Errorf("%w: structured draft cannot mix whole-text fields", domain.ErrValidation)
+	}
+	if _, err := uuid.Parse(d.ExpectedVersionID); err != nil {
+		return fmt.Errorf("%w: expected_version_id must be a UUID", domain.ErrValidation)
+	}
+	if len(d.IdempotencyKey) > 128 {
+		return fmt.Errorf("%w: idempotency_key too long", domain.ErrValidation)
+	}
+	if len(d.Parts) == 0 || len(d.Parts) > maxDraftParts {
+		return fmt.Errorf("%w: parts must contain 1..%d entries", domain.ErrValidation, maxDraftParts)
+	}
+	seen := map[string]struct{}{}
+	total := 0
+	for _, part := range d.Parts {
+		if _, err := uuid.Parse(part.PartID); err != nil {
+			return fmt.Errorf("%w: part_id must be a UUID", domain.ErrValidation)
+		}
+		if part.SegmentID != "" {
+			if _, err := uuid.Parse(part.SegmentID); err != nil {
+				return fmt.Errorf("%w: segment_id must be a UUID", domain.ErrValidation)
+			}
+		}
+		if _, dup := seen[part.PartID]; dup {
+			return fmt.Errorf("%w: duplicate part_id", domain.ErrValidation)
+		}
+		seen[part.PartID] = struct{}{}
+		n := utf8.RuneCountInString(part.DisplayText)
+		if strings.TrimSpace(part.DisplayText) == "" || n > maxDraftPartRunes || !utf8.ValidString(part.DisplayText) {
+			return fmt.Errorf("%w: part text must be non-empty valid text up to %d characters", domain.ErrValidation, maxDraftPartRunes)
+		}
+		if total += n; total > maxDraftRunes {
+			return fmt.Errorf("%w: draft text too long", domain.ErrValidation)
+		}
+	}
+	return nil
 }
 
 type MerchantPreparationOptions struct {
@@ -203,9 +274,32 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 		return nil, fmt.Errorf("%w: at least one draft is required", domain.ErrValidation)
 	}
 	allowed := scriptSetProducts(set)
+	// Validate every draft before the first Runtime write.
 	for _, draft := range drafts {
-		if _, ok := allowed[draft.ProductID]; !ok || strings.TrimSpace(draft.DisplayText) == "" {
+		if _, ok := allowed[draft.ProductID]; !ok {
 			return nil, fmt.Errorf("%w: draft product and text must be present in this preparation", domain.ErrValidation)
+		}
+		if !draft.structured() {
+			if strings.TrimSpace(draft.DisplayText) == "" {
+				return nil, fmt.Errorf("%w: draft product and text must be present in this preparation", domain.ErrValidation)
+			}
+			continue
+		}
+		if err := validateStructuredDraft(draft); err != nil {
+			return nil, err
+		}
+		if item, _ := set["items"].(map[string]any)[draft.ProductID].(map[string]any); item != nil {
+			if cur, _ := item["current_version_id"].(string); cur != "" && cur != draft.ExpectedVersionID {
+				return nil, domain.ErrAIRuntimeInvalidTransition // stale source: edited from an older version
+			}
+		}
+	}
+	for _, draft := range drafts {
+		if draft.structured() {
+			if err := m.saveParts(ctx, set, draft); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		body := map[string]any{"display_text": draft.DisplayText}
 		if strings.TrimSpace(draft.SpokenText) != "" {
@@ -219,6 +313,29 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 		}
 	}
 	return m.Get(ctx, tenantID, sessionID)
+}
+
+func (m *merchantPreparationManager) saveParts(ctx context.Context, set map[string]any, draft MerchantDraft) error {
+	client, ok := m.authoring.(merchantPartsAuthoringClient)
+	if !ok {
+		return domain.ErrAIRuntimeUnavailable
+	}
+	parts := make([]map[string]any, 0, len(draft.Parts))
+	for _, part := range draft.Parts {
+		entry := map[string]any{"part_id": part.PartID, "display_text": part.DisplayText}
+		if part.SegmentID != "" {
+			entry["segment_id"] = part.SegmentID
+		}
+		parts = append(parts, entry)
+	}
+	setID := fmt.Sprint(set["id"])
+	body := map[string]any{"expected_version_id": draft.ExpectedVersionID, "parts": parts}
+	if draft.IdempotencyKey != "" {
+		sum := sha256.Sum256([]byte(setID + "|" + draft.ProductID + "|" + draft.ExpectedVersionID + "|" + draft.IdempotencyKey))
+		body["idempotency_key"] = "mps-" + hex.EncodeToString(sum[:])
+	}
+	_, err := client.SaveMerchantParts(ctx, setID, draft.ProductID, body)
+	return err
 }
 
 func (m *merchantPreparationManager) Submit(ctx context.Context, tenantID, sessionID string, productIDs []string) (map[string]any, error) {

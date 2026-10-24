@@ -393,7 +393,7 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 		}
 	}
 	products := make([]map[string]any, 0, len(order))
-	done := 0
+	done, total := 0, 0
 	for _, id := range order {
 		state, msg := "pending", "Đang chờ"
 		switch perProduct[id] {
@@ -416,6 +416,12 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 			entry["recovered_parts"] = len(fallback)
 			entry["message"] = fmt.Sprintf("%d phần dùng thông tin gốc vì bản AI chưa đạt kiểm tra. Kịch bản vẫn được giữ; bạn có thể soạn lại riêng phần muốn diễn đạt tự nhiên hơn.", len(fallback))
 		}
+		if attn, ids, idx, known := selectedAttention(set, id); known {
+			entry["needs_attention_count"] = attn
+			entry["needs_attention_part_ids"] = ids
+			entry["needs_attention_segment_indexes"] = idx
+			total += attn
+		}
 		if issues, ok := details[id]["issues"].([]any); ok && len(issues) > 0 {
 			issue, _ := issues[0].(map[string]any)
 			code, _ := issue["rule_id"].(string)
@@ -430,5 +436,47 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 		}
 		products = append(products, entry)
 	}
-	return map[string]any{"status": status, "total": len(order), "done": done, "products": products}
+	return map[string]any{"status": status, "total": len(order), "done": done, "needs_attention_count": total, "products": products}
+}
+
+// selectedAttention counts parts of the SELECTED version that need review
+// (each part once), never from batch history. known=false for legacy Runtime
+// responses without a current_version, so old payloads gain no misleading 0.
+func selectedAttention(set map[string]any, productID string) (count int, partIDs []string, indexes []int, known bool) {
+	partIDs, indexes = []string{}, []int{}
+	items, _ := set["items"].(map[string]any)
+	item, _ := items[productID].(map[string]any)
+	version, _ := item["current_version"].(map[string]any)
+	if version == nil {
+		return 0, partIDs, indexes, false
+	}
+	parts, hasParts := version["parts"].([]any)
+	if !hasParts {
+		n, ok := version["needs_attention_count"].(float64)
+		return int(n), partIDs, indexes, ok
+	}
+	seen := map[string]bool{}
+	for i, raw := range parts {
+		part, _ := raw.(map[string]any)
+		if part["needs_regeneration"] != true {
+			continue
+		}
+		if id, _ := part["part_id"].(string); id != "" {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			partIDs = append(partIDs, id)
+		}
+		switch n := part["segment_index"].(type) {
+		case float64:
+			indexes = append(indexes, int(n))
+		case int:
+			indexes = append(indexes, n)
+		default:
+			indexes = append(indexes, i)
+		}
+		count++
+	}
+	return count, partIDs, indexes, true
 }

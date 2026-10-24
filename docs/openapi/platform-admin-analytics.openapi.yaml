@@ -370,6 +370,8 @@ components:
         type: object
     AnalyticsMetric:
         properties:
+            consent_coverage:
+                $ref: '#/components/schemas/AnalyticsConsentCoverage'
             source:
                 type: string
                 description: Internal producer provenance. Active metrics require consented_website_heartbeat or consented_studio_heartbeat. Duration requires consented_visible_heartbeats or consented_studio_visible_heartbeats; intervals must be deduplicated before summing.
@@ -440,6 +442,8 @@ components:
         type: object
     AnalyticsRanking:
         properties:
+            consent_coverage:
+                $ref: '#/components/schemas/AnalyticsConsentCoverage'
             availability:
                 type: string
             items:
@@ -516,6 +520,10 @@ components:
         type: object
     AnalyticsSummary:
         properties:
+            active_workspaces:
+                $ref: '#/components/schemas/AnalyticsMetric'
+            funnel:
+                $ref: '#/components/schemas/AnalyticsProductFunnel'
             population:
                 type: string
                 enum: [consented_visitor_ids, consented_workspace_user_pairs]
@@ -592,3 +600,40 @@ components:
             - summary
             - series
         type: object
+    AnalyticsConsentCoverage:
+        type: object
+        description: Current active account opt-in snapshot, not historical consent or a denominator inferred from sampled events. Account population differs from workspace-user metric population.
+        properties:
+            availability:
+                type: string
+                enum: [available, unknown, unavailable, unsupported]
+            granted_users:
+                type: integer
+                nullable: true
+                minimum: 0
+            total_users:
+                type: integer
+                nullable: true
+                minimum: 0
+            scope:
+                type: string
+                enum: [current_active_accounts]
+            as_of:
+                type: string
+                format: date-time
+            reason:
+                type: string
+        required: [availability, granted_users, total_users, scope, as_of]
+    AnalyticsProductFunnel:
+        type: object
+        description: Product feature events only. Live business outcomes remain unknown until a trusted stream source is joined.
+        properties:
+            project_create:
+                $ref: '#/components/schemas/AnalyticsMetric'
+            live_prepare:
+                $ref: '#/components/schemas/AnalyticsMetric'
+            live_started:
+                $ref: '#/components/schemas/AnalyticsMetric'
+            live_succeeded:
+                $ref: '#/components/schemas/AnalyticsMetric'
+        required: [project_create, live_prepare, live_started, live_succeeded]

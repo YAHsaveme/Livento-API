@@ -19,6 +19,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/segmentio/kafka-go"
 
 	analyticsconfig "github.com/livento/livento/cmd/analytics-service/internal/config"
@@ -88,9 +89,23 @@ func main() {
 	queryService := usecase.NewQueryService(repo, cfg.QueryTimeout)
 	metricsService := usecase.NewMetricsService(repo, cfg.QueryTimeout)
 	handlerOptions := []analyticshttp.HandlerOption{analyticshttp.WithMetricsService(metricsService)}
+	var productPool *pgxpool.Pool
+	if cfg.ProductUsageEnabled {
+		if err := validateProductUsageConfig(cfg); err != nil {
+			logger.Error("invalid product usage configuration", "error", err)
+			os.Exit(1)
+		}
+		productPool, err = database.NewPostgresPool(rootCtx, pkgconfig.LoadDatabaseConfig())
+		if err != nil {
+			logger.Error("product usage PostgreSQL unavailable", "error_kind", "postgres_connect")
+			os.Exit(1)
+		}
+		defer productPool.Close()
+		handlerOptions = append(handlerOptions, analyticshttp.WithProductUsageService(usecase.NewProductUsageService(repository.NewProductConsentRepository(productPool), repo, cfg.ProductUsageSalt, cfg.ProductUsageRetentionDays)))
+	}
 	var webTrafficHandler *analyticshttp.WebTrafficIngestHandler
 	var webTrafficRateLimitStore pkgmiddleware.RateLimitStore
-	if cfg.WebTrafficEnabled {
+	if cfg.WebTrafficEnabled || cfg.ProductUsageEnabled {
 		if err := validateWebTrafficConfig(cfg); err != nil {
 			logger.Error("invalid first-party web traffic configuration", "error", err)
 			os.Exit(1)
@@ -99,7 +114,7 @@ func main() {
 		redisClient, redisErr := database.NewRedisClient(redisCtx, pkgconfig.LoadRedisConfig())
 		redisCancel()
 		if redisErr != nil {
-			if cfg.WebTrafficRateLimitFailClosed {
+			if cfg.WebTrafficRateLimitFailClosed || cfg.ProductUsageEnabled {
 				logger.Error("failed to connect web traffic rate limit store", "error_kind", "redis_connect")
 				os.Exit(1)
 			}
@@ -112,18 +127,24 @@ func main() {
 			}()
 			webTrafficRateLimitStore = pkgmiddleware.NewRedisRateLimitStore(redisClient, "livento:ratelimit:web-traffic")
 		}
-		webTrafficService := usecase.NewWebTrafficService(
-			repo, cfg.WebTrafficTenantID, cfg.WebTrafficSiteID,
-			cfg.WebTrafficVisitorHashSalt, cfg.QueryTimeout, nil,
-		)
-		handlerOptions = append(handlerOptions, analyticshttp.WithWebTrafficService(webTrafficService))
-		webTrafficHandler = analyticshttp.NewWebTrafficIngestHandler(webTrafficService, analyticshttp.WebTrafficIngestOptions{
-			AllowedOrigins: cfg.WebTrafficAllowedOrigins, SecureCookie: cfg.WebTrafficSecureCookie,
-			CookieMaxAgeDays: cfg.WebTrafficCookieMaxAgeDays, MaxBodyBytes: cfg.WebTrafficMaxBodyBytes,
-		})
+		if cfg.WebTrafficEnabled {
+			webTrafficService := usecase.NewWebTrafficService(
+				repo, cfg.WebTrafficTenantID, cfg.WebTrafficSiteID,
+				cfg.WebTrafficVisitorHashSalt, cfg.QueryTimeout, nil,
+			)
+			handlerOptions = append(handlerOptions, analyticshttp.WithWebTrafficService(webTrafficService))
+			webTrafficHandler = analyticshttp.NewWebTrafficIngestHandler(webTrafficService, analyticshttp.WebTrafficIngestOptions{
+				AllowedOrigins: cfg.WebTrafficAllowedOrigins, SecureCookie: cfg.WebTrafficSecureCookie,
+				CookieMaxAgeDays: cfg.WebTrafficCookieMaxAgeDays, MaxBodyBytes: cfg.WebTrafficMaxBodyBytes,
+			})
+		}
 	}
 	handler := analyticshttp.NewHandler(queryService, cfg.QueryMaxRangeDays, handlerOptions...)
-	router := buildRouter(cfg, db, handler, webTrafficHandler, webTrafficRateLimitStore)
+	var membership func(http.Handler) http.Handler
+	if productPool != nil {
+		membership = pkgmiddleware.CurrentWorkspaceMembership(productPool)
+	}
+	router := buildRouter(cfg, db, handler, webTrafficHandler, webTrafficRateLimitStore, membership)
 	logger.Info("starting analytics-service", "version", version, "port", cfg.Port, "topics", cfg.NormalizedTopics())
 	if err := httpserver.Run(rootCtx, ":"+cfg.Port, router, logger, 5*time.Second, 10*time.Second, 15*time.Second, 120*time.Second, cfg.ShutdownTimeout); err != nil {
 		logger.Error("analytics-service server error", "error", err)
@@ -193,6 +214,7 @@ func buildRouter(
 	handler *analyticshttp.Handler,
 	webTrafficHandler *analyticshttp.WebTrafficIngestHandler,
 	rateLimitStore pkgmiddleware.RateLimitStore,
+	productMembership ...func(http.Handler) http.Handler,
 ) chi.Router {
 	r := chi.NewRouter()
 	r.Use(chimiddleware.RequestID)
@@ -211,6 +233,7 @@ func buildRouter(
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "service": "analytics-service", "consumer_enabled": cfg.KafkaEnabled, "topics": cfg.NormalizedTopics()})
 	})
 	if handler != nil {
+		registerProductUsageRoutes(r, cfg, handler, rateLimitStore, productMembership)
 		handler.RegisterPlatformAdminRoutes(r, os.Getenv("LIVENTO_PLATFORM_ADMIN_ANALYTICS_INTERNAL_SECRET"))
 		r.Route("/api/v1/workspaces/{tenantID}/analytics", func(r chi.Router) {
 			r.Use(pkgmiddleware.Auth(pkgconfig.LoadJWTConfig()))

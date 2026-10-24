@@ -127,21 +127,21 @@ func (h *handler) serveAnalytics(w http.ResponseWriter, r *http.Request, subject
 	case "analytics-web":
 		var report AnalyticsSurfaceReport
 		report, err = h.analytics.Surface(ctx, "web", aq.From, aq.To, aq.Bucket)
-		if report.TimeZone != businessTimeZone || report.Summary.Population != analyticsPopulation("website") {
+		if err == nil && (report.TimeZone != businessTimeZone || report.Summary.Population != analyticsPopulation("website")) {
 			err = errAnalyticsUnavailable
 		}
 		result = report
 	case "analytics-studio":
 		var report AnalyticsSurfaceReport
 		report, err = h.analytics.Surface(ctx, "studio", aq.From, aq.To, aq.Bucket)
-		if report.TimeZone != businessTimeZone || report.Summary.Population != analyticsPopulation("studio") {
+		if err == nil && (report.TimeZone != businessTimeZone || report.Summary.Population != analyticsPopulation("studio")) {
 			err = errAnalyticsUnavailable
 		}
 		result = report
 	case "analytics-realtime":
 		var report AnalyticsRealtimeReport
 		report, err = h.analytics.Realtime(ctx)
-		if report.StudioPopulation != analyticsPopulation("studio") {
+		if err == nil && report.StudioPopulation != analyticsPopulation("studio") {
 			err = errAnalyticsUnavailable
 		}
 		result = report
@@ -158,6 +158,10 @@ func (h *handler) serveAnalytics(w http.ResponseWriter, r *http.Request, subject
 		_ = h.audit(r.Context(), auditRecord{Subject: subject, Route: route, Outcome: "unavailable", Query: auditQuery})
 		if route == "data-quality" {
 			writeJSON(w, http.StatusOK, result)
+			return
+		}
+		if errors.Is(err, errAnalyticsNotEnabled) && (route == "analytics-studio" || route == "analytics-realtime") {
+			writeError(w, http.StatusNotFound, "PLATFORM_ADMIN_ANALYTICS_NOT_ENABLED")
 			return
 		}
 		writeError(w, http.StatusServiceUnavailable, "PLATFORM_ADMIN_ANALYTICS_UNAVAILABLE")

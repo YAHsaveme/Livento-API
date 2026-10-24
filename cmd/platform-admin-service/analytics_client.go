@@ -25,6 +25,9 @@ const (
 
 var errAnalyticsUnavailable = errors.New("platform analytics unavailable")
 
+// errAnalyticsNotEnabled: the producer answered 404 because the capability is switched off.
+var errAnalyticsNotEnabled = errors.New("platform analytics not enabled")
+
 type analyticsReader interface {
 	Surface(context.Context, string, time.Time, time.Time, string) (AnalyticsSurfaceReport, error)
 	Realtime(context.Context) (AnalyticsRealtimeReport, error)
@@ -115,6 +118,18 @@ func (c *analyticsClient) request(ctx context.Context, method, path string, quer
 		return errAnalyticsUnavailable
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// Only the producer's explicit switch-off answer counts; a bare 404 (missing route, proxy) stays an outage.
+		var off struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&off) == nil && off.Error.Code == "PRODUCT_USAGE_DISABLED" {
+			return errAnalyticsNotEnabled
+		}
+		return errAnalyticsUnavailable
+	}
 	if resp.StatusCode != http.StatusOK {
 		return errAnalyticsUnavailable
 	}
@@ -161,6 +176,9 @@ func validAvailability(value string) bool {
 }
 
 func validateMetric(m AnalyticsMetric) error {
+	if err := validateConsentCoverage(m.ConsentCoverage); err != nil {
+		return err
+	}
 	if !validAvailability(m.Availability) {
 		return errAnalyticsUnavailable
 	}
@@ -177,6 +195,9 @@ func validateMetric(m AnalyticsMetric) error {
 }
 
 func validateRanking(r AnalyticsRanking, limit int) error {
+	if err := validateConsentCoverage(r.ConsentCoverage); err != nil {
+		return err
+	}
 	if !validAvailability(r.Availability) || len(r.Items) > limit || (r.Availability != "available" && len(r.Items) > 0) {
 		return errAnalyticsUnavailable
 	}
@@ -189,6 +210,18 @@ func validateRanking(r AnalyticsRanking, limit int) error {
 }
 
 func validateSummary(s AnalyticsSummary, surface string, from, to time.Time) error {
+	if s.ActiveWorkspaces != nil {
+		if err := validateMetric(*s.ActiveWorkspaces); err != nil {
+			return err
+		}
+	}
+	if s.Funnel != nil {
+		for _, m := range []AnalyticsMetric{s.Funnel.ProjectCreate, s.Funnel.LivePrepare, s.Funnel.LiveStarted, s.Funnel.LiveSucceeded} {
+			if err := validateMetric(m); err != nil {
+				return err
+			}
+		}
+	}
 	if s.Surface != surface || analyticsPopulation(surface) == "" || s.Population != analyticsPopulation(surface) || !s.From.Equal(from) || !s.To.Equal(to) || s.Now.IsZero() || !validAnalyticsWindow(from, to) {
 		return errAnalyticsUnavailable
 	}
@@ -259,6 +292,9 @@ func (c *analyticsClient) Surface(ctx context.Context, surface string, from, to 
 	values := url.Values{"from": {from.UTC().Format(time.RFC3339Nano)}, "to": {to.UTC().Format(time.RFC3339Nano)}, "bucket": {bucket}}
 	var envelope analyticsEnvelope[AnalyticsSurfaceReport]
 	if err := c.request(ctx, http.MethodGet, analyticsInternalPrefix+"/"+surface, values, nil, &envelope); err != nil || !envelope.Success {
+		if err == errAnalyticsNotEnabled {
+			return AnalyticsSurfaceReport{}, err
+		}
 		return AnalyticsSurfaceReport{}, errAnalyticsUnavailable
 	}
 	expectedSurface := surface
@@ -286,6 +322,9 @@ func (c *analyticsClient) Surface(ctx context.Context, surface string, from, to 
 func (c *analyticsClient) Realtime(ctx context.Context) (AnalyticsRealtimeReport, error) {
 	var envelope analyticsEnvelope[AnalyticsRealtimeReport]
 	if err := c.request(ctx, http.MethodGet, analyticsInternalPrefix+"/realtime", nil, nil, &envelope); err != nil || !envelope.Success || envelope.Data.Now.IsZero() {
+		if err == errAnalyticsNotEnabled {
+			return AnalyticsRealtimeReport{}, err
+		}
 		return AnalyticsRealtimeReport{}, errAnalyticsUnavailable
 	}
 	now := time.Now().UTC()

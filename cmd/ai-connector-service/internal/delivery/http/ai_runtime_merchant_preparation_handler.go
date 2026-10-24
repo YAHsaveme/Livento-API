@@ -7,6 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/usecase"
@@ -74,9 +75,15 @@ func (h *AIRuntimeHandler) SaveMerchantDrafts(w http.ResponseWriter, r *http.Req
 		response.Error(w, r, http.StatusServiceUnavailable, "MERCHANT_PREPARATION_DISABLED", "merchant preparation is not configured")
 		return
 	}
+	if err := usecase.ValidateMerchantDrafts(req.Drafts); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	result, err := h.merchantPreparation.SaveDrafts(r.Context(), tenantID, sessionID, req.Drafts)
 	if err != nil {
-		h.writeError(w, r, err)
+		if !h.writeScriptSaveError(w, r, err) {
+			h.writeError(w, r, err)
+		}
 		return
 	}
 	response.JSON(w, r, http.StatusOK, result)
@@ -143,6 +150,41 @@ func (h *AIRuntimeHandler) BindMerchantPreparation(w http.ResponseWriter, r *htt
 	response.JSON(w, r, http.StatusOK, result)
 }
 
+// scriptRuntimeCodes are Runtime authoring outcomes that must reach the client
+// with their own code instead of a generic upstream error.
+var scriptRuntimeCodes = map[string]struct {
+	status  int
+	message string
+}{
+	"stale_revision":         {http.StatusConflict, "kịch bản đã thay đổi, tải lại trước khi thao tác"},
+	"illegal_transition":     {http.StatusConflict, "kịch bản đang ở trạng thái không cho phép thao tác này"},
+	"idempotency_conflict":   {http.StatusConflict, "yêu cầu trùng khóa nhưng khác nội dung"},
+	"part_facts_changed":     {http.StatusConflict, "thông tin sản phẩm đã thay đổi, cần soạn lại"},
+	"part_brief_unavailable": {http.StatusConflict, "chưa có ý định gốc của phần này, hãy chọn nhắc lại hoặc giới thiệu"},
+	"invalid_parts":          {http.StatusBadRequest, "danh sách phần lời thoại không hợp lệ"},
+}
+
+// writeScriptRuntimeError maps those outcomes to SCRIPT_<CODE> and keeps the
+// upstream code in the message. Returns false for anything else.
+func writeScriptRuntimeError(w http.ResponseWriter, r *http.Request, err error) bool {
+	var runtimeErr *usecase.AIRuntimeHTTPError
+	if !errors.As(err, &runtimeErr) || runtimeErr.StatusCode < 400 || runtimeErr.StatusCode >= 500 {
+		return false
+	}
+	for _, code := range []string{"stale_revision", "illegal_transition", "idempotency_conflict", "part_facts_changed", "part_brief_unavailable", "invalid_parts"} {
+		if strings.Contains(runtimeErr.Detail, code) {
+			info := scriptRuntimeCodes[code]
+			response.Error(w, r, info.status, "SCRIPT_"+strings.ToUpper(code), code+": "+info.message)
+			return true
+		}
+	}
+	return false
+}
+
+func (h *AIRuntimeHandler) writeScriptSaveError(w http.ResponseWriter, r *http.Request, err error) bool {
+	return writeScriptRuntimeError(w, r, err)
+}
+
 type merchantGenerationCall func(usecase.MerchantPreparationManager, context.Context, string, string) (map[string]any, error)
 
 func (h *AIRuntimeHandler) merchantGeneration(w http.ResponseWriter, r *http.Request, status int, call merchantGenerationCall) {
@@ -166,6 +208,9 @@ func (h *AIRuntimeHandler) merchantGeneration(w http.ResponseWriter, r *http.Req
 // Runtime detail or transport errors to the client.
 func (h *AIRuntimeHandler) writeGenerationError(w http.ResponseWriter, r *http.Request, err error) {
 	const unavailable = "Dịch vụ soạn kịch bản tạm thời chưa phản hồi, thử lại sau"
+	if writeScriptRuntimeError(w, r, err) {
+		return
+	}
 	var runtimeErr *usecase.AIRuntimeHTTPError
 	switch {
 	case errors.As(err, &runtimeErr):

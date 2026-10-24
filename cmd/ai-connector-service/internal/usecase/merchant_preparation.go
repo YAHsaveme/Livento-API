@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/authoringpolicy"
 	"github.com/livento/livento/pkg/executioncontract"
@@ -48,6 +51,105 @@ type MerchantDraft struct {
 	DisplayText string `json:"display_text"`
 	SpokenText  string `json:"spoken_text,omitempty"`
 	Revision    *int   `json:"revision,omitempty"`
+	// Structured save: ordered parts plus the version they were edited from.
+	// Mutually exclusive with DisplayText/SpokenText. The client can never
+	// declare a part source; Runtime marks changed parts manual.
+	Parts             []MerchantDraftPart `json:"parts,omitempty"`
+	ExpectedVersionID string              `json:"expected_version_id,omitempty"`
+	IdempotencyKey    string              `json:"idempotency_key,omitempty"`
+}
+
+type MerchantDraftPart struct {
+	PartID      string `json:"part_id,omitempty"`    // empty for a newly added part (server issues it)
+	SegmentID   string `json:"segment_id,omitempty"` // empty for a newly added part
+	DisplayText string `json:"display_text"`
+}
+
+const (
+	maxDraftParts     = 200 // matches Runtime
+	maxDraftPartRunes = 8000
+	maxDraftRunes     = 100000
+)
+
+// merchantPartsAuthoringClient is optional so legacy clients/fakes keep
+// compiling; a runtime without it reports unavailable for structured saves.
+// ASSUMED Runtime route: PUT /api/v1/script-sets/{set}/products/{product}/draft-parts
+// body {expected_version_id, parts[{part_id,segment_id?,display_text}], idempotency_key?}.
+type merchantPartsAuthoringClient interface {
+	SaveMerchantParts(context.Context, string, string, map[string]any) (map[string]any, error)
+}
+
+func (d MerchantDraft) structured() bool {
+	return len(d.Parts) > 0 || d.ExpectedVersionID != ""
+}
+
+// Runtime ids are "script_version:<hex>", "part:<hex>", "segment:<hex>" ("version:" kept for compatibility); plain UUIDs stay accepted.
+var runtimeIDPattern = regexp.MustCompile(`^(script_version|version|part|segment):[0-9a-f]{8,64}$`)
+
+func validRuntimeID(id string) bool {
+	if runtimeIDPattern.MatchString(id) {
+		return true
+	}
+	_, err := uuid.Parse(id)
+	return err == nil
+}
+
+// ValidateMerchantDrafts is the request-boundary check shared by the HTTP
+// handler and SaveDrafts. A structured save is one product per request so the
+// Runtime per-product transaction is the atomicity unit.
+func ValidateMerchantDrafts(drafts []MerchantDraft) error {
+	for _, d := range drafts {
+		if !d.structured() {
+			continue
+		}
+		if len(drafts) != 1 {
+			return fmt.Errorf("%w: a structured parts save must contain exactly one product draft", domain.ErrValidation)
+		}
+		return validateStructuredDraft(d)
+	}
+	return nil
+}
+
+func validateStructuredDraft(d MerchantDraft) error {
+	if strings.TrimSpace(d.DisplayText) != "" || strings.TrimSpace(d.SpokenText) != "" || d.Revision != nil {
+		return fmt.Errorf("%w: structured draft cannot mix whole-text fields", domain.ErrValidation)
+	}
+	if !validRuntimeID(d.ExpectedVersionID) {
+		return fmt.Errorf("%w: expected_version_id is not a valid version id", domain.ErrValidation)
+	}
+	if len(d.IdempotencyKey) > 128 {
+		return fmt.Errorf("%w: idempotency_key too long", domain.ErrValidation)
+	}
+	if len(d.Parts) == 0 || len(d.Parts) > maxDraftParts {
+		return fmt.Errorf("%w: parts must contain 1..%d entries", domain.ErrValidation, maxDraftParts)
+	}
+	seen := map[string]struct{}{}
+	total := 0
+	for _, part := range d.Parts {
+		if part.PartID != "" {
+			if !validRuntimeID(part.PartID) {
+				return fmt.Errorf("%w: part_id is not a valid part id", domain.ErrValidation)
+			}
+			if _, dup := seen[part.PartID]; dup {
+				return fmt.Errorf("%w: duplicate part_id", domain.ErrValidation)
+			}
+			seen[part.PartID] = struct{}{}
+		}
+		if part.SegmentID != "" {
+			// Legacy parts carry segment_id with part_id null: segment_id stands alone.
+			if !validRuntimeID(part.SegmentID) {
+				return fmt.Errorf("%w: segment_id is not a valid segment id", domain.ErrValidation)
+			}
+		}
+		n := utf8.RuneCountInString(part.DisplayText)
+		if strings.TrimSpace(part.DisplayText) == "" || n > maxDraftPartRunes || !utf8.ValidString(part.DisplayText) {
+			return fmt.Errorf("%w: part text must be non-empty valid text up to %d characters", domain.ErrValidation, maxDraftPartRunes)
+		}
+		if total += n; total > maxDraftRunes {
+			return fmt.Errorf("%w: draft text too long", domain.ErrValidation)
+		}
+	}
+	return nil
 }
 
 type MerchantPreparationOptions struct {
@@ -203,9 +305,29 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 		return nil, fmt.Errorf("%w: at least one draft is required", domain.ErrValidation)
 	}
 	allowed := scriptSetProducts(set)
+	if err := ValidateMerchantDrafts(drafts); err != nil {
+		return nil, err
+	}
+	// Validate every draft before the first Runtime write.
 	for _, draft := range drafts {
-		if _, ok := allowed[draft.ProductID]; !ok || strings.TrimSpace(draft.DisplayText) == "" {
+		if _, ok := allowed[draft.ProductID]; !ok {
 			return nil, fmt.Errorf("%w: draft product and text must be present in this preparation", domain.ErrValidation)
+		}
+		if !draft.structured() {
+			if strings.TrimSpace(draft.DisplayText) == "" {
+				return nil, fmt.Errorf("%w: draft product and text must be present in this preparation", domain.ErrValidation)
+			}
+			continue
+		}
+		// No stale check here: Runtime is the only place that fences the version
+		// and replays a receipt, so a retry after a lost response must reach it.
+	}
+	for _, draft := range drafts {
+		if draft.structured() {
+			if err := m.saveParts(ctx, set, draft); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		body := map[string]any{"display_text": draft.DisplayText}
 		if strings.TrimSpace(draft.SpokenText) != "" {
@@ -219,6 +341,32 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 		}
 	}
 	return m.Get(ctx, tenantID, sessionID)
+}
+
+func (m *merchantPreparationManager) saveParts(ctx context.Context, set map[string]any, draft MerchantDraft) error {
+	client, ok := m.authoring.(merchantPartsAuthoringClient)
+	if !ok {
+		return domain.ErrAIRuntimeUnavailable
+	}
+	parts := make([]map[string]any, 0, len(draft.Parts))
+	for _, part := range draft.Parts {
+		entry := map[string]any{"display_text": part.DisplayText}
+		if part.PartID != "" {
+			entry["part_id"] = part.PartID
+		}
+		if part.SegmentID != "" {
+			entry["segment_id"] = part.SegmentID
+		}
+		parts = append(parts, entry)
+	}
+	setID := fmt.Sprint(set["id"])
+	body := map[string]any{"expected_version_id": draft.ExpectedVersionID, "parts": parts}
+	if draft.IdempotencyKey != "" {
+		sum := sha256.Sum256([]byte(setID + "|" + draft.ProductID + "|" + draft.ExpectedVersionID + "|" + draft.IdempotencyKey))
+		body["idempotency_key"] = "mps-" + hex.EncodeToString(sum[:])
+	}
+	_, err := client.SaveMerchantParts(ctx, setID, draft.ProductID, body)
+	return err
 }
 
 func (m *merchantPreparationManager) Submit(ctx context.Context, tenantID, sessionID string, productIDs []string) (map[string]any, error) {

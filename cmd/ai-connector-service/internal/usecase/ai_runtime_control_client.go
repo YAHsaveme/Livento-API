@@ -394,6 +394,14 @@ func (c *HTTPAIRuntimeClient) SaveMerchantDraft(ctx context.Context, scriptSetID
 	return response, err
 }
 
+// SaveMerchantParts is the structured per-part save. The route is assumed
+// until the Runtime PR defines it.
+func (c *HTTPAIRuntimeClient) SaveMerchantParts(ctx context.Context, scriptSetID, productID string, req map[string]any) (map[string]any, error) {
+	var response map[string]any
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/products/"+url.PathEscape(productID)+"/draft-parts", req, &response, runtimeAuthViewer, "", "")
+	return response, err
+}
+
 func (c *HTTPAIRuntimeClient) SubmitMerchantDraft(ctx context.Context, scriptSetID, productID string) (map[string]any, error) {
 	var response map[string]any
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/script-sets/"+url.PathEscape(scriptSetID)+"/products/"+url.PathEscape(productID)+"/submit", nil, &response, runtimeAuthViewer, "", "")

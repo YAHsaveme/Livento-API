@@ -145,3 +145,12 @@ func TestSaveDraftsForwardsRuntimeConflicts(t *testing.T) {
 func (s *regenStub) GetPartWorkflow(context.Context, string, string, string, string) (map[string]any, error) {
 	return nil, nil
 }
+
+func TestStaleRevisionFromRuntimeMapsToScriptStaleRevision(t *testing.T) {
+	for _, err := range []error{&usecase.AIRuntimeHTTPError{StatusCode: 409, Detail: "stale_revision"}} {
+		rec := putDrafts(t, &draftsStub{err: err}, partsBody(1))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "SCRIPT_STALE_REVISION") || !strings.Contains(rec.Body.String(), "stale_revision") {
+			t.Fatalf("%v -> %d %s", err, rec.Code, rec.Body.String())
+		}
+	}
+}

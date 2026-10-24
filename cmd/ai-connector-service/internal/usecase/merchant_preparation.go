@@ -136,8 +136,9 @@ func validateStructuredDraft(d MerchantDraft) error {
 			seen[part.PartID] = struct{}{}
 		}
 		if part.SegmentID != "" {
-			if part.PartID == "" || !validRuntimeID(part.SegmentID) {
-				return fmt.Errorf("%w: segment_id is invalid or has no part_id", domain.ErrValidation)
+			// Legacy parts carry segment_id with part_id null: segment_id stands alone.
+			if !validRuntimeID(part.SegmentID) {
+				return fmt.Errorf("%w: segment_id is not a valid segment id", domain.ErrValidation)
 			}
 		}
 		n := utf8.RuneCountInString(part.DisplayText)
@@ -318,11 +319,8 @@ func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, s
 			}
 			continue
 		}
-		if item, _ := set["items"].(map[string]any)[draft.ProductID].(map[string]any); item != nil {
-			if cur, _ := item["current_version_id"].(string); cur != "" && cur != draft.ExpectedVersionID {
-				return nil, domain.ErrAIRuntimeInvalidTransition // stale source: edited from an older version
-			}
-		}
+		// No stale check here: Runtime is the only place that fences the version
+		// and replays a receipt, so a retry after a lost response must reach it.
 	}
 	for _, draft := range drafts {
 		if draft.structured() {

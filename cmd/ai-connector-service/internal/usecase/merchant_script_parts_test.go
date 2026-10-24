@@ -207,7 +207,6 @@ func TestStructuredSaveValidation(t *testing.T) {
 		"short hex":            func(d *MerchantDraft) { d.Parts[0].PartID = "part:abc" },
 		"unknown prefix":       func(d *MerchantDraft) { d.Parts[0].PartID = "other:abcdef0123" },
 		"injection":            func(d *MerchantDraft) { d.Parts[0].SegmentID = "segment:abcdef0123/../x" },
-		"segment without part": func(d *MerchantDraft) { d.Parts[0].PartID = "" },
 		"no parts":             func(d *MerchantDraft) { d.Parts = nil },
 		"mixed whole text":     func(d *MerchantDraft) { d.DisplayText = "whole" },
 		"long idempotency":     func(d *MerchantDraft) { d.IdempotencyKey = strings.Repeat("k", 129) },
@@ -229,9 +228,19 @@ func TestStructuredSaveStaleVersionAndForeignProduct(t *testing.T) {
 	m, a := fixtureManager(t)
 	d := validStructured()
 	d.ExpectedVersionID = "version:ffffffffffffffff"
-	if _, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{d}); !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) {
-		t.Fatalf("stale err = %v", err)
+	// API must not block a stale expected version: Runtime fences it and
+	// replays idempotent retries, so the call has to reach Runtime.
+	if _, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{d}); err != nil || len(a.saved) != 1 ||
+		a.saved[0]["body"].(map[string]any)["expected_version_id"] != "version:ffffffffffffffff" {
+		t.Fatalf("stale version was blocked by API: err=%v saved=%d", err, len(a.saved))
 	}
+	a.saved = nil
+	a.err = &AIRuntimeHTTPError{StatusCode: 409, Detail: "stale_revision"}
+	var he *AIRuntimeHTTPError
+	if _, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{d}); !errors.As(err, &he) {
+		t.Fatalf("Runtime stale error not forwarded: %v", err)
+	}
+	a.err = nil
 	d = validStructured()
 	d.ProductID = "other"
 	if _, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{d}); !errors.Is(err, domain.ErrValidation) {
@@ -414,5 +423,25 @@ func TestPartWorkflowForwardsNewJobCodesUnchanged(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, wf) {
 			t.Fatalf("%s: %v %v", code, got, err)
 		}
+	}
+}
+
+// Legacy Runtime part: part_id null, segment_id valid. GET -> structured save must work.
+func TestLegacyPartWithSegmentIDOnlyCanBeSaved(t *testing.T) {
+	m, a := fixtureManager(t)
+	d := MerchantDraft{ProductID: "zeta", ExpectedVersionID: verUUID, Parts: []MerchantDraftPart{
+		{SegmentID: segUUID1, DisplayText: "legacy edited"},
+		{DisplayText: "brand new"},
+	}}
+	if _, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{d}); err != nil {
+		t.Fatal(err)
+	}
+	parts := a.saved[0]["body"].(map[string]any)["parts"].([]map[string]any)
+	if _, ok := parts[0]["part_id"]; ok || parts[0]["segment_id"] != segUUID1 {
+		t.Fatalf("parts = %v", parts)
+	}
+	d.Parts[0].SegmentID = "segment:../x"
+	if _, err := m.SaveDrafts(context.Background(), "t1", "s1", []MerchantDraft{d}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("bad segment id accepted: %v", err)
 	}
 }

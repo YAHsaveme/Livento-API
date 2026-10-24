@@ -457,7 +457,7 @@ paths:
                       display_text: { type: string }
                       spoken_text: { type: string }
                       revision: { type: integer }
-                      expected_version_id: { type: string, pattern: '^(version|part|segment):[0-9a-f]{8,64}$' }
+                      expected_version_id: { type: string, pattern: '^(script_version|version|part|segment):[0-9a-f]{8,64}$' }
                       idempotency_key: { type: string, maxLength: 128 }
                       parts:
                         type: array
@@ -467,8 +467,8 @@ paths:
                           type: object
                           required: [display_text]
                           properties:
-                            part_id: { type: string, pattern: '^(version|part|segment):[0-9a-f]{8,64}$', description: Runtime id (UUID also accepted); omit for a newly added part }
-                            segment_id: { type: string, pattern: '^(version|part|segment):[0-9a-f]{8,64}$', description: Omit for a newly added part }
+                            part_id: { type: string, pattern: '^(script_version|version|part|segment):[0-9a-f]{8,64}$', description: Runtime id (UUID also accepted); omit for a newly added part }
+                            segment_id: { type: string, pattern: '^(script_version|version|part|segment):[0-9a-f]{8,64}$', description: Omit for a newly added part }
                             display_text: { type: string, minLength: 1, maxLength: 8000 }
       responses:
         "200": { $ref: "#/components/responses/MerchantPreparationResponse" }

@@ -83,8 +83,8 @@ func (d MerchantDraft) structured() bool {
 	return len(d.Parts) > 0 || d.ExpectedVersionID != ""
 }
 
-// Runtime ids are "version:<hex>", "part:<hex>", "segment:<hex>"; plain UUIDs stay accepted.
-var runtimeIDPattern = regexp.MustCompile(`^(version|part|segment):[0-9a-f]{8,64}$`)
+// Runtime ids are "script_version:<hex>", "part:<hex>", "segment:<hex>" ("version:" kept for compatibility); plain UUIDs stay accepted.
+var runtimeIDPattern = regexp.MustCompile(`^(script_version|version|part|segment):[0-9a-f]{8,64}$`)
 
 func validRuntimeID(id string) bool {
 	if runtimeIDPattern.MatchString(id) {

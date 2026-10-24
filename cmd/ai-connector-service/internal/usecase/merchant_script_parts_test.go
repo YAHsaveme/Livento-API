@@ -17,7 +17,7 @@ const (
 	partUUID1 = "part:a1b2c3d4e5f60718"
 	partUUID2 = "part:0123456789abcdef0123456789abcdef"
 	segUUID1  = "segment:fedcba9876543210"
-	verUUID   = "version:00112233445566778899aabbccddeeff"
+	verUUID   = "script_version:00112233445566778899aabbccddeeff"
 )
 
 // runtimeFixture is the Runtime GET shape (additive per-part fields) decoded
@@ -349,5 +349,70 @@ func TestGenerationViewTotalOnlyWhenAllProductsKnown(t *testing.T) {
 	}
 	if _, ok := view["products"].([]map[string]any)[0]["needs_attention_count"]; !ok {
 		t.Fatal("known product lost its own count")
+	}
+}
+
+type recordingPartAuthoring struct {
+	*generationAuthoring
+	bodies   []map[string]any
+	workflow map[string]any
+	failWith error
+}
+
+func (a *recordingPartAuthoring) RegenerateMerchantPart(_ context.Context, _ string, _ string, _ int, req map[string]any) (map[string]any, error) {
+	a.bodies = append(a.bodies, req)
+	if a.failWith != nil && len(a.bodies) > 1 {
+		return nil, a.failWith
+	}
+	return map[string]any{"workflow_id": "w"}, nil
+}
+
+func (a *recordingPartAuthoring) GetMerchantPartWorkflow(context.Context, string, string, string) (map[string]any, error) {
+	return a.workflow, nil
+}
+
+func TestRegenerateForwardsPartIDAndIntentAndRejectsBadIntent(t *testing.T) {
+	ctx := context.Background()
+	m, base, repo := newGenerationManager(t, nil)
+	a := &recordingPartAuthoring{generationAuthoring: base, failWith: &AIRuntimeHTTPError{StatusCode: 409, Detail: `{"error":{"code":"idempotency_conflict"}}`}}
+	m.authoring = a
+	base.set["items"].(map[string]any)["zeta"] = map[string]any{"current_version_id": verUUID, "state": "REVIEWABLE",
+		"current_version": map[string]any{"parts": []any{map[string]any{"segment_index": 1.0, "part_id": partUUID1}}}}
+	req := MerchantPartRequest{ProductID: "zeta", VersionID: verUUID, SegmentIndex: 1, IdempotencyKey: "click", PartID: partUUID1, Intent: "recap"}
+	if _, err := m.RegeneratePart(ctx, "t1", "s1", req); err != nil {
+		t.Fatal(err)
+	}
+	if a.bodies[0]["part_id"] != partUUID1 || a.bodies[0]["intent"] != "recap" || a.bodies[0]["expected_version_id"] != verUUID {
+		t.Fatalf("body = %v", a.bodies[0])
+	}
+	for _, bad := range []MerchantPartRequest{
+		{ProductID: "zeta", VersionID: verUUID, SegmentIndex: 1, IdempotencyKey: "k2", Intent: "closing"},
+		{ProductID: "zeta", VersionID: verUUID, SegmentIndex: 1, IdempotencyKey: "k3", PartID: "part:../x"},
+	} {
+		if _, err := m.RegeneratePart(ctx, "t1", "s1", bad); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("accepted %+v: %v", bad, err)
+		}
+	}
+	if len(a.bodies) != 1 || repo.session.Metadata["merchant_part_generation_budget"].(map[string]any)["used"] != 1 {
+		t.Fatal("invalid request reached Runtime or spent quota")
+	}
+	// same key, other intent: same Runtime key reaches Runtime, which reports the conflict.
+	req.Intent = "intro"
+	_, err := m.RegeneratePart(ctx, "t1", "s1", req)
+	var he *AIRuntimeHTTPError
+	if !errors.As(err, &he) || he.StatusCode != 409 || a.bodies[1]["idempotency_key"] != a.bodies[0]["idempotency_key"] {
+		t.Fatalf("err=%v bodies=%v", err, a.bodies)
+	}
+}
+
+func TestPartWorkflowForwardsNewJobCodesUnchanged(t *testing.T) {
+	m, base, _ := newGenerationManager(t, nil)
+	for _, code := range []string{"part_brief_unavailable", "part_facts_changed", "idempotency_conflict", "stale_revision"} {
+		wf := map[string]any{"status": "failed", "error": map[string]any{"code": code, "message": "m"}, "future": 1.0}
+		m.authoring = &recordingPartAuthoring{generationAuthoring: base, workflow: wf}
+		got, err := m.GetPartWorkflow(context.Background(), "t1", "s1", "zeta", "w")
+		if err != nil || !reflect.DeepEqual(got, wf) {
+			t.Fatalf("%s: %v %v", code, got, err)
+		}
 	}
 }

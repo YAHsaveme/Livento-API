@@ -42,7 +42,7 @@ func partsBody(n int) string {
 	for i := range parts {
 		parts[i] = `{"display_text":"x"}`
 	}
-	return `{"drafts":[{"product_id":"p","expected_version_id":"version:00112233aabb","parts":[` + strings.Join(parts, ",") + `]}]}`
+	return `{"drafts":[{"product_id":"p","expected_version_id":"script_version:00112233aabb","parts":[` + strings.Join(parts, ",") + `]}]}`
 }
 
 func TestSaveDraftsPartsLimitAtHTTPBoundary(t *testing.T) {
@@ -56,7 +56,7 @@ func TestSaveDraftsPartsLimitAtHTTPBoundary(t *testing.T) {
 
 func TestSaveDraftsMultipleStructuredDraftsRejectedBeforeRuntime(t *testing.T) {
 	stub := &draftsStub{}
-	body := `{"drafts":[{"product_id":"p","expected_version_id":"version:00112233aabb","parts":[{"display_text":"x"}]},{"product_id":"q","display_text":"y"}]}`
+	body := `{"drafts":[{"product_id":"p","expected_version_id":"script_version:00112233aabb","parts":[{"display_text":"x"}]},{"product_id":"q","display_text":"y"}]}`
 	if rec := putDrafts(t, stub, body); rec.Code != http.StatusBadRequest || stub.calls != 0 {
 		t.Fatalf("%d calls=%d", rec.Code, stub.calls)
 	}
@@ -64,7 +64,7 @@ func TestSaveDraftsMultipleStructuredDraftsRejectedBeforeRuntime(t *testing.T) {
 
 func TestSaveDraftsRejectsClientSource(t *testing.T) {
 	stub := &draftsStub{}
-	body := `{"drafts":[{"product_id":"p","expected_version_id":"version:00112233aabb","parts":[{"display_text":"x","source":"llm"}]}]}`
+	body := `{"drafts":[{"product_id":"p","expected_version_id":"script_version:00112233aabb","parts":[{"display_text":"x","source":"llm"}]}]}`
 	if rec := putDrafts(t, stub, body); rec.Code != http.StatusBadRequest || stub.calls != 0 {
 		t.Fatalf("%d calls=%d", rec.Code, stub.calls)
 	}
@@ -87,4 +87,61 @@ func TestSaveDraftsMapsRuntimeOutcomes(t *testing.T) {
 	if rec := putDrafts(t, stub, partsBody(1)); !strings.Contains(rec.Body.String(), "AI_RUNTIME_UPSTREAM_ERROR") && rec.Code < 500 {
 		t.Fatalf("generic mapping lost: %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+type regenStub struct {
+	usecase.MerchantPreparationManager
+	got usecase.MerchantPartRequest
+	err error
+}
+
+func (s *regenStub) RegeneratePart(_ context.Context, _, _ string, req usecase.MerchantPartRequest) (map[string]any, error) {
+	s.got = req
+	return map[string]any{"workflow_id": "w"}, s.err
+}
+
+func postRegen(t *testing.T, stub *regenStub, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	h := NewAIRuntimeHandler(nil, nil)
+	h.SetMerchantPreparation(stub)
+	router := chi.NewRouter()
+	router.Post("/tenants/{tenantID}/sessions/{sessionID}/merchant-preparation/regenerate-part", h.RegenerateMerchantPart)
+	req := httptest.NewRequest(http.MethodPost, "/tenants/t1/sessions/s1/merchant-preparation/regenerate-part", strings.NewReader(body))
+	req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, "user-1"))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestRegeneratePartBodyReachesManagerWithPartIDAndIntent(t *testing.T) {
+	stub := &regenStub{}
+	rec := postRegen(t, stub, `{"product_id":"p","segment_index":2,"version_id":"script_version:00112233aabb","idempotency_key":"k","part_id":"part:00112233aabb","intent":"recap"}`)
+	if rec.Code != http.StatusAccepted || stub.got.PartID != "part:00112233aabb" || stub.got.Intent != "recap" {
+		t.Fatalf("%d %s %+v", rec.Code, rec.Body.String(), stub.got)
+	}
+}
+
+func TestRegeneratePartKeepsRuntimeJobCodes(t *testing.T) {
+	for _, code := range []string{"stale_revision", "idempotency_conflict", "part_facts_changed", "part_brief_unavailable"} {
+		stub := &regenStub{err: &usecase.AIRuntimeHTTPError{StatusCode: 409, Detail: `{"error":{"code":"` + code + `","message":"secret"}}`}}
+		rec := postRegen(t, stub, `{"product_id":"p","segment_index":2,"version_id":"v","idempotency_key":"k"}`)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "SCRIPT_"+strings.ToUpper(code)) || strings.Contains(rec.Body.String(), "secret") {
+			t.Fatalf("%s -> %d %s", code, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestSaveDraftsForwardsRuntimeConflicts(t *testing.T) {
+	stub := &draftsStub{}
+	if rec := putDrafts(t, stub, partsBody(1)); rec.Code != http.StatusOK || stub.calls != 1 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	stub = &draftsStub{err: &usecase.AIRuntimeHTTPError{StatusCode: 409, Detail: "idempotency_conflict"}}
+	if rec := putDrafts(t, stub, partsBody(1)); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "SCRIPT_IDEMPOTENCY_CONFLICT") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func (s *regenStub) GetPartWorkflow(context.Context, string, string, string, string) (map[string]any, error) {
+	return nil, nil
 }

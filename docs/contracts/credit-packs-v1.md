@@ -53,8 +53,7 @@ second time. All timestamps are RFC3339; display in the browser's local timezone
 Missing new fields on an old API mean “expiry unknown”, never “unlimited”.
 
 Every purchase is a separate lot. Unused minutes expire with that lot and are
-not carried over or refunded. Millisecond billable windows are split at lot
-expiry, skipping unusable/unknown time under the existing evidence policy.
+not carried over or refunded. Millisecond billable windows are split at every availability/expiry boundary, skipping unusable/unknown time under the existing evidence policy.
 Reconciliation rebuilds the session allocation projection, returning corrections
 to the same original validity windows. Existing ledger rows are never rewritten.
 The pre-rollout net balance is captured once per tenant as an unlimited legacy
@@ -76,25 +75,53 @@ selects the approximately 12 trial accounts; there is no public Free checkout.
 
 ## Rollout / local verification
 
-Apply additive migration 000089 before new binaries. Grant the usage database
-login SELECT/INSERT/UPDATE on `live_credit_lot_accounts`, `live_credit_lots`,
-`live_credit_lot_sessions`, and SELECT/INSERT/DELETE on
-`live_credit_lot_allocations` (runbook contains SQL). Financial ledger grants stay
-append-only. Deploy usage-service before customer-service and platform-admin,
-so an old usage binary cannot silently ignore expiry. Web can precede API: it
-hides legacy top-ups and tolerates missing expiry fields. Old paid subscription
-rows remain available through legacy catalog endpoints; the new public pricing
-surface shows minute packs only.
+This release requires a coordinated write stop, not a rolling mixed-version deploy:
 
-Postgres tests use loopback port **55432**, with a fresh `livento_018_*` database
-and all migrations. Set `LIVENTO_M3_TEST_DATABASE_URL`,
-`LIVENTO_018_TEST_DATABASE_URL`, `LIVENTO_018_TEST_APP_DATABASE_URL`; the latter is
-a NOSUPERUSER/NOBYPASSRLS test login. Tests use existing repository fixtures.
-Never point these fixtures at production. No production environment is changed
-by this task.
+1. Pause checkout/admin dispatch and stop **all old usage-service,
+   customer-service and platform-admin-service instances**, including workers and
+   scheduled jobs. Wait for in-flight writes/transactions to finish. No old ledger
+   writer may restart after this point.
+2. Apply additive migration 000089 and the projection grants in the runbook.
+   It seeds all four new packs with `is_active=false, checkout_enabled=false`
+   and preserves the old catalog's flags. Reapplying it does not change sale flags.
+3. Start the new usage-service, then new customer-service and platform-admin-service.
+   Verify all running replicas use the expiry-aware build. Old pending orders
+   retain their frozen unlimited-credit semantics.
+4. Run the read-only ledger/lot check in the runbook. Stop cutover if it differs;
+   investigate before opening sales. Do not rewrite ledger rows or blindly grant a delta.
+5. Run `scripts/activate-credit-packs-v1.sql`. In one transaction it verifies the
+   four pack definitions, enables them, then disables old topups. It is idempotent.
+   Resume checkout and admin dispatch after the catalog check succeeds.
 
-Keep checkout and grant workers paused during the coordinated schema/service
-rollout: migration 000089 activates the new catalog, so an old customer binary
-must not sell or grant new packs during that window. Resume after usage-service,
-customer-service and platform-admin all understand expiry. Do not roll back to
-an expiry-unaware usage binary once timed packs have been sold.
+The first new usage transaction captures the final old ledger net balance and
+meter baselines under the tenant advisory lock, in the same transaction as lot
+reads/writes. All new grants/settlements maintain both projections atomically.
+Stopping and draining every old writer before any new transaction makes another
+legacy-delta synchronization unnecessary. **Mixed old/new ledger writers are
+unsupported**: old grants after a snapshot are invisible to lots; old settlements
+can also corrupt projection parity. The read-only check detects such divergence,
+but does not repair it. Never roll back to an expiry-unaware usage binary after
+new lots have been created. The down migration deliberately retains credit,
+orders, schema and history; it is a documented no-op, not a data rollback.
+
+Allocation uses a whole-millisecond grid: availability rounds up, expiry rounds
+down. The sub-millisecond edge is assigned to the next eligible lot (or legacy
+net debt), preserving total billable milliseconds. Each settlement has a bounded
+iteration guard and rebuilds idempotently. FEFO is recomputed at each boundary.
+
+The admin summary preserves `lots` and `nearest_expires_at` from usage-service,
+including NULL expiry for unlimited credit. Admin `low_balance_merchant_share`
+is a **current wallet snapshot**, independent of the selected historical usage
+window: it uses available, unexpired lot remaining amounts, clamps debt to zero,
+and falls back to ledger net only for accounts not captured yet. Historical
+credit-granted/usage metrics retain their ledger definitions. Restricted admin
+readers access the new security-barrier projection, never the underlying lot tables.
+
+Postgres tests use loopback port **55432** and disposable local databases.
+`LIVENTO_018_TEST_DATABASE_URL` is the superuser fixture URL;
+`LIVENTO_018_TEST_APP_DATABASE_URL` is NOSUPERUSER/NOBYPASSRLS.
+`LIVENTO_M3_TEST_DATABASE_URL` and `LIVENTO_M5_TEST_DATABASE_URL` are superuser
+fixture URLs; M4 uses its own `livento_m4_test` database via
+`LIVENTO_M4_TEST_DATABASE_URL` (or a fresh `livento_028_verify` with the full
+migration chain), creates restricted roles and exercises concurrency.
+Never point these fixtures at production. See the runbook for cutover checks.

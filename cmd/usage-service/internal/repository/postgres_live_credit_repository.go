@@ -688,7 +688,8 @@ func (t *liveCreditTx) QueueBalanceNotice(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: begin: %v", usecase.ErrBalanceNoticeSavepoint, err)
 	}
-	_, err = sp.Exec(ctx, `
+	if err = (&liveCreditTx{tx: sp, tenantID: t.tenantID, now: t.now}).ensureLots(ctx); err == nil {
+		_, err = sp.Exec(ctx, `
 WITH b AS (
   SELECT COALESCE(SUM(remaining_ms),0)::bigint AS balance_ms
  FROM live_credit_lots WHERE tenant_id=$1::uuid AND available_at<=CURRENT_TIMESTAMP AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)),
@@ -704,6 +705,7 @@ SELECT $1::uuid, u.id, u.email, n.template,
   JOIN users u ON u.id = tm.user_id AND u.is_active AND btrim(u.email) <> ''
    AND char_length(u.email) <= 254  -- email_outbox.to_email is VARCHAR(254), users.email VARCHAR(255)
 ON CONFLICT (dedupe_key) DO NOTHING`, t.tenantID, balanceNoticeThresholdMS)
+	}
 	if err != nil {
 		// Roll back with a context that survives the caller's cancellation: if the savepoint rollback were
 		// not actually sent, the outer settlement transaction would stay in the aborted state.

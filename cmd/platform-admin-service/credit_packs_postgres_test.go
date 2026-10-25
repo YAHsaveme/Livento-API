@@ -11,6 +11,61 @@ import (
 	"time"
 )
 
+func TestPricingBusinessBalanceUsesUnexpiredLotsWithRestrictedReader(t *testing.T) {
+	e := newM4Env(t)
+	ctx := context.Background()
+	tx, err := e.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	now := time.Now().UTC()
+	var reader string
+	if err = tx.QueryRow(ctx, `SELECT grantee FROM information_schema.role_table_grants WHERE table_name='platform_admin_business_credit_lots_v1' AND grantee LIKE 'platform_admin_read_%' LIMIT 1`).Scan(&reader); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (float64, float64) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, `SET LOCAL ROLE `+reader); err != nil {
+			t.Fatal(err)
+		}
+		funded, below, err := readLowBalanceWalletCounts(ctx, tx, now, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(ctx, `RESET ROLE`); err != nil {
+			t.Fatal(err)
+		}
+		return funded, below
+	}
+	f0, b0 := read()
+	// Ledger says ten minutes. The lot expired exactly at the observation instant.
+	for _, sql := range []string{
+		`INSERT INTO live_credit_ledger_entries(tenant_id,entry_kind,direction,amount_ms,actor_id,reason_code,idempotency_key,created_at) VALUES($1,'grant','credit',600000,'test','expiry','business-expiry',$2::timestamptz-interval '1 day')`,
+		`INSERT INTO live_credit_lot_accounts(tenant_id) VALUES($1)`,
+		`INSERT INTO live_credit_lots(tenant_id,grant_key,granted_ms,remaining_ms,available_at,expires_at) VALUES($1,'expired',600000,600000,$2::timestamptz-interval '1 day',$2)`,
+	} {
+		args := []any{e.tenant, now}
+		if !strings.Contains(sql, "$2") {
+			args = args[:1]
+		}
+		if _, err = tx.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f1, b1 := read()
+	if f1 != f0+1 || b1 != b0+1 {
+		t.Fatalf("expired funded wallet not low: before=%v/%v after=%v/%v", b0, f0, b1, f1)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE live_credit_lots SET expires_at=$2::timestamptz+interval '1 hour' WHERE tenant_id=$1`, e.tenant, now); err != nil {
+		t.Fatal(err)
+	}
+	_, b2 := read()
+	if b2 != b0 {
+		t.Fatalf("unexpired wallet low: %v want %v", b2, b0)
+	}
+}
+
 func TestPricingTrialStartsAtDispatchAndFreezesExpiry(t *testing.T) {
 	raw := os.Getenv("LIVENTO_M3_TEST_DATABASE_URL")
 	if raw == "" {

@@ -110,10 +110,20 @@ type creditGranter interface {
 }
 
 type creditSummary struct {
-	BalanceMS        int64 `json:"balance_ms"`
-	GrantedMS        int64 `json:"granted_ms"`
-	UsedMS           int64 `json:"used_ms"`
-	OutstandingLease int64 `json:"outstanding_lease_ms"`
+	Lots             []creditSummaryLot `json:"lots"`
+	NearestExpiresAt *time.Time         `json:"nearest_expires_at"`
+	BalanceMS        int64              `json:"balance_ms"`
+	GrantedMS        int64              `json:"granted_ms"`
+	UsedMS           int64              `json:"used_ms"`
+	OutstandingLease int64              `json:"outstanding_lease_ms"`
+}
+
+type creditSummaryLot struct {
+	ID          string     `json:"id"`
+	GrantedMS   int64      `json:"granted_ms"`
+	RemainingMS int64      `json:"remaining_ms"`
+	AvailableAt time.Time  `json:"available_at"`
+	ExpiresAt   *time.Time `json:"expires_at"`
 }
 
 // ---- handler ---------------------------------------------------------------------------------

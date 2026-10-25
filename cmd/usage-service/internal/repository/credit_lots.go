@@ -2,11 +2,14 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/livento/livento/cmd/usage-service/internal/domain"
 	"github.com/livento/livento/cmd/usage-service/internal/usecase"
 )
+
+var errCreditLotSettlementStalled = errors.New("live credit lot settlement did not advance")
 
 func (t *liveCreditTx) SetCreditTime(now time.Time) { t.now = now }
 func (t *liveCreditTx) creditNow() time.Time {
@@ -142,6 +145,20 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 		return err
 	}
 	used := make([]int64, len(lots))
+	// Accounting uses whole milliseconds. Round availability up and expiry down:
+	// never spend a millisecond before a grant or beyond its expiry, and keep
+	// every segment on the billing grid so allocation totals cannot lose slivers.
+	for i := range lots {
+		a := lots[i].AvailableAt
+		lots[i].AvailableAt = a.Truncate(time.Millisecond)
+		if lots[i].AvailableAt.Before(a) {
+			lots[i].AvailableAt = lots[i].AvailableAt.Add(time.Millisecond)
+		}
+		if lots[i].ExpiresAt != nil {
+			e := lots[i].ExpiresAt.Truncate(time.Millisecond)
+			lots[i].ExpiresAt = &e
+		}
+	}
 	var legacy int
 	for i, l := range lots {
 		if l.ExpiresAt == nil && l.AvailableAt.Equal(time.Unix(0, 0)) {
@@ -153,13 +170,21 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 		skip := min(baseline, w.End.Sub(cursor).Milliseconds())
 		baseline -= skip
 		cursor = cursor.Add(time.Duration(skip) * time.Millisecond)
-		for cursor.Before(w.End) {
+		// Every iteration either consumes whole milliseconds or jumps the cursor to a strictly later
+		// boundary, so the loop always ends; the cap turns a logic error into a failed settlement
+		// instead of a transaction that holds the tenant lock forever.
+		for guard := 0; cursor.Before(w.End); guard++ {
+			if guard > 4*len(lots)+16 {
+				return errCreditLotSettlementStalled
+			}
 			idx := -1
 			next := w.End
 			for i, l := range lots {
 				if l.RemainingMS <= 0 {
 					continue
 				}
+				// A lot that becomes usable inside this window ends the current segment, so a pack
+				// bought mid-session takes over (earliest expiry first) from its own available_at.
 				if l.AvailableAt.After(cursor) {
 					if l.AvailableAt.Before(next) {
 						next = l.AvailableAt
@@ -169,8 +194,9 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 				if l.ExpiresAt != nil && !l.ExpiresAt.After(cursor) {
 					continue
 				}
-				idx = i
-				break
+				if idx < 0 {
+					idx = i
+				}
 			}
 			if idx < 0 {
 				n := next.Sub(cursor).Milliseconds()
@@ -180,11 +206,17 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 				continue
 			}
 			l := &lots[idx]
-			end := w.End
+			end := next
 			if l.ExpiresAt != nil && l.ExpiresAt.Before(end) {
 				end = *l.ExpiresAt
 			}
 			n := min(l.RemainingMS, end.Sub(cursor).Milliseconds())
+			if n <= 0 {
+				// Less than one whole millisecond is left before the boundary (for example a lot
+				// that expires at T+30.000001s): that sliver is unusable, so move past it.
+				cursor = end
+				continue
+			}
 			l.RemainingMS -= n
 			used[idx] += n
 			cursor = cursor.Add(time.Duration(n) * time.Millisecond)

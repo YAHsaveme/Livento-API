@@ -1,82 +1,41 @@
-# Pricing packs — implementation / local verification
+# Pricing packs — reviewer fixes and local verification
 
-## Hiện trạng đã đọc
+Trạng thái ngày 2026-10-26: đã xử lý P1-1, P1-2, P1-3 và P2-a/b/c trong working tree của nhánh `feat/pricing-packs-20261025`, trên nền `508d2b5`. Đây là thay đổi local; chưa push hoặc deploy.
 
-Customer-service có catalog plan/topup, checkout PayOS, settlement chống lặp theo
-order, grant worker với key cố định, và lịch sử đơn. Usage-service giữ ledger ms,
-chứng cứ tính phí, lease, start/estimate và cơ chế cạn credit. Admin đã có lệnh
-cấp credit bền vững với dispatch/reconcile. Gói nạp cũ không hết hạn.
+## Các lỗi đã xử lý
 
-## Kết quả
+- **P1-1:** settlement dùng lưới mili giây nhất quán: `available_at` làm tròn lên, `expires_at` làm tròn xuống. Mỗi vòng tiến cursor hoặc trả lỗi có kiểm soát; có trần vòng lặp. Không bỏ mất mili giây phân bổ ở ranh giới micro giây. Repro chính xác của reviewer tại T+30.000001s có legacy đã chạy trên PostgreSQL. Test đối chứng trên HEAD cũ timeout sau 12 giây; bản sửa qua và tổng allocation bằng 60.000ms, kể cả khi chạy lại settlement.
+- **P1-2:** quét mọi lô để tìm mốc khả dụng tiếp theo, chia cửa sổ tại mốc đó và hạn lô được chọn, rồi chọn FEFO lại. Repro legacy 600.000ms, gói ngày khả dụng T+30s, settle [T,T+60s) tiêu đúng 30.000ms mỗi lô. HEAD cũ thất bại với legacy còn 540.000ms thay vì 570.000ms. Có thêm nhiều lô, mua giữa phiên, hết hạn giữa phiên, availability/expiry trùng cuối cửa sổ và micro giây.
+- **P1-3(a):** chọn cutover có dừng ghi theo yêu cầu cập nhật. Phải dừng/drain TẤT CẢ bản cũ của usage-service/customer-service/platform-admin-service, kể cả worker/cron và transaction đang chạy, TRƯỚC migration và trước khi bản mới chụp legacy. Snapshot ledger/meter và đọc/ghi lô đã ở cùng transaction dưới khóa tenant. Bản mới duy trì ledger và lots nguyên tử; không cần tự cấp bù delta nếu không còn writer cũ. Runbook có truy vấn đối soát chỉ đọc, yêu cầu dừng cutover khi lệch; không tự sửa ledger hay cấp bù mù. **Không hỗ trợ writer cũ/mới chạy chung sau snapshot.**
+- **P1-3(b):** migration seed bốn gói mới với cả hai cờ bán FALSE; không tắt gói cũ. Chỉ chạy `scripts/activate-credit-packs-v1.sql` sau khi mọi replica đã hiểu expiry. Script kiểm tra định nghĩa phút/hạn, bật bốn gói mới rồi tắt topup cũ trong cùng transaction, có khóa catalog và chạy lại an toàn. Đơn pending cũ giữ snapshot không hạn.
+- **P2-a:** up idempotent cho cột/bảng/index/function/trigger/policy và seed. Down cố ý không xóa schema hay lịch sử tiền/phút. Test PostgreSQL up → down → up → up giữ nguyên lô có hạn và số dư, không mở gói mới hoặc đóng gói cũ.
+- **P2-b:** chỉ số merchant ít số dư dùng remaining của lô đã khả dụng, chưa hết hạn; tài khoản chưa snapshot dùng net ledger không hạn. Nợ được chặn ở zero như summary. Đây là snapshot ví HIỆN TẠI, độc lập cửa sổ lịch sử; reason/golden/contract đã cập nhật rõ. View security-barrier và allowlist reader được cập nhật; test reader hạn chế xác nhận lô hết hạn đúng tại thời điểm quan sát không còn được tính.
+- **P2-c:** admin summary giữ `lots` và `nearest_expires_at`, gồm các trường grant/remaining/availability/expiry và NULL cho lô không hạn. Test HTTP admin xác nhận không bị loại trường.
 
-- Migration mới 000089; không sửa migration cũ hay xóa ledger/đơn cũ.
-- Bốn gói trả phí đúng giá; Free không bán. Cụm “5 gói bán” trong brief được hiểu
-  là bốn gói trả phí và một trial quản trị cấp.
-- Hạn được chốt tại checkout, tính từ paid_at; retry giữ nguyên key và mốc hạn.
-- Lô FEFO theo các khoảng billable thực, tách tại thời điểm hết hạn; correction
-  trở về đúng hạn lô. Credit cũ được giữ không hạn. Summary, availability, start,
-  lease và email cảnh báo số dư cùng dùng lô chưa hết hạn.
-- Trial 10 phút, hằng số mặc định 14 ngày, bắt đầu tại dispatch đầu tiên; admin
-  có thể đặt expires_at. Lệnh nháp và reconcile không làm dịch mốc hạn.
-- JSON và thứ tự rollout: [contract](../contracts/credit-packs-v1.md).
+Notice khởi tạo legacy trong savepoint khi cần. Fixture M5/go-live được chuyển sang đường ghi ledger/lô mới; không giả lập writer cũ sau snapshot. Fixture tranh chấp email outbox dùng cơ chế isolate sẵn có để không nhận nhầm email do test producer trước đó để lại. Email dài của fixture là duy nhất giữa các lần chạy.
 
-## Kiểm tra thực sự đã chạy
+## Kiểm chứng thực tế
 
-- Go customer-service, usage-service, platform-admin-service: **1.553 pass,
-  0 fail, 101 skip**, tính cả subtest. Database thử riêng tại 127.0.0.1:55432;
-  usage role NOSUPERUSER/NOBYPASSRLS. Không kết nối 5432.
-- Toàn bộ 89 up migrations chạy thành công trên database thử mới. Bộ test
-  Postgres xác nhận snapshot giá/hạn, webhook lặp, lịch sử gói vô hiệu hóa,
-  FEFO, hết hạn giữa phiên, credit cũ, correction và trial/override.
-- Sau các sửa cuối, chạy lại domain/usecase liên quan và trial/override:
-  pass, không có fail. Các skip là suite cần biến môi trường riêng chưa bật
-  (M4 restricted-role và một số notification/export/HTTP fixture).
-- Gofmt và git diff --check qua. Cache Go chuyển ra ngoài repo vì cache mặc
-  định không có quyền ghi. Cảnh báo telemetry không ngăn test thực thi.
-- Không SSH, push, deploy hay sửa production env. Chưa thử PayOS thật hoặc
-  một phiên Runtime thật; test dùng callback/chứng cứ và Postgres local.
+Toàn bộ lệnh Go chạy trong `D:/LiventoWorkspace/wt-pricing-api`, `GOWORK=off`, Go 1.26.7 từ đường dẫn tools được chỉ định. GOCACHE/GOTMPDIR/TMP đặt ngoài repo. PostgreSQL thật chỉ dùng `127.0.0.1:55432`; đã khởi động lại đúng cụm `pricing-pgdata-copy` khi cổng chưa chạy.
 
-## Anh cần kiểm / quyết khi rollout
+| Module / lượt kiểm tra cuối | Pass | Fail | Skip |
+| --- | ---: | ---: | ---: |
+| usage-service | 206 | 0 | 0 |
+| customer-service, DB tạo lại trước suite | 122 | 0 | 15 |
+| platform-admin-service | 1228 | 0 | 51 |
+| pkg | 327 | 0 | 0 |
+| TestPlatformAdminPostgres riêng, gồm business metrics và golden | 9 | 0 | 0 |
+| **Tổng, tính cả subtest** | **1892** | **0** | **66** |
 
-1. Push hai commit local và chạy CI trong môi trường chuẩn.
-2. Tạm dừng checkout/grant worker trong rollout; migration kích hoạt catalog
-   mới nên không để customer binary cũ bán gói mới trong khoảng chuyển tiếp.
-3. Cấp quyền bốn bảng projection theo runbook, triển khai usage trước customer
-   và admin, rồi mở lại checkout. Không rollback usage về binary không hiểu hạn
-   sau khi đã bán gói có hạn.
-4. Smoke PayOS webhook lặp + một phiên live qua mốc hết hạn trên staging.
-5. Chọn khoảng 12 tài khoản nhận trial; không có quota tự động hoặc Free checkout.
-6. Catalog subscription cũ vẫn còn trong API cho tương thích; Web public mới chỉ
-   bán phút. Nếu muốn đóng cả checkout subscription cũ, đó là quyết định bổ sung
-   ngoài yêu cầu vô hiệu hóa topup cũ.
+- **121 test PostgreSQL cấp cao nhất đã chạy qua thật** (64 usage, 40 customer, 16 admin và một test admin tổng hợp riêng; các subtest không cộng vào số 121). Gồm đúng repro P1-1/P1-2, FEFO/correction, RLS, M4 restricted-role/concurrency/fence, M5 balance notice và `TestPostgresGoLiveCheckMatchesTheLeaseAvailability`. Không test pricing bắt buộc nào còn skip.
+- DB usage/customer thử là `livento_018_pricing_r1`, tạo lại từ template `livento_018_pricing_final`; tạo lại trước lượt customer cuối để không tái dùng fixture cũ. URL M5 là SUPERUSER, URL app usage là NOSUPERUSER/NOBYPASSRLS.
+- DB `livento_028_verify` được tạo mới, áp đầy đủ 89 up migrations trong transaction, có reader/auditor hạn chế đúng theo tên database. Bộ M4 dùng DB này (không dùng role suffix kế thừa từ một database clone). `TestPlatformAdminPostgres` qua toàn bộ tám subtest, gồm business/golden và kiểm tra reader không thoát quyền.
+- Trên DB mới đủ 89 migration, xác nhận cả bốn gói mới có `is_active=false`, `checkout_enabled=false`. 000089 được áp lặp lại thành công; test activation chạy script hai lần và xác nhận topup cũ đã tắt, bốn gói mới đúng giá/phút/hạn.
+- `gofmt`, `go vet ./...` cho cả bốn module và `git diff --check` đều qua. File task lưu LF, không chứa thông tin kết nối bí mật.
+- 66 skip là fixture/feature ngoài phạm vi pricing: authoring/avatar, A2/A3/A4 và migration round-trip admin khác, gateway Docker, completion/contact/inbox/support, preview. Không tuyên bố các suite đó đã được kiểm chứng trong lượt này.
 
-## File thay đổi
+## Giới hạn và thứ tự triển khai
 
-- `cmd/customer-service/internal/domain/contracts.go`
-- `cmd/customer-service/internal/domain/models.go`
-- `cmd/customer-service/internal/payment/usage_client.go`
-- `cmd/customer-service/internal/repository/credit_packs_postgres_test.go`
-- `cmd/customer-service/internal/repository/postgres.go`
-- `cmd/customer-service/internal/repository/postgres_settlement_test.go`
-- `cmd/customer-service/internal/usecase/credit_packs_test.go`
-- `cmd/customer-service/internal/usecase/customer.go`
-- `cmd/customer-service/internal/usecase/settlement.go`
-- `cmd/platform-admin-service/credit_commands.go`
-- `cmd/platform-admin-service/credit_packs_postgres_test.go`
-- `cmd/usage-service/internal/delivery/http/live_credit_handler.go`
-- `cmd/usage-service/internal/domain/credit_windows.go`
-- `cmd/usage-service/internal/domain/credit_windows_test.go`
-- `cmd/usage-service/internal/domain/live_credit.go`
-- `cmd/usage-service/internal/repository/credit_lots.go`
-- `cmd/usage-service/internal/repository/postgres_live_credit_repository.go`
-- `cmd/usage-service/internal/usecase/credit_packs_postgres_test.go`
-- `cmd/usage-service/internal/usecase/live_credit.go`
-- `cmd/usage-service/internal/usecase/live_credit_fixture_test.go`
-- `cmd/usage-service/internal/usecase/live_credit_lease.go`
-- `cmd/usage-service/internal/usecase/live_credit_settlement.go`
-- `cmd/usage-service/main_test.go`
-- `docs/contracts/credit-packs-v1.md`
-- `docs/reviews/pricing-packs-20261025.md`
-- `docs/runbooks/live-credit-ledger.md`
-- `migrations/000089_credit_packs_v1.down.sql`
-- `migrations/000089_credit_packs_v1.up.sql`
+Xem [contract](../contracts/credit-packs-v1.md) và [runbook](../runbooks/live-credit-ledger.md). Thứ tự bắt buộc: dừng/drain mọi writer CŨ → migration/grants → chạy usage mới rồi customer/admin mới → đối soát → activation SQL bật gói mới và tắt topup cũ → mở lại checkout/dispatch.
+
+Không SSH, không đổi env production, không push/deploy. Chưa smoke PayOS và Runtime thật trên staging. Cần xác nhận việc dừng hết replica/worker cũ trong môi trường triển khai; không thể chứng minh điều đó bằng test local. Không rollback về usage binary không hiểu expiry sau khi đã có lô mới. Trial vẫn là admin-only 10 phút, mặc định 14 ngày; việc chọn khoảng 12 tài khoản thuộc vận hành.

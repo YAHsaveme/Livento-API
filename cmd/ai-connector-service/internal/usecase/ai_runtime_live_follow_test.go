@@ -28,6 +28,40 @@ const liveFollowFixture = `{"schema_version":1,"enabled":true,"tenant_id":"tenan
 "turns":[{"turn_id":"t1","status":"completed","member_count":2,"member_ids":["c1","c2"],"response_kind":"answer"}],
 "limits":{"comments":200,"turns":10,"member_ids_per_turn":200}}`
 
+func TestLiveFollowHTTPResponseBodyLimit(t *testing.T) {
+	const limit = 1 << 20
+	// Keep the entire JSON object inside the limit. Silent truncation would
+	// accept every oversized case after discarding the trailing bytes.
+	atLimit := liveFollowFixture + strings.Repeat(" ", limit-len(liveFollowFixture))
+	for _, tc := range []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"exactly 1 MiB", atLimit, false},
+		{"1 MiB plus 1 byte", atLimit + "x", true},
+		{"JSON plus excess whitespace", atLimit + strings.Repeat(" ", 4096), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			client := NewHTTPAIRuntimeClient(server.URL, "", time.Second, nil)
+			got, err := client.GetLiveFollow(context.Background(), "rt-1")
+			if tc.wantErr {
+				if !errors.Is(err, domain.ErrAIRuntimeUnavailable) || got != nil {
+					t.Fatalf("snapshot bytes = %d, err = %v; want unavailable and no snapshot", len(got), err)
+				}
+				return
+			}
+			if err != nil || !json.Valid(got) || !strings.Contains(string(got), `"future_field"`) {
+				t.Fatalf("snapshot bytes = %d, err = %v; want valid snapshot", len(got), err)
+			}
+		})
+	}
+}
+
 type liveFollowProvider struct {
 	*trackingRuntimeProvider
 	body json.RawMessage

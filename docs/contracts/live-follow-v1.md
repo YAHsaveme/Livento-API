@@ -15,7 +15,7 @@ session id. Any workspace member (membership checked by `WorkspaceContext`); `Ca
 | Runtime switch off | 200 `{"schema_version":1,"enabled":false,"reason":"runtime_disabled"}` |
 | No runtime session / Runtime 404 / no execution contract | 200 `enabled:false`, reason `not_attached` / `no_execution_contract` |
 | Runtime answers another tenant / business session / runtime session / generation | 409 `LIVE_FOLLOW_SESSION_MISMATCH`, no body from the Runtime |
-| Runtime error, timeout (4 s), invalid JSON | 503 `LIVE_FOLLOW_UNAVAILABLE`, no upstream detail |
+| Runtime error, timeout (4 s), invalid JSON, body over 1 MiB (including trailing whitespace) | 503 `LIVE_FOLLOW_UNAVAILABLE`, no upstream detail |
 
 Web shows the feature only when `enabled` is true.
 
@@ -51,9 +51,13 @@ The API already requires these to equal the session binding before a comment rea
 (`live_chat_input.go`), so a mismatching item is simply never labelled. JavaScript `encodeURIComponent` leaves
 `!'()*` unescaped: encode those too. An item with a missing part, or no matching fact yet, is "Chua xac nhan".
 
-## Limits of this slice
+## Giới hạn đã biết (MVP)
 
-- No table, no migration (schema stays 88). State lives in Runtime memory: after a Runtime restart the snapshot is
-  empty and there is no after-live report yet. A durable projection is a later phase.
-- Moderation-service blocks and API-side delivery failures are not added here: `platform.comment.moderated` and the
-  existing delivery ledger are separate sources and need a table-free join that does not exist yet.
+- Snapshot nằm trong RAM Runtime. Nếu Runtime restart giữa live, các kết cục đã biết trong Runtime bị mất;
+  snapshot phục hồi không thể khôi phục chúng. Web giữ các kết cục final đã nhận trước đó, nhưng một Web client
+  mới kết nối không thể lấy lại chúng từ snapshot sau restart. Chưa có báo cáo sau live.
+- Comment bị moderation chặn hoặc không giao được trước khi tới Runtime hiện là **“Chưa xác nhận”**:
+  snapshot và live-follow events chưa bao gồm các facts moderation/delivery này.
+- Hướng nâng cấp: bảng projection bền vững, canonical identity thống nhất để nối comment với facts, và ledger
+  moderation/delivery để lưu cả kết cục xảy ra trước Runtime. Các thay đổi đó cần thiết kế DB/migration riêng;
+  MVP này không thêm bảng hay migration (schema giữ ở 88).

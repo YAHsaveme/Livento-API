@@ -5,10 +5,18 @@ import json
 import math
 
 
-def estimate(deliveries_per_day=200_000_000, peak_per_minute=500_000,
-             bytes_per_delivery=2_000, retention_days=90, replicas=3,
-             attempts_per_delivery=1.05, target_utilization=0.70,
-             outage_minutes=10, mean_latency_ms=250, burst_deliveries=10_000_000):
+def estimate(
+    deliveries_per_day=200_000_000,
+    peak_per_minute=500_000,
+    bytes_per_delivery=2_000,
+    retention_days=90,
+    replicas=3,
+    attempts_per_delivery=1.05,
+    target_utilization=0.70,
+    outage_minutes=10,
+    mean_latency_ms=250,
+    burst_deliveries=10_000_000,
+):
     inputs = dict(locals())
     if any(not math.isfinite(value) or value <= 0 for value in inputs.values()):
         raise ValueError("All assumptions must be finite and positive")
@@ -32,14 +40,30 @@ def estimate(deliveries_per_day=200_000_000, peak_per_minute=500_000,
         "planned_attempts_per_second": capacity,
         "raw_payload_gb_per_day": daily_bytes / 1e9,
         "raw_retained_payload_tb": daily_bytes * retention_days / 1e12,
-        "replicated_payload_tb_before_overhead": daily_bytes * retention_days * replicas / 1e12,
+        "replicated_payload_tb_before_overhead": daily_bytes
+        * retention_days
+        * replicas
+        / 1e12,
         "outage_backlog_deliveries": backlog,
-        "drain_minutes_at_peak_with_retry_factor": backlog / (effective_capacity - peak) / 60,
+        "drain_minutes_at_peak_with_retry_factor": backlog
+        / (effective_capacity - peak)
+        / 60,
         "burst_minutes_at_peak_with_no_other_traffic": burst_deliveries / peak / 60,
         "mean_inflight_requests_at_planned_capacity": capacity * mean_latency_ms / 1000,
-        "excluded": ["indexes", "WAL", "queue metadata", "backup", "attempt/receipt payloads", "cost", "provider quota validation"],
+        "excluded": [
+            "indexes",
+            "WAL",
+            "queue metadata",
+            "backup",
+            "attempt/receipt payloads",
+            "cost",
+            "provider quota validation",
+        ],
     }
-    if any(isinstance(value, (float, int)) and not math.isfinite(value) for value in result.values()):
+    if any(
+        isinstance(value, (float, int)) and not math.isfinite(value)
+        for value in result.values()
+    ):
         raise ValueError("Assumptions overflow the supported calculation range")
     return result
 

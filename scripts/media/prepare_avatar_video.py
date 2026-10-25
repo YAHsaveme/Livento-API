@@ -68,10 +68,7 @@ def clean_alpha(rgba: np.ndarray) -> np.ndarray:
     for label in range(1, hole_count):
         x, y, hole_width, hole_height, area = hole_stats[label]
         enclosed = (
-            x > 0
-            and y > 0
-            and x + hole_width < width
-            and y + hole_height < height
+            x > 0 and y > 0 and x + hole_width < width and y + hole_height < height
         )
         if enclosed and area <= 600:
             alpha[hole_labels == label] = 255
@@ -185,8 +182,7 @@ def segment_frame(
         current_rgb = rgba[:, :, :3].astype(np.float32)
         anchor_rgb = lower_body_anchor[:, :, :3].astype(np.float32)
         rgba[:, :, :3] = np.clip(
-            current_rgb * (1 - weights[:, :, None])
-            + anchor_rgb * weights[:, :, None],
+            current_rgb * (1 - weights[:, :, None]) + anchor_rgb * weights[:, :, None],
             0,
             255,
         ).astype(np.uint8)

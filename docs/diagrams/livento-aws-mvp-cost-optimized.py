@@ -53,9 +53,7 @@ with Diagram(
                 apps = ECS(
                     "ECS trên EC2 Spot\n11 Go services stateless\nPorts 8001-8011"
                 )
-                burst = Fargate(
-                    "Fargate Spot\nRender + export + backfill\nScale về 0"
-                )
+                burst = Fargate("Fargate Spot\nRender + export + backfill\nScale về 0")
 
             with Cluster("Public subnet B | ap-northeast-2b"):
                 data_host = EC2Instance(
@@ -65,12 +63,8 @@ with Diagram(
                     "RDS PostgreSQL Single-AZ\ndb.t4g.small + gp3\nPubliclyAccessible=false"
                 )
 
-    external = Server(
-        "Dịch vụ ngoài AWS\nLiveKit Cloud | AI Runtime\nTikTok LIVE API"
-    )
-    docker_hub = Docker(
-        "Docker Hub public\nARM64 + pin digest\nscan + sign"
-    )
+    external = Server("Dịch vụ ngoài AWS\nLiveKit Cloud | AI Runtime\nTikTok LIVE API")
+    docker_hub = Docker("Docker Hub public\nARM64 + pin digest\nscan + sign")
 
     users >> Edge(label="livento.vn") >> cloudflare
     cloudflare >> Edge(label="HTTPS 443") >> alb

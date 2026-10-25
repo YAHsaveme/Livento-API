@@ -117,11 +117,13 @@ func (h *LiveCreditHandler) RecordLiveness(w http.ResponseWriter, r *http.Reques
 }
 
 type grantRequestDTO struct {
-	TenantID string `json:"tenant_id"`
-	AmountMS int64  `json:"amount_ms"`
-	ActorID  string `json:"actor_id"`
-	Reason   string `json:"reason"`
-	GrantKey string `json:"grant_key"`
+	AvailableAt *time.Time `json:"available_at"`
+	ExpiresAt   *time.Time `json:"expires_at"`
+	TenantID    string     `json:"tenant_id"`
+	AmountMS    int64      `json:"amount_ms"`
+	ActorID     string     `json:"actor_id"`
+	Reason      string     `json:"reason"`
+	GrantKey    string     `json:"grant_key"`
 	// BasisSource is purchase | admin_grant | test_grant (default test_grant); purchase and
 	// admin_grant require BasisRef and a key in their own namespace (order: / admin:).
 	BasisSource string `json:"basis_source"`
@@ -139,7 +141,7 @@ func (h *LiveCreditHandler) Grant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	balance, replayed, err := h.service.GrantWithBasis(r.Context(), usecase.GrantInput{TenantID: in.TenantID, AmountMS: in.AmountMS,
-		Actor: in.ActorID, Reason: in.Reason, Key: in.GrantKey, BasisSource: in.BasisSource, BasisRef: in.BasisRef})
+		Actor: in.ActorID, Reason: in.Reason, Key: in.GrantKey, BasisSource: in.BasisSource, BasisRef: in.BasisRef, AvailableAt: in.AvailableAt, ExpiresAt: in.ExpiresAt})
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -196,6 +198,7 @@ func (h *LiveCreditHandler) writeSummary(w http.ResponseWriter, r *http.Request,
 		})
 	}
 	out := map[string]any{
+		"lots": summary.Lots, "nearest_expires_at": summary.NearestExpiresAt,
 		"unit": "ms", "balance_ms": summary.BalanceMS, "granted_ms": summary.GrantedMS, "used_ms": summary.UsedMS,
 		"outstanding_lease_ms": summary.OutstandingLease, "sessions": sessions, "last_adjustment": nil,
 	}

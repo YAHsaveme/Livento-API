@@ -102,7 +102,10 @@ type BillableInput struct {
 	Policy LiveCreditPolicy
 }
 
+type LiveCreditWindow struct{ Start, End time.Time }
+
 type BillableResult struct {
+	Windows []LiveCreditWindow
 	// LowerMS is the charge: gap-free prefix, corroborated start, unusable time subtracted.
 	LowerMS int64
 	// UpperMS is the enforcement bound: all evidence, gaps ignored, never below LowerMS.
@@ -189,6 +192,7 @@ func Billable(in BillableInput) BillableResult {
 			ivs := openClosedAt(pre.unusable, in.Media, true, end)
 			unknown := unknownWindows(in.Media, start, end, in.Policy.HealthStaleness)
 			res.LowerMS = accrued(start, end, append(ivs, unknown...))
+			res.Windows = BillableWindows(start, end, append(ivs, unknown...))
 			res.SettledThrough = end
 			// A late observation can still prove subtracted UNKNOWN time healthy: stay open for the
 			// reconciliation wait after the end.

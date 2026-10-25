@@ -159,6 +159,9 @@ the subtraction. A fresh observation therefore never makes the gap behind it cha
 GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries,
       live_credit_health_observations TO <usage_role>;
 GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO <usage_role>;
+-- Credit packs v1 (migration 000089): allocation projection, not the append-only financial ledger.
+GRANT SELECT, INSERT, UPDATE ON live_credit_lot_accounts, live_credit_lots, live_credit_lot_sessions TO <usage_role>;
+GRANT SELECT, INSERT, DELETE ON live_credit_lot_allocations TO <usage_role>;
 GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text),
       live_credit_open_meters_v1(integer) TO <usage_role>;
 GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO <usage_role>;

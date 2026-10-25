@@ -231,7 +231,17 @@ func (s SupervisorTerminalState) LostAt() *time.Time {
 // terminal table. Settlement and leases fail loudly (and are retried) instead of charging more.
 var ErrSupervisorTerminalUnreadable = errors.New("live credit: the supervisor terminal table is not readable (grant SELECT on ai_runtime_terminal_outcomes)")
 
+type LiveCreditLot struct {
+	ID          string     `json:"id"`
+	GrantedMS   int64      `json:"granted_ms"`
+	RemainingMS int64      `json:"remaining_ms"`
+	AvailableAt time.Time  `json:"available_at"`
+	ExpiresAt   *time.Time `json:"expires_at"`
+}
+
 type LiveCreditSummary struct {
+	Lots             []LiveCreditLot
+	NearestExpiresAt *time.Time
 	BalanceMS        int64
 	GrantedMS        int64
 	UsedMS           int64 // usage debits net of adjustments

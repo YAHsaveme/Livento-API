@@ -1,0 +1,206 @@
+package repository
+
+import (
+	"context"
+	"time"
+
+	"github.com/livento/livento/cmd/usage-service/internal/domain"
+	"github.com/livento/livento/cmd/usage-service/internal/usecase"
+)
+
+func (t *liveCreditTx) SetCreditTime(now time.Time) { t.now = now }
+func (t *liveCreditTx) creditNow() time.Time {
+	if t.now.IsZero() {
+		return time.Now()
+	}
+	return t.now
+}
+
+// All callers hold the same tenant lock used by leases and settlement. Capture the
+// pre-rollout net ledger once, without changing a historical financial entry.
+func (t *liveCreditTx) ensureLots(ctx context.Context) error {
+	if err := t.LockTenant(ctx); err != nil {
+		return err
+	}
+	tag, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_accounts(tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, t.tenantID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	if _, err = t.tx.Exec(ctx, `INSERT INTO live_credit_lots(tenant_id,grant_key,granted_ms,remaining_ms,available_at)
+ SELECT $1,'legacy',COALESCE(SUM(CASE direction WHEN 'credit' THEN amount_ms ELSE -amount_ms END),0),
+ COALESCE(SUM(CASE direction WHEN 'credit' THEN amount_ms ELSE -amount_ms END),0),'epoch'::timestamptz
+ FROM live_credit_ledger_entries WHERE tenant_id=$1`, t.tenantID); err != nil {
+		return err
+	}
+	_, err = t.tx.Exec(ctx, `INSERT INTO live_credit_lot_sessions(tenant_id,business_session_id,runtime_session_id,generation,legacy_billed_ms)
+ SELECT tenant_id,business_session_id,runtime_session_id,generation,billed_ms_total FROM live_credit_session_meters WHERE tenant_id=$1`, t.tenantID)
+	return err
+}
+
+func (t *liveCreditTx) addGrantLot(ctx context.Context, e usecase.LiveCreditEntry) error {
+	var available, expiry any
+	available = t.creditNow()
+	if v, ok := e.Basis["available_at"].(string); ok && v != "" {
+		available = v
+	}
+	if v, ok := e.Basis["expires_at"].(string); ok && v != "" {
+		expiry = v
+	}
+	_, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lots(tenant_id,grant_key,granted_ms,remaining_ms,available_at,expires_at)
+ VALUES ($1,$2,$3,$3,COALESCE($4::timestamptz,CURRENT_TIMESTAMP),$5::timestamptz)`, t.tenantID, e.IdempotencyKey, e.AmountMS, available, expiry)
+	return err
+}
+
+func (t *liveCreditTx) lotBalance(ctx context.Context) (int64, error) {
+	if err := t.ensureLots(ctx); err != nil {
+		return 0, err
+	}
+	var n int64
+	err := t.tx.QueryRow(ctx, `SELECT COALESCE(SUM(remaining_ms),0)::bigint FROM live_credit_lots
+ WHERE tenant_id=$1 AND available_at<=$2 AND (expires_at IS NULL OR expires_at>$2)`, t.tenantID, t.creditNow()).Scan(&n)
+	return n, err
+}
+
+func (t *liveCreditTx) LotHorizon(ctx context.Context, now time.Time) (*time.Time, error) {
+	if err := t.ensureLots(ctx); err != nil {
+		return nil, err
+	}
+	lots, err := t.readLots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cursor := now
+	for _, l := range lots {
+		if l.RemainingMS <= 0 || l.AvailableAt.After(now) {
+			continue
+		}
+		n := l.RemainingMS
+		if l.ExpiresAt != nil {
+			n = min(n, l.ExpiresAt.Sub(cursor).Milliseconds())
+		}
+		if n > 0 {
+			cursor = cursor.Add(time.Duration(n) * time.Millisecond)
+		}
+	}
+	return &cursor, nil
+}
+
+func (t *liveCreditTx) readLots(ctx context.Context) ([]usecase.LiveCreditLot, error) {
+	rows, err := t.tx.Query(ctx, `SELECT id::text,granted_ms,remaining_ms,available_at,expires_at FROM live_credit_lots
+ WHERE tenant_id=$1 ORDER BY expires_at ASC NULLS LAST, available_at, id`, t.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]usecase.LiveCreditLot, 0)
+	for rows.Next() {
+		var l usecase.LiveCreditLot
+		if err := rows.Scan(&l.ID, &l.GrantedMS, &l.RemainingMS, &l.AvailableAt, &l.ExpiresAt); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// Rebuild only the allocation projection for this session from its exact billable
+// windows. Late corrections return minutes to the original lot with its original expiry.
+func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdentity, windows []domain.LiveCreditWindow) error {
+	if err := t.ensureLots(ctx); err != nil {
+		return err
+	}
+	if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_sessions(tenant_id,business_session_id,runtime_session_id,generation)
+ VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, identityArgs(id)...); err != nil {
+		return err
+	}
+	var baseline int64
+	if err := t.tx.QueryRow(ctx, `SELECT legacy_billed_ms FROM live_credit_lot_sessions WHERE `+identityWhere, identityArgs(id)...).Scan(&baseline); err != nil {
+		return err
+	}
+	var total int64
+	for _, w := range windows {
+		total += w.End.Sub(w.Start).Milliseconds()
+	}
+	if total < baseline {
+		if _, err := t.tx.Exec(ctx, `UPDATE live_credit_lots SET remaining_ms=remaining_ms+$2 WHERE tenant_id=$1 AND grant_key='legacy'`, t.tenantID, baseline-total); err != nil {
+			return err
+		}
+		if _, err := t.tx.Exec(ctx, `UPDATE live_credit_lot_sessions SET legacy_billed_ms=$5 WHERE `+identityWhere, append(identityArgs(id), total)...); err != nil {
+			return err
+		}
+		baseline = total
+	}
+	if _, err := t.tx.Exec(ctx, `UPDATE live_credit_lots l SET remaining_ms=l.remaining_ms+a.amount_ms
+ FROM live_credit_lot_allocations a WHERE a.lot_id=l.id AND a.`+identityWhere, identityArgs(id)...); err != nil {
+		return err
+	}
+	if _, err := t.tx.Exec(ctx, `DELETE FROM live_credit_lot_allocations WHERE `+identityWhere, identityArgs(id)...); err != nil {
+		return err
+	}
+	lots, err := t.readLots(ctx)
+	if err != nil {
+		return err
+	}
+	used := make([]int64, len(lots))
+	var legacy int
+	for i, l := range lots {
+		if l.ExpiresAt == nil && l.AvailableAt.Equal(time.Unix(0, 0)) {
+			legacy = i
+		}
+	}
+	for _, w := range windows {
+		cursor := w.Start
+		skip := min(baseline, w.End.Sub(cursor).Milliseconds())
+		baseline -= skip
+		cursor = cursor.Add(time.Duration(skip) * time.Millisecond)
+		for cursor.Before(w.End) {
+			idx := -1
+			next := w.End
+			for i, l := range lots {
+				if l.RemainingMS <= 0 {
+					continue
+				}
+				if l.AvailableAt.After(cursor) {
+					if l.AvailableAt.Before(next) {
+						next = l.AvailableAt
+					}
+					continue
+				}
+				if l.ExpiresAt != nil && !l.ExpiresAt.After(cursor) {
+					continue
+				}
+				idx = i
+				break
+			}
+			if idx < 0 {
+				n := next.Sub(cursor).Milliseconds()
+				lots[legacy].RemainingMS -= n
+				used[legacy] += n
+				cursor = next
+				continue
+			}
+			l := &lots[idx]
+			end := w.End
+			if l.ExpiresAt != nil && l.ExpiresAt.Before(end) {
+				end = *l.ExpiresAt
+			}
+			n := min(l.RemainingMS, end.Sub(cursor).Milliseconds())
+			l.RemainingMS -= n
+			used[idx] += n
+			cursor = cursor.Add(time.Duration(n) * time.Millisecond)
+		}
+	}
+	for i, l := range lots {
+		if used[i] == 0 {
+			continue
+		}
+		if _, err := t.tx.Exec(ctx, `UPDATE live_credit_lots SET remaining_ms=$2 WHERE id=$1 AND tenant_id=$3`, l.ID, l.RemainingMS, t.tenantID); err != nil {
+			return err
+		}
+		if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_allocations(tenant_id,business_session_id,runtime_session_id,generation,lot_id,amount_ms)
+ VALUES($1,$2,$3,$4,$5,$6)`, append(identityArgs(id), l.ID, used[i])...); err != nil {
+			return err
+		}
+	}
+	return nil
+}

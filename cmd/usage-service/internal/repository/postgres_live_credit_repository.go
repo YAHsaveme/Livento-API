@@ -286,6 +286,7 @@ func (t *liveCreditTx) MediaEvidence(ctx context.Context, id domain.LiveCreditId
 }
 
 type liveCreditTx struct {
+	now      time.Time
 	tx       pgx.Tx
 	tenantID string
 }
@@ -489,6 +490,9 @@ ON CONFLICT (tenant_id, business_session_id, runtime_session_id, generation) DO 
 }
 
 func (t *liveCreditTx) InsertEntry(ctx context.Context, tenantID string, e usecase.LiveCreditEntry) (bool, error) {
+	if err := t.ensureLots(ctx); err != nil {
+		return false, err
+	}
 	basis, err := json.Marshal(e.Basis)
 	if err != nil {
 		return false, err
@@ -506,6 +510,11 @@ ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
 		e.AmountMS, e.SettledThrough, string(basis), e.ReasonCode, e.ActorID, e.IdempotencyKey)
 	if err != nil {
 		return false, err
+	}
+	if tag.RowsAffected() == 1 && e.Kind == "grant" {
+		if err := t.addGrantLot(ctx, e); err != nil {
+			return false, err
+		}
 	}
 	return tag.RowsAffected() == 1, nil
 }
@@ -536,7 +545,11 @@ func (t *liveCreditTx) Balance(ctx context.Context) (int64, int64, error) {
 SELECT COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'credit'), 0)::bigint,
        COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'debit'), 0)::bigint
   FROM live_credit_ledger_entries WHERE tenant_id = $1`, t.tenantID).Scan(&credits, &debits)
-	return credits, debits, err
+	if err != nil {
+		return 0, 0, err
+	}
+	balance, err := t.lotBalance(ctx)
+	return balance + debits, debits, err
 }
 
 func (t *liveCreditTx) ExpireLeases(ctx context.Context, now time.Time) error {
@@ -598,6 +611,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+leaseColumns,
 
 func (t *liveCreditTx) Summary(ctx context.Context) (usecase.LiveCreditSummary, error) {
 	var s usecase.LiveCreditSummary
+	if err := t.ensureLots(ctx); err != nil {
+		return s, err
+	}
 	if err := t.tx.QueryRow(ctx, `
 SELECT COALESCE(SUM(amount_ms) FILTER (WHERE entry_kind = 'grant'), 0)::bigint,
        (COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'debit' AND entry_kind <> 'grant'), 0)
@@ -607,6 +623,25 @@ SELECT COALESCE(SUM(amount_ms) FILTER (WHERE entry_kind = 'grant'), 0)::bigint,
   FROM live_credit_ledger_entries WHERE tenant_id = $1`, t.tenantID).Scan(&s.GrantedMS, &s.UsedMS, &s.BalanceMS); err != nil {
 		return s, err
 	}
+	var err error
+	if s.BalanceMS, err = t.lotBalance(ctx); err != nil {
+		return s, err
+	}
+	if s.Lots, err = t.readLots(ctx); err != nil {
+		return s, err
+	}
+	now := t.creditNow()
+	active := make([]usecase.LiveCreditLot, 0)
+	for _, l := range s.Lots {
+		if l.RemainingMS > 0 && !l.AvailableAt.After(now) && (l.ExpiresAt == nil || l.ExpiresAt.After(now)) {
+			active = append(active, l)
+			if l.ExpiresAt != nil && (s.NearestExpiresAt == nil || l.ExpiresAt.Before(*s.NearestExpiresAt)) {
+				s.NearestExpiresAt = l.ExpiresAt
+			}
+		}
+	}
+	s.Lots = active
+	s.BalanceMS = max(s.BalanceMS, 0)
 	rows, err := t.tx.Query(ctx, `
 SELECT business_session_id, generation, billed_ms_total, settled_through, stop_state, finalized_at IS NOT NULL
   FROM live_credit_session_meters WHERE tenant_id = $1 ORDER BY updated_at DESC LIMIT 20`, t.tenantID)
@@ -655,8 +690,8 @@ func (t *liveCreditTx) QueueBalanceNotice(ctx context.Context) error {
 	}
 	_, err = sp.Exec(ctx, `
 WITH b AS (
-  SELECT COALESCE(SUM(CASE direction WHEN 'credit' THEN amount_ms ELSE -amount_ms END), 0)::bigint AS balance_ms
-    FROM live_credit_ledger_entries WHERE tenant_id = $1::uuid),
+  SELECT COALESCE(SUM(remaining_ms),0)::bigint AS balance_ms
+ FROM live_credit_lots WHERE tenant_id=$1::uuid AND available_at<=CURRENT_TIMESTAMP AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)),
 n AS (
   SELECT balance_ms, CASE WHEN balance_ms <= 0 THEN 'credit_exhausted' ELSE 'balance_low' END AS template
     FROM b WHERE balance_ms <= $2::bigint)

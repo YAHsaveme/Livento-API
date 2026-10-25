@@ -34,13 +34,15 @@ func NewUsageCreditClient(baseURL, secret string, timeout time.Duration) *UsageC
 func (c *UsageCreditClient) Configured() bool { return c.baseURL != "" && c.secret != "" }
 
 type usageGrantBody struct {
-	TenantID    string `json:"tenant_id"`
-	AmountMS    int64  `json:"amount_ms"`
-	ActorID     string `json:"actor_id"`
-	Reason      string `json:"reason"`
-	GrantKey    string `json:"grant_key"`
-	BasisSource string `json:"basis_source"`
-	BasisRef    string `json:"basis_ref"`
+	AvailableAt *time.Time `json:"available_at,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	TenantID    string     `json:"tenant_id"`
+	AmountMS    int64      `json:"amount_ms"`
+	ActorID     string     `json:"actor_id"`
+	Reason      string     `json:"reason"`
+	GrantKey    string     `json:"grant_key"`
+	BasisSource string     `json:"basis_source"`
+	BasisRef    string     `json:"basis_ref"`
 }
 
 func (c *UsageCreditClient) Grant(ctx context.Context, request domain.CreditGrantRequest) (bool, error) {
@@ -49,7 +51,7 @@ func (c *UsageCreditClient) Grant(ctx context.Context, request domain.CreditGran
 	}
 	body, err := json.Marshal(usageGrantBody{
 		TenantID: request.TenantID, AmountMS: request.AmountMS, ActorID: request.Actor, Reason: request.Reason,
-		GrantKey: request.Key, BasisSource: "purchase", BasisRef: request.OrderID,
+		AvailableAt: request.AvailableAt, ExpiresAt: request.ExpiresAt, GrantKey: request.Key, BasisSource: "purchase", BasisRef: request.OrderID,
 	})
 	if err != nil {
 		return false, err

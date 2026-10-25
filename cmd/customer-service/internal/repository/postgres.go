@@ -67,7 +67,7 @@ func (r *PostgresRepository) listActive(ctx context.Context, kind string) ([]dom
 		SELECT id, code, name, description, amount_vnd, original_amount_vnd,
 		       monthly_equivalent_vnd, billing_period_months, billing_period_unit,
 		       billing_period_count, features, benefit_groups, entitlements, badge,
-		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind
+		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind, credit_validity_seconds
 		FROM service_plans
 		WHERE is_active = TRUE AND product_kind = $1
 		ORDER BY sort_order, amount_vnd, code`, kind)
@@ -117,7 +117,7 @@ func (r *PostgresRepository) GetActivePlanByCode(ctx context.Context, code strin
 		SELECT id, code, name, description, amount_vnd, original_amount_vnd,
 		       monthly_equivalent_vnd, billing_period_months, billing_period_unit,
 		       billing_period_count, features, benefit_groups, entitlements, badge,
-		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind
+		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind, credit_validity_seconds
 		FROM service_plans
 		WHERE code = $1 AND is_active = TRUE`, code)
 	plan, err := scanPlan(row)
@@ -139,7 +139,7 @@ func scanPlan(row rowScanner) (*domain.ServicePlan, error) {
 		&plan.OriginalAmountVND, &plan.MonthlyEquivalentVND, &plan.BillingPeriodMonths,
 		&plan.BillingPeriodUnit, &plan.BillingPeriodCount, &features, &benefitGroups,
 		&entitlements, &plan.Badge, &plan.ValueNote, &plan.CTALabel,
-		&plan.CatalogVersion, &plan.Featured, &plan.CheckoutEnabled, &plan.LiveCreditMinutes, &plan.ProductKind,
+		&plan.CatalogVersion, &plan.Featured, &plan.CheckoutEnabled, &plan.LiveCreditMinutes, &plan.ProductKind, &plan.CreditValiditySeconds,
 	); err != nil {
 		return nil, err
 	}
@@ -262,14 +262,14 @@ func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *doma
 		INSERT INTO payment_orders
 			(tenant_id, user_id, plan_id, provider, provider_order_id, idempotency_key,
 			 amount_vnd, currency, status, expires_at,
-			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id, product_kind)
+			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id, product_kind, credit_validity_seconds)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, 'VND', 'pending', $8,
 		        $9, NULLIF($10::int, 0), NULLIF($11::text, ''), NULLIF($12::text, ''),
-		        COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()), COALESCE(NULLIF($14::text, ''), 'plan'))
+		        COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()), COALESCE(NULLIF($14::text, ''), 'plan'), $15)
 		RETURNING id, currency, status, created_at, credit_grant_status`,
 		order.TenantID, order.UserID, order.PlanID, order.Provider, order.ProviderOrderID,
 		order.IdempotencyKey, order.AmountVND, order.ExpiresAt,
-		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID, order.ProductKind,
+		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID, order.ProductKind, order.CreditValiditySeconds,
 	).Scan(&order.ID, &order.Currency, &order.Status, &order.CreatedAt, &order.CreditGrantStatus)
 }
 
@@ -318,7 +318,7 @@ const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.p
 	       po.credit_grant_ms, COALESCE(po.plan_catalog_version, 0), COALESCE(po.grant_key, ''),
 	       COALESCE(po.grant_reason, ''), po.credit_grant_status, po.credit_granted_at,
 	       po.settled_at, po.paid_after_expiry, COALESCE(po.provider_payment_link_id, ''),
-	       po.credit_grant_attempts, sp.name, po.product_kind`
+	       po.credit_grant_attempts, sp.name, po.product_kind, po.credit_validity_seconds`
 
 func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 	var order domain.PaymentOrder
@@ -330,7 +330,7 @@ func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 		&order.CreditGrantMS, &order.PlanCatalogVersion, &order.GrantKey,
 		&order.GrantReason, &order.CreditGrantStatus, &order.CreditGrantedAt,
 		&order.SettledAt, &order.PaidAfterExpiry, &order.ProviderPaymentLinkID,
-		&order.CreditGrantAttempts, &order.PlanName, &order.ProductKind,
+		&order.CreditGrantAttempts, &order.PlanName, &order.ProductKind, &order.CreditValiditySeconds,
 	}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return nil, err

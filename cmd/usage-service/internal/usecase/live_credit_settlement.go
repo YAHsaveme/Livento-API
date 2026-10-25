@@ -85,6 +85,9 @@ type BalanceNoticeQueuer interface {
 }
 
 func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, id domain.LiveCreditIdentity, media *domain.LiveCreditMedia, now time.Time) (LiveCreditSettleResult, error) {
+	if timed, ok := tx.(interface{ SetCreditTime(time.Time) }); ok {
+		timed.SetCreditTime(now)
+	}
 	meter, err := tx.EnsureMeter(ctx, id) // takes the row lock
 	if err != nil {
 		return LiveCreditSettleResult{}, err
@@ -167,6 +170,13 @@ func (s *LiveCreditSettlement) settleInTx(ctx context.Context, tx LiveCreditTx, 
 			IdempotencyKey: domain.LiveCreditKey("lca:", id.TenantID, id.BusinessSessionID, id.RuntimeSessionID, id.Generation, reason),
 		})
 		if err != nil {
+			return LiveCreditSettleResult{}, err
+		}
+	}
+	if lots, ok := tx.(interface {
+		SettleLots(context.Context, domain.LiveCreditIdentity, []domain.LiveCreditWindow) error
+	}); ok {
+		if err := lots.SettleLots(ctx, id, res.Windows); err != nil {
 			return LiveCreditSettleResult{}, err
 		}
 	}

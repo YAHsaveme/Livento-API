@@ -14,6 +14,10 @@ type MerchantPartRequest struct {
 	SegmentIndex   int    `json:"segment_index"`
 	VersionID      string `json:"version_id"`
 	IdempotencyKey string `json:"idempotency_key"`
+	// Stable part identity (preferred by Runtime over the index) and the
+	// owner's explicit choice for a legacy part whose brief was never stored.
+	PartID string `json:"part_id,omitempty"`
+	Intent string `json:"intent,omitempty"`
 }
 type MerchantPartPreparationManager interface {
 	RegeneratePart(context.Context, string, string, MerchantPartRequest) (map[string]any, error)
@@ -48,6 +52,12 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	if req.ProductID == "" || req.VersionID == "" || len(req.IdempotencyKey) < 1 || len(req.IdempotencyKey) > 128 || req.SegmentIndex < 0 || req.SegmentIndex > 300 {
 		return nil, fmt.Errorf("%w: invalid part request", domain.ErrValidation)
 	}
+	if req.Intent != "" && req.Intent != "recap" && req.Intent != "intro" {
+		return nil, fmt.Errorf("%w: intent must be recap or intro", domain.ErrValidation)
+	}
+	if req.PartID != "" && !validRuntimeID(req.PartID) {
+		return nil, fmt.Errorf("%w: invalid part_id", domain.ErrValidation)
+	}
 	set, err := m.Get(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
@@ -69,7 +79,15 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	}
 	sum := sha256.Sum256([]byte(setID + "|" + req.ProductID + "|" + req.VersionID + "|" + fmt.Sprint(req.SegmentIndex) + "|" + req.IdempotencyKey))
 	key := "mp-" + hex.EncodeToString(sum[:])
+	// part_id/intent are not in the key hash: the same click key with another
+	// intent must reach Runtime, which answers idempotency_conflict (409).
 	body := map[string]any{"idempotency_key": key, "expected_version_id": req.VersionID}
+	if req.PartID != "" {
+		body["part_id"] = req.PartID
+	}
+	if req.Intent != "" {
+		body["intent"] = req.Intent
+	}
 	record, _ := meta["merchant_part_generation_budget"].(map[string]any)
 	known := false
 	switch keys := record["keys"].(type) {

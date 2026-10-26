@@ -877,7 +877,9 @@ func TestAvatarDownMigrationPreservesEvidenceAndReplays(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	down, up := a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.down.sql"), a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.up.sql")
+	// Rolling back 000082 really means rolling back 000091 first (it added a grant 000082 knows nothing about).
+	down := a2MigrationSQL(t, "000091_admin_private_avatars.down.sql") + "\n" + a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.down.sql")
+	up := a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.up.sql") + "\n" + a2MigrationSQL(t, "000091_admin_private_avatars.up.sql")
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

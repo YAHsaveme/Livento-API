@@ -282,9 +282,13 @@ func (c *HTTPAIRuntimeClient) doJSONWithHeaders(
 	}
 	defer httpResp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(httpResp.Body, 1<<20))
+	const maxResponseBodyBytes = 1 << 20
+	respBody, err := io.ReadAll(io.LimitReader(httpResp.Body, maxResponseBodyBytes+1))
 	if err != nil {
 		return fmt.Errorf("read ai runtime response: %w", err)
+	}
+	if len(respBody) > maxResponseBodyBytes {
+		return fmt.Errorf("%w: ai runtime response exceeds %d bytes", domain.ErrAIRuntimeUnavailable, maxResponseBodyBytes)
 	}
 	if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
 		return newAIRuntimeHTTPError(httpResp.StatusCode, respBody)

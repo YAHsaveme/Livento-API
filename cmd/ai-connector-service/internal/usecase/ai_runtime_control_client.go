@@ -284,6 +284,13 @@ func (c *HTTPAIRuntimeClient) GetExecution(ctx context.Context, runtimeSessionID
 	return response.State, response.Capabilities, err
 }
 
+// GetLiveFollow returns the Runtime live-follow snapshot verbatim (unknown fields included); the caller validates identity.
+func (c *HTTPAIRuntimeClient) GetLiveFollow(ctx context.Context, runtimeSessionID string) (json.RawMessage, error) {
+	var snapshot json.RawMessage
+	err := c.doJSON(ctx, http.MethodGet, runtimeSessionPath(runtimeSessionID)+"/live-follow", nil, &snapshot, runtimeAuthViewer, "", "")
+	return snapshot, err
+}
+
 func (c *HTTPAIRuntimeClient) RequestExecutionCommand(ctx context.Context, runtimeSessionID string, req executioncontract.CommandRequest) (executioncontract.CommandOutcome, bool, error) {
 	var response struct {
 		Outcome  executioncontract.CommandOutcome `json:"outcome"`

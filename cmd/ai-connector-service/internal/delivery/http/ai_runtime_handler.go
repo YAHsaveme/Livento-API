@@ -71,6 +71,7 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)
 		r.Get("/execution", h.GetExecution)
+		r.Get("/live-follow", h.GetLiveFollow)
 		r.Get("/execution/commands/{commandID}", h.GetMerchantCommand)
 		r.Get("/outcomes", h.GetMerchantOutcomes)
 		r.With(requireAIRuntimeOperator).Post("/execution/commands", h.RequestExecutionCommand)

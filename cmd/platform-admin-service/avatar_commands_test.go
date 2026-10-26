@@ -196,7 +196,7 @@ func TestAvatarWritesNeedAnIdempotencyKeyAndStrictJSON(t *testing.T) {
 	if w := sendAvatar(h, "POST", avatarsPrefix, tok, "not-a-uuid", body); w.Code != 400 {
 		t.Fatalf("bad key: %d", w.Code)
 	}
-	for name, extra := range map[string]string{"status": `"status":"active"`, "owner": `"owner_tenant_id":"` + tenantA + `"`, "id": `"id":"` + avatarID1 + `"`} {
+	for name, extra := range map[string]string{"status": `"status":"active"`, "id": `"id":"` + avatarID1 + `"`} {
 		raw := strings.TrimSuffix(body, "}") + "," + extra + "}"
 		if w := sendAvatar(h, "POST", avatarsPrefix, tok, avatarKey1, raw); w.Code != 400 {
 			t.Fatalf("unknown field %s must be refused: %d", name, w.Code)
@@ -219,6 +219,85 @@ func TestAvatarWritesNeedAnIdempotencyKeyAndStrictJSON(t *testing.T) {
 	}
 }
 
+func TestAvatarCreateForAWorkspaceHandsTheCanonicalOwnerToTheRepository(t *testing.T) {
+	h, repo, c := avatarTestHandler(t)
+	tok := adminToken(t, c)
+	body := goodCreate()
+	body["owner_tenant_id"] = "  " + strings.ToUpper(tenantA) + " "
+	if w := sendAvatar(h, "POST", avatarsPrefix, tok, avatarKey1, jsonOf(t, body)); w.Code != 201 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(repo.writes) != 1 || repo.writes[0].Owner == nil || *repo.writes[0].Owner != strings.ToLower(tenantA) {
+		t.Fatalf("the owner reaches the repository lower-cased and trimmed: %+v", repo.writes)
+	}
+}
+
+func TestAvatarCreateWithoutOrWithBlankOwnerIsAPlatformAvatar(t *testing.T) {
+	h, repo, c := avatarTestHandler(t)
+	tok := adminToken(t, c)
+	blank := goodCreate()
+	blank["owner_tenant_id"] = "   "
+	for i, body := range []map[string]any{goodCreate(), blank} {
+		key := avatarKey1
+		if i == 1 {
+			key = avatarKey2
+		}
+		if w := sendAvatar(h, "POST", avatarsPrefix, tok, key, jsonOf(t, body)); w.Code != 201 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+	}
+	if len(repo.writes) != 2 || repo.writes[0].Owner != nil || repo.writes[1].Owner != nil {
+		t.Fatalf("no owner means a platform avatar: %+v", repo.writes)
+	}
+}
+
+func TestAvatarCreateRefusesAnOwnerThatIsNotAWorkspaceId(t *testing.T) {
+	h, repo, c := avatarTestHandler(t)
+	tok := adminToken(t, c)
+	for _, owner := range []string{"not-a-uuid", "ROMAN", "2734ae9b-656b-4f77-85cc", "2734ae9b656b4f778f9ec1b9b6c7a5d1'; DROP TABLE x"} {
+		body := goodCreate()
+		body["owner_tenant_id"] = owner
+		w := sendAvatar(h, "POST", avatarsPrefix, tok, avatarKey1, jsonOf(t, body))
+		code, fields := errorFields(t, w)
+		if w.Code != 400 || code != "AVATAR_INVALID" || fields["owner_tenant_id"] != "AVATAR_OWNER_INVALID" {
+			t.Fatalf("%q: %d %s", owner, w.Code, w.Body)
+		}
+	}
+	if repo.calls != 0 {
+		t.Fatal("an invalid owner never reaches the repository")
+	}
+}
+
+func TestAvatarOwnerIsPartOfTheIdempotentRequest(t *testing.T) {
+	h, repo, c := avatarTestHandler(t)
+	tok := adminToken(t, c)
+	platform, private := goodCreate(), goodCreate()
+	private["owner_tenant_id"] = tenantA
+	if w := sendAvatar(h, "POST", avatarsPrefix, tok, avatarKey1, jsonOf(t, platform)); w.Code != 201 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if w := sendAvatar(h, "POST", avatarsPrefix, tok, avatarKey2, jsonOf(t, private)); w.Code != 201 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(repo.writes) != 2 || repo.writes[0].RequestHash == repo.writes[1].RequestHash {
+		t.Fatal("the same avatar for a workspace and for everyone must not hash to the same request")
+	}
+}
+
+func TestAvatarOwnerCanNeverBeChangedByAnUpdate(t *testing.T) {
+	h, repo, c := avatarTestHandler(t)
+	tok := adminToken(t, c)
+	body := goodCreate()
+	delete(body, "slug")
+	body["expected_updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	body["owner_tenant_id"] = tenantA
+	if w := sendAvatar(h, "PUT", avatarsPrefix+"/"+avatarID1, tok, avatarKey1, jsonOf(t, body)); w.Code != 400 {
+		t.Fatalf("an update that carries an owner is refused: %d %s", w.Code, w.Body)
+	}
+	if repo.calls != 0 {
+		t.Fatal("it never reaches the repository")
+	}
+}
 func TestAvatarValidationReportsEveryBadFieldAtOnce(t *testing.T) {
 	h, repo, c := avatarTestHandler(t)
 	tok := adminToken(t, c)

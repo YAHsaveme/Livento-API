@@ -224,6 +224,9 @@ func main() {
 	if voiceSource, ok := aiRuntime.(domain.TTSVoiceSource); ok {
 		runtimeHandler.SetTTSVoices(usecase.NewTTSVoiceUsecase(voiceSource))
 	}
+	if previewSource, ok := aiRuntime.(domain.TTSVoicePreviewSource); ok {
+		runtimeHandler.SetTTSPreview(usecase.NewTTSVoicePreviewUsecase(previewSource))
+	}
 	liveAvatarHandler := aihttp.NewLiveAvatarHandler(liveAvatarUsecase)
 	ttsVoiceProfileHandler := aihttp.NewTTSVoiceProfileHandler(
 		ttsVoiceProfileUsecase,

@@ -20,6 +20,7 @@ type AIRuntimeHandler struct {
 	avatars             domain.AIRuntimeAvatarUsecase
 	avatarCatalog       domain.AvatarCatalogUsecase
 	ttsVoices           domain.TTSVoiceUsecase
+	ttsPreview          domain.TTSVoicePreviewUsecase
 	catalog             usecase.RuntimeCatalogManager
 	merchantPreparation usecase.MerchantPreparationManager
 	outcomes            usecase.MerchantOutcomesReader
@@ -48,6 +49,13 @@ func (h *AIRuntimeHandler) SetTTSVoices(voices domain.TTSVoiceUsecase) {
 	}
 }
 
+// SetTTSPreview wires the voice preview; without it the endpoint answers 503.
+func (h *AIRuntimeHandler) SetTTSPreview(preview domain.TTSVoicePreviewUsecase) {
+	if h != nil {
+		h.ttsPreview = preview
+	}
+}
+
 func NewAIRuntimeHandler(
 	control domain.AIRuntimeControlUsecase,
 	avatars domain.AIRuntimeAvatarUsecase,
@@ -67,6 +75,7 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/ready", h.Readiness)
 	r.Get("/avatar-catalog", h.ListAvatarCatalog)
 	r.Get("/tts-voices", h.ListTTSVoices)
+	r.Post("/tts-voices/preview", h.PreviewTTSVoice)
 
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)
@@ -147,6 +156,42 @@ func (h *AIRuntimeHandler) ListTTSVoices(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	response.JSON(w, r, http.StatusOK, map[string]any{"voices": voices, "available": available})
+}
+
+// PreviewTTSVoice plays one offered voice for any workspace member: the audio is the caller's own, so only the voice and
+// a short text are accepted and the usecase rate-limits per workspace.
+func (h *AIRuntimeHandler) PreviewTTSVoice(w http.ResponseWriter, r *http.Request) {
+	tenantID, ok := runtimeTenantIdentity(w, r)
+	if !ok {
+		return
+	}
+	if h.ttsPreview == nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "TTS_PREVIEW_UNAVAILABLE", "Voice preview is not available")
+		return
+	}
+	var body struct {
+		VoiceID string `json:"voice_id"`
+		Text    string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+		response.Error(w, r, http.StatusBadRequest, "INVALID_BODY", "voice_id and text are required")
+		return
+	}
+	wav, err := h.ttsPreview.Preview(r.Context(), tenantID, body.VoiceID, body.Text)
+	switch {
+	case err == nil:
+		w.Header().Set("Content-Type", "audio/wav")
+		w.Header().Set("Cache-Control", "private, max-age=600")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(wav)
+	case errors.Is(err, domain.ErrTTSPreviewInvalid), errors.Is(err, domain.ErrTTSPreviewUnknown):
+		response.Error(w, r, http.StatusBadRequest, "INVALID_PREVIEW", "Voice or text is not valid")
+	case errors.Is(err, domain.ErrTTSPreviewRateLimited), errors.Is(err, domain.ErrTTSPreviewBusy):
+		w.Header().Set("Retry-After", "10")
+		response.Error(w, r, http.StatusTooManyRequests, "PREVIEW_BUSY", "Please try again in a few seconds")
+	default:
+		response.Error(w, r, http.StatusServiceUnavailable, "TTS_PREVIEW_UNAVAILABLE", "Voice preview is not available")
+	}
 }
 
 func (h *AIRuntimeHandler) Health(w http.ResponseWriter, r *http.Request) {

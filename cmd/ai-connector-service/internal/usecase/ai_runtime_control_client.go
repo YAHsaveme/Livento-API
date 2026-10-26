@@ -245,6 +245,13 @@ func (c *HTTPAIRuntimeClient) startRuntimeSession(ctx context.Context, avatarID 
 		headers = http.Header{"X-Livento-Internal-Token": []string{c.internalToken}}
 	}
 	if identity != nil {
+		if name, _ := ctx.Value(runtimeHostNameKey{}).(string); name != "" {
+			if c.internalToken == "" {
+				return AIRuntimeProviderSessionStart{}, fmt.Errorf("%w: internal token required for host identity", domain.ErrValidation)
+			}
+			payload["host_name"] = name
+			headers = http.Header{"X-Livento-Internal-Token": []string{c.internalToken}}
+		}
 		payload["execution_contract"] = executioncontract.Version
 		payload["tenant_id"] = identity.TenantID
 		payload["business_session_id"] = identity.BusinessSessionID

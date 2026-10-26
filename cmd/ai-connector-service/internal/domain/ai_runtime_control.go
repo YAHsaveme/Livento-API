@@ -52,6 +52,7 @@ var (
 // provider session is created. It prevents callers from substituting another
 // tenant's host or immutable host configuration.
 type AIRuntimeStreamBinding struct {
+	HostName               string
 	TenantID               string
 	StreamSessionID        string
 	CatalogPreparationMode string
@@ -67,6 +68,7 @@ type AIRuntimeStreamBinding struct {
 }
 
 type AIRuntimeCastMember struct {
+	HostName       string `json:"host_name,omitempty"`
 	AIHostID       string `json:"ai_host_id"`
 	AIHostConfigID string `json:"ai_host_config_id"`
 	// AvatarCatalogID and VoiceID are the per-session choices of the merchant; they win over the host config's pin.

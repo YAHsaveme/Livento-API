@@ -2,10 +2,6 @@ package main
 
 import (
 	"context"
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -67,28 +63,9 @@ func TestPricingBusinessBalanceUsesUnexpiredLotsWithRestrictedReader(t *testing.
 }
 
 func TestPricingTrialStartsAtDispatchAndFreezesExpiry(t *testing.T) {
-	raw := os.Getenv("LIVENTO_M3_TEST_DATABASE_URL")
-	if raw == "" {
-		t.Skip("set local pricing Postgres URL")
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() != "127.0.0.1" || u.Port() != "55432" || !strings.HasPrefix(u.Path, "/livento_018_") {
-		t.Fatal("requires disposable loopback pricing database on 55432")
-	}
+	e := newM4Env(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-	user, tenant := uuid.NewString(), uuid.NewString()
-	if _, err := pool.Exec(ctx, `INSERT INTO users(id,email,password_hash) VALUES($1,$2,'test')`, user, user+"@pricing.test"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO tenants(id,name,slug,created_by) VALUES($1::uuid,'Trial',$1::text,$2::uuid)`, tenant, user); err != nil {
-		t.Fatal(err)
-	}
-	repo := &pgRepository{commands: pool}
+	pool, repo, tenant := e.admin, e.repo, e.tenant
 	draft, created, err := repo.CreateTrialCreditCommand(ctx, tenant, "trial", "admin:test")
 	if err != nil || !created {
 		t.Fatalf("create: %+v %v", draft, err)

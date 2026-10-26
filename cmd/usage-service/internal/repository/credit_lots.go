@@ -35,8 +35,8 @@ func (t *liveCreditTx) ensureLots(ctx context.Context) error {
  FROM live_credit_ledger_entries WHERE tenant_id=$1`, t.tenantID); err != nil {
 		return err
 	}
-	_, err = t.tx.Exec(ctx, `INSERT INTO live_credit_lot_sessions(tenant_id,business_session_id,runtime_session_id,generation,legacy_billed_ms)
- SELECT tenant_id,business_session_id,runtime_session_id,generation,billed_ms_total FROM live_credit_session_meters WHERE tenant_id=$1`, t.tenantID)
+	_, err = t.tx.Exec(ctx, `INSERT INTO live_credit_lot_sessions(tenant_id,business_session_id,runtime_session_id,generation,legacy_billed_ms,segment_tracking)
+ SELECT tenant_id,business_session_id,runtime_session_id,generation,billed_ms_total,billed_ms_total=0 FROM live_credit_session_meters WHERE tenant_id=$1`, t.tenantID)
 	return err
 }
 
@@ -112,13 +112,59 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 	if err := t.ensureLots(ctx); err != nil {
 		return err
 	}
-	if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_sessions(tenant_id,business_session_id,runtime_session_id,generation)
- VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, identityArgs(id)...); err != nil {
+	if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_sessions(tenant_id,business_session_id,runtime_session_id,generation,segment_tracking)
+ VALUES($1,$2,$3,$4,true) ON CONFLICT DO NOTHING`, identityArgs(id)...); err != nil {
 		return err
 	}
 	var baseline int64
-	if err := t.tx.QueryRow(ctx, `SELECT legacy_billed_ms FROM live_credit_lot_sessions WHERE `+identityWhere, identityArgs(id)...).Scan(&baseline); err != nil {
+	var tracked bool
+	if err := t.tx.QueryRow(ctx, `SELECT legacy_billed_ms,segment_tracking FROM live_credit_lot_sessions WHERE `+identityWhere, identityArgs(id)...).Scan(&baseline, &tracked); err != nil {
 		return err
+	}
+	// Only sessions with complete provenance use segment reconciliation. A captured
+	// pre-rollout baseline or pre-090 aggregate stays on the historical path.
+	var segments []creditLotSegment
+	if tracked {
+		if baseline != 0 {
+			return errors.New("tracked credit session has a legacy baseline")
+		}
+		var mismatch bool
+		if err := t.tx.QueryRow(ctx, `WITH allocations AS (
+ SELECT lot_id,amount_ms FROM live_credit_lot_allocations WHERE `+identityWhere+`), segments AS (
+ SELECT lot_id,sum(amount_ms) AS amount_ms FROM live_credit_lot_allocation_segments WHERE `+identityWhere+` GROUP BY lot_id)
+ SELECT EXISTS(SELECT 1 FROM allocations a FULL JOIN segments s USING(lot_id)
+ WHERE coalesce(a.amount_ms,0)<>coalesce(s.amount_ms,0))`, identityArgs(id)...).Scan(&mismatch); err != nil {
+			return err
+		}
+		if mismatch {
+			return errors.New("credit allocation segments disagree with aggregate")
+		}
+		old, err := t.readLotSegments(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, s := range old {
+			for _, w := range windows {
+				start, end := s.Start, s.End
+				if w.Start.After(start) {
+					start = w.Start
+				}
+				if w.End.Before(end) {
+					end = w.End
+				}
+				if start.Before(end) {
+					segments = append(segments, creditLotSegment{s.LotID, start, end})
+				}
+			}
+		}
+		// Subtract retained ranges from new windows. Only genuinely new time is
+		// eligible for FEFO; surviving time never changes its original lot.
+		for _, s := range segments {
+			windows = subtractLotSegment(windows, s)
+		}
+		if _, err := t.tx.Exec(ctx, `DELETE FROM live_credit_lot_allocation_segments WHERE `+identityWhere, identityArgs(id)...); err != nil {
+			return err
+		}
 	}
 	var total int64
 	for _, w := range windows {
@@ -133,6 +179,46 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 		}
 		baseline = total
 	}
+	retained := make(map[string]int64)
+	for _, s := range segments {
+		retained[s.LotID] += s.End.Sub(s.Start).Milliseconds()
+	}
+	if !tracked {
+		// Unknown pre-090 ranges cannot be reconstructed. Preserve per-lot
+		// totals, refund earliest-expiring original allocations first on shrink,
+		// and allocate only growth. Never reshuffle old usage into expired packs.
+		rows, err := t.tx.Query(ctx, `SELECT a.lot_id::text,a.amount_ms FROM live_credit_lot_allocations a
+ JOIN live_credit_lots l ON l.id=a.lot_id WHERE a.`+identityWhere+` ORDER BY l.expires_at ASC NULLS LAST,l.available_at,l.id`, identityArgs(id)...)
+		if err != nil {
+			return err
+		}
+		type allocation struct {
+			lot    string
+			amount int64
+		}
+		var old []allocation
+		var allocated int64
+		for rows.Next() {
+			var a allocation
+			if err := rows.Scan(&a.lot, &a.amount); err != nil {
+				rows.Close()
+				return err
+			}
+			old = append(old, a)
+			allocated += a.amount
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		refund := max(int64(0), allocated-(total-baseline))
+		for _, a := range old {
+			n := min(refund, a.amount)
+			refund -= n
+			retained[a.lot] = a.amount - n
+			baseline += a.amount - n // skip unknown already-paid time, without inventing segments
+		}
+	}
 	if _, err := t.tx.Exec(ctx, `UPDATE live_credit_lots l SET remaining_ms=l.remaining_ms+a.amount_ms
  FROM live_credit_lot_allocations a WHERE a.lot_id=l.id AND a.`+identityWhere, identityArgs(id)...); err != nil {
 		return err
@@ -145,6 +231,23 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 		return err
 	}
 	used := make([]int64, len(lots))
+	// Restore retained allocations to the same lots, including expired ones.
+	// The refund/reapply is transaction-local under the tenant lock; only the
+	// removed ranges increase the committed remaining balance of each lot.
+	for lotID, n := range retained {
+		found := false
+		for i := range lots {
+			if lots[i].ID == lotID {
+				lots[i].RemainingMS -= n
+				used[i] += n
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("credit segment lot missing")
+		}
+	}
 	// Accounting uses whole milliseconds. Round availability up and expiry down:
 	// never spend a millisecond before a grant or beyond its expiry, and keep
 	// every segment on the billing grid so allocation totals cannot lose slivers.
@@ -200,6 +303,9 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 			}
 			if idx < 0 {
 				n := next.Sub(cursor).Milliseconds()
+				if tracked && n > 0 {
+					segments = append(segments, creditLotSegment{lots[legacy].ID, cursor, next})
+				}
 				lots[legacy].RemainingMS -= n
 				used[legacy] += n
 				cursor = next
@@ -219,7 +325,11 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 			}
 			l.RemainingMS -= n
 			used[idx] += n
-			cursor = cursor.Add(time.Duration(n) * time.Millisecond)
+			end = cursor.Add(time.Duration(n) * time.Millisecond)
+			if tracked {
+				segments = append(segments, creditLotSegment{l.ID, cursor, end})
+			}
+			cursor = end
 		}
 	}
 	for i, l := range lots {
@@ -234,5 +344,50 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 			return err
 		}
 	}
+	for _, s := range segments {
+		if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_allocation_segments(tenant_id,business_session_id,runtime_session_id,generation,lot_id,start_at,end_at,amount_ms)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, append(identityArgs(id), s.LotID, s.Start, s.End, s.End.Sub(s.Start).Milliseconds())...); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+type creditLotSegment struct {
+	LotID      string
+	Start, End time.Time
+}
+
+func (t *liveCreditTx) readLotSegments(ctx context.Context, id domain.LiveCreditIdentity) ([]creditLotSegment, error) {
+	rows, err := t.tx.Query(ctx, `SELECT lot_id::text,start_at,end_at FROM live_credit_lot_allocation_segments WHERE `+identityWhere+` ORDER BY start_at`, identityArgs(id)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []creditLotSegment
+	for rows.Next() {
+		var s creditLotSegment
+		if err := rows.Scan(&s.LotID, &s.Start, &s.End); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func subtractLotSegment(windows []domain.LiveCreditWindow, s creditLotSegment) []domain.LiveCreditWindow {
+	var out []domain.LiveCreditWindow
+	for _, w := range windows {
+		if !s.Start.Before(w.End) || !w.Start.Before(s.End) {
+			out = append(out, w)
+			continue
+		}
+		if w.Start.Before(s.Start) {
+			out = append(out, domain.LiveCreditWindow{Start: w.Start, End: s.Start})
+		}
+		if s.End.Before(w.End) {
+			out = append(out, domain.LiveCreditWindow{Start: s.End, End: w.End})
+		}
+	}
+	return out
 }

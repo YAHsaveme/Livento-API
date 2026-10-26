@@ -1,5 +1,60 @@
 # Pricing packs — reviewer fixes and local verification
 
+## Vòng sửa P1 hoàn sai lô — 2026-10-26, nền `106e8ad`
+
+Đã sửa gốc bằng phân bổ theo đoạn thời gian, commit local trên
+`feat/pricing-packs-20261025`; không push, SSH, deploy hoặc đổi env production.
+
+- TDD trên PostgreSQL thật: trước khi sửa, ca bỏ 30 phút đầu phiên trả legacy
+  thành 3.600.000ms thay vì 1.800.000ms; ca bỏ giữa cũng fail. Sau sửa, phần
+  billable còn lại giữ nguyên lô đã trừ; chỉ đoạn bị loại được hoàn đúng lô đó,
+  kể cả lô đã hết hạn. Phần thời gian mới dùng FEFO theo thời điểm của đoạn.
+- Migration additive `000090_credit_lot_segments`: bảng đoạn có forced RLS,
+  `tenant_isolation`, kiểm tra thời lượng mili giây và khóa phiên; cờ
+  `segment_tracking` phân biệt dữ liệu có/không có lịch sử thời gian. Up lặp và
+  up/down/up qua thật; down no-op. Không đổi số dư hay suy diễn đoạn cho dữ liệu cũ.
+- Phiên cũ thiếu đoạn giữ tổng phân bổ theo lô khi tổng thời lượng không đổi;
+  khi giảm, hoàn lô gốc có hạn sớm nhất trước một cách bảo thủ; chỉ phần tăng
+  mới được phân bổ. Baseline `legacy_billed_ms` trước rollout giữ hành vi cũ.
+  Không thể khôi phục chính xác đoạn lịch sử vốn chưa được lưu.
+- Thiếu hoặc lệch tổng segment/aggregate ở phiên đã tracking thì settlement
+  trả lỗi và rollback, không tự tái phân bổ tiền. Tenant lock hiện có tuần tự hóa
+  các phiên đồng thời. Ledger vẫn append-only, cùng transaction với lots/segments.
+- Test mới gồm bỏ đầu/giữa/cuối/toàn bộ, kéo dài sau expiry, nhiều lô xen kẽ,
+  settle lặp, hai phiên cùng tenant đồng thời, correction qua intake/ledger thật,
+  baseline cũ, aggregate cũ, migration, RLS và fail-closed khi mất provenance.
+
+| Lượt cuối, Go 1.26.7, tính cả subtest | Pass | Fail | Skip |
+| --- | ---: | ---: | ---: |
+| usage-service | 218 | 0 | 0 |
+| customer-service | 163 | 0 | 15 |
+| platform-admin-service | 1228 | 0 | 51 |
+| pkg | 327 | 0 | 0 |
+| TestPlatformAdminPostgres riêng | 9 | 0 | 0 |
+| **Tổng** | **1945** | **0** | **66** |
+
+**128 test PostgreSQL cấp cao nhất đã chạy thật:** usage 71, customer 40,
+admin 16 và một test admin business riêng (không cộng subtest vào số 128).
+Gồm M4 restricted-role/concurrency/fence, M5 outbox/balance notice và go-live check.
+Các suite pricing bắt buộc không skip. 66 skip là các fixture/feature ngoài
+pricing chưa bật URL tương ứng, gồm completion/contact/inbox/support/profile,
+các đợt migration/admin khác, gateway Docker và preview; không coi chúng là pass.
+
+Chỉ kết nối PostgreSQL tại `127.0.0.1:55432`. Usage/customer/M5 dùng
+`livento_018_pricing_r1` tạo lại từ `livento_018_pricing_final`; M5 dùng superuser,
+usage dùng app NOSUPERUSER/NOBYPASSRLS. M4 dùng DB disposable `livento_028_verify`
+theo allowlist cứng của suite; admin business chạy riêng trên DB đó với đầy đủ
+90 migrations và reader/auditor hạn chế. `gofmt`, `go vet ./...` cả bốn module,
+`git diff --check` và kiểm tra LF đều qua. Log JSON local nằm ngoài worktree
+ở `.tmpbase/segments-*-tests.json`; không đưa thông tin kết nối bí mật vào commit.
+
+Thứ tự bắt buộc: dừng/drain writers cũ → **000089 rồi 000090 và grants** →
+bản mới hiểu segment → đối soát → activation. Sau khi tracking, chỉ rollback
+về writer hiểu segment. Chưa smoke PayOS/Runtime thật trên staging; không thể
+chứng minh việc dừng mọi writer production bằng test local.
+
+Các phần bên dưới ghi lại lượt sửa và kiểm chứng trước đó.
+
 Trạng thái ngày 2026-10-26: đã xử lý P1-1, P1-2, P1-3 và P2-a/b/c trong working tree của nhánh `feat/pricing-packs-20261025`, trên nền `508d2b5`. Đây là thay đổi local; chưa push hoặc deploy.
 
 ## Các lỗi đã xử lý

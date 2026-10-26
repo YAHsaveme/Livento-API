@@ -160,9 +160,9 @@ the subtraction. A fresh observation therefore never makes the gap behind it cha
 GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries,
       live_credit_health_observations TO <usage_role>;
 GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO <usage_role>;
--- Credit packs v1 (migration 000089): allocation projection, not the append-only financial ledger.
+-- Credit packs v1 (migrations 000089 and 000090): allocation projection, not the append-only financial ledger.
 GRANT SELECT, INSERT, UPDATE ON live_credit_lot_accounts, live_credit_lots, live_credit_lot_sessions TO <usage_role>;
-GRANT SELECT, INSERT, DELETE ON live_credit_lot_allocations TO <usage_role>;
+GRANT SELECT, INSERT, DELETE ON live_credit_lot_allocations, live_credit_lot_allocation_segments TO <usage_role>;
 GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text),
       live_credit_open_meters_v1(integer) TO <usage_role>;
 GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO <usage_role>;
@@ -193,7 +193,7 @@ LIVENTO_018_TEST_APP_DATABASE_URL=postgres://<nosuper_nobypassrls>@127.0.0.1:<po
 cd cmd/usage-service && GOWORK=off go test -p 1 ./...
 ```
 
-Both URLs must be loopback `livento_018_*` databases with migrations 1..49 applied. Without them the Postgres tests
+Both URLs must be loopback `livento_018_*` databases with migrations 1..90 applied. Without them the Postgres tests
 skip. The suite truncates the Live Credit tables and deletes `source='ai_runtime'` webhook rows, so use a
 disposable database only (never a shared one, never port 5432 of a developer machine).
 
@@ -202,13 +202,33 @@ disposable database only (never a shared one, never port 5432 of a developer mac
 ### Credit packs v1: coordinated cutover (migration 000089)
 
 This cutover must stop writes; do not run old and new ledger writers together.
+Migration 000090 must also be applied before starting the new usage binary.
+It adds `live_credit_lot_allocation_segments` with forced tenant RLS and an
+explicit `segment_tracking` flag on sessions. Grant the usage role SELECT,
+INSERT and DELETE on the segment table as shown above. Both up migrations are
+idempotent; 000090 down is a documented no-op preserving financial provenance.
+
+For tracked sessions, retained billable time keeps its original lot. Corrections
+return only removed segments to the lots that funded them, including expired lots;
+the refund keeps the lot's expiry and cannot create unlimited credit. New time
+uses FEFO at that time's availability/expiry boundaries. The aggregate allocation
+table remains a projection of segment totals. Ledger/lot parity alone cannot
+detect wrong-lot refunds: also verify segment provenance and spendable balance.
+
+Existing pre-000090 allocation sessions remain untracked with their balances
+unchanged by migration. Preserve their per-lot totals on equal-duration settlement;
+on shrink refund earliest-expiring original allocations first and allocate only
+growth. Their exact historical ranges are unknown. Pre-rollout nonzero
+`legacy_billed_ms` keeps its baseline correction behavior without invented segments.
+Do not roll back to a writer that rebuilds every allocation by FEFO after segment
+tracking has begun.
 
 1. Pause checkout/admin dispatch. Stop every OLD usage-service, customer-service,
    and platform-admin-service replica, worker, cron job and automatic restart.
    Drain requests and wait for their open database transactions to finish.
    Confirm no old process or scheduled job can write again. Pausing only checkout
    is insufficient: an old usage worker can still grant or settle ledger entries.
-2. Apply migration 000089 and the four projection table grants above. New packs
+2. Apply migrations 000089 and 000090, then the projection table grants above. New packs
    remain inactive; existing topups keep their current sale flags. Up is repeatable;
    down intentionally retains all data and additive schema. Up/down/up is safe.
 3. Start the new usage-service, then new customer-service and platform-admin-service.

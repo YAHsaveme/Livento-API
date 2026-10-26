@@ -56,6 +56,21 @@ Every purchase is a separate lot. Unused minutes expire with that lot and are
 not carried over or refunded. Millisecond billable windows are split at every availability/expiry boundary, skipping unusable/unknown time under the existing evidence policy.
 Reconciliation rebuilds the session allocation projection, returning corrections
 to the same original validity windows. Existing ledger rows are never rewritten.
+Migration 000090 records each allocation as a half-open millisecond time segment
+with its original lot. On correction, intersections with the new billable windows
+keep that lot even if it has expired; removed time is refunded only to its original
+lot, keeping the original expiry. Only previously unallocated time uses FEFO,
+split at availability/expiry boundaries. Repeated settlement preserves per-lot
+balances and allocations under the same tenant lock.
+
+Historical allocations without time provenance are explicitly marked
+`segment_tracking=false`; migration does not infer ranges or change balances.
+Their aggregate amounts stay on the original lots when the total is unchanged.
+On shrink, refund earliest-expiring original allocations first, conservatively;
+only growth is allocated anew. Exact historical time-to-lot attribution cannot
+be recovered. Pre-rollout `legacy_billed_ms` retains its unlimited baseline
+correction behavior, and those sessions remain untracked. A zero-billed meter
+captured by the new writer can start with complete segment tracking.
 The pre-rollout net balance is captured once per tenant as an unlimited legacy
 lot. All operations serialize with the existing tenant advisory lock and RLS.
 Lease horizons account for expiry; existing exhausted-credit/final-lease/system
@@ -81,7 +96,7 @@ This release requires a coordinated write stop, not a rolling mixed-version depl
    customer-service and platform-admin-service instances**, including workers and
    scheduled jobs. Wait for in-flight writes/transactions to finish. No old ledger
    writer may restart after this point.
-2. Apply additive migration 000089 and the projection grants in the runbook.
+2. Apply additive migrations 000089 and 000090 and the projection grants in the runbook.
    It seeds all four new packs with `is_active=false, checkout_enabled=false`
    and preserves the old catalog's flags. Reapplying it does not change sale flags.
 3. Start the new usage-service, then new customer-service and platform-admin-service.
@@ -101,13 +116,14 @@ legacy-delta synchronization unnecessary. **Mixed old/new ledger writers are
 unsupported**: old grants after a snapshot are invisible to lots; old settlements
 can also corrupt projection parity. The read-only check detects such divergence,
 but does not repair it. Never roll back to an expiry-unaware usage binary after
-new lots have been created. The down migration deliberately retains credit,
+new lots have been created. After 000090, rollback requires a segment-aware writer.
+The down migrations deliberately retain credit,
 orders, schema and history; it is a documented no-op, not a data rollback.
 
 Allocation uses a whole-millisecond grid: availability rounds up, expiry rounds
 down. The sub-millisecond edge is assigned to the next eligible lot (or legacy
 net debt), preserving total billable milliseconds. Each settlement has a bounded
-iteration guard and rebuilds idempotently. FEFO is recomputed at each boundary.
+iteration guard and rebuilds idempotently. FEFO is computed at each boundary only for newly billable time.
 
 The admin summary preserves `lots` and `nearest_expires_at` from usage-service,
 including NULL expiry for unlimited credit. Admin `low_balance_merchant_share`

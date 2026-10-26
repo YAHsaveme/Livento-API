@@ -574,7 +574,7 @@
       "availability": "available",
       "value": 50,
       "unit": "percent",
-      "reason": "recorded_funded_wallets_at_window_end_below_configured_threshold"
+      "reason": "current_unexpired_funded_wallets_below_configured_threshold"
     },
     {
       "id": "top_five_minutes_share",

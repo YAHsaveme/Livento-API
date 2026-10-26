@@ -5,6 +5,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/livento/livento/cmd/usage-service/internal/domain"
+	"github.com/livento/livento/cmd/usage-service/internal/usecase"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -18,6 +22,7 @@ type noticeEnv struct {
 	pool   *pgxpool.Pool
 	tenant string
 	owner  string
+	usedMS int64
 }
 
 func newNoticeEnv(t *testing.T, ownerEmail string) *noticeEnv {
@@ -49,13 +54,31 @@ func (e *noticeEnv) exec(sql string, args ...any) {
 }
 
 func (e *noticeEnv) grant(ms int64, key string) {
-	e.exec(`INSERT INTO live_credit_ledger_entries (tenant_id, entry_kind, direction, amount_ms, reason_code, actor_id, idempotency_key)
-	        VALUES ($1, 'grant', 'credit', $2, 'test', 'test', $3)`, e.tenant, ms, key)
+	e.t.Helper()
+	err := NewPostgresLiveCreditRepository(e.pool).InTenantTx(context.Background(), e.tenant, func(tx usecase.LiveCreditTx) error {
+		_, err := tx.InsertEntry(context.Background(), e.tenant, usecase.LiveCreditEntry{Kind: "grant", Direction: "credit", AmountMS: ms, ReasonCode: "test", ActorID: "test", IdempotencyKey: key, Basis: map[string]any{"available_at": "2026-01-01T00:00:00Z"}})
+		return err
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 func (e *noticeEnv) usage(ms int64, key string) {
-	e.exec(`INSERT INTO live_credit_ledger_entries (tenant_id, business_session_id, runtime_session_id, generation, entry_kind, direction, amount_ms, idempotency_key)
-	        VALUES ($1, 's', 'r', 'g', 'usage', 'debit', $2, $3)`, e.tenant, ms, key)
+	e.t.Helper()
+	e.usedMS += ms
+	ctx := context.Background()
+	id := domain.LiveCreditIdentity{TenantID: e.tenant, BusinessSessionID: "s", RuntimeSessionID: "r", Generation: "g"}
+	err := NewPostgresLiveCreditRepository(e.pool).InTenantTx(ctx, e.tenant, func(tx usecase.LiveCreditTx) error {
+		if _, err := tx.InsertEntry(ctx, e.tenant, usecase.LiveCreditEntry{Identity: &id, Kind: "usage", Direction: "debit", AmountMS: ms, IdempotencyKey: key, Basis: map[string]any{}}); err != nil {
+			return err
+		}
+		start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		return tx.(*liveCreditTx).SettleLots(ctx, id, []domain.LiveCreditWindow{{Start: start, End: start.Add(time.Duration(e.usedMS) * time.Millisecond)}})
+	})
+	if err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 // notice runs QueueBalanceNotice the way settlement does: inside a tenant transaction that is then committed.
@@ -154,7 +177,7 @@ func TestPostgresBalanceNoticeNeverPoisonsTheSettlementTransaction(t *testing.T)
 
 func TestPostgresBalanceNoticeSkipsAnOwnerAddressThatCannotBeQueued(t *testing.T) {
 	// users.email is VARCHAR(255) but email_outbox.to_email VARCHAR(254): a 255 character owner is skipped, not an error.
-	e := newNoticeEnv(t, strings.Repeat("a", 242)+"@example.test") // 255 characters
+	e := newNoticeEnv(t, strings.Repeat("a", 206)+uuid.NewString()+"@example.test") // 255 characters
 	e.grant(1000, "g1")
 	if err := e.notice(); err != nil || len(e.templates()) != 0 {
 		t.Fatalf("skipped silently: err=%v rows=%v", err, e.templates())

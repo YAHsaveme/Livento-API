@@ -20,25 +20,26 @@ const (
 )
 
 type ServicePlan struct {
-	ID                   string                 `json:"id"`
-	Code                 string                 `json:"code"`
-	Name                 string                 `json:"name"`
-	Description          string                 `json:"description"`
-	AmountVND            int64                  `json:"amount_vnd"`
-	OriginalAmountVND    int64                  `json:"original_amount_vnd"`
-	MonthlyEquivalentVND *int64                 `json:"monthly_equivalent_vnd,omitempty"`
-	DiscountAmountVND    int64                  `json:"discount_amount_vnd"`
-	DiscountPercent      float64                `json:"discount_percent"`
-	BillingPeriodMonths  int                    `json:"billing_period_months"`
-	BillingPeriodUnit    string                 `json:"billing_period_unit"`
-	BillingPeriodCount   int                    `json:"billing_period_count"`
-	Features             []string               `json:"features"`
-	BenefitGroups        []BenefitGroup         `json:"benefit_groups"`
-	Entitlements         map[string]interface{} `json:"entitlements"`
-	Badge                string                 `json:"badge"`
-	ValueNote            string                 `json:"value_note"`
-	CTALabel             string                 `json:"cta_label"`
-	CatalogVersion       int                    `json:"catalog_version"`
+	CreditValiditySeconds *int64                 `json:"credit_validity_seconds,omitempty"`
+	ID                    string                 `json:"id"`
+	Code                  string                 `json:"code"`
+	Name                  string                 `json:"name"`
+	Description           string                 `json:"description"`
+	AmountVND             int64                  `json:"amount_vnd"`
+	OriginalAmountVND     int64                  `json:"original_amount_vnd"`
+	MonthlyEquivalentVND  *int64                 `json:"monthly_equivalent_vnd,omitempty"`
+	DiscountAmountVND     int64                  `json:"discount_amount_vnd"`
+	DiscountPercent       float64                `json:"discount_percent"`
+	BillingPeriodMonths   int                    `json:"billing_period_months"`
+	BillingPeriodUnit     string                 `json:"billing_period_unit"`
+	BillingPeriodCount    int                    `json:"billing_period_count"`
+	Features              []string               `json:"features"`
+	BenefitGroups         []BenefitGroup         `json:"benefit_groups"`
+	Entitlements          map[string]interface{} `json:"entitlements"`
+	Badge                 string                 `json:"badge"`
+	ValueNote             string                 `json:"value_note"`
+	CTALabel              string                 `json:"cta_label"`
+	CatalogVersion        int                    `json:"catalog_version"`
 	// ProductKind is "plan" (a subscription period) or "topup" (credit minutes only, no subscription change).
 	ProductKind string `json:"product_kind"`
 	// LiveCreditMinutes is the Live Credit a purchase delivers; nil = the plan carries none.
@@ -124,6 +125,7 @@ type SupportSession struct {
 }
 
 type PaymentOrder struct {
+	CreditValiditySeconds *int64     `json:"credit_validity_seconds,omitempty"`
 	ID                    string     `json:"id"`
 	TenantID              string     `json:"tenant_id"`
 	UserID                string     `json:"user_id"`

@@ -100,12 +100,14 @@ type PaymentLookupResult struct {
 
 // CreditGrantRequest is the immutable payload frozen on the order at checkout.
 type CreditGrantRequest struct {
-	TenantID string
-	AmountMS int64
-	Actor    string
-	Reason   string
-	Key      string
-	OrderID  string
+	AvailableAt *time.Time
+	ExpiresAt   *time.Time
+	TenantID    string
+	AmountMS    int64
+	Actor       string
+	Reason      string
+	Key         string
+	OrderID     string
 }
 
 // CreditGranter delivers Live Credit. Granting the same request twice is a no-op (replayed).

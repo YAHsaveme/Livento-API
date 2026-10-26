@@ -111,8 +111,9 @@ the subtraction. A fresh observation therefore never makes the gap behind it cha
   lock (`pg_advisory_xact_lock(hashtextextended(tenant, 19))`) before reading any balance, accrual or lease, under
   READ COMMITTED. Lock order is always tenant lock first, then the meter row (`FOR UPDATE`, one identity per
   transaction, so no ordering among meters is needed). Intake takes only a per-identity advisory lock and then the
-  meter row; it never waits for the tenant lock, so no cycle exists. Grants take no lock (they only raise the
-  balance). A lease can therefore never read a balance that excludes a settlement that finalized between its reads.
+  meter row; it never waits for the tenant lock, so no cycle exists. Credit packs v1 grants also take the tenant
+  lock before capturing/reading lots and appending ledger/lot credit atomically. A lease can therefore never read
+  a balance that excludes a settlement that finalized between its reads.
 * **Finalization.** A meter finalizes only when the evidence ended the session, no sequence gap is open, the start is
   decided (corroborated, mismatched, or the reconciliation wait elapsed, at which point the H5 audit is written), and
   no UNKNOWN-time reconciliation is pending. Corroboration arriving before the deadline is processed.
@@ -159,6 +160,9 @@ the subtraction. A fresh observation therefore never makes the gap behind it cha
 GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries,
       live_credit_health_observations TO <usage_role>;
 GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO <usage_role>;
+-- Credit packs v1 (migrations 000089 and 000090): allocation projection, not the append-only financial ledger.
+GRANT SELECT, INSERT, UPDATE ON live_credit_lot_accounts, live_credit_lots, live_credit_lot_sessions TO <usage_role>;
+GRANT SELECT, INSERT, DELETE ON live_credit_lot_allocations, live_credit_lot_allocation_segments TO <usage_role>;
 GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text),
       live_credit_open_meters_v1(integer) TO <usage_role>;
 GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO <usage_role>;
@@ -189,11 +193,90 @@ LIVENTO_018_TEST_APP_DATABASE_URL=postgres://<nosuper_nobypassrls>@127.0.0.1:<po
 cd cmd/usage-service && GOWORK=off go test -p 1 ./...
 ```
 
-Both URLs must be loopback `livento_018_*` databases with migrations 1..49 applied. Without them the Postgres tests
+Both URLs must be loopback `livento_018_*` databases with migrations 1..90 applied. Without them the Postgres tests
 skip. The suite truncates the Live Credit tables and deletes `source='ai_runtime'` webhook rows, so use a
 disposable database only (never a shared one, never port 5432 of a developer machine).
 
 ## Operating notes
+
+### Credit packs v1: coordinated cutover (migration 000089)
+
+This cutover must stop writes; do not run old and new ledger writers together.
+Migration 000090 must also be applied before starting the new usage binary.
+It adds `live_credit_lot_allocation_segments` with forced tenant RLS and an
+explicit `segment_tracking` flag on sessions. Grant the usage role SELECT,
+INSERT and DELETE on the segment table as shown above. Both up migrations are
+idempotent; 000090 down is a documented no-op preserving financial provenance.
+
+For tracked sessions, retained billable time keeps its original lot. Corrections
+return only removed segments to the lots that funded them, including expired lots;
+the refund keeps the lot's expiry and cannot create unlimited credit. New time
+uses FEFO at that time's availability/expiry boundaries. The aggregate allocation
+table remains a projection of segment totals. Ledger/lot parity alone cannot
+detect wrong-lot refunds: also verify segment provenance and spendable balance.
+
+Existing pre-000090 allocation sessions remain untracked with their balances
+unchanged by migration. Preserve their per-lot totals on equal-duration settlement;
+on shrink refund earliest-expiring original allocations first and allocate only
+growth. Their exact historical ranges are unknown. Pre-rollout nonzero
+`legacy_billed_ms` keeps its baseline correction behavior without invented segments.
+Do not roll back to a writer that rebuilds every allocation by FEFO after segment
+tracking has begun.
+
+1. Pause checkout/admin dispatch. Stop every OLD usage-service, customer-service,
+   and platform-admin-service replica, worker, cron job and automatic restart.
+   Drain requests and wait for their open database transactions to finish.
+   Confirm no old process or scheduled job can write again. Pausing only checkout
+   is insufficient: an old usage worker can still grant or settle ledger entries.
+2. Apply migrations 000089 and 000090, then the projection table grants above. New packs
+   remain inactive; existing topups keep their current sale flags. Up is repeatable;
+   down intentionally retains all data and additive schema. Up/down/up is safe.
+3. Start the new usage-service, then new customer-service and platform-admin-service.
+   Verify the expiry-aware build on every replica before resuming checkout/dispatch.
+   New usage transactions lazily capture the final pre-cutover ledger balance and
+   meter baselines under the tenant lock. There are no old writes after that snapshot;
+   new grants and settlement write ledger/lots atomically in the same transaction.
+4. Using the migration/audit role that can read all tenants, run this read-only
+   reconciliation. It must return zero rows. Include expired and future lots here:
+   this checks accounting parity, not spendable balance. Uncaptured tenants have
+   no projection to compare yet. Also compare a sampled customer/admin summary
+   against the available, unexpired lots for that tenant.
+
+```sql
+WITH ledger AS (
+ SELECT tenant_id, sum(CASE direction WHEN 'credit' THEN amount_ms ELSE -amount_ms END) AS net_ms
+ FROM live_credit_ledger_entries GROUP BY tenant_id
+), lots AS (
+ SELECT tenant_id, sum(remaining_ms) AS net_ms FROM live_credit_lots GROUP BY tenant_id
+)
+SELECT a.tenant_id, coalesce(e.net_ms,0) AS ledger_ms, coalesce(l.net_ms,0) AS lot_ms
+FROM live_credit_lot_accounts a LEFT JOIN ledger e USING (tenant_id)
+LEFT JOIN lots l USING (tenant_id)
+WHERE coalesce(e.net_ms,0) <> coalesce(l.net_ms,0);
+```
+
+5. Run `psql <migration-connection> -v ON_ERROR_STOP=1 -f scripts/activate-credit-packs-v1.sql`.
+   The script verifies all four validity/minute definitions, enables the four new
+   packs, then disables every other topup, atomically. It can be rerun safely.
+   Check exactly the four new codes are active and checkout-enabled, and old topups
+   are disabled. Resume checkout/admin dispatch. Existing pending orders still
+   settle with their frozen unlimited duration; they are not rewritten.
+6. Smoke duplicate payment delivery and a live crossing a lot expiry on staging.
+   Re-run the parity query after the smoke. Inspect the expiry fields in both summaries.
+
+If parity differs, stop cutover and investigate old writers or failed projection
+changes; do not rewrite ledger or automatically grant the difference. This query
+is detection only. No ongoing legacy-delta synchronization is needed under the
+mandatory stop/drain sequence. Mixed-version writes remain unsupported. Once new
+lots exist, rollback is to another expiry-aware build; do not restart old usage.
+To close sales during an incident, disable both sale flags for the four new codes;
+retain ledger, orders, lots and allocations. A down migration does not erase them.
+
+Admin low-balance share now measures current spendable wallet balance (not a
+historical window-end reconstruction). The restricted
+`platform_admin_business_credit_lots_v1` view includes captured accounts; accounts
+not captured yet retain the unlimited ledger fallback. Historical usage totals
+continue to use the append-only ledger.
 
 * A settlement or intake failure loses nothing: intake rows are durable and the meter stays open, so the next pass
   retries. The worker logs `live credit pass failed` / `live credit settlement failed`.

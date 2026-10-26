@@ -418,10 +418,14 @@ func TestAnOutcomeThatCannotBeSavedLeavesTheCommandForReconciliation(t *testing.
 
 func TestCreditSummaryIsAnAdminOnlyAuditedRead(t *testing.T) {
 	h, repo, usage, c := creditHandler(t)
-	usage.summary = creditSummary{BalanceMS: 90_000, GrantedMS: 100_000, UsedMS: 10_000}
+	expiry := time.Date(2026, 10, 27, 0, 0, 0, 0, time.UTC)
+	usage.summary = creditSummary{BalanceMS: 90_000, GrantedMS: 100_000, UsedMS: 10_000, NearestExpiresAt: &expiry, Lots: []creditSummaryLot{{ID: "lot", GrantedMS: 100000, RemainingMS: 90000, AvailableAt: expiry.Add(-time.Hour), ExpiresAt: &expiry}}}
 	w := send(h, "GET", adminPrefix+"tenants/"+tenantA+"/credit-summary", tokenFor(t, c, operatorSubject), "")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"balance_ms":90000`) {
 		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(w.Body.String(), `"nearest_expires_at":"2026-10-27T00:00:00Z"`) || !strings.Contains(w.Body.String(), `"lots":[{"id":"lot"`) {
+		t.Fatalf("expiry fields dropped: %s", w.Body)
 	}
 	if len(repo.audits) == 0 || repo.audits[len(repo.audits)-1].Route != creditSummaryRoute {
 		t.Fatalf("the read is audited first: %+v", repo.audits)

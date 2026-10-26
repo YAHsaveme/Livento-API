@@ -16,6 +16,7 @@ var safeViews = []string{
 	"platform_admin_events_v1", "platform_admin_snapshot_v1", "platform_admin_merchants_v1",
 	"platform_admin_business_cohorts_v1", "platform_admin_business_lives_v1", "platform_admin_business_credits_v1",
 	"platform_admin_business_executions_v1",
+	"platform_admin_business_credit_lots_v1",
 	"platform_admin_customers_v1", "platform_admin_customer_memberships_v1", "platform_admin_revenue_v1",
 	"platform_admin_revenue_by_plan_v1", "platform_admin_revenue_by_merchant_v1", "platform_admin_growth_v1",
 	"platform_admin_audit_summary_v1", platformAdminFeedbackView, platformAdminSurveyEligibleView,

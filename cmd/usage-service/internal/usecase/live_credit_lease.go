@@ -145,6 +145,17 @@ func (s *LiveCreditLeases) IssueLease(ctx context.Context, req LeaseRequest) (Le
 		} else {
 			grant = min(s.cfg.LeaseMS, available-s.cfg.ClosingReserveMS)
 		}
+		if lots, ok := tx.(interface {
+			LotHorizon(context.Context, time.Time) (*time.Time, error)
+		}); ok {
+			until, err := lots.LotHorizon(ctx, now)
+			if err != nil {
+				return err
+			}
+			if until != nil {
+				grant = min(grant, until.Sub(now).Milliseconds())
+			}
+		}
 		if grant <= 0 {
 			if err := tx.SetStopState(ctx, id, "entitlement_exhausted"); err != nil {
 				return err
@@ -174,6 +185,9 @@ func (s *LiveCreditLeases) IssueLease(ctx context.Context, req LeaseRequest) (Le
 }
 
 func (s *LiveCreditLeases) available(ctx context.Context, tx LiveCreditTx, self domain.LiveCreditIdentity, selfSettled LiveCreditSettleResult, now time.Time) (int64, error) {
+	if timed, ok := tx.(interface{ SetCreditTime(time.Time) }); ok {
+		timed.SetCreditTime(now)
+	}
 	credits, debits, err := tx.Balance(ctx)
 	if err != nil {
 		return 0, err
@@ -257,7 +271,19 @@ func (s *LiveCreditLeases) GoLiveCheck(ctx context.Context, tenantID string) (Go
 			return err
 		}
 		required := s.cfg.ClosingReserveMS + s.cfg.GoLiveMinLeaseMS
-		out = GoLiveCheck{Eligible: available >= required, AvailableMS: available, RequiredMS: required}
+		horizonAllows := true
+		if lots, ok := tx.(interface {
+			LotHorizon(context.Context, time.Time) (*time.Time, error)
+		}); ok {
+			until, err := lots.LotHorizon(ctx, now)
+			if err != nil {
+				return err
+			}
+			if until != nil {
+				horizonAllows = until.Sub(now).Milliseconds() >= s.cfg.GoLiveMinLeaseMS
+			}
+		}
+		out = GoLiveCheck{Eligible: available >= required && horizonAllows, AvailableMS: available, RequiredMS: required}
 		return nil
 	})
 	return out, err
@@ -301,6 +327,8 @@ const (
 
 // GrantInput is one credit grant. BasisSource defaults to test_grant (the original H2 behaviour).
 type GrantInput struct {
+	AvailableAt *time.Time
+	ExpiresAt   *time.Time
 	TenantID    string
 	AmountMS    int64
 	Actor       string
@@ -343,6 +371,9 @@ func validateGrant(in GrantInput) (GrantInput, error) {
 	default:
 		return in, ErrLiveCreditInvalid
 	}
+	if in.ExpiresAt != nil && (in.AvailableAt == nil || !in.ExpiresAt.After(*in.AvailableAt)) {
+		return in, ErrLiveCreditInvalid
+	}
 	return in, nil
 }
 
@@ -360,12 +391,24 @@ func (s *LiveCreditLeases) GrantWithBasis(ctx context.Context, in GrantInput) (b
 		return 0, false, err
 	}
 	basis := map[string]any{"source": in.BasisSource}
+	if in.AvailableAt != nil {
+		basis["available_at"] = in.AvailableAt.UTC().Format(time.RFC3339Nano)
+	}
+	if in.ExpiresAt != nil {
+		basis["expires_at"] = in.ExpiresAt.UTC().Format(time.RFC3339Nano)
+	}
 	if in.BasisRef != "" {
 		basis["ref"] = in.BasisRef
 	}
 	entry := LiveCreditEntry{Kind: "grant", Direction: "credit", AmountMS: in.AmountMS, ReasonCode: in.Reason, ActorID: in.Actor,
 		IdempotencyKey: "grant:" + in.Key, Basis: basis}
 	err = s.store.InTenantTx(ctx, in.TenantID, func(tx LiveCreditTx) error {
+		if err := tx.LockTenant(ctx); err != nil {
+			return err
+		}
+		if timed, ok := tx.(interface{ SetCreditTime(time.Time) }); ok {
+			timed.SetCreditTime(s.clock())
+		}
 		inserted, err := tx.InsertEntry(ctx, in.TenantID, entry)
 		if err != nil {
 			return err
@@ -395,7 +438,7 @@ func sameGrantBasis(prior, want map[string]any) bool {
 		v, _ := m[k].(string)
 		return v
 	}
-	return str(prior, "source") == str(want, "source") && str(prior, "ref") == str(want, "ref")
+	return str(prior, "source") == str(want, "source") && str(prior, "ref") == str(want, "ref") && str(prior, "available_at") == str(want, "available_at") && str(prior, "expires_at") == str(want, "expires_at")
 }
 
 // Summary is the tenant's read-only Live Credit view: exact milliseconds, no credit number (H1).
@@ -407,6 +450,9 @@ func (s *LiveCreditLeases) Summary(ctx context.Context, tenantID string) (LiveCr
 	now := s.clock()
 	var out LiveCreditSummary
 	err := s.store.InTenantTx(ctx, tenantID, func(tx LiveCreditTx) error {
+		if timed, ok := tx.(interface{ SetCreditTime(time.Time) }); ok {
+			timed.SetCreditTime(now)
+		}
 		var err error
 		if out, err = tx.Summary(ctx); err != nil {
 			return err

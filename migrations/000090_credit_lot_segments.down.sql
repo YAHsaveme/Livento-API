@@ -1,0 +1,2 @@
+-- Intentionally no-op: preserve allocation provenance, balances and additive schema.
+-- Roll back only to a segment-aware writer; old writers cannot preserve provenance.

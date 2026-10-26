@@ -20,7 +20,7 @@ import (
 )
 
 // P0-FB-018 S2-S4 against a real, disposable PostgreSQL with the whole migration chain applied
-// (through 000049).
+// (through 000090).
 //
 //	LIVENTO_018_TEST_DATABASE_URL      superuser, used ONLY to seed, reset and inspect
 //	LIVENTO_018_TEST_APP_DATABASE_URL  non-superuser, NOBYPASSRLS role that runs the code under
@@ -63,6 +63,8 @@ func lcPool(t *testing.T, key string, conns int32) *pgxpool.Pool {
 // The grant set the runbook documents for the usage-service role. The suite applies it, so a
 // passing run proves that set is sufficient.
 var appGrants = []string{
+	`GRANT SELECT,INSERT,UPDATE ON live_credit_lot_accounts,live_credit_lots,live_credit_lot_sessions TO %[1]s`,
+	`GRANT SELECT,INSERT,DELETE ON live_credit_lot_allocations,live_credit_lot_allocation_segments TO %[1]s`,
 	`GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries, live_credit_health_observations TO %[1]s`,
 	`GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO %[1]s`,
 	`GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO %[1]s`,
@@ -385,7 +387,7 @@ func (e *lcEnv) resetLiveCreditTables() {
 	if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
 		e.t.Fatal(err)
 	}
-	for _, table := range []string{"live_credit_leases", "live_credit_session_meters", "live_credit_ledger_entries", "live_credit_evidence_intake", "live_credit_health_observations"} {
+	for _, table := range []string{"live_credit_lot_allocation_segments", "live_credit_lot_allocations", "live_credit_lot_sessions", "live_credit_lots", "live_credit_lot_accounts", "live_credit_leases", "live_credit_session_meters", "live_credit_ledger_entries", "live_credit_evidence_intake", "live_credit_health_observations"} {
 		if _, err := tx.Exec(ctx, `DELETE FROM `+table); err != nil {
 			e.t.Fatalf("%s: %v", table, err)
 		}

@@ -35,6 +35,7 @@ const (
 	creditCommandsRoute  = "credit-commands"
 	creditWritePerMinute = 10
 	defaultMaxGrantMin   = 600
+	defaultTrialValidity = 14 * 24 * time.Hour
 	// usage-service stores the reason in live_credit_ledger_entries.reason_code VARCHAR(64): a longer
 	// reason would be accepted here and then fail forever at the ledger (a stranded command).
 	maxReasonRunes = 64
@@ -63,17 +64,20 @@ var (
 )
 
 type creditCommand struct {
-	ID             string    `json:"id"`
-	TenantID       string    `json:"tenant_id"`
-	AmountMS       int64     `json:"amount_ms"`
-	Minutes        int64     `json:"minutes"`
-	Reason         string    `json:"reason"`
-	Status         string    `json:"status"`
-	CreatedBy      string    `json:"created_by"`
-	LastHTTPStatus *int      `json:"last_http_status,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	GrantKey       string    `json:"grant_key"`
+	GrantAvailableAt *time.Time `json:"grant_available_at,omitempty"`
+	ValiditySeconds  *int64     `json:"validity_seconds,omitempty"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	ID               string     `json:"id"`
+	TenantID         string     `json:"tenant_id"`
+	AmountMS         int64      `json:"amount_ms"`
+	Minutes          int64      `json:"minutes"`
+	Reason           string     `json:"reason"`
+	Status           string     `json:"status"`
+	CreatedBy        string     `json:"created_by"`
+	LastHTTPStatus   *int       `json:"last_http_status,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	GrantKey         string     `json:"grant_key"`
 }
 
 type creditRepository interface {
@@ -89,12 +93,14 @@ type creditRepository interface {
 }
 
 type grantRequest struct {
-	TenantID string
-	AmountMS int64
-	Actor    string
-	Reason   string
-	Key      string
-	Ref      string
+	AvailableAt *time.Time
+	ExpiresAt   *time.Time
+	TenantID    string
+	AmountMS    int64
+	Actor       string
+	Reason      string
+	Key         string
+	Ref         string
 }
 
 type creditGranter interface {
@@ -104,10 +110,20 @@ type creditGranter interface {
 }
 
 type creditSummary struct {
-	BalanceMS        int64 `json:"balance_ms"`
-	GrantedMS        int64 `json:"granted_ms"`
-	UsedMS           int64 `json:"used_ms"`
-	OutstandingLease int64 `json:"outstanding_lease_ms"`
+	Lots             []creditSummaryLot `json:"lots"`
+	NearestExpiresAt *time.Time         `json:"nearest_expires_at"`
+	BalanceMS        int64              `json:"balance_ms"`
+	GrantedMS        int64              `json:"granted_ms"`
+	UsedMS           int64              `json:"used_ms"`
+	OutstandingLease int64              `json:"outstanding_lease_ms"`
+}
+
+type creditSummaryLot struct {
+	ID          string     `json:"id"`
+	GrantedMS   int64      `json:"granted_ms"`
+	RemainingMS int64      `json:"remaining_ms"`
+	AvailableAt time.Time  `json:"available_at"`
+	ExpiresAt   *time.Time `json:"expires_at"`
 }
 
 // ---- handler ---------------------------------------------------------------------------------
@@ -216,9 +232,11 @@ func (h *handler) creditSummaryRoute(w http.ResponseWriter, r *http.Request, gra
 }
 
 type createCommandInput struct {
-	TenantID string `json:"tenant_id"`
-	Minutes  int64  `json:"minutes"`
-	Reason   string `json:"reason"`
+	Trial     bool       `json:"trial"`
+	ExpiresAt *time.Time `json:"expires_at"`
+	TenantID  string     `json:"tenant_id"`
+	Minutes   int64      `json:"minutes"`
+	Reason    string     `json:"reason"`
 }
 
 func decodeStrict(w http.ResponseWriter, r *http.Request, into any) bool {
@@ -241,6 +259,17 @@ func (h *handler) createCommand(w http.ResponseWriter, r *http.Request, repo cre
 		writeError(w, 400, "CREDIT_COMMAND_INVALID")
 		return
 	}
+	if in.Trial {
+		in.Minutes = 10
+		if in.Reason == "" {
+			in.Reason = "trial"
+		}
+
+	}
+	if in.ExpiresAt != nil && !in.ExpiresAt.After(h.now()) {
+		writeError(w, 400, "CREDIT_COMMAND_INVALID")
+		return
+	}
 	maxMinutes := int64(h.cfg.MaxGrantMinutes)
 	if maxMinutes <= 0 {
 		maxMinutes = defaultMaxGrantMin
@@ -258,7 +287,30 @@ func (h *handler) createCommand(w http.ResponseWriter, r *http.Request, repo cre
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	cmd, created, err := repo.CreateCreditCommand(ctx, strings.ToLower(tenantID), in.Minutes*60_000, reason, subject)
+	var cmd creditCommand
+	var created bool
+	var err error
+	if in.Trial && in.ExpiresAt == nil {
+		extended, ok := repo.(interface {
+			CreateTrialCreditCommand(context.Context, string, string, string) (creditCommand, bool, error)
+		})
+		if !ok {
+			writeError(w, 503, "CREDIT_COMMANDS_UNAVAILABLE")
+			return
+		}
+		cmd, created, err = extended.CreateTrialCreditCommand(ctx, strings.ToLower(tenantID), reason, subject)
+	} else if in.ExpiresAt != nil {
+		extended, ok := repo.(interface {
+			CreateCreditCommandWithExpiry(context.Context, string, int64, string, string, *time.Time) (creditCommand, bool, error)
+		})
+		if !ok {
+			writeError(w, 503, "CREDIT_COMMANDS_UNAVAILABLE")
+			return
+		}
+		cmd, created, err = extended.CreateCreditCommandWithExpiry(ctx, strings.ToLower(tenantID), in.Minutes*60_000, reason, subject, in.ExpiresAt)
+	} else {
+		cmd, created, err = repo.CreateCreditCommand(ctx, strings.ToLower(tenantID), in.Minutes*60_000, reason, subject)
+	}
 	if errors.Is(err, errTenantNotFound) {
 		writeError(w, 404, "CREDIT_TENANT_NOT_FOUND")
 		return
@@ -360,7 +412,7 @@ func (h *handler) runCommand(w http.ResponseWriter, r *http.Request, repo credit
 	// leave a granted-but-unrecorded command behind.
 	callCtx, cancelCall := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
 	httpStatus, replayed, grantErr := granter.Grant(callCtx, grantRequest{TenantID: cmd.TenantID, AmountMS: cmd.AmountMS,
-		Actor: cmd.CreatedBy, Reason: cmd.Reason, Key: cmd.GrantKey, Ref: cmd.ID})
+		Actor: cmd.CreatedBy, Reason: cmd.Reason, Key: cmd.GrantKey, Ref: cmd.ID, ExpiresAt: cmd.ExpiresAt, AvailableAt: commandAvailableAt(cmd)})
 	cancelCall()
 	status, event := classifyGrant(httpStatus, replayed, grantErr, reconcile)
 
@@ -453,6 +505,7 @@ func newUsageClient(baseURL, secret string) *usageClient {
 
 func (c *usageClient) Grant(ctx context.Context, g grantRequest) (int, bool, error) {
 	body, err := json.Marshal(map[string]any{
+		"available_at": g.AvailableAt, "expires_at": g.ExpiresAt,
 		"tenant_id": g.TenantID, "amount_ms": g.AmountMS, "actor_id": g.Actor, "reason": g.Reason,
 		"grant_key": g.Key, "basis_source": "admin_grant", "basis_ref": g.Ref,
 	})
@@ -530,11 +583,11 @@ func (c *usageClient) TenantSummary(ctx context.Context, tenantID string) (credi
 
 // ---- Postgres --------------------------------------------------------------------------------
 
-const commandColumns = `id::text, tenant_id::text, amount_ms, reason, status, created_by, last_http_status, created_at, updated_at, grant_key`
+const commandColumns = `id::text, tenant_id::text, amount_ms, reason, status, created_by, last_http_status, created_at, updated_at, grant_key, expires_at, grant_available_at, validity_seconds`
 
 func scanCommand(row pgx.Row) (creditCommand, error) {
 	var c creditCommand
-	err := row.Scan(&c.ID, &c.TenantID, &c.AmountMS, &c.Reason, &c.Status, &c.CreatedBy, &c.LastHTTPStatus, &c.CreatedAt, &c.UpdatedAt, &c.GrantKey)
+	err := row.Scan(&c.ID, &c.TenantID, &c.AmountMS, &c.Reason, &c.Status, &c.CreatedBy, &c.LastHTTPStatus, &c.CreatedAt, &c.UpdatedAt, &c.GrantKey, &c.ExpiresAt, &c.GrantAvailableAt, &c.ValiditySeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, errCommandNotFound
 	}
@@ -551,14 +604,32 @@ func (p *pgRepository) commandsPool() (*pgxpool.Pool, error) {
 
 func (p *pgRepository) CreateCreditCommand(ctx context.Context, tenantID string, amountMS int64, reason, operator string) (creditCommand, bool, error) {
 	// The unresolved command may be resolved between the unique conflict and the re-select: try again once.
-	cmd, created, err := p.createCreditCommandOnce(ctx, tenantID, amountMS, reason, operator)
+	return p.CreateCreditCommandWithExpiry(ctx, tenantID, amountMS, reason, operator, nil)
+}
+
+func commandAvailableAt(c creditCommand) *time.Time {
+	if c.ExpiresAt == nil {
+		return nil
+	}
+	return c.GrantAvailableAt
+}
+
+func (p *pgRepository) CreateCreditCommandWithExpiry(ctx context.Context, tenantID string, amountMS int64, reason, operator string, expiry *time.Time) (creditCommand, bool, error) {
+	return p.createCreditCommandTimed(ctx, tenantID, amountMS, reason, operator, expiry, nil)
+}
+func (p *pgRepository) CreateTrialCreditCommand(ctx context.Context, tenantID, reason, operator string) (creditCommand, bool, error) {
+	seconds := int64(defaultTrialValidity / time.Second)
+	return p.createCreditCommandTimed(ctx, tenantID, 600000, reason, operator, nil, &seconds)
+}
+func (p *pgRepository) createCreditCommandTimed(ctx context.Context, tenantID string, amountMS int64, reason, operator string, expiry *time.Time, validity *int64) (creditCommand, bool, error) {
+	cmd, created, err := p.createCreditCommandOnce(ctx, tenantID, amountMS, reason, operator, expiry, validity)
 	if errors.Is(err, errCommandNotFound) {
-		return p.createCreditCommandOnce(ctx, tenantID, amountMS, reason, operator)
+		return p.createCreditCommandOnce(ctx, tenantID, amountMS, reason, operator, expiry, validity)
 	}
 	return cmd, created, err
 }
 
-func (p *pgRepository) createCreditCommandOnce(ctx context.Context, tenantID string, amountMS int64, reason, operator string) (creditCommand, bool, error) {
+func (p *pgRepository) createCreditCommandOnce(ctx context.Context, tenantID string, amountMS int64, reason, operator string, expiry *time.Time, validity *int64) (creditCommand, bool, error) {
 	pool, err := p.commandsPool()
 	if err != nil {
 		return creditCommand{}, false, err
@@ -570,9 +641,9 @@ func (p *pgRepository) createCreditCommandOnce(ctx context.Context, tenantID str
 	}
 	defer tx.Rollback(ctx)
 	cmd, err := scanCommand(tx.QueryRow(ctx, `
-		INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by)
-		VALUES ($1::uuid, $2::uuid, $3, $4, 'admin:' || $1::text, $5)
-		RETURNING `+commandColumns, id, tenantID, amountMS, reason, operator))
+		INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by, expires_at, validity_seconds)
+		VALUES ($1::uuid, $2::uuid, $3, $4, 'admin:' || $1::text, $5, $6, $7)
+		RETURNING `+commandColumns, id, tenantID, amountMS, reason, operator, expiry, validity))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
@@ -652,10 +723,16 @@ func (p *pgRepository) transition(ctx context.Context, id, operator, event strin
 		return cmd, errCommandState
 	}
 	if to != "" && to != cmd.Status {
-		if _, err := tx.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = $2, updated_at = now() WHERE id = $1::uuid`, id, to); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE platform_admin_credit_commands SET status = $2, updated_at = now(),
+ grant_available_at=CASE WHEN status='draft' AND $2='dispatching' THEN CURRENT_TIMESTAMP ELSE grant_available_at END,
+ expires_at=CASE WHEN status='draft' AND $2='dispatching' AND validity_seconds IS NOT NULL THEN CURRENT_TIMESTAMP + make_interval(secs=>validity_seconds::double precision) ELSE expires_at END
+ WHERE id = $1::uuid`, id, to); err != nil {
 			return cmd, err
 		}
 		cmd.Status = to
+		if err := tx.QueryRow(ctx, `SELECT expires_at,grant_available_at FROM platform_admin_credit_commands WHERE id=$1::uuid`, id).Scan(&cmd.ExpiresAt, &cmd.GrantAvailableAt); err != nil {
+			return cmd, err
+		}
 	}
 	if event == "reconcile_requested" {
 		// The monotonic fence (see migration 000056): once set, the command can never be closed as rejected.

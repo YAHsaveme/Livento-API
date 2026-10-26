@@ -29,9 +29,15 @@ func (u *CustomerUsecase) deliverCredit(ctx context.Context, order domain.Paymen
 		slog.Warn("credit grant skipped: no Live Credit client configured", "order_id", order.ID)
 		return
 	}
+	var availableAt, expiresAt *time.Time
+	if order.CreditValiditySeconds != nil && order.PaidAt != nil {
+		t := order.PaidAt.Add(time.Duration(*order.CreditValiditySeconds) * time.Second)
+		expiresAt = &t
+		availableAt = order.PaidAt
+	}
 	_, err := u.credits.Grant(ctx, domain.CreditGrantRequest{
 		TenantID: order.TenantID, AmountMS: order.CreditGrantMS, Actor: "system:payment",
-		Reason: order.GrantReason, Key: order.GrantKey, OrderID: order.ID,
+		Reason: order.GrantReason, Key: order.GrantKey, OrderID: order.ID, AvailableAt: availableAt, ExpiresAt: expiresAt,
 	})
 	if err == nil {
 		if markErr := u.repository.MarkCreditGranted(ctx, order.ID); markErr != nil {

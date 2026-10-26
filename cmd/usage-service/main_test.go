@@ -65,6 +65,8 @@ func TestLiveCreditRoutesEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, g := range []string{
+		`GRANT SELECT, INSERT, UPDATE ON live_credit_lot_accounts,live_credit_lots,live_credit_lot_sessions TO ` + role,
+		`GRANT SELECT, INSERT, DELETE ON live_credit_lot_allocations, live_credit_lot_allocation_segments TO ` + role,
 		`GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries, live_credit_health_observations TO ` + role,
 		`GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO ` + role,
 		`GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO ` + role,

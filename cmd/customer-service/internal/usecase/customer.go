@@ -326,7 +326,7 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 		ID: orderID, TenantID: tenantID, UserID: userID, PlanID: plan.ID, PlanCode: plan.Code,
 		Provider: input.Provider, ProviderOrderID: providerOrderID, IdempotencyKey: idempotencyKey,
 		AmountVND: plan.AmountVND, ExpiresAt: now.Add(u.config.CheckoutTTL),
-		PlanCatalogVersion: plan.CatalogVersion, ProductKind: plan.ProductKind,
+		PlanCatalogVersion: plan.CatalogVersion, ProductKind: plan.ProductKind, CreditValiditySeconds: plan.CreditValiditySeconds,
 	}
 	// The credit this purchase delivers is frozen on the order NOW (never re-read from the plan),
 	// with a fixed grant key and reason, so every retry sends exactly the same grant.

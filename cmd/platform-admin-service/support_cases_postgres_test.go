@@ -161,6 +161,9 @@ func TestM4SupportPostgresMigrationChainRoundTrip(t *testing.T) {
 	assertViews()
 	// Check every existing Admin projection after the dependent A2 replay too.
 	for _, view := range safeViews {
+		if view == "platform_admin_business_credit_lots_v1" {
+			continue // created by migration 000089; this chain stops at 74
+		}
 		rows, e := db.Query(ctx, "SELECT * FROM public."+view+" LIMIT 0")
 		if e != nil {
 			t.Fatalf("A2 replay broke %s: %v", view, e)

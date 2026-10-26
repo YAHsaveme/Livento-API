@@ -161,20 +161,14 @@ func readBusiness(ctx context.Context, tx pgx.Tx, q query, now time.Time) ([]met
 	out = append(out, utilization)
 	low := businessMissing("low_balance_merchant_share", "percent", "low_balance_threshold_not_configured")
 	if q.LowBalanceThreshold != nil {
-		var funded, below float64
-		err = tx.QueryRow(ctx, `WITH wallets AS (
-            SELECT merchant_id,sum(CASE WHEN direction='credit' THEN minutes ELSE -minutes END) AS balance,
-                bool_or(entry_kind='grant') AS funded
-            FROM public.platform_admin_business_credits_v1 WHERE observed_at < $1 GROUP BY merchant_id
-        ) SELECT count(*) FILTER (WHERE funded)::double precision,
-            count(*) FILTER (WHERE funded AND balance < $2)::double precision FROM wallets`, cutoff, *q.LowBalanceThreshold).Scan(&funded, &below)
+		funded, below, err := readLowBalanceWalletCounts(ctx, tx, now, *q.LowBalanceThreshold)
 		if err != nil {
 			return nil, nil, err
 		}
 		if funded == 0 {
 			low.Reason = strptr("no_recorded_granted_merchant_denominator")
 		} else {
-			low = businessValue(low.ID, low.Unit, "recorded_funded_wallets_at_window_end_below_configured_threshold", 100*below/funded)
+			low = businessValue(low.ID, low.Unit, "current_unexpired_funded_wallets_below_configured_threshold", 100*below/funded)
 		}
 	}
 	out = append(out, low)
@@ -216,6 +210,23 @@ func readBusiness(ctx context.Context, tx pgx.Tx, q query, now time.Time) ([]met
 }
 
 func strptr(s string) *string { return &s }
+
+// Wallet health is a current snapshot, independent of the selected usage window.
+// Uncaptured pre-cutover accounts still use their unlimited ledger net balance.
+func readLowBalanceWalletCounts(ctx context.Context, tx pgx.Tx, now time.Time, threshold float64) (funded, below float64, err error) {
+	err = tx.QueryRow(ctx, `WITH wallets AS (
+ SELECT merchant_id,sum(CASE WHEN direction='credit' THEN minutes ELSE -minutes END) AS balance,
+ bool_or(entry_kind='grant') AS funded
+ FROM public.platform_admin_business_credits_v1 WHERE observed_at < $1 GROUP BY merchant_id
+ ), lots AS (
+ SELECT merchant_id,coalesce(sum(remaining_ms) FILTER
+ (WHERE available_at <= $1 AND (expires_at IS NULL OR expires_at > $1)),0)::double precision/60000 AS balance
+ FROM public.platform_admin_business_credit_lots_v1 GROUP BY merchant_id
+ ) SELECT count(*) FILTER (WHERE funded)::double precision,
+ count(*) FILTER (WHERE funded AND greatest(coalesce(lots.balance,wallets.balance),0) < $2)::double precision
+ FROM wallets LEFT JOIN lots USING (merchant_id)`, now, threshold).Scan(&funded, &below)
+	return
+}
 
 // Latency runs from workspace creation (cohort_at), not account signup, to the
 // first evidenced broadcast. Workspaces not yet live are excluded from the

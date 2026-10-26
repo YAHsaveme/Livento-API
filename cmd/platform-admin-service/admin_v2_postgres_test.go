@@ -161,8 +161,9 @@ func TestAdminV2SafeViews(t *testing.T) {
 	approved := map[string]bool{
 		"platform_admin_events_v1": true, "platform_admin_snapshot_v1": true, "platform_admin_merchants_v1": true,
 		"platform_admin_business_cohorts_v1": true, "platform_admin_business_lives_v1": true, "platform_admin_business_credits_v1": true,
-		"platform_admin_business_executions_v1": true, // MVP M2, migration 000073
-		"platform_admin_feedback_v1":            true, "platform_admin_survey_eligible_v1": true,
+		"platform_admin_business_executions_v1":  true, // MVP M2, migration 000073
+		"platform_admin_business_credit_lots_v1": true, // Expiry-aware wallet snapshot, migration 000089
+		"platform_admin_feedback_v1":             true, "platform_admin_survey_eligible_v1": true,
 		"platform_admin_business_profiles_v1": true, "platform_admin_workspace_context_v1": true, "platform_admin_customer_support_context_v1": true,
 		"platform_admin_support_cases_v1": true, "platform_admin_support_events_v1": true,
 		"platform_admin_email_outbox_v1":  true, // latest operations, migration 000075

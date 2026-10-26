@@ -92,7 +92,7 @@ func (e *settleEnv) order(planID, provider, providerOrderID string, amount int64
 		ExpiresAt: time.Now().Add(15 * time.Minute), PlanCatalogVersion: 1,
 	}
 	// freeze the kind from the plan row, as CreateCheckout does
-	_ = e.pool.QueryRow(context.Background(), `SELECT product_kind FROM service_plans WHERE id = $1`, planID).Scan(&o.ProductKind)
+	_ = e.pool.QueryRow(context.Background(), `SELECT product_kind,credit_validity_seconds FROM service_plans WHERE id = $1`, planID).Scan(&o.ProductKind, &o.CreditValiditySeconds)
 	if minutes > 0 {
 		o.CreditGrantMS = int64(minutes) * 60_000
 		o.GrantKey = "order:" + o.ID

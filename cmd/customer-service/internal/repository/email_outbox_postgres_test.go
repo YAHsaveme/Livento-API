@@ -169,6 +169,9 @@ func TestPostgresEnqueueIsIdempotentPerDedupeKeyAndRecipient(t *testing.T) {
 func TestPostgresTwoWorkersNeverClaimTheSameMessage(t *testing.T) {
 	e := newOutboxEnv(t)
 	repo := e.repo()
+	// Earlier producers (including the real balance-notice suite) leave due
+	// messages behind. Keep this proof about the six rows it owns.
+	e.isolate(uuid.Nil.String())
 
 	const messages = 6
 	ids := make(map[string]bool, messages)

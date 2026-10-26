@@ -63,6 +63,7 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 	var connectedAccountID, externalSessionID sql.NullString
 	err := r.db.QueryRow(ctx, `
 		SELECT
+			h.name,
 			s.tenant_id,
 			s.id,
 			s.catalog_preparation_mode,
@@ -86,6 +87,7 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 		WHERE s.tenant_id = $1
 		  AND s.id = $2
 	`, tenantID, streamSessionID).Scan(
+		&binding.HostName,
 		&binding.TenantID,
 		&binding.StreamSessionID,
 		&binding.CatalogPreparationMode,
@@ -115,7 +117,7 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 		return nil, fmt.Errorf("%w: primary AI host config must be active", domain.ErrAIRuntimeInvalidTransition)
 	}
 	rows, err := r.db.Query(ctx, `
-		SELECT m.ai_host_id, m.ai_host_config_id, m.role, m.position, c.status, COALESCE(m.avatar_catalog_id::text, ''), COALESCE(m.voice_id, '')
+		SELECT m.ai_host_id, m.ai_host_config_id, m.role, m.position, c.status, COALESCE(m.avatar_catalog_id::text, ''), COALESCE(m.voice_id, ''), h.name
 		FROM stream_session_cast_members m
 		JOIN ai_hosts h
 		  ON h.id = m.ai_host_id
@@ -133,7 +135,7 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 	for rows.Next() {
 		var member domain.AIRuntimeCastMember
 		var configStatus string
-		if err := rows.Scan(&member.AIHostID, &member.AIHostConfigID, &member.Role, &member.Position, &configStatus, &member.AvatarCatalogID, &member.VoiceID); err != nil {
+		if err := rows.Scan(&member.AIHostID, &member.AIHostConfigID, &member.Role, &member.Position, &configStatus, &member.AvatarCatalogID, &member.VoiceID, &member.HostName); err != nil {
 			return nil, fmt.Errorf("scan AI runtime stream cast: %w", err)
 		}
 		if configStatus != "active" {
@@ -146,6 +148,7 @@ func (r *postgresAIRuntimeControlRepository) GetStreamBinding(ctx context.Contex
 	}
 	if len(binding.Cast) == 0 {
 		binding.Cast = []domain.AIRuntimeCastMember{{
+			HostName:       binding.HostName,
 			AIHostID:       binding.AIHostID,
 			AIHostConfigID: binding.AIHostConfigID,
 			Role:           "primary",

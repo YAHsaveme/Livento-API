@@ -2,7 +2,7 @@
 # Livento API Gateway - NGINX
 # =============================================================================
 
-FROM nginx:1.30.4-alpine3.24@sha256:97d490c12ba55b4946b01546d1c3ed324e8d41ab1c9fcb2a616aa470620e5b46
+FROM nginx:1.31-alpine3.24@sha256:a3554c0d0b48177b1413c26e01f695334428020d9df01243fbae3e11cfd17417
 
 # Remove default configuration
 RUN rm /etc/nginx/conf.d/default.conf

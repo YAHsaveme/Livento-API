@@ -124,6 +124,26 @@ func TestPreviewCacheStaysBounded(t *testing.T) {
 	}
 }
 
+func TestPreviewForgetsWorkspacesThatStoppedRendering(t *testing.T) {
+	src, now := &fakePreviewSource{}, time.Unix(1000, 0)
+	u := newPreview(src, &now)
+	for i := 0; i < 50; i++ {
+		if _, err := u.Preview(context.Background(), "tenant-"+strings.Repeat("x", i+1), "v1", strings.Repeat("c", i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(u.hits) != 50 {
+		t.Fatalf("hits = %d, want 50 inside the window", len(u.hits))
+	}
+	now = now.Add(2 * time.Minute)
+	if _, err := u.Preview(context.Background(), "tenant-new", "v1", "Một câu khác."); err != nil {
+		t.Fatal(err)
+	}
+	if len(u.hits) != 1 {
+		t.Fatalf("hits = %d, want only the workspace that just rendered", len(u.hits))
+	}
+}
+
 func TestPreviewClientMapsRuntimeStatuses(t *testing.T) {
 	for status, want := range map[int]error{
 		http.StatusBadRequest:          domain.ErrTTSPreviewUnknown,

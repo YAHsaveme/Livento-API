@@ -78,9 +78,10 @@ type ttsVoicePreviewUsecase struct {
 	source domain.TTSVoicePreviewSource
 	now    func() time.Time
 
-	mu    sync.Mutex
-	cache map[string]ttsPreviewEntry
-	hits  map[string][]time.Time
+	mu      sync.Mutex
+	cache   map[string]ttsPreviewEntry
+	hits    map[string][]time.Time
+	sweptAt time.Time
 }
 
 // NewTTSVoicePreviewUsecase wraps the Runtime preview with validation, a per-workspace limit (6 renders a minute;
@@ -104,6 +105,20 @@ func validPreviewText(text string) bool {
 	return true
 }
 
+// sweepLocked forgets workspaces whose last render is older than the limit window (at most once a minute), so the
+// map stays as small as the number of workspaces that rendered in the last minute.
+func (u *ttsVoicePreviewUsecase) sweepLocked(now time.Time) {
+	if now.Sub(u.sweptAt) < time.Minute {
+		return
+	}
+	u.sweptAt = now
+	for tenant, times := range u.hits {
+		if len(times) == 0 || now.Sub(times[len(times)-1]) >= time.Minute {
+			delete(u.hits, tenant)
+		}
+	}
+}
+
 func (u *ttsVoicePreviewUsecase) Preview(ctx context.Context, tenantID, voiceID, text string) ([]byte, error) {
 	tenantID, voiceID, text = strings.TrimSpace(tenantID), strings.TrimSpace(voiceID), strings.TrimSpace(text)
 	if u == nil || u.source == nil {
@@ -119,6 +134,7 @@ func (u *ttsVoicePreviewUsecase) Preview(ctx context.Context, tenantID, voiceID,
 		u.mu.Unlock()
 		return e.wav, nil
 	}
+	u.sweepLocked(now)
 	recent := u.hits[tenantID][:0:0]
 	for _, t := range u.hits[tenantID] {
 		if now.Sub(t) < time.Minute {

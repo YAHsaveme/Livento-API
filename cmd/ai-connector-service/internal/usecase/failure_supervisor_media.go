@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -143,6 +144,9 @@ func (st *supervisorState) observeProvider(d detector, open bool, observedAt, no
 	st.fresh[d.key] = true
 }
 
+// ErrMediaHealthAbsent: stream-service has no media session for this generation (the session never joined media).
+var ErrMediaHealthAbsent = errors.New("media health absent")
+
 // HTTPStreamMediaHealthClient reads stream-service GET /internal/ai/sessions/{tenant}/{session}/media-health
 // with the same internal secret as the runtime callbacks.
 type HTTPStreamMediaHealthClient struct {
@@ -178,7 +182,7 @@ func (c *HTTPStreamMediaHealthClient) MediaHealth(ctx context.Context, id execut
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 	if resp.StatusCode == http.StatusNotFound {
-		return MediaHealth{}, fmt.Errorf("%w: media health absent", domain.ErrAIRuntimeUnavailable)
+		return MediaHealth{}, fmt.Errorf("%w: %w: media health absent", ErrMediaHealthAbsent, domain.ErrAIRuntimeUnavailable)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return MediaHealth{}, fmt.Errorf("%w: stream-service returned %d", domain.ErrAIRuntimeUnavailable, resp.StatusCode)

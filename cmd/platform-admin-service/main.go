@@ -40,6 +40,7 @@ type adminConfig struct {
 	AvatarEnabled                              bool // avatar administration, default off; own DSN, own restricted role
 	AvatarDSN                                  string
 	AvatarAssetHosts                           []string // exact lower-case hostnames allowed in thumbnail and image URLs
+	LemonSliceAPIKey, LemonSliceAPIBase        string   // optional: lets the avatar admin read an agent's name and image by agent id
 	CommandsDSN                                string
 	MaxGrantMinutes                            int
 	UsageURL, UsageSecret                      string
@@ -82,6 +83,11 @@ func loadConfig() adminConfig {
 		if host = strings.ToLower(strings.TrimSpace(host)); host != "" {
 			c.AvatarAssetHosts = append(c.AvatarAssetHosts, host)
 		}
+	}
+	c.LemonSliceAPIKey = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LEMONSLICE_API_KEY"))
+	c.LemonSliceAPIBase = strings.TrimRight(strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LEMONSLICE_API_BASE")), "/")
+	if c.LemonSliceAPIBase == "" {
+		c.LemonSliceAPIBase = "https://lemonslice.com/api"
 	}
 	c.MaxGrantMinutes = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES", defaultMaxGrantMin)
 	c.UsageURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_URL"))

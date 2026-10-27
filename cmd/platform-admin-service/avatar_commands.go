@@ -207,6 +207,8 @@ func (h *handler) avatarAPI(w http.ResponseWriter, r *http.Request, subject, rou
 		run = func() { h.listAvatars(w, r, repo) }
 	case rest == "" && r.Method == http.MethodPost:
 		run = func() { h.createAvatar(w, r, repo, subject) }
+	case rest == lemonSliceAgentAction && r.Method == http.MethodGet:
+		run = func() { h.lookupLemonSliceAgent(w, r) }
 	case rest != "" && action == "" && r.Method == http.MethodGet:
 		run = func() { h.getAvatar(w, r, repo, id) }
 	case rest != "" && action == "" && r.Method == http.MethodPut:

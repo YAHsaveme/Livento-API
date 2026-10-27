@@ -42,6 +42,8 @@ type adminConfig struct {
 	AvatarAssetHosts                           []string // exact lower-case hostnames allowed in thumbnail and image URLs
 	LemonSliceAPIKey, LemonSliceAPIBase        string   // optional: lets the avatar admin read an agent's name and image by agent id
 	CommandsDSN                                string
+	CredentialDSN                              string // optional: own restricted role; lets the operator change the login password (stored hash overrides the env hash)
+	StreamBaseURL, StreamSecret                string // optional: lets the admin list and force-end unfinished live sessions through stream-service
 	MaxGrantMinutes                            int
 	UsageURL, UsageSecret                      string
 	LoginEmail, LoginHash, LoginSubject        string                  // optional single operator login; empty LoginEmail = login route off
@@ -89,6 +91,9 @@ func loadConfig() adminConfig {
 	if c.LemonSliceAPIBase == "" {
 		c.LemonSliceAPIBase = "https://lemonslice.com/api"
 	}
+	c.CredentialDSN = os.Getenv("LIVENTO_PLATFORM_ADMIN_CREDENTIAL_DATABASE_URL")
+	c.StreamBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_STREAM_BASE_URL"))
+	c.StreamSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_STREAM_SECRET"))
 	c.MaxGrantMinutes = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES", defaultMaxGrantMin)
 	c.UsageURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_URL"))
 	c.UsageSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_SECRET"))
@@ -224,6 +229,21 @@ func (c adminConfig) validate() error {
 			return errors.New("credit grants need their own commands DSN, a usage-service URL, a secret of at least 16 characters and a per-grant cap of 1..10080 minutes")
 		}
 	}
+	if c.CredentialDSN != "" {
+		for _, other := range []string{c.ReadDSN, c.AuditDSN, c.SettingsDSN, c.CommandsDSN, c.AvatarDSN} {
+			if c.CredentialDSN == other {
+				return errors.New("the operator credential role needs its own DSN")
+			}
+		}
+		if c.LoginEmail == "" {
+			return errors.New("changing the operator password needs the operator login to be configured")
+		}
+	}
+	if c.StreamBaseURL != "" || c.StreamSecret != "" {
+		if _, err := normalizeOwnerBaseURL(c.StreamBaseURL, "stream-admin", c.Production); err != nil || len(c.StreamSecret) < 32 {
+			return errors.New("live session administration needs the stream-service origin and an internal secret of at least 32 characters")
+		}
+	}
 	if c.AvatarEnabled {
 		if c.AvatarDSN == "" || c.AvatarDSN == c.ReadDSN || c.AvatarDSN == c.AuditDSN || c.AvatarDSN == c.SettingsDSN || c.AvatarDSN == c.CommandsDSN || len(c.AvatarAssetHosts) == 0 {
 			return errors.New("avatar administration needs its own DSN and a non-empty asset host allowlist")
@@ -331,8 +351,25 @@ func initialize(ctx context.Context, c adminConfig) (*pgRepository, func(), erro
 		prev := closePools
 		closePools = func() { avatars.Close(); prev() }
 	}
+	if c.CredentialEnabled() {
+		credentials, err := openPool(ctx, c.CredentialDSN)
+		if err != nil {
+			closePools()
+			return nil, nil, err
+		}
+		if err := validateCredentialRole(ctx, credentials); err != nil {
+			credentials.Close()
+			closePools()
+			return nil, nil, err
+		}
+		repo.credentials = credentials
+		prev := closePools
+		closePools = func() { credentials.Close(); prev() }
+	}
 	return repo, closePools, nil
 }
+
+func (c adminConfig) CredentialEnabled() bool { return c.CredentialDSN != "" && c.LoginEmail != "" }
 
 // issueToken signs an operator token with a fresh jti. The token is usable
 // only after its session is registered (startSession); see session.go.

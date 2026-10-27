@@ -334,6 +334,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ar := avatarRouteOf(r.URL.Path, r.Method); ar != "" {
 		route = ar
 	}
+	if lr := liveSessionsRouteOf(r.URL.Path, r.Method); lr != "" {
+		route = lr
+	}
+	if r.URL.Path == passwordPath {
+		route = passwordRoute
+	}
 	if r.URL.Path == adminPrefix+"login" {
 		h.login(w, r)
 		return
@@ -388,6 +394,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == avatarsRoute || route == avatarCommandsRoute {
 		h.avatarAPI(w, r, subject, route)
+		return
+	}
+	if route == passwordRoute {
+		h.changePassword(w, r, subject)
+		return
+	}
+	if route == liveSessionsRoute || route == sessionCmdRoute {
+		h.liveSessionsAPI(w, r, subject, route)
 		return
 	}
 	// Reads are GET; contact reveal and owning-service commands use POST.
@@ -643,7 +657,15 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "PLATFORM_ADMIN_INVALID_QUERY")
 		return
 	}
-	hash := []byte(h.cfg.LoginHash)
+	hash, _, err := h.activeLoginHash(r.Context())
+	if err != nil {
+		if aerr := h.auditBounded(r.Context(), r, auditRecord{Route: "unknown", Outcome: "unavailable"}); aerr != nil {
+			writeError(w, 503, "PLATFORM_ADMIN_AUDIT_UNAVAILABLE")
+			return
+		}
+		writeError(w, 503, "PLATFORM_ADMIN_LOGIN_UNAVAILABLE")
+		return
+	}
 	emailOK := subtle.ConstantTimeCompare([]byte(strings.ToLower(strings.TrimSpace(body.Email))), []byte(h.cfg.LoginEmail)) == 1
 	if !emailOK {
 		hash = h.dummy

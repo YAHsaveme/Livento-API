@@ -290,6 +290,7 @@ func main() {
 	r.Route("/internal/ai", func(r chi.Router) {
 		aiWebhookHandler.RegisterRoutes(r)
 		aiRuntimeHandler.RegisterRoutes(r)
+		httpdelivery.NewInternalAdminSessionsHandler(streamUsecase, httpdelivery.NewPoolSessionLister(dbPool), runtimeWebhookSecret, logger).RegisterRoutes(r)
 	})
 
 	schedulerRunner := scheduler.NewRunner(streamUsecase, streamCfg, logger)

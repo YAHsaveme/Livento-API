@@ -1,4 +1,4 @@
-﻿name: Admin V2 Integration Self-Hosted Exact-Head Verification
+name: Admin V2 Integration Self-Hosted Exact-Head Verification
 
 on:
   push:

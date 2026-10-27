@@ -92,6 +92,17 @@ func (u *tenantUsecase) CreateWorkspace(ctx context.Context, userID string, req 
 	}
 
 	if err := u.repo.CreateTenantWithOwner(ctx, tenant, member); err != nil {
+		// The web client replays the same slug when it did not see the answer (or the user presses the button again). The
+		// first call already created the workspace for this user, so answer with it instead of a unique-violation 500.
+		if strings.Contains(err.Error(), "23505") {
+			if mine, listErr := u.repo.GetTenantsByUserID(ctx, userID); listErr == nil {
+				for _, existing := range mine {
+					if existing != nil && existing.Slug == req.Slug && existing.CreatedBy == userID {
+						return existing, nil
+					}
+				}
+			}
+		}
 		return nil, err
 	}
 

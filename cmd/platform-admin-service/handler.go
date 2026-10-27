@@ -72,6 +72,8 @@ type handler struct {
 	loginMin         time.Time
 	loginFail        int // failed + in-flight attempts in the current minute
 	dummy            []byte
+	dummyMu          sync.Mutex
+	dummies          map[int][]byte // dummy hashes per bcrypt cost, so an unknown email costs what the active hash costs
 	sessions         sessionStore
 	fx               *fxSource
 	fxTimeout        time.Duration
@@ -600,6 +602,29 @@ func newDummyHash(realHash string) []byte {
 	return h
 }
 
+// dummyFor returns a dummy hash with the same bcrypt cost as the hash a real login would be checked against
+// (a changed password may have a higher cost than the environment hash the startup dummy was made from).
+func (h *handler) dummyFor(active []byte) []byte {
+	cost, err := bcrypt.Cost(active)
+	if err != nil {
+		return h.dummy
+	}
+	h.dummyMu.Lock()
+	defer h.dummyMu.Unlock()
+	if d, ok := h.dummies[cost]; ok {
+		return d
+	}
+	d, err := bcrypt.GenerateFromPassword([]byte("livento-dummy-password"), cost)
+	if err != nil {
+		return h.dummy
+	}
+	if h.dummies == nil {
+		h.dummies = map[int][]byte{}
+	}
+	h.dummies[cost] = d
+	return d
+}
+
 const loginFailuresPerMinute = 10
 
 // loginAllowed atomically reserves one attempt slot (counting in-flight attempts) and caps attempts globally per minute (one operator account, so a
@@ -668,7 +693,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	emailOK := subtle.ConstantTimeCompare([]byte(strings.ToLower(strings.TrimSpace(body.Email))), []byte(h.cfg.LoginEmail)) == 1
 	if !emailOK {
-		hash = h.dummy
+		hash = h.dummyFor(hash)
 	}
 	if bcrypt.CompareHashAndPassword(hash, []byte(body.Password)) != nil || !emailOK {
 		if err := h.auditBounded(r.Context(), r, auditRecord{Route: "unknown", Outcome: "denied"}); err != nil {

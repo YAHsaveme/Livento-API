@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -141,6 +144,30 @@ func TestLiveSessionForceEndMapsStreamAnswers(t *testing.T) {
 	h, _, tok := liveHandler(t, stub)
 	if w := liveCall(h, "POST", path, tok, `{"reason":"đủ dài rồi"}`); w.Code != 503 {
 		t.Fatalf("garbled success must not look like success: %d", w.Code)
+	}
+}
+
+func TestLiveSessionStillRunningIsNotReportedAsEnded(t *testing.T) {
+	stub := newStreamStub(t, 409, `{"success":false,"error":{"code":"SESSION_STILL_RUNNING","message":"x"}}`)
+	h, _, tok := liveHandler(t, stub)
+	w := liveCall(h, "POST", liveSessionsPrefix+"/"+liveTenant+"/"+liveSession+"/force-end", tok, `{"reason":"đủ dài rồi"}`)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "LIVE_SESSION_STILL_RUNNING") || strings.Contains(w.Body.String(), "ALREADY_ENDED") {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestUnknownEmailCostsAsMuchAsTheActiveHash(t *testing.T) {
+	h, repo, _ := credHandler(t)
+	high, _ := bcrypt.GenerateFromPassword([]byte("x"), bcrypt.MinCost+2)
+	repo.hash, repo.version = string(high), 1
+	active, _, err := h.(*handler).activeLoginHash(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dummy := h.(*handler).dummyFor(active)
+	got, _ := bcrypt.Cost(dummy)
+	if want, _ := bcrypt.Cost(active); got != want {
+		t.Fatalf("dummy cost %d, active cost %d", got, want)
 	}
 }
 

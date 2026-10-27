@@ -137,6 +137,15 @@ func (h *handler) liveSessionsAPI(w http.ResponseWriter, r *http.Request, subjec
 	case status == 404:
 		writeError(w, 404, "LIVE_SESSION_NOT_FOUND")
 	case status == 409:
+		var env struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &env) == nil && env.Error.Code == "SESSION_STILL_RUNNING" {
+			writeError(w, 409, "LIVE_SESSION_STILL_RUNNING")
+			return
+		}
 		writeError(w, 409, "LIVE_SESSION_ALREADY_ENDED")
 	case status == 400:
 		writeError(w, 400, "LIVE_SESSION_INVALID")

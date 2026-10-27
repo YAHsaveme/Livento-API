@@ -10,7 +10,17 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
+	"github.com/livento/livento/cmd/stream-service/internal/usecase"
 )
+
+func TestAdminForceEndTellsARunningSessionFromAFinishedOne(t *testing.T) {
+	path := "/admin/sessions/" + adminTenant + "/" + adminSession + "/force-end"
+	run := adminCall(NewInternalAdminSessionsHandler(&stopRecorder{err: usecase.ErrEmergencyStopUseCommand}, fakeLister{}, "s3cret", nil), "POST", path, "s3cret", `{"reason":"x"}`)
+	done := adminCall(NewInternalAdminSessionsHandler(&stopRecorder{err: domain.ErrTerminalSession}, fakeLister{}, "s3cret", nil), "POST", path, "s3cret", `{"reason":"x"}`)
+	if !strings.Contains(run.Body.String(), "SESSION_STILL_RUNNING") || strings.Contains(done.Body.String(), "SESSION_STILL_RUNNING") {
+		t.Fatalf("%s | %s", run.Body.String(), done.Body.String())
+	}
+}
 
 type stopRecorder struct {
 	domain.StreamUsecase
@@ -106,6 +116,7 @@ func TestAdminForceEndMapsErrors(t *testing.T) {
 	}{
 		"missing":  {domain.ErrSessionNotFound, 404},
 		"terminal": {domain.ErrTerminalSession, 409},
+		"running":  {usecase.ErrEmergencyStopUseCommand, 409},
 		"other":    {errors.New("boom"), 500},
 	} {
 		h := NewInternalAdminSessionsHandler(&stopRecorder{err: c.err}, fakeLister{}, "s3cret", nil)

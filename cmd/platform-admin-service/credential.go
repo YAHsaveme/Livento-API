@@ -85,10 +85,19 @@ func validateCredentialRole(ctx context.Context, p interface {
  AND has_table_privilege(current_user,'public.platform_admin_login_credential','INSERT')
  AND has_table_privilege(current_user,'public.platform_admin_login_credential','UPDATE')
  AND NOT has_table_privilege(current_user,'public.platform_admin_login_credential','DELETE,TRUNCATE,REFERENCES,TRIGGER')
+ AND NOT EXISTS (SELECT 1 FROM pg_roles x WHERE x.oid<>r.oid
+  AND x.rolname<>'platform_admin_credentials_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)
+  AND pg_has_role(current_user,x.oid,'MEMBER'))
  AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
   WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%'
-   AND c.relkind IN ('r','v','m','p','f') AND NOT (n.nspname='public' AND c.relname='platform_admin_login_credential')
-   AND has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE')) FROM r`).Scan(&safe)
+   AND c.relkind IN ('r','v','m','p','f','S') AND (
+    c.relowner=r.oid
+    OR (c.relkind<>'S' AND has_table_privilege(current_user,c.oid,'DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+    OR (c.relkind<>'S' AND NOT (n.nspname='public' AND c.relname='platform_admin_login_credential') AND has_any_column_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE'))
+    OR (c.relkind='S' AND has_sequence_privilege(current_user,c.oid,'USAGE,SELECT,UPDATE'))))
+ AND NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
+  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%'
+   AND (f.proowner=r.oid OR (f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE')))) FROM r`).Scan(&safe)
 	if err != nil || !safe {
 		return errors.New("unsafe operator credential role")
 	}

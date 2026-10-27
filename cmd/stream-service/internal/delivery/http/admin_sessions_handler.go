@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
+	"github.com/livento/livento/cmd/stream-service/internal/usecase"
 	"github.com/livento/livento/pkg/response"
 )
 
@@ -136,6 +137,9 @@ func (h *InternalAdminSessionsHandler) ForceEnd(w http.ResponseWriter, r *http.R
 		switch {
 		case errors.Is(err, domain.ErrSessionNotFound):
 			response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "session not found")
+		case errors.Is(err, usecase.ErrEmergencyStopUseCommand):
+			// A live stream whose execution is still alive is not stuck; only its merchant's audited end command may stop it.
+			response.Error(w, r, http.StatusConflict, "SESSION_STILL_RUNNING", "session is still running")
 		case errors.Is(err, domain.ErrTerminalSession), errors.Is(err, domain.ErrInvalidStatusTransition):
 			response.Error(w, r, http.StatusConflict, "INVALID_TRANSITION", "session already finished")
 		case errors.Is(err, domain.ErrValidation):

@@ -299,6 +299,30 @@ func TestCreateWorkspaceCreatesTenantAndOwnerMembership(t *testing.T) {
 	}
 }
 
+func TestCreateWorkspaceReplayReturnsTheWorkspaceAlreadyCreatedByTheSameUser(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakeTenantRepo()
+	uc := NewTenantUsecase(repo)
+	req := &domain.CreateWorkspaceRequest{Name: "Studio", Slug: "studio-a1b2c3"}
+	first, err := uc.CreateWorkspace(ctx, "owner-1", req)
+	if err != nil {
+		t.Fatalf("first CreateWorkspace() error = %v", err)
+	}
+
+	// The database refuses the replayed slug (SQLSTATE 23505): the same user gets the workspace back.
+	repo.createTenantErr = errors.New(`ERROR: duplicate key value violates unique constraint "tenants_slug_key" (SQLSTATE 23505)`)
+	again, err := uc.CreateWorkspace(ctx, "owner-1", req)
+	if err != nil || again == nil || again.ID != first.ID {
+		t.Fatalf("replay CreateWorkspace() = %#v, %v; want the first workspace %s", again, err, first.ID)
+	}
+
+	// Another user must never receive a workspace they do not own just because the slug collides.
+	other, err := uc.CreateWorkspace(ctx, "owner-2", req)
+	if other != nil || err == nil {
+		t.Fatalf("other user CreateWorkspace() = %#v, %v; want the duplicate error", other, err)
+	}
+}
+
 func TestCreateWorkspaceReturnsRepositoryErrors(t *testing.T) {
 	createErr := errors.New("create failed")
 	repo := newFakeTenantRepo()

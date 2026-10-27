@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"fmt"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/executioncontract"
 	"sync"
@@ -117,6 +118,46 @@ func TestCleanupUnknownBackoffRetainsPendingGaugeAndLaterRecovery(t *testing.T) 
 	}
 	if len(writes.ids) != 1 || r.sup.Health().CleanupPending != 0 {
 		t.Fatal("recovery lost")
+	}
+}
+
+type absentCleanupMedia struct{ calls int }
+
+func (m *absentCleanupMedia) MediaHealth(context.Context, executioncontract.Identity) (MediaHealth, error) {
+	m.calls++
+	return MediaHealth{}, fmt.Errorf("%w: %w: media health absent", ErrMediaHealthAbsent, domain.ErrAIRuntimeUnavailable)
+}
+
+// A session that never joined media (stream-service answers 404) and whose cleanup already ended has nothing left to mirror:
+// the retry must stop instead of staying "stuck" forever. An unfinished cleanup keeps the cautious unknown/backoff behavior.
+func TestCleanupMirrorStopsWhenMediaIsAbsentAndCleanupAlreadyEnded(t *testing.T) {
+	for _, tc := range []struct {
+		status      executioncontract.CleanupStatus
+		wantPending int64
+	}{
+		{executioncontract.CleanupSucceeded, 0},
+		{executioncontract.CleanupFailed, 0},
+		{executioncontract.CleanupPending, 1},
+		{executioncontract.CleanupRetrying, 1},
+	} {
+		r := newSupRig(t)
+		session := r.sessions.sessions[supStream]
+		session.Status = domain.AIRuntimeSessionStatusFailed
+		record := executioncontract.BuildSupervisorTerminal(executioncontract.SupervisorFault{Identity: r.id, Class: executioncontract.FailureRuntimeLost, DetectedAt: r.clock.now()})
+		record.Cleanup.Status = tc.status
+		r.terminals.records[tkey(supTenant, supStream, supGen)] = &domain.StoredTerminal{TerminalRecord: record}
+		media := &absentCleanupMedia{}
+		writes := &cleanupWrites{}
+		r.deps.CleanupSessions = &cleanupPage{session: session}
+		r.deps.CleanupTerminals = writes
+		r.deps.Media = media
+		r.build()
+		if err := r.sup.scanCleanup(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.sup.Health().CleanupPending; got != tc.wantPending || len(writes.ids) != 0 {
+			t.Fatalf("cleanup %s: pending=%d (want %d) writes=%d", tc.status, got, tc.wantPending, len(writes.ids))
+		}
 	}
 }
 

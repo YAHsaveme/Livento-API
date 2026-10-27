@@ -132,6 +132,13 @@ func (s *FailureSupervisor) mirrorCleanup(ctx context.Context, session *domain.A
 		return
 	}
 	health, err := s.deps.Media.MediaHealth(ctx, id)
+	if errors.Is(err, ErrMediaHealthAbsent) &&
+		(terminal.Cleanup.Status == executioncontract.CleanupSucceeded || terminal.Cleanup.Status == executioncontract.CleanupFailed) {
+		// The session never joined media, so there is no media teardown to mirror and its cleanup already ended: retrying
+		// would only repeat the same 404 and keep a "stuck" error alive forever. Nothing is written or downgraded.
+		s.cleanupRetry.Delete(key)
+		return
+	}
 	if err != nil || health.Cleanup == nil {
 		retryLater("cleanup_unknown")
 		return

@@ -44,7 +44,7 @@ type adminConfig struct {
 	CommandsDSN                                string
 	CredentialDSN                              string // optional: own restricted role; lets the operator change the login password (stored hash overrides the env hash)
 	StreamBaseURL, StreamSecret                string // optional: lets the admin list and force-end unfinished live sessions through stream-service
-	MaxGrantMinutes                           int
+	MaxGrantMinutes                            int
 	UsageURL, UsageSecret                      string
 	LoginEmail, LoginHash, LoginSubject        string                  // optional single operator login; empty LoginEmail = login route off
 	ContactSubjects                            map[string]bool         // operators granted contacts:read; empty = deny contact routes

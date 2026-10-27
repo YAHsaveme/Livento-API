@@ -66,6 +66,8 @@ type avatarView struct {
 	MinPlanCode      *string   `json:"min_plan_code"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+	// OwnerTenantID is set for a private avatar (visible only to that workspace); nil for a platform avatar.
+	OwnerTenantID *string `json:"owner_tenant_id"`
 }
 
 type avatarHistoryEntry struct {
@@ -101,7 +103,9 @@ type avatarFields struct {
 type avatarCreateInput struct {
 	Slug string `json:"slug"`
 	avatarFields
-	Reason string `json:"reason"`
+	// OwnerTenantID makes the new avatar private to one workspace; omitted or empty = a platform avatar. Never editable later.
+	OwnerTenantID *string `json:"owner_tenant_id"`
+	Reason        string  `json:"reason"`
 }
 
 type avatarUpdateInput struct {
@@ -128,6 +132,7 @@ type avatarWrite struct {
 	ID          string
 	Slug        string
 	Fields      avatarFields
+	Owner       *string // create only: canonical lower-case workspace id of a private avatar
 	Status      string
 	Expected    time.Time
 }
@@ -283,16 +288,35 @@ func (h *handler) createAvatar(w http.ResponseWriter, r *http.Request, repo avat
 	if !validReason(in.Reason) {
 		fields["reason"] = "AVATAR_REASON_INVALID"
 	}
+	owner, ownerOK := normalizeAvatarOwner(in.OwnerTenantID)
+	if !ownerOK {
+		fields["owner_tenant_id"] = "AVATAR_OWNER_INVALID"
+	}
 	if len(fields) > 0 {
 		writeAvatarError(w, &avatarErr{Status: 400, Code: "AVATAR_INVALID", Fields: fields})
 		return
 	}
-	h.finishAvatarWrite(w, r, repo, avatarWrite{Op: "create", Operator: subject, Key: key, Reason: in.Reason, Slug: in.Slug, Fields: in.avatarFields},
+	h.finishAvatarWrite(w, r, repo, avatarWrite{Op: "create", Operator: subject, Key: key, Reason: in.Reason, Slug: in.Slug, Fields: in.avatarFields, Owner: owner},
 		struct {
 			Slug string `json:"slug"`
 			avatarFields
-			Reason string `json:"reason"`
-		}{in.Slug, in.avatarFields, in.Reason})
+			Owner  *string `json:"owner_tenant_id"`
+			Reason string  `json:"reason"`
+		}{in.Slug, in.avatarFields, owner, in.Reason})
+}
+
+// normalizeAvatarOwner returns the canonical lower-case workspace id, nil for "no owner" (omitted or blank), and false for
+// anything that is not a UUID.
+func normalizeAvatarOwner(raw *string) (*string, bool) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil, true
+	}
+	id, ok := canonicalUUID(strings.TrimSpace(*raw))
+	if !ok {
+		return nil, false
+	}
+	lower := strings.ToLower(id)
+	return &lower, true
 }
 
 func (h *handler) updateAvatar(w http.ResponseWriter, r *http.Request, repo avatarRepository, subject, rawID string) {

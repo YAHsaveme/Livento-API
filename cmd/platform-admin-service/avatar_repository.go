@@ -17,16 +17,16 @@ import (
 const avatarCatalogLockKey int64 = 0x4156415441524c4b // "AVATARLK"
 
 var (
-	avatarInsertColumns = []string{"slug", "display_name", "gender", "language", "thumbnail_url", "kind", "provider_ref", "suggested_voice_id", "sample_line", "tier", "status", "sort_order", "min_plan_code"}
+	avatarInsertColumns = []string{"slug", "display_name", "gender", "language", "thumbnail_url", "kind", "provider_ref", "suggested_voice_id", "sample_line", "tier", "status", "sort_order", "min_plan_code", "owner_tenant_id"}
 	avatarUpdateColumns = []string{"display_name", "gender", "language", "thumbnail_url", "kind", "provider_ref", "suggested_voice_id", "sample_line", "tier", "status", "sort_order", "min_plan_code"}
 )
 
-const avatarSelect = `id::text, slug, display_name, gender, language, thumbnail_url, kind, provider_ref, suggested_voice_id, sample_line, tier, status, sort_order, min_plan_code, created_at, updated_at`
+const avatarSelect = `id::text, slug, display_name, gender, language, thumbnail_url, kind, provider_ref, suggested_voice_id, sample_line, tier, status, sort_order, min_plan_code, created_at, updated_at, owner_tenant_id::text`
 
 func scanAvatar(row pgx.Row) (avatarView, error) {
 	var a avatarView
 	err := row.Scan(&a.ID, &a.Slug, &a.DisplayName, &a.Gender, &a.Language, &a.ThumbnailURL, &a.Kind, &a.ProviderRef, &a.SuggestedVoiceID,
-		&a.SampleLine, &a.Tier, &a.Status, &a.SortOrder, &a.MinPlanCode, &a.CreatedAt, &a.UpdatedAt)
+		&a.SampleLine, &a.Tier, &a.Status, &a.SortOrder, &a.MinPlanCode, &a.CreatedAt, &a.UpdatedAt, &a.OwnerTenantID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, &avatarErr{Status: 404, Code: "AVATAR_NOT_FOUND"}
 	}
@@ -45,7 +45,7 @@ func (p *pgRepository) ListAvatars(ctx context.Context, statuses []string) ([]av
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `SELECT `+avatarSelect+` FROM avatar_catalog WHERE owner_tenant_id IS NULL AND status = ANY($1::text[]) ORDER BY sort_order, slug LIMIT 500`, statuses)
+	rows, err := pool.Query(ctx, `SELECT `+avatarSelect+` FROM avatar_catalog WHERE status = ANY($1::text[]) ORDER BY (owner_tenant_id IS NOT NULL), sort_order, slug LIMIT 500`, statuses)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func (p *pgRepository) GetAvatar(ctx context.Context, id string) (avatarDetail, 
 	if err != nil {
 		return avatarDetail{}, err
 	}
-	a, err := scanAvatar(pool.QueryRow(ctx, `SELECT `+avatarSelect+` FROM avatar_catalog WHERE id = $1::uuid AND owner_tenant_id IS NULL`, id))
+	a, err := scanAvatar(pool.QueryRow(ctx, `SELECT `+avatarSelect+` FROM avatar_catalog WHERE id = $1::uuid`, id))
 	if err != nil {
 		return avatarDetail{}, err
 	}
@@ -198,6 +198,8 @@ func mapAvatarDBError(err error) error {
 			return &avatarErr{Status: 409, Code: "AVATAR_LAST_ACTIVE"}
 		case pg.Code == "AV004":
 			return &avatarErr{Status: 409, Code: "AVATAR_READ_COMMITTED_REQUIRED"}
+		case pg.Code == "23503" && pg.ConstraintName == "avatar_catalog_owner_tenant_id_fkey":
+			return &avatarErr{Status: 400, Code: "AVATAR_OWNER_UNKNOWN", Fields: map[string]string{"owner_tenant_id": "AVATAR_OWNER_UNKNOWN"}}
 		case pg.Code == "23505" && pg.ConstraintName == "avatar_catalog_slug_key":
 			return &avatarErr{Status: 409, Code: "AVATAR_SLUG_TAKEN", Fields: map[string]string{"slug": "AVATAR_SLUG_TAKEN"}}
 		case pg.Code == "23505" && pg.ConstraintName == "avatar_catalog_history_key_unique":
@@ -228,13 +230,13 @@ func (p *pgRepository) createAvatarTx(ctx context.Context, tx pgx.Tx, w avatarWr
 	f := w.Fields
 	// A new avatar is always hidden: it becomes visible only through the status command, after it is checked.
 	return scanAvatar(tx.QueryRow(ctx, `INSERT INTO avatar_catalog (`+strings.Join(avatarInsertColumns, ", ")+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'hidden', $11, $12) RETURNING `+avatarSelect,
-		w.Slug, f.DisplayName, f.Gender, f.Language, f.ThumbnailURL, f.Kind, f.ProviderRef, f.SuggestedVoiceID, f.SampleLine, f.Tier, f.SortOrder, f.MinPlanCode))
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'hidden', $11, $12, $13::uuid) RETURNING `+avatarSelect,
+		w.Slug, f.DisplayName, f.Gender, f.Language, f.ThumbnailURL, f.Kind, f.ProviderRef, f.SuggestedVoiceID, f.SampleLine, f.Tier, f.SortOrder, f.MinPlanCode, w.Owner))
 }
 
 // loadForChange reads the platform avatar and refuses a stale expected_updated_at.
 func loadForChange(ctx context.Context, tx pgx.Tx, id string, expected time.Time) (avatarView, error) {
-	cur, err := scanAvatar(tx.QueryRow(ctx, `SELECT `+avatarSelect+` FROM avatar_catalog WHERE id = $1::uuid AND owner_tenant_id IS NULL FOR UPDATE`, id))
+	cur, err := scanAvatar(tx.QueryRow(ctx, `SELECT `+avatarSelect+` FROM avatar_catalog WHERE id = $1::uuid FOR UPDATE`, id))
 	if err != nil {
 		return cur, err
 	}
@@ -261,7 +263,7 @@ func (p *pgRepository) updateAvatarTx(ctx context.Context, tx pgx.Tx, w avatarWr
 	}
 	next, err := scanAvatar(tx.QueryRow(ctx, `UPDATE avatar_catalog SET display_name = $2, gender = $3, language = $4, thumbnail_url = $5, kind = $6, provider_ref = $7,
 		suggested_voice_id = $8, sample_line = $9, tier = $10, sort_order = $11, min_plan_code = $12
-		WHERE id = $1::uuid AND owner_tenant_id IS NULL AND updated_at = $13 RETURNING `+avatarSelect,
+		WHERE id = $1::uuid AND updated_at = $13 RETURNING `+avatarSelect,
 		w.ID, f.DisplayName, f.Gender, f.Language, f.ThumbnailURL, f.Kind, f.ProviderRef, f.SuggestedVoiceID, f.SampleLine, f.Tier, f.SortOrder, f.MinPlanCode, w.Expected))
 	var ae *avatarErr
 	if errors.As(err, &ae) && ae.Code == "AVATAR_NOT_FOUND" {
@@ -281,7 +283,7 @@ func (p *pgRepository) statusAvatarTx(ctx context.Context, tx pgx.Tx, w avatarWr
 	if w.Status == "active" && (cur.ThumbnailURL == nil || strings.TrimSpace(cur.SampleLine) == "") {
 		return nil, avatarView{}, &avatarErr{Status: 400, Code: "AVATAR_INVALID", Fields: map[string]string{"thumbnail_url": "AVATAR_THUMBNAIL_REQUIRED_TO_ACTIVATE"}}
 	}
-	if cur.Status == "active" {
+	if cur.Status == "active" && cur.OwnerTenantID == nil {
 		// Never remove the last active platform avatar (the advisory lock makes this count and the update one step).
 		var others int
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM avatar_catalog WHERE status = 'active' AND owner_tenant_id IS NULL AND id <> $1::uuid`, w.ID).Scan(&others); err != nil {
@@ -291,7 +293,7 @@ func (p *pgRepository) statusAvatarTx(ctx context.Context, tx pgx.Tx, w avatarWr
 			return nil, avatarView{}, &avatarErr{Status: 409, Code: "AVATAR_LAST_ACTIVE"}
 		}
 	}
-	next, err := scanAvatar(tx.QueryRow(ctx, `UPDATE avatar_catalog SET status = $2 WHERE id = $1::uuid AND owner_tenant_id IS NULL RETURNING `+avatarSelect, w.ID, w.Status))
+	next, err := scanAvatar(tx.QueryRow(ctx, `UPDATE avatar_catalog SET status = $2 WHERE id = $1::uuid RETURNING `+avatarSelect, w.ID, w.Status))
 	return &cur, next, err
 }
 

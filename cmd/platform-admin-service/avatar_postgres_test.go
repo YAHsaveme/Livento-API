@@ -59,6 +59,10 @@ func newAvatarEnv(t *testing.T) *avatarEnv {
 	}
 	e := &avatarEnv{t: t, admin: admin}
 	t.Cleanup(admin.Close)
+	// Earlier suites replay migration 000082 (re-runnable by design), which resets the row policies to platform-only: re-apply
+	// 000091 on top so every test sees the state the full migration chain ends in.
+	e.exec(a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.up.sql"))
+	e.exec(a2MigrationSQL(t, "000091_admin_private_avatars.up.sql"))
 	if err := admin.QueryRow(ctx, `SELECT 'platform_admin_avatars_' || left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)`).Scan(&e.group); err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +317,6 @@ func TestAvatarRoleCannotDeleteTruncateOrTouchProtectedColumns(t *testing.T) {
 	}
 	cols := `(slug, display_name, gender, language, kind, provider_ref, sample_line, tier, status`
 	vals := `, 'x', 'male', 'vi', 'lemonslice_agent', 'agent_0123456789abcdef', 's', 'standard', 'hidden'`
-	denied("owner_tenant_id on insert", `INSERT INTO avatar_catalog `+cols+`, owner_tenant_id) VALUES ('`+newSlug()+`'`+vals+`, $1)`, tenant)
 	denied("id on insert", `INSERT INTO avatar_catalog `+cols+`, id) VALUES ('`+newSlug()+`'`+vals+`, $1)`, uuid.NewString())
 	denied("slug update", `UPDATE avatar_catalog SET slug = 'zzz-other' WHERE id = $1`, a.ID)
 	denied("owner update", `UPDATE avatar_catalog SET owner_tenant_id = $2 WHERE id = $1`, a.ID, tenant)
@@ -350,35 +353,46 @@ func TestAvatarRoleCannotDeleteTruncateOrTouchProtectedColumns(t *testing.T) {
 	if e.count(`SELECT count(*) FROM avatar_catalog WHERE id = $1::uuid`, a.ID) != 1 {
 		t.Fatal("the avatar survived")
 	}
-	// Tenant isolation: a private avatar is invisible and untouchable here, and still goes with its tenant (workspace erasure).
-	private := uuid.NewString()
-	e.exec(`INSERT INTO avatar_catalog (id, slug, display_name, gender, language, kind, provider_ref, sample_line, tier, status, owner_tenant_id)
-		VALUES ($1, $2, 'P', 'male', 'vi', 'lemonslice_agent', 'agent_fedcba9876543210', 's', 'standard', 'active', $3)`, private, newSlug(), tenant)
-	var visible int
-	if err := e.login.QueryRow(ctx, `SELECT count(*) FROM avatar_catalog WHERE id = $1::uuid`, private).Scan(&visible); err != nil || visible != 0 {
-		t.Fatalf("the restricted role must not see a private avatar: visible=%d err=%v", visible, err)
+	// Private avatars (migration 000091): the administrator role creates one for a workspace, sees and manages it, and it
+	// still goes with its tenant (workspace erasure). Owner and slug stay immutable (denied above and by the trigger).
+	res, err := e.apply(avatarWrite{Op: "create", Slug: newSlug(), Fields: goodFields(), Owner: &tenant})
+	if err != nil || res.Status != 201 {
+		t.Fatalf("a private avatar can be created: %v %d", err, res.Status)
 	}
-	if tag, err := e.login.Exec(ctx, `UPDATE avatar_catalog SET status = 'hidden' WHERE id = $1::uuid`, private); err != nil || tag.RowsAffected() != 0 {
-		t.Fatalf("the restricted role must not update a private avatar: rows=%d err=%v", tag.RowsAffected(), err)
+	private := e.avatarOf(res)
+	if private.OwnerTenantID == nil || *private.OwnerTenantID != tenant || private.Status != "hidden" {
+		t.Fatalf("a private avatar is born hidden and carries its owner: %+v", private)
 	}
-	if _, err := e.repo.GetAvatar(ctx, private); avatarCode(err) != "AVATAR_NOT_FOUND" {
-		t.Fatalf("%v", err)
+	if got := e.current(private.ID); got.OwnerTenantID == nil || *got.OwnerTenantID != tenant {
+		t.Fatalf("the owner is readable: %+v", got)
 	}
-	all, _ := e.repo.ListAvatars(ctx, []string{"active", "hidden", "retired"})
+	all, err := e.repo.ListAvatars(ctx, []string{"active", "hidden", "retired"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := false
 	for _, x := range all {
-		if x.ID == private {
-			t.Fatal("a private avatar is not listed")
-		}
+		listed = listed || x.ID == private.ID
 	}
-	if _, err := e.apply(avatarWrite{Op: "status", ID: private, Status: "hidden", Expected: time.Now()}); avatarCode(err) != "AVATAR_NOT_FOUND" {
-		t.Fatalf("%v", err)
+	if !listed {
+		t.Fatal("a private avatar is listed for the administrator")
+	}
+	activated, err := e.setStatus(private, "active")
+	if err != nil || activated.Status != "active" {
+		t.Fatalf("a private avatar can be activated: %v", err)
+	}
+	if _, err := e.setStatus(activated, "hidden"); err != nil {
+		t.Fatalf("a private avatar can be hidden: %v", err)
+	}
+	unknown := uuid.NewString()
+	if _, err := e.apply(avatarWrite{Op: "create", Slug: newSlug(), Fields: goodFields(), Owner: &unknown}); avatarCode(err) != "AVATAR_OWNER_UNKNOWN" {
+		t.Fatalf("an unknown workspace is refused with its own code: %v", err)
 	}
 	e.exec(`DELETE FROM tenants WHERE id = $1`, tenant)
-	if e.count(`SELECT count(*) FROM avatar_catalog WHERE id = $1::uuid`, private) != 0 {
+	if e.count(`SELECT count(*) FROM avatar_catalog WHERE id = $1::uuid`, private.ID) != 0 {
 		t.Fatal("tenant deletion cascades to its private avatar")
 	}
 }
-
 func TestAvatarLastActiveTriggerGuardsDirectAndMultiRowStatusUpdates(t *testing.T) {
 	e := newAvatarEnv(t)
 	ctx := context.Background()
@@ -821,6 +835,40 @@ func TestAvatarAuditRouteCheckIsTheLastMigrationPlusTwoAndRoundTrips(t *testing.
 	}
 }
 
+// 000091 is additive and reversible: down puts the administrator role back on platform rows only, up widens it again. Run
+// inside a transaction that is never committed.
+func TestPrivateAvatarMigrationRoundTripsInsideARolledBackTransaction(t *testing.T) {
+	e := newAvatarEnv(t)
+	ctx := context.Background()
+	tx, err := e.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	probe := func() (insertOwner bool, selectQual string) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `SELECT has_column_privilege($1, 'public.avatar_catalog', 'owner_tenant_id', 'INSERT'),
+			(SELECT qual FROM pg_policies WHERE tablename = 'avatar_catalog' AND policyname = 'avatar_catalog_platform_admin_select')`, e.group).Scan(&insertOwner, &selectQual); err != nil {
+			t.Fatal(err)
+		}
+		return insertOwner, selectQual
+	}
+	if owner, qual := probe(); !owner || qual != "true" {
+		t.Fatalf("after up: owner insert=%v select policy=%q", owner, qual)
+	}
+	if _, err := tx.Exec(ctx, a2MigrationSQL(t, "000091_admin_private_avatars.down.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if owner, qual := probe(); owner || qual != "(owner_tenant_id IS NULL)" {
+		t.Fatalf("after down: owner insert=%v select policy=%q", owner, qual)
+	}
+	if _, err := tx.Exec(ctx, a2MigrationSQL(t, "000091_admin_private_avatars.up.sql")); err != nil {
+		t.Fatal(err)
+	}
+	if owner, qual := probe(); !owner || qual != "true" {
+		t.Fatalf("after up again: owner insert=%v select policy=%q", owner, qual)
+	}
+}
 func TestAvatarDownMigrationPreservesEvidenceAndReplays(t *testing.T) {
 	raw := avatarTestURL(t, "LIVENTO_AVATAR_TEST_MIGRATION_DATABASE_URL")
 	ctx := context.Background()
@@ -829,7 +877,9 @@ func TestAvatarDownMigrationPreservesEvidenceAndReplays(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	down, up := a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.down.sql"), a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.up.sql")
+	// Rolling back 000082 really means rolling back 000091 first (it added a grant 000082 knows nothing about).
+	down := a2MigrationSQL(t, "000091_admin_private_avatars.down.sql") + "\n" + a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.down.sql")
+	up := a2MigrationSQL(t, "000082_platform_admin_avatar_catalog.up.sql") + "\n" + a2MigrationSQL(t, "000091_admin_private_avatars.up.sql")
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -935,7 +985,8 @@ func TestAvatarRoleValidationRejectsExtraPrivileges(t *testing.T) {
 	for _, tc := range []struct{ name, grant, revoke string }{
 		{"delete", `GRANT DELETE ON avatar_catalog TO %s`, `REVOKE DELETE ON avatar_catalog FROM %s`},
 		{"truncate", `GRANT TRUNCATE ON avatar_catalog TO %s`, `REVOKE TRUNCATE ON avatar_catalog FROM %s`},
-		{"owner column insert", `GRANT INSERT (owner_tenant_id) ON avatar_catalog TO %s`, `REVOKE INSERT (owner_tenant_id) ON avatar_catalog FROM %s`},
+		{"id column insert", `GRANT INSERT (id) ON avatar_catalog TO %s`, `REVOKE INSERT (id) ON avatar_catalog FROM %s`},
+		{"owner column update", `GRANT UPDATE (owner_tenant_id) ON avatar_catalog TO %s`, `REVOKE UPDATE (owner_tenant_id) ON avatar_catalog FROM %s`},
 		{"id column update", `GRANT UPDATE (id) ON avatar_catalog TO %s`, `REVOKE UPDATE (id) ON avatar_catalog FROM %s`},
 		{"slug column update", `GRANT UPDATE (slug) ON avatar_catalog TO %s`, `REVOKE UPDATE (slug) ON avatar_catalog FROM %s`},
 		{"table-wide update", `GRANT UPDATE ON avatar_catalog TO %s`, `REVOKE UPDATE ON avatar_catalog FROM %s`},

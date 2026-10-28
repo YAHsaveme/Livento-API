@@ -44,6 +44,7 @@ type adminConfig struct {
 	CommandsDSN                                string
 	CredentialDSN                              string // optional: own restricted role; lets the operator change the login password (stored hash overrides the env hash)
 	StreamBaseURL, StreamSecret                string // optional: lets the admin list and force-end unfinished live sessions through stream-service
+	RuntimeBaseURL, TTSAdminSecret             string // optional: lets the admin change the self-host TTS (GPU) address held by the Runtime
 	MaxGrantMinutes                            int
 	UsageURL, UsageSecret                      string
 	LoginEmail, LoginHash, LoginSubject        string                  // optional single operator login; empty LoginEmail = login route off
@@ -94,6 +95,8 @@ func loadConfig() adminConfig {
 	c.CredentialDSN = os.Getenv("LIVENTO_PLATFORM_ADMIN_CREDENTIAL_DATABASE_URL")
 	c.StreamBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_STREAM_BASE_URL"))
 	c.StreamSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_STREAM_SECRET"))
+	c.RuntimeBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_RUNTIME_BASE_URL"))
+	c.TTSAdminSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_TTS_ADMIN_SECRET"))
 	c.MaxGrantMinutes = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES", defaultMaxGrantMin)
 	c.UsageURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_URL"))
 	c.UsageSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_SECRET"))
@@ -242,6 +245,11 @@ func (c adminConfig) validate() error {
 	if c.StreamBaseURL != "" || c.StreamSecret != "" {
 		if _, err := normalizeOwnerBaseURL(c.StreamBaseURL, "stream-admin", c.Production); err != nil || len(c.StreamSecret) < 32 {
 			return errors.New("live session administration needs the stream-service origin and an internal secret of at least 32 characters")
+		}
+	}
+	if c.RuntimeBaseURL != "" || c.TTSAdminSecret != "" {
+		if _, err := normalizeOwnerBaseURL(c.RuntimeBaseURL, "runtime-tts-admin", c.Production); err != nil || len(c.TTSAdminSecret) < 32 {
+			return errors.New("TTS address administration needs the Runtime origin and a TTS admin secret of at least 32 characters")
 		}
 	}
 	if c.AvatarEnabled {

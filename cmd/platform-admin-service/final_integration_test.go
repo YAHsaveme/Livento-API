@@ -139,8 +139,8 @@ func TestV2AuditMigrationsRetainMainRoutes(t *testing.T) {
 			}
 		}
 	}
-	// 14 through migration 74, the 75 pair (operations-communications) and the 78, 81 and 82 pairs (revenue-orders, costs-sessions, avatars) and the 92 pair (live-sessions, session-commands, password-commands).
-	if checked != 24 {
-		t.Fatalf("expected 24 combined audit allowlists, checked %d", checked)
+	// 14 through migration 74, the 75 pair (operations-communications) and the 78, 81 and 82 pairs (revenue-orders, costs-sessions, avatars) and the 92 pair (live-sessions, session-commands, password-commands) and the 93 pair (tts-endpoint, tts-commands).
+	if checked != 26 {
+		t.Fatalf("expected 26 combined audit allowlists, checked %d", checked)
 	}
 }

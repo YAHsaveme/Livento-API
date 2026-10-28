@@ -19,6 +19,8 @@ func normalizeOwnerBaseURL(raw, owner string, production bool) (string, error) {
 		canonical = "http://customer-service:8012"
 	case "stream-admin":
 		canonical = "http://stream-service:8004"
+	case "runtime-tts-admin":
+		canonical = "http://10.10.0.2:8800"
 	case "customer-state":
 		canonical = "http://auth-service:8001"
 	default:

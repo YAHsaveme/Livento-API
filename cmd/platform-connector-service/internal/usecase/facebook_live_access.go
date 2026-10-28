@@ -22,6 +22,7 @@ type FacebookLiveAccessPolicy struct {
 	requiredPermissions  []string
 	developmentAllowlist []FacebookDevelopmentAsset
 	configurationError   string
+	appRoles             bool // DEVELOPMENT_APP_ROLES: no allowlist, Meta app roles gate who can connect a Page
 }
 
 type FacebookLiveAccessPolicyConfig struct {
@@ -74,9 +75,12 @@ func NewFacebookLiveAccessPolicy(cfg FacebookLiveAccessPolicyConfig) FacebookLiv
 		p.mode = domain.FacebookCommentAccessModeProduction
 	case "DEVELOPMENT_TEST", "DEVELOPMENT", "TEST":
 		p.mode = domain.FacebookCommentAccessModeDevelopmentTest
+	case "DEVELOPMENT_APP_ROLES":
+		p.mode = domain.FacebookCommentAccessModeDevelopmentTest
+		p.appRoles = true
 	default:
 		p.mode = domain.FacebookCommentAccessModeProduction
-		p.configurationError = firstFacebookConfigurationError(p.configurationError, "FACEBOOK_LIVE_ACCESS_MODE must be DEVELOPMENT_TEST or PRODUCTION")
+		p.configurationError = firstFacebookConfigurationError(p.configurationError, "FACEBOOK_LIVE_ACCESS_MODE must be DEVELOPMENT_TEST, DEVELOPMENT_APP_ROLES or PRODUCTION")
 	}
 	if len(p.requiredPermissions) == 0 {
 		p.configurationError = firstFacebookConfigurationError(p.configurationError, "FACEBOOK_LIVE_REQUIRED_PERMISSIONS must contain at least one permission")
@@ -85,7 +89,7 @@ func NewFacebookLiveAccessPolicy(cfg FacebookLiveAccessPolicyConfig) FacebookLiv
 		if p.appID == "" {
 			p.configurationError = firstFacebookConfigurationError(p.configurationError, "FACEBOOK_APP_ID is required for development/test live access")
 		}
-		if len(p.developmentAllowlist) == 0 {
+		if len(p.developmentAllowlist) == 0 && !p.appRoles {
 			p.configurationError = firstFacebookConfigurationError(p.configurationError, "FACEBOOK_LIVE_DEVELOPMENT_TEST_ALLOWLIST must contain a permitted development asset")
 		}
 		if err := validateFacebookDevelopmentAllowlist(p.developmentAllowlist); err != nil {
@@ -118,6 +122,9 @@ func (p FacebookLiveAccessPolicy) Evaluate(connection *domain.PlatformConnection
 		if !p.productionApproved {
 			return domain.ErrFacebookLiveAccessDenied
 		}
+		return nil
+	}
+	if p.appRoles {
 		return nil
 	}
 	for _, asset := range p.developmentAllowlist {

@@ -60,6 +60,11 @@ func (h *handler) streamCall(ctx context.Context, method, path string, body []by
 	}
 	req.Header.Set("X-Livento-Internal-Secret", h.cfg.StreamSecret)
 	req.Header.Set("Content-Type", "application/json")
+	return boundedDo(req)
+}
+
+// boundedDo sends a prepared request without proxy or redirects and reads at most 256 KiB of the answer.
+func boundedDo(req *http.Request) (int, []byte, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	defer transport.CloseIdleConnections()

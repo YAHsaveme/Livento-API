@@ -339,6 +339,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if lr := liveSessionsRouteOf(r.URL.Path, r.Method); lr != "" {
 		route = lr
 	}
+	if tr := ttsEndpointRouteOf(r.URL.Path, r.Method); tr != "" {
+		route = tr
+	}
 	if r.URL.Path == passwordPath {
 		route = passwordRoute
 	}
@@ -404,6 +407,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == liveSessionsRoute || route == sessionCmdRoute {
 		h.liveSessionsAPI(w, r, subject, route)
+		return
+	}
+	if route == ttsEndpointRoute || route == ttsCommandRoute {
+		h.ttsEndpointAPI(w, r, subject, route)
 		return
 	}
 	// Reads are GET; contact reveal and owning-service commands use POST.

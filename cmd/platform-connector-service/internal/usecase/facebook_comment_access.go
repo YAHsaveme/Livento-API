@@ -46,6 +46,9 @@ type FacebookCommentAccessPolicy struct {
 	requiredPermissions  []string
 	developmentAllowlist []FacebookDevelopmentAsset
 	configurationError   string
+	// appRoles: DEVELOPMENT_APP_ROLES. No per-asset allowlist: with Standard access only people holding a role
+	// on the Meta app can grant the Page permissions, and the operator decides who gets a role.
+	appRoles bool
 }
 
 func LoadFacebookCommentAccessPolicy() FacebookCommentAccessPolicy {
@@ -90,9 +93,12 @@ func NewFacebookCommentAccessPolicy(cfg FacebookCommentAccessPolicyConfig) Faceb
 		policy.mode = domain.FacebookCommentAccessModeProduction
 	case "DEVELOPMENT_TEST", "DEVELOPMENT", "TEST":
 		policy.mode = domain.FacebookCommentAccessModeDevelopmentTest
+	case "DEVELOPMENT_APP_ROLES":
+		policy.mode = domain.FacebookCommentAccessModeDevelopmentTest
+		policy.appRoles = true
 	default:
 		policy.mode = domain.FacebookCommentAccessModeProduction
-		policy.configurationError = firstFacebookConfigurationError(policy.configurationError, "FACEBOOK_COMMENT_ACCESS_MODE must be DEVELOPMENT_TEST or PRODUCTION")
+		policy.configurationError = firstFacebookConfigurationError(policy.configurationError, "FACEBOOK_COMMENT_ACCESS_MODE must be DEVELOPMENT_TEST, DEVELOPMENT_APP_ROLES or PRODUCTION")
 	}
 	if len(policy.requiredPermissions) == 0 {
 		policy.configurationError = firstFacebookConfigurationError(policy.configurationError, "FACEBOOK_COMMENT_REQUIRED_PERMISSIONS must contain at least one permission")
@@ -101,7 +107,7 @@ func NewFacebookCommentAccessPolicy(cfg FacebookCommentAccessPolicyConfig) Faceb
 		if policy.appID == "" {
 			policy.configurationError = firstFacebookConfigurationError(policy.configurationError, "FACEBOOK_APP_ID is required for development/test comment access")
 		}
-		if len(policy.developmentAllowlist) == 0 {
+		if len(policy.developmentAllowlist) == 0 && !policy.appRoles {
 			policy.configurationError = firstFacebookConfigurationError(policy.configurationError, "FACEBOOK_COMMENT_DEVELOPMENT_TEST_ALLOWLIST must contain a permitted development asset")
 		}
 		if err := validateFacebookDevelopmentAllowlist(policy.developmentAllowlist); err != nil {
@@ -182,6 +188,9 @@ func (p FacebookCommentAccessPolicy) Evaluate(connection *domain.PlatformConnect
 }
 
 func (p FacebookCommentAccessPolicy) developmentAssetPermitted(connection *domain.PlatformConnection) bool {
+	if p.appRoles {
+		return true
+	}
 	for _, asset := range p.developmentAllowlist {
 		if asset.TenantID == strings.TrimSpace(connection.TenantID) &&
 			asset.ConnectionID == strings.TrimSpace(connection.ID) &&

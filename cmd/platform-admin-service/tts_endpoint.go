@@ -43,6 +43,9 @@ type ttsEndpointView struct {
 	Reachable  bool    `json:"reachable"`
 }
 
+// ttsCallTimeout covers the Runtime probing the new server (up to ~9 s) and answering; a variable so a test can shorten it.
+var ttsCallTimeout = 20 * time.Second
+
 func (h *handler) ttsEndpointEnabled() bool {
 	return h.cfg.RuntimeBaseURL != "" && h.cfg.TTSAdminSecret != ""
 }
@@ -52,7 +55,7 @@ func (h *handler) runtimeTTSCall(ctx context.Context, method, actor string, body
 	if err != nil {
 		return 0, nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, ttsCallTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, origin+"/api/v1/tts/endpoint", bytes.NewReader(body))
 	if err != nil {
@@ -61,7 +64,7 @@ func (h *handler) runtimeTTSCall(ctx context.Context, method, actor string, body
 	req.Header.Set("X-Livento-Tts-Admin", h.cfg.TTSAdminSecret)
 	req.Header.Set("X-Livento-Actor", actor)
 	req.Header.Set("Content-Type", "application/json")
-	return boundedDo(req)
+	return boundedDo(req, ttsCallTimeout)
 }
 
 // validTTSAddress is only a sanity bound; the Runtime validates the address shape and probes it.

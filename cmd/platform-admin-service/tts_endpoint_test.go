@@ -155,3 +155,25 @@ func TestTTSEndpointConfigValidation(t *testing.T) {
 		t.Fatal("non-canonical origin accepted in production")
 	}
 }
+
+func TestTTSEndpointWaitsLongerThanTheStreamCallsButStillTimesOut(t *testing.T) {
+	old := ttsCallTimeout
+	t.Cleanup(func() { ttsCallTimeout = old })
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(400 * time.Millisecond)
+		_, _ = w.Write([]byte(ttsState))
+	}))
+	t.Cleanup(slow.Close)
+	c := testConfig()
+	c.RuntimeBaseURL, c.TTSAdminSecret = slow.URL, strings.Repeat("g", 40)
+	h := newHandler(c, &stubRepository{}, time.Now)
+	tok := adminToken(t, c)
+	ttsCallTimeout = 200 * time.Millisecond
+	if w := liveCall(h, "GET", ttsEndpointPath, tok, ""); w.Code != 503 || !strings.Contains(w.Body.String(), "TTS_ENDPOINT_UNAVAILABLE") {
+		t.Fatalf("a slow Runtime must end in 503: %d %s", w.Code, w.Body.String())
+	}
+	ttsCallTimeout = 2 * time.Second
+	if w := liveCall(h, "GET", ttsEndpointPath, tok, ""); w.Code != 200 {
+		t.Fatalf("a Runtime that answers inside the timeout must succeed: %d %s", w.Code, w.Body.String())
+	}
+}

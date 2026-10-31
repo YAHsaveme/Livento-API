@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 5edf5ef8a7f182ab2cd5b5ff45924e571dd92c66
+  CANDIDATE_SHA: 96a8290a25919f1076ccd8ed6376459e7ddbcb16
 
 jobs:
 
@@ -501,6 +501,53 @@ jobs:
       - name: Prove platform admin V2 on disposable PostgreSQL (all migrations, round trip)
         shell: bash
         run: bash scripts/test-platform-admin-postgres.sh
+
+  usage-service-live-credit-postgres:
+    name: Test (usage-service incl. Live Credit on disposable PostgreSQL)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Assert exact candidate revision
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Prove Live Credit intake and settlement on disposable PostgreSQL (all migrations, non-superuser app role)
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="livento-018-verify-$(openssl rand -hex 6)"
+          password=$(openssl rand -hex 24)
+          approle_password=$(openssl rand -hex 24)
+          image="postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54"
+          log=$(mktemp)
+          cleanup() { docker rm -fv "$container" >/dev/null 2>&1 || true; rm -f "$log"; }
+          trap cleanup EXIT
+          docker run -d --name "$container" -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=livento_018_verify -p 127.0.0.1::5432 "$image" >/dev/null
+          ready=false
+          for _ in $(seq 1 60); do
+            if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres -d livento_018_verify >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          test "$ready" = true
+          port=$(docker port "$container" 5432/tcp | awk -F: '{print $NF}')
+          psqlq() { docker exec -i "$container" psql -X -U postgres -v ON_ERROR_STOP=1 --single-transaction "$@" >/dev/null; }
+          for migration in migrations/*.up.sql; do
+            psqlq -d livento_018_verify < "$migration"
+          done
+          docker exec -i "$container" psql -X -U postgres -v ON_ERROR_STOP=1 -d livento_018_verify -c "CREATE ROLE lc_app LOGIN PASSWORD '$approle_password' NOSUPERUSER NOBYPASSRLS" >/dev/null
+          export LIVENTO_018_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_018_verify?sslmode=disable"
+          export LIVENTO_018_TEST_APP_DATABASE_URL="postgres://lc_app:$approle_password@127.0.0.1:$port/livento_018_verify?sslmode=disable"
+          (cd cmd/usage-service && GOWORK=off go test -race -count=1 -p 1 -v ./...) | tee "$log"
+          grep -q '^--- PASS: TestDeferredRowDoesNotBlockLaterRowsAndComesBackWhenDue ' "$log"
+          if grep -- '--- SKIP:' "$log" | grep -qE 'LiveCredit|Intake|Deferred|Settle|Evidence'; then echo 'Live Credit proof must not skip tests' >&2; exit 1; fi
 
   ai-connector-service-test:
     name: Test (ai-connector-service)

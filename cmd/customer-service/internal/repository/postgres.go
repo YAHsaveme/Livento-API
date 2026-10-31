@@ -259,37 +259,48 @@ func (r *PostgresRepository) GetPaymentOrderByIdempotency(ctx context.Context, t
 
 // CreatePaymentOrder also freezes, from the plan row in the same statement, the billing period and the
 // plan/entitlement snapshots that settlement copies onto the subscription (frozen_*, migration 000095).
+// The row is inserted only while the plan still has the price, credit, catalog version, kind and validity
+// the caller read, so everything frozen on the order comes from one state of the plan; otherwise nothing
+// is written and ErrPlanChanged is returned.
 func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *domain.PaymentOrder) error {
-	return r.db.QueryRow(ctx, `
-		WITH sp AS (
-			SELECT p.billing_period_unit, p.billing_period_count, p.entitlements,
-			       jsonb_build_object(
-			           'code', p.code,
-			           'name', p.name,
-			           'amount_vnd', p.amount_vnd,
-			           'original_amount_vnd', p.original_amount_vnd,
-			           'monthly_equivalent_vnd', p.monthly_equivalent_vnd,
-			           'billing_period_unit', p.billing_period_unit,
-			           'billing_period_count', p.billing_period_count,
-			           'benefit_groups', p.benefit_groups
-			       ) AS plan_snapshot
-			FROM service_plans p WHERE p.id = $3
-		)
+	err := r.db.QueryRow(ctx, `
 		INSERT INTO payment_orders
 			(tenant_id, user_id, plan_id, provider, provider_order_id, idempotency_key,
 			 amount_vnd, currency, status, expires_at,
 			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id, product_kind, credit_validity_seconds,
 			 frozen_period_unit, frozen_period_count, frozen_plan_snapshot, frozen_entitlements)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'VND', 'pending', $8,
-		        $9, NULLIF($10::int, 0), NULLIF($11::text, ''), NULLIF($12::text, ''),
-		        COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()), COALESCE(NULLIF($14::text, ''), 'plan'), $15,
-		        (SELECT billing_period_unit FROM sp), (SELECT billing_period_count FROM sp),
-		        (SELECT plan_snapshot FROM sp), (SELECT entitlements FROM sp))
+		SELECT $1::uuid, $2::uuid, p.id, $4::text, $5::text, $6::text,
+		       $7::bigint, 'VND', 'pending', $8::timestamptz,
+		       $9::bigint, NULLIF($10::int, 0), NULLIF($11::text, ''), NULLIF($12::text, ''),
+		       COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()), COALESCE(NULLIF($14::text, ''), 'plan'), $15::bigint,
+		       p.billing_period_unit, p.billing_period_count,
+		       jsonb_build_object(
+		           'code', p.code,
+		           'name', p.name,
+		           'amount_vnd', p.amount_vnd,
+		           'original_amount_vnd', p.original_amount_vnd,
+		           'monthly_equivalent_vnd', p.monthly_equivalent_vnd,
+		           'billing_period_unit', p.billing_period_unit,
+		           'billing_period_count', p.billing_period_count,
+		           'benefit_groups', p.benefit_groups
+		       ),
+		       p.entitlements
+		FROM service_plans p
+		WHERE p.id = $3::uuid
+		  AND p.amount_vnd = $7::bigint
+		  AND COALESCE(p.live_credit_minutes, 0)::bigint * 60000 = $9::bigint
+		  AND p.catalog_version = $10::int
+		  AND p.product_kind = COALESCE(NULLIF($14::text, ''), 'plan')
+		  AND p.credit_validity_seconds IS NOT DISTINCT FROM $15::bigint
 		RETURNING id, currency, status, created_at, credit_grant_status`,
 		order.TenantID, order.UserID, order.PlanID, order.Provider, order.ProviderOrderID,
 		order.IdempotencyKey, order.AmountVND, order.ExpiresAt,
 		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID, order.ProductKind, order.CreditValiditySeconds,
 	).Scan(&order.ID, &order.Currency, &order.Status, &order.CreatedAt, &order.CreditGrantStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrPlanChanged
+	}
+	return err
 }
 
 func (r *PostgresRepository) SetPaymentCheckout(ctx context.Context, orderID, checkoutURL, paymentLinkID string) error {
@@ -329,8 +340,9 @@ func (r *PostgresRepository) getPaymentOrder(ctx context.Context, query string, 
 }
 
 // orderColumns is the single column list every order read uses (alias po = payment_orders,
-// sp = service_plans), in the order scanOrder expects.
-const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.provider,
+// sp = service_plans), in the order scanOrder expects. The plan code is the one frozen at checkout
+// (000095); an order without a snapshot reports the plan's current code.
+const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, COALESCE(po.frozen_plan_snapshot->>'code', sp.code), po.provider,
 	       po.provider_order_id, COALESCE(po.provider_transaction_id, ''),
 	       po.idempotency_key, po.amount_vnd, po.currency, po.status,
 	       COALESCE(po.checkout_url, ''), po.expires_at, po.paid_at, po.created_at,

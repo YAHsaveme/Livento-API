@@ -251,20 +251,33 @@ func TestCreditIsFrozenAtCheckoutAndSurvivesPlanEdits(t *testing.T) {
 	}
 }
 
-// API-6: period, plan snapshot, entitlements and catalog version are frozen on the order at checkout;
-// an order without the snapshot (created before migration 000095) still settles from the current plan.
+// API-6: code, period, plan snapshot, entitlements and catalog version are frozen on the order at
+// checkout; an order without the snapshot (created before migration 000095) still settles from the
+// current plan.
 func TestPlanSnapshotIsFrozenAtCheckoutAndLegacyOrdersFallBack(t *testing.T) {
-	editPlan := func(e *settleEnv, plan string) {
-		e.exec(`UPDATE service_plans SET name = 'edited', entitlements = '{"ai_hosts": 9}'::jsonb, billing_period_unit = 'day',
-			billing_period_count = 3, catalog_version = catalog_version + 1 WHERE id = $1`, plan)
-	}
-	subscription := func(e *settleEnv) (name, hosts string, version int, monthly, threeDays bool) {
+	ctx := context.Background()
+	editPlan := func(e *settleEnv, plan string) (code string) {
 		e.t.Helper()
-		if err := e.pool.QueryRow(context.Background(), `
-			SELECT plan_snapshot->>'name', entitlements_snapshot->>'ai_hosts', plan_catalog_version,
+		if err := e.pool.QueryRow(ctx, `UPDATE service_plans SET code = code || '-ed', name = 'edited', entitlements = '{"ai_hosts": 9}'::jsonb,
+			billing_period_unit = 'day', billing_period_count = 3, catalog_version = catalog_version + 1 WHERE id = $1 RETURNING code`, plan).Scan(&code); err != nil {
+			e.t.Fatal(err)
+		}
+		return code
+	}
+	planCode := func(e *settleEnv, plan string) (code string) {
+		e.t.Helper()
+		if err := e.pool.QueryRow(ctx, `SELECT code FROM service_plans WHERE id = $1`, plan).Scan(&code); err != nil {
+			e.t.Fatal(err)
+		}
+		return code
+	}
+	subscription := func(e *settleEnv) (code, name, hosts string, version int, monthly, threeDays bool) {
+		e.t.Helper()
+		if err := e.pool.QueryRow(ctx, `
+			SELECT plan_code_snapshot, plan_snapshot->>'name', entitlements_snapshot->>'ai_hosts', plan_catalog_version,
 			       current_period_end = current_period_start + interval '1 month',
 			       current_period_end = current_period_start + interval '3 days'
-			FROM customer_subscriptions WHERE tenant_id = $1`, e.tenant).Scan(&name, &hosts, &version, &monthly, &threeDays); err != nil {
+			FROM customer_subscriptions WHERE tenant_id = $1`, e.tenant).Scan(&code, &name, &hosts, &version, &monthly, &threeDays); err != nil {
 			e.t.Fatal(err)
 		}
 		return
@@ -273,13 +286,19 @@ func TestPlanSnapshotIsFrozenAtCheckoutAndLegacyOrdersFallBack(t *testing.T) {
 	e := newSettleEnv(t)
 	plan := e.plan("snap", 100_000, nil)
 	e.exec(`UPDATE service_plans SET entitlements = '{"ai_hosts": 1}'::jsonb WHERE id = $1`, plan)
+	original := planCode(e, plan)
 	o := e.order(plan, "payos", "600000"+uuid.NewString()[:6], 100_000, 0, time.Now())
 	editPlan(e, plan)
-	if r := e.apply(cb(o, "snap", 0)); !r.Settled {
-		t.Fatalf("the order settles: %+v", r.Order)
+	r := e.apply(cb(o, "snap", 0))
+	if !r.Settled || r.Order.PlanCode != original {
+		t.Fatalf("the order settles and reports the code frozen at checkout (%s): %+v", original, r.Order)
 	}
-	if name, hosts, version, monthly, _ := subscription(e); !strings.HasPrefix(name, "snap-") || hosts != "1" || version != 1 || !monthly {
-		t.Fatalf("the subscription must get what was frozen at checkout: name=%q ai_hosts=%q version=%d monthly=%v", name, hosts, version, monthly)
+	if code, name, hosts, version, monthly, _ := subscription(e); code != original || !strings.HasPrefix(name, "snap-") || hosts != "1" || version != 1 || !monthly {
+		t.Fatalf("the subscription must get what was frozen at checkout: code=%q name=%q ai_hosts=%q version=%d monthly=%v", code, name, hosts, version, monthly)
+	}
+	used, err := e.repo.ConsumeEntitlement(ctx, e.tenant, "ai_hosts", "snap-entitlement-"+runID, 1)
+	if err != nil || used.PlanCode != original || used.PlanCatalogVersion != 1 || used.LimitQuantity != 1 || !used.Allowed {
+		t.Fatalf("entitlement accounting is keyed on the frozen code, version and limit: %+v %v", used, err)
 	}
 
 	legacy := newSettleEnv(t)
@@ -288,12 +307,66 @@ func TestPlanSnapshotIsFrozenAtCheckoutAndLegacyOrdersFallBack(t *testing.T) {
 	// a row as the pre-000095 code left it: no snapshot
 	legacy.exec(`UPDATE payment_orders SET frozen_period_unit = NULL, frozen_period_count = NULL, frozen_plan_snapshot = NULL,
 		frozen_entitlements = NULL WHERE id = $1`, lo.ID)
-	editPlan(legacy, oldPlan)
-	if r := legacy.apply(cb(lo, "legacy-snap", 0)); !r.Settled {
+	edited := editPlan(legacy, oldPlan)
+	if r := legacy.apply(cb(lo, "legacy-snap", 0)); !r.Settled || r.Order.PlanCode != edited {
 		t.Fatalf("an order without a snapshot still settles: %+v", r.Order)
 	}
-	if name, hosts, version, _, threeDays := subscription(legacy); name != "edited" || hosts != "9" || version != 2 || !threeDays {
-		t.Fatalf("an order without a snapshot settles from the current plan: name=%q ai_hosts=%q version=%d threeDays=%v", name, hosts, version, threeDays)
+	if code, name, hosts, version, _, threeDays := subscription(legacy); code != edited || name != "edited" || hosts != "9" || version != 2 || !threeDays {
+		t.Fatalf("an order without a snapshot settles from the current plan: code=%q name=%q ai_hosts=%q version=%d threeDays=%v", code, name, hosts, version, threeDays)
+	}
+}
+
+// API-6: checkout reads the plan, then inserts the order. A plan edited in between must not produce an
+// order that mixes two plan states: the insert is refused (ErrPlanChanged, nothing written) until the
+// order is built from the current plan, and then price, credit, version and benefits all match it.
+func TestCheckoutInsertRefusesAPlanEditedAfterTheRead(t *testing.T) {
+	e := newSettleEnv(t)
+	ctx := context.Background()
+	plan := e.plan("race", 100_000, intp(60))
+	e.exec(`UPDATE service_plans SET entitlements = '{"ai_hosts": 1}'::jsonb WHERE id = $1`, plan)
+	build := func(amount int64, minutes, version int) *domain.PaymentOrder {
+		id := uuid.NewString()
+		return &domain.PaymentOrder{
+			ID: id, TenantID: e.tenant, UserID: e.user, PlanID: plan, Provider: "payos",
+			ProviderOrderID: "620000" + uuid.NewString()[:6], IdempotencyKey: "idem-" + uuid.NewString(), AmountVND: amount,
+			ExpiresAt: time.Now().Add(15 * time.Minute), PlanCatalogVersion: version, ProductKind: "plan",
+			CreditGrantMS: int64(minutes) * 60_000, GrantKey: "order:" + id, GrantReason: "plan purchase",
+		}
+	}
+	orders := func(id string) int {
+		var n int
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM payment_orders WHERE id = $1`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// read at version 1, then the catalog changes price, credit, benefits and period before the insert
+	stale := build(100_000, 60, 1)
+	e.exec(`UPDATE service_plans SET amount_vnd = 120000, original_amount_vnd = 120000, live_credit_minutes = 90,
+		entitlements = '{"ai_hosts": 9}'::jsonb, billing_period_unit = 'day', billing_period_count = 3,
+		catalog_version = catalog_version + 1 WHERE id = $1`, plan)
+	if err := e.repo.CreatePaymentOrder(ctx, stale); !errors.Is(err, domain.ErrPlanChanged) || orders(stale.ID) != 0 {
+		t.Fatalf("a plan edited after the read must refuse the insert and write nothing: %v", err)
+	}
+	// the new price with the old version is refused too: every frozen field must match one plan state
+	if err := e.repo.CreatePaymentOrder(ctx, build(120_000, 90, 1)); !errors.Is(err, domain.ErrPlanChanged) {
+		t.Fatalf("a version mismatch alone must refuse the insert: %v", err)
+	}
+
+	fresh := build(120_000, 90, 2) // read again
+	if err := e.repo.CreatePaymentOrder(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	var amount, credit int64
+	var version, count int
+	var unit, hosts string
+	if err := e.pool.QueryRow(ctx, `SELECT amount_vnd, credit_grant_ms, plan_catalog_version, frozen_period_unit, frozen_period_count,
+		frozen_entitlements->>'ai_hosts' FROM payment_orders WHERE id = $1`, fresh.ID).Scan(&amount, &credit, &version, &unit, &count, &hosts); err != nil {
+		t.Fatal(err)
+	}
+	if amount != 120_000 || credit != 5_400_000 || version != 2 || unit != "day" || count != 3 || hosts != "9" {
+		t.Fatalf("price, credit, version and benefits come from one plan state: %d %d %d %s %d %s", amount, credit, version, unit, count, hosts)
 	}
 }
 

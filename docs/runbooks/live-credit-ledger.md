@@ -54,7 +54,8 @@ row alone.
   A row that is skipped (not bound yet) or fails is deferred through `live_credit_defer_evidence_v1(uuid)`
   (migration 000094, table `live_credit_evidence_retry`): it is hidden from the pending scan for 5 s, then
   10/20/40 s and at most 60 s per further attempt, so waiting rows never hold later rows back. Deferral never
-  decides or drops a row; once due it is read and decided exactly as before.
+  decides or drops a row; once due it is read and decided exactly as before. Each deferral first deletes up
+  to 100 retry records that no longer delay anything (the row was decided, or it was not deferred for a day).
   `unusable_ended` repeats its start's interval id but the start's `execution_sequence` is not on the end row, so
   that one id cannot be recomputed from the row; the end only counts when it pairs with an accepted start.
 * **Settlement (D3).** Per identity, under `FOR UPDATE` on the meter, `Billable(evidence, media, now)` (a pure

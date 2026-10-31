@@ -38,12 +38,26 @@ AS $fn$
 $fn$;
 
 -- Hides one pending evidence row for 5 s, then 10, 20, 40 and at most 60 s per further attempt. Only a
--- row the pending function could return is recorded; anything else is a no-op.
+-- row the pending function could return is recorded; anything else is a no-op, so a deferral racing an
+-- intake that already committed writes nothing.
+--
+-- Each call first removes, bounded to 100 rows, retry records that no longer delay anything: the row was
+-- decided (it has an intake row), or it was not deferred for a day (abandoned, or its webhook row is gone).
+-- Removing a record never loses evidence: a still-pending row is simply returned again, backoff reset.
+-- Cleanup runs only when something is deferred; what is left after deferrals stop is removed by the next one.
 CREATE OR REPLACE FUNCTION live_credit_defer_evidence_v1(p_webhook_event_id uuid)
 RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $fn$
+    DELETE FROM public.live_credit_evidence_retry
+     WHERE webhook_event_id IN (
+           SELECT x.webhook_event_id
+             FROM public.live_credit_evidence_retry x
+            WHERE x.updated_at < now() - interval '1 day'
+               OR EXISTS (SELECT 1 FROM public.live_credit_evidence_intake i WHERE i.webhook_event_id = x.webhook_event_id)
+            LIMIT 100);
+
     INSERT INTO public.live_credit_evidence_retry AS r (webhook_event_id, attempts, next_attempt_at)
     SELECT w.id, 1, now() + interval '5 seconds'
       FROM public.webhook_events w

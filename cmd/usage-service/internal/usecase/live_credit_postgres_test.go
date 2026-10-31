@@ -152,6 +152,32 @@ func TestDeferredRowDoesNotBlockLaterRowsAndComesBackWhenDue(t *testing.T) {
 	if stats := e.pass(); stats.ByStatus[usecase.IntakeStale] != 1 {
 		t.Fatalf("after the wait it is stale: %+v", stats)
 	}
+
+	// The next deferral cleans retry records that no longer delay anything: the decided row's goes.
+	other := s.LiveCreditIdentity
+	other.RuntimeSessionID = "rt-also-not-bound"
+	later := e.emitRow(other, e.phase("warming", 1, 650), "processed", true, "ai.execution.usage_evidence", "ai_runtime", e.at(650))
+	if stats := e.pass(); stats.Read != 1 || stats.Skipped != 1 {
+		t.Fatalf("the new unbound row is skipped and deferred: %+v", stats)
+	}
+	if e.count(`SELECT count(*) FROM live_credit_evidence_retry r JOIN webhook_events w ON w.id = r.webhook_event_id WHERE w.event_id = $1`, waiting) != 0 {
+		t.Fatal("the retry record of a decided row must be removed")
+	}
+	if e.count(retry, later, 1) != 1 {
+		t.Fatal("the new row is deferred as usual")
+	}
+	// A record not deferred for a day is removed too (the row itself stays pending, nothing is lost).
+	e.exec(`UPDATE live_credit_evidence_retry SET updated_at = now() - interval '2 days', next_attempt_at = now() - interval '1 second'`)
+	if e.count(`SELECT count(*) FROM live_credit_pending_evidence_v1(10) WHERE event_id = $1`, later) != 1 {
+		t.Fatal("an overdue row is pending again")
+	}
+	third := s.LiveCreditIdentity
+	third.RuntimeSessionID = "rt-third-not-bound"
+	e.emitRow(third, e.phase("warming", 1, 660), "processed", true, "ai.execution.usage_evidence", "ai_runtime", e.at(660))
+	e.pass() // batch size 1: defers the oldest pending row, which is `later` again
+	if e.count(retry, later, 1) != 1 {
+		t.Fatal("the stale record was removed before the new deferral, so attempts restart at 1")
+	}
 }
 
 func TestIntakeSemanticDeduplication(t *testing.T) {

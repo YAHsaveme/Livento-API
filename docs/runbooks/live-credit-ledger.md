@@ -51,6 +51,10 @@ row alone.
   `(identity, interval_id, boundary)` or a reused `usage_sequence`; logged at warn level, never billed), `stale`
   (not the current generation), `invalid` (including a runtime session that belongs to another tenant). A row
   for a runtime session the API has not yet bound is retried until the wait elapses, then `stale`.
+  A row that is skipped (not bound yet) or fails is deferred through `live_credit_defer_evidence_v1(uuid)`
+  (migration 000094, table `live_credit_evidence_retry`): it is hidden from the pending scan for 5 s, then
+  10/20/40 s and at most 60 s per further attempt, so waiting rows never hold later rows back. Deferral never
+  decides or drops a row; once due it is read and decided exactly as before.
   `unusable_ended` repeats its start's interval id but the start's `execution_sequence` is not on the end row, so
   that one id cannot be recomputed from the row; the end only counts when it pairs with an accepted start.
 * **Settlement (D3).** Per identity, under `FOR UPDATE` on the meter, `Billable(evidence, media, now)` (a pure
@@ -165,6 +169,9 @@ GRANT SELECT, INSERT, UPDATE ON live_credit_lot_accounts, live_credit_lots, live
 GRANT SELECT, INSERT, DELETE ON live_credit_lot_allocations, live_credit_lot_allocation_segments TO <usage_role>;
 GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text),
       live_credit_open_meters_v1(integer) TO <usage_role>;
+-- Migration 000094 (evidence retry schedule). Without it the worker logs "live credit intake defer failed"
+-- and undecided rows are re-read every pass, as before 000094.
+GRANT EXECUTE ON FUNCTION live_credit_defer_evidence_v1(uuid) TO <usage_role>;
 GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO <usage_role>;
 -- P0-FB-020 (failure supervisor): settlement bounds an identity the supervisor declared lost at its
 -- last liveness. Without this grant the bound is simply not applied (billing is then bounded by the
@@ -193,7 +200,7 @@ LIVENTO_018_TEST_APP_DATABASE_URL=postgres://<nosuper_nobypassrls>@127.0.0.1:<po
 cd cmd/usage-service && GOWORK=off go test -p 1 ./...
 ```
 
-Both URLs must be loopback `livento_018_*` databases with migrations 1..90 applied. Without them the Postgres tests
+Both URLs must be loopback `livento_018_*` databases with migrations 1..94 applied. Without them the Postgres tests
 skip. The suite truncates the Live Credit tables and deletes `source='ai_runtime'` webhook rows, so use a
 disposable database only (never a shared one, never port 5432 of a developer machine).
 

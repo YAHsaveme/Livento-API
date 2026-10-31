@@ -251,6 +251,52 @@ func TestCreditIsFrozenAtCheckoutAndSurvivesPlanEdits(t *testing.T) {
 	}
 }
 
+// API-6: period, plan snapshot, entitlements and catalog version are frozen on the order at checkout;
+// an order without the snapshot (created before migration 000095) still settles from the current plan.
+func TestPlanSnapshotIsFrozenAtCheckoutAndLegacyOrdersFallBack(t *testing.T) {
+	editPlan := func(e *settleEnv, plan string) {
+		e.exec(`UPDATE service_plans SET name = 'edited', entitlements = '{"ai_hosts": 9}'::jsonb, billing_period_unit = 'day',
+			billing_period_count = 3, catalog_version = catalog_version + 1 WHERE id = $1`, plan)
+	}
+	subscription := func(e *settleEnv) (name, hosts string, version int, monthly, threeDays bool) {
+		e.t.Helper()
+		if err := e.pool.QueryRow(context.Background(), `
+			SELECT plan_snapshot->>'name', entitlements_snapshot->>'ai_hosts', plan_catalog_version,
+			       current_period_end = current_period_start + interval '1 month',
+			       current_period_end = current_period_start + interval '3 days'
+			FROM customer_subscriptions WHERE tenant_id = $1`, e.tenant).Scan(&name, &hosts, &version, &monthly, &threeDays); err != nil {
+			e.t.Fatal(err)
+		}
+		return
+	}
+
+	e := newSettleEnv(t)
+	plan := e.plan("snap", 100_000, nil)
+	e.exec(`UPDATE service_plans SET entitlements = '{"ai_hosts": 1}'::jsonb WHERE id = $1`, plan)
+	o := e.order(plan, "payos", "600000"+uuid.NewString()[:6], 100_000, 0, time.Now())
+	editPlan(e, plan)
+	if r := e.apply(cb(o, "snap", 0)); !r.Settled {
+		t.Fatalf("the order settles: %+v", r.Order)
+	}
+	if name, hosts, version, monthly, _ := subscription(e); !strings.HasPrefix(name, "snap-") || hosts != "1" || version != 1 || !monthly {
+		t.Fatalf("the subscription must get what was frozen at checkout: name=%q ai_hosts=%q version=%d monthly=%v", name, hosts, version, monthly)
+	}
+
+	legacy := newSettleEnv(t)
+	oldPlan := legacy.plan("legacy-snap", 100_000, nil)
+	lo := legacy.order(oldPlan, "payos", "610000"+uuid.NewString()[:6], 100_000, 0, time.Now())
+	// a row as the pre-000095 code left it: no snapshot
+	legacy.exec(`UPDATE payment_orders SET frozen_period_unit = NULL, frozen_period_count = NULL, frozen_plan_snapshot = NULL,
+		frozen_entitlements = NULL WHERE id = $1`, lo.ID)
+	editPlan(legacy, oldPlan)
+	if r := legacy.apply(cb(lo, "legacy-snap", 0)); !r.Settled {
+		t.Fatalf("an order without a snapshot still settles: %+v", r.Order)
+	}
+	if name, hosts, version, _, threeDays := subscription(legacy); name != "edited" || hosts != "9" || version != 2 || !threeDays {
+		t.Fatalf("an order without a snapshot settles from the current plan: name=%q ai_hosts=%q version=%d threeDays=%v", name, hosts, version, threeDays)
+	}
+}
+
 func TestAnOlderOrderSettlingLateNeverOverwritesANewerPlan(t *testing.T) {
 	e := newSettleEnv(t)
 	oldPlan := e.plan("old", 100_000, nil)

@@ -105,7 +105,7 @@ PayOS signs only the webhook `data` object (HMAC-SHA256 with the checksum key). 
 
 ### Credit per plan
 
-A plan delivers Live Credit when `service_plans.live_credit_minutes` is set (NULL = no credit; no value is seeded). It is read **once, at checkout**, and frozen on the order (`credit_grant_ms`, `grant_key = order:<order id>`, `grant_reason`); editing the plan later never changes an order that already exists.
+A plan delivers Live Credit when `service_plans.live_credit_minutes` is set (NULL = no credit; no value is seeded). It is read **once, at checkout**, and frozen on the order (`credit_grant_ms`, `grant_key = order:<order id>`, `grant_reason`); editing the plan later never changes an order that already exists. Since migration 000095 the billing period, the plan snapshot, the entitlements and the catalog version that settlement copies onto the subscription are frozen on the order too (`frozen_period_unit`, `frozen_period_count`, `frozen_plan_snapshot`, `frozen_entitlements`, `plan_catalog_version`); an order created before 000095 (NULL snapshot) settles from the current plan row, as before.
 
 ```sql
 UPDATE service_plans SET live_credit_minutes = 60 WHERE code = 'approved_code';

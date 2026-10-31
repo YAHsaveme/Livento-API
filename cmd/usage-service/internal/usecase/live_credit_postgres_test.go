@@ -100,7 +100,55 @@ func TestIntakeWaitsForTheGenerationThenGivesUp(t *testing.T) {
 	if stats := e.pass(); stats.Skipped != 1 || e.count(`SELECT count(*) FROM live_credit_evidence_intake`) != 0 {
 		t.Fatalf("a row for a runtime session the API has not bound yet is retried, not decided: %+v", stats)
 	}
+	e.makeRetriesDue()
 	e.setNow(700) // past the 10 minute reconciliation wait
+	if stats := e.pass(); stats.ByStatus[usecase.IntakeStale] != 1 {
+		t.Fatalf("after the wait it is stale: %+v", stats)
+	}
+}
+
+// API-5: a row that cannot be decided yet is deferred, so it can no longer fill every batch and hold
+// later, decidable rows back; it comes back once its retry time has passed, with a growing backoff.
+func TestDeferredRowDoesNotBlockLaterRowsAndComesBackWhenDue(t *testing.T) {
+	e := newLCEnv(t, func(c *usecase.LiveCreditConfig) { c.IntakeBatch = 1 })
+	s := e.seedSession()
+	unbound := s.LiveCreditIdentity
+	unbound.RuntimeSessionID = "rt-not-yet-bound"
+	// oldest row first: received long before the bindable row below
+	waiting := e.emitRow(unbound, e.phase("warming", 1, 0), "processed", true, "ai.execution.usage_evidence", "ai_runtime", e.at(0))
+	e.emit(s.LiveCreditIdentity, e.phase("warming", 1, 0), "processed", true)
+
+	if stats := e.pass(); stats.Read != 1 || stats.Skipped != 1 {
+		t.Fatalf("the oldest row cannot be decided yet and is skipped: %+v", stats)
+	}
+	retry := `SELECT count(*) FROM live_credit_evidence_retry r JOIN webhook_events w ON w.id = r.webhook_event_id
+		WHERE w.event_id = $1 AND r.attempts = $2 AND r.next_attempt_at > now()`
+	if e.count(retry, waiting, 1) != 1 {
+		t.Fatal("the skipped row must be scheduled for a later attempt")
+	}
+	if e.count(`SELECT count(*) FROM live_credit_pending_evidence_v1(10) WHERE event_id = $1`, waiting) != 0 {
+		t.Fatal("a deferred row is not returned again before its retry time")
+	}
+	// batch size 1: before the fix the waiting row came back first on every pass
+	if stats := e.pass(); stats.Read != 1 || stats.Skipped != 0 || stats.ByStatus[usecase.IntakeAccepted] != 1 {
+		t.Fatalf("the later, bindable row is processed on the next pass: %+v", stats)
+	}
+	if again := e.pass(); again.Read != 0 {
+		t.Fatalf("nothing is due: %+v", again)
+	}
+
+	e.makeRetriesDue()
+	if stats := e.pass(); stats.Read != 1 || stats.Skipped != 1 {
+		t.Fatalf("once due the row is read again and, still unbound inside the wait, skipped again: %+v", stats)
+	}
+	if e.count(retry, waiting, 2) != 1 {
+		t.Fatal("the second deferral counts the attempt and schedules a later retry")
+	}
+	if e.count(`SELECT count(*) FROM live_credit_evidence_intake WHERE status_reason = 'unbound_runtime_session'`) != 0 {
+		t.Fatal("deferral never decides a row")
+	}
+	e.makeRetriesDue()
+	e.setNow(700) // past the 10 minute reconciliation wait: decided exactly as without a deferral
 	if stats := e.pass(); stats.ByStatus[usecase.IntakeStale] != 1 {
 		t.Fatalf("after the wait it is stale: %+v", stats)
 	}

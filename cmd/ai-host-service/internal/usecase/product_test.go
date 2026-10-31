@@ -15,6 +15,12 @@ type stubProductRepo struct {
 	updated  *domain.ProductInput
 	claimIn  *domain.ClaimInput
 	sessions []string
+	stored   domain.Product
+}
+
+func (s *stubProductRepo) GetProduct(_ context.Context, _, _ string) (*domain.Product, error) {
+	p := s.stored
+	return &p, nil
 }
 
 func (s *stubProductRepo) CreateProduct(_ context.Context, _, _ string, in domain.ProductInput) (*domain.Product, error) {
@@ -174,5 +180,101 @@ func TestVietnameseWordingIsNormalised(t *testing.T) {
 	}
 	if *repo.claimIn.ExpectedText != composed {
 		t.Fatalf("expected text compared as %q, want the composed form", *repo.claimIn.ExpectedText)
+	}
+}
+
+func TestNormalizePronunciation(t *testing.T) {
+	cases := []struct {
+		in, want string
+		ok       bool
+	}{
+		{"Lai-ven-to", "Lai-ven-to", true},
+		{"Lai - ven   to", "Lai-ven to", true},
+		{"Lai--ven", "Lai-ven", true},
+		{"-Lai-ven-", "Lai-ven", true},
+		{"Lơ-rê-an", "Lơ-rê-an", true},
+		{"", "", true},
+		{strings.Repeat("a", 120), strings.Repeat("a", 120), true},
+		{"một hai ba bốn năm sáu bảy tám", "một hai ba bốn năm sáu bảy tám", true},
+		{"Lai-ven-to 2", "", false},
+		{"Lai.ven", "", false},
+		{"Lai_ven", "", false},
+		{"L", "", false},
+		{strings.Repeat("a", 121), "", false},
+		{"một hai ba bốn năm sáu bảy tám chín", "", false},
+	}
+	for _, c := range cases {
+		got, err := normalizePronunciation(c.in)
+		if c.ok && (err != nil || got != c.want) {
+			t.Errorf("%q: got %q %v, want %q", c.in, got, err, c.want)
+		}
+		if !c.ok && !errors.Is(err, domain.ErrProductInvalid) {
+			t.Errorf("%q: got %q %v, want ErrProductInvalid", c.in, got, err)
+		}
+	}
+}
+
+func TestCreateProductBrandPronunciation(t *testing.T) {
+	repo := &stubProductRepo{}
+	u := NewProductUsecase(repo)
+	in := domain.ProductInput{Name: str("Áo thun"), PriceVND: i64(1), Brand: str("Livento"), BrandPronunciation: str(" Lai -  ven-to ")}
+	if _, err := u.CreateProduct(context.Background(), "t", "u", in); err != nil {
+		t.Fatal(err)
+	}
+	if *repo.created.BrandPronunciation != "Lai-ven-to" {
+		t.Fatalf("pronunciation stored as %q", *repo.created.BrandPronunciation)
+	}
+	bad := map[string][2]string{
+		"no brand":              {"", "Lai-ven-to"},
+		"same as brand":         {"Livento", "livento"},
+		"brand inside":          {"Livento", "Lai Livento"},
+		"brand without accents": {"Đông Á", "Dong A"},
+		"short brand as a word": {"Ven", "Lai-ven-to"},
+		"digits":                {"Livento", "Lai ven 2"},
+	}
+	for name, pair := range bad {
+		in := domain.ProductInput{Name: str("Áo thun"), PriceVND: i64(1), Brand: str(pair[0]), BrandPronunciation: str(pair[1])}
+		if _, err := u.CreateProduct(context.Background(), "t", "u", in); !errors.Is(err, domain.ErrProductInvalid) {
+			t.Errorf("%s: got %v, want ErrProductInvalid", name, err)
+		}
+	}
+	// Only a whole word counts: "Lai" is not inside "Laila".
+	in = domain.ProductInput{Name: str("Áo thun"), PriceVND: i64(1), Brand: str("Lai"), BrandPronunciation: str("Laila")}
+	if _, err := u.CreateProduct(context.Background(), "t", "u", in); err != nil {
+		t.Fatalf("a brand inside a longer word is fine: %v", err)
+	}
+}
+
+func TestUpdateProductBrandPronunciationUsesStoredPair(t *testing.T) {
+	ctx := context.Background()
+	repo := &stubProductRepo{stored: domain.Product{Brand: "Livento"}}
+	u := NewProductUsecase(repo)
+	if _, err := u.UpdateProduct(ctx, "t", validUUID, domain.ProductInput{BrandPronunciation: str("Lai-ven-to")}); err != nil {
+		t.Fatal(err)
+	}
+	if *repo.updated.BrandPronunciation != "Lai-ven-to" || repo.updated.Brand != nil {
+		t.Fatalf("only the pronunciation changes: %+v", repo.updated)
+	}
+	if _, err := u.UpdateProduct(ctx, "t", validUUID, domain.ProductInput{BrandPronunciation: str("")}); err != nil || *repo.updated.BrandPronunciation != "" {
+		t.Fatalf("an empty pronunciation clears it: %v %+v", err, repo.updated)
+	}
+
+	repo.stored = domain.Product{}
+	if _, err := u.UpdateProduct(ctx, "t", validUUID, domain.ProductInput{BrandPronunciation: str("Lai-ven-to")}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("a pronunciation without a stored brand must be refused: %v", err)
+	}
+
+	repo.stored = domain.Product{Brand: "Livento", BrandPronunciation: "Lai-ven-to"}
+	if _, err := u.UpdateProduct(ctx, "t", validUUID, domain.ProductInput{Brand: str("")}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.updated.BrandPronunciation == nil || *repo.updated.BrandPronunciation != "" {
+		t.Fatalf("clearing the brand clears its pronunciation: %+v", repo.updated)
+	}
+	if _, err := u.UpdateProduct(ctx, "t", validUUID, domain.ProductInput{Brand: str("Lai")}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("a new brand that the stored pronunciation contains must be refused: %v", err)
+	}
+	if _, err := u.UpdateProduct(ctx, "t", validUUID, domain.ProductInput{Brand: str(""), BrandPronunciation: str("Lai-ven-to")}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("clearing the brand while sending a pronunciation must be refused: %v", err)
 	}
 }

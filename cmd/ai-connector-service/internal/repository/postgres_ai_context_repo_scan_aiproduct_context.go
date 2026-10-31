@@ -26,6 +26,7 @@ func scanAIProductContext(row scanner) (domain.AIProductContext, productLiveOver
 		&product.Name,
 		&product.ShortDescription,
 		&product.Brand,
+		&product.BrandPronunciation,
 		&product.Category,
 		&tags,
 		&product.Status,

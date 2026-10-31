@@ -547,7 +547,8 @@ jobs:
           export LIVENTO_018_TEST_APP_DATABASE_URL="postgres://lc_app:$approle_password@127.0.0.1:$port/livento_018_verify?sslmode=disable"
           (cd cmd/usage-service && GOWORK=off go test -race -count=1 -p 1 -v ./...) | tee "$log"
           grep -q '^--- PASS: TestDeferredRowDoesNotBlockLaterRowsAndComesBackWhenDue ' "$log"
-          if grep -- '--- SKIP:' "$log" | grep -qE 'LiveCredit|Intake|Deferred|Settle|Evidence'; then echo 'Live Credit proof must not skip tests' >&2; exit 1; fi
+          # The M5 balance-notice tests need their own database (proven by the M5 job); every other usage-service test must run, never skip.
+          if grep -- '--- SKIP:' "$log" | grep -qvE 'TestPostgresBalanceNotice|TestPostgresGoLiveCheck'; then echo 'Live Credit proof must not skip tests' >&2; exit 1; fi
 
   ai-connector-service-test:
     name: Test (ai-connector-service)

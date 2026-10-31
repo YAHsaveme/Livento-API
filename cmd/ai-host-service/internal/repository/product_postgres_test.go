@@ -370,7 +370,19 @@ func TestBrandPronunciationRoundTrip(t *testing.T) {
 		t.Fatalf("cleared means NULL: %v %v", stored, err)
 	}
 	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Brand: ptr(""), BrandPronunciation: ptr("Lai-ven-to")}); !errors.Is(err, domain.ErrProductInvalid) {
-		t.Fatalf("a pronunciation without a brand is refused by the CHECK: %v", err)
+		t.Fatalf("a pronunciation without a brand is refused: %v", err)
+	}
+	// The repository validates against the row it locked, not against what a caller read earlier:
+	// A sets the pronunciation, then B (validated by nobody else) changes the brand to a word it contains.
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{BrandPronunciation: ptr("Lai-ven-to")}); err != nil {
+		t.Fatalf("A: %v", err)
+	}
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Brand: ptr("Lai")}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("B must be refused against the stored pronunciation: %v", err)
+	}
+	p, err = repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Brand: ptr("")})
+	if err != nil || p.Brand != "" || p.BrandPronunciation != "" {
+		t.Fatalf("clearing the brand clears its pronunciation in the same write: %+v %v", p, err)
 	}
 	if _, err := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{
 		Name: ptr("Mũ"), BrandPronunciation: ptr("Lai-ven-to"), PriceVND: ptr(int64(1)), Stock: ptr(1), Status: ptr("active"),

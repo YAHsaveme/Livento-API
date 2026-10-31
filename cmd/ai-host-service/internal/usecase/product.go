@@ -166,65 +166,6 @@ func normalizePronunciation(value string) (string, error) {
 	return pron, nil
 }
 
-// foldWords lowercases, drops Vietnamese diacritics (đ becomes d) and splits on anything that is not a letter or digit.
-func foldWords(s string) []string {
-	var b strings.Builder
-	for _, r := range norm.NFD.String(strings.ToLower(s)) {
-		switch {
-		case unicode.Is(unicode.Mn, r):
-			continue
-		case r == 'đ':
-			b.WriteRune('d')
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			b.WriteRune(r)
-		default:
-			b.WriteRune(' ')
-		}
-	}
-	return strings.Fields(b.String())
-}
-
-func containsWords(haystack, needle []string) bool {
-	if len(needle) == 0 {
-		return false
-	}
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		match := true
-		for j, word := range needle {
-			if haystack[i+j] != word {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
-}
-
-// checkBrandPronunciation validates the pair that will be stored. A pronunciation needs a brand, and it must
-// not still contain the brand itself: the Runtime replaces the brand by its pronunciation in spoken text.
-func checkBrandPronunciation(brand, pron string) error {
-	if pron == "" {
-		return nil
-	}
-	if strings.TrimSpace(brand) == "" {
-		return invalid("Hãy nhập tên thương hiệu trước khi nhập cách đọc thương hiệu")
-	}
-	if containsWords(foldWords(pron), foldWords(brand)) {
-		return invalid("Cách đọc không được chứa lại tên thương hiệu, hãy viết theo âm đọc, ví dụ Lai-ven-to")
-	}
-	return nil
-}
-
-func valueOr(value *string, fallback string) string {
-	if value == nil {
-		return fallback
-	}
-	return *value
-}
-
 func validID(id string) bool {
 	_, err := uuid.Parse(id)
 	return err == nil
@@ -235,7 +176,8 @@ func (u *productUsecase) CreateProduct(ctx context.Context, tenantID, actorID st
 	if err != nil {
 		return nil, err
 	}
-	if err := checkBrandPronunciation(valueOr(clean.Brand, ""), valueOr(clean.BrandPronunciation, "")); err != nil {
+	// A new product has no stored pair; updates are checked by the repository under the row lock.
+	if err := domain.ResolveBrandPronunciation("", "", &clean); err != nil {
 		return nil, err
 	}
 	return u.repo.CreateProduct(ctx, tenantID, actorID, clean)
@@ -249,25 +191,8 @@ func (u *productUsecase) UpdateProduct(ctx context.Context, tenantID, productID 
 	if err != nil {
 		return nil, err
 	}
-	if clean.Brand != nil || clean.BrandPronunciation != nil {
-		// The pair is checked as it will be stored, so an update that sends only one side still sees the other.
-		// The CHECK constraint of migration 000096 backs this up if a concurrent update clears the brand.
-		current, err := u.repo.GetProduct(ctx, tenantID, productID)
-		if err != nil {
-			return nil, err
-		}
-		brand := valueOr(clean.Brand, current.Brand)
-		pron := valueOr(clean.BrandPronunciation, current.BrandPronunciation)
-		if strings.TrimSpace(brand) == "" && clean.BrandPronunciation == nil && pron != "" {
-			// Clearing the brand clears its pronunciation instead of refusing the edit.
-			cleared := ""
-			clean.BrandPronunciation = &cleared
-			pron = ""
-		}
-		if err := checkBrandPronunciation(brand, pron); err != nil {
-			return nil, err
-		}
-	}
+	// The merged (brand, pronunciation) pair is validated by the repository against the locked row, in the
+	// transaction that writes it (domain.ResolveBrandPronunciation).
 	return u.repo.UpdateProduct(ctx, tenantID, productID, clean)
 }
 

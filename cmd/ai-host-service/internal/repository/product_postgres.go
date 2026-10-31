@@ -88,8 +88,8 @@ func isUnique(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-// brandPronunciationRefused maps the migration 000096 CHECK (a pronunciation needs a brand) to a 400. The usecase
-// checks the pair first; this only fires when a concurrent update cleared the brand in between.
+// brandPronunciationRefused maps the migration 000096 CHECK (a pronunciation needs a brand) to a 400. The pair is
+// validated before the write; this is the database backstop for a writer that skipped that validation.
 func brandPronunciationRefused(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23514" && pgErr.ConstraintName == "product_catalog_items_brand_pronunciation_check" {
@@ -147,6 +147,20 @@ func (r *postgresProductRepo) UpdateProduct(ctx context.Context, tenantID, produ
 	}
 	if err = productInUse(ctx, tx, tenantID, productID); err != nil {
 		return nil, err
+	}
+	if in.Brand != nil || in.BrandPronunciation != nil {
+		// lockProduct holds the row lock, so this read sees the latest committed pair and nothing can change it
+		// before the UPDATE below: the merged pair is validated against what will really be stored.
+		var storedBrand, storedPron string
+		if err = tx.QueryRow(ctx, `
+			SELECT COALESCE(brand, ''), COALESCE(brand_pronunciation, '')
+			FROM product_catalog_items WHERE tenant_id = $1 AND id = $2`,
+			tenantID, productID).Scan(&storedBrand, &storedPron); err != nil {
+			return nil, err
+		}
+		if err = domain.ResolveBrandPronunciation(storedBrand, storedPron, &in); err != nil {
+			return nil, err
+		}
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE product_catalog_items SET

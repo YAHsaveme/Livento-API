@@ -96,6 +96,13 @@ func (l *windowLimiter) allow(key string, limit int, window time.Duration, now t
 	if l.hits == nil {
 		l.hits = map[string][]time.Time{}
 	}
+	if len(l.hits) > 1024 { // drop idle keys so the map cannot grow without bound
+		for k, ts := range l.hits {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= window {
+				delete(l.hits, k)
+			}
+		}
+	}
 	kept := l.hits[key][:0]
 	for _, t := range l.hits[key] {
 		if now.Sub(t) < window {
@@ -298,11 +305,15 @@ func (s *AvatarConnectionService) Delete(ctx context.Context, tenantID, actorID,
 
 // Verify is the cheap pre-check used before any side effect: the connection is live and not revoked.
 func (s *AvatarConnectionService) Verify(ctx context.Context, tenantID, connectionID string) error {
-	if _, err := s.repo.GetAvatarConnection(ctx, tenantID, connectionID); err != nil {
+	conn, err := s.repo.GetAvatarConnection(ctx, tenantID, connectionID)
+	if err != nil {
 		if errors.Is(err, domain.ErrAvatarConnectionNotFound) {
 			return domain.ErrAvatarConnectionUnavailable
 		}
 		return err
+	}
+	if conn.Status == domain.AvatarConnectionInvalid { // a key the provider rejected; a new check that says valid lifts this
+		return domain.ErrAvatarConnectionUnavailable
 	}
 	return nil
 }
@@ -319,7 +330,7 @@ func (s *AvatarConnectionService) SealForSession(ctx context.Context, tenantID, 
 		}
 		return nil, err
 	}
-	if secret.Provider != provider {
+	if secret.Provider != provider || secret.Status == domain.AvatarConnectionInvalid {
 		return nil, domain.ErrAvatarConnectionUnavailable
 	}
 	key, err := s.opts.Vault.Decrypt(tenantID, secret.ID, secret.Provider, secret.KeyID, secret.Ciphertext)

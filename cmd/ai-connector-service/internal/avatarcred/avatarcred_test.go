@@ -210,7 +210,7 @@ func TestInteropVectorMatchesPythonOutput(t *testing.T) {
 }
 
 func TestHintIsLastFourOnly(t *testing.T) {
-	if Hint("key_live_abcd1234") != "1234" || Hint("abc") != "" {
+	if Hint("key_live_abcd1234") != "1234" || Hint("abc") != "" || Hint("short-key-12345") != "" || Hint("0123456789abcdef") != "cdef" {
 		t.Fatal("hint")
 	}
 }

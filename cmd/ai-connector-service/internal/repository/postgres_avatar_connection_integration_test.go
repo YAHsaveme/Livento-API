@@ -427,3 +427,47 @@ func TestBYOKPostgresAuditTrailHasNoSecret(t *testing.T) {
 		t.Fatalf("audit actions: %v", actions)
 	}
 }
+
+func TestBYOKPostgresRelinkDoesNotUnhideAnAdminHiddenAvatar(t *testing.T) {
+	e := byokSetup(t)
+	ctx := context.Background()
+	tenant := e.tenant(t)
+	c1, c2 := e.conn(t, e.ownerRepo, tenant, "simli"), e.conn(t, e.ownerRepo, tenant, "simli")
+	avatar, err := e.ownerRepo.CreateByokAvatar(ctx, tenant, "", domain.NewByokAvatar{ConnectionID: c1.ID, AvatarID: "6ebf0aa7-6fed-443d-a4c6-fd1e8d6a8ed5", DisplayName: "A", Gender: "female", Language: "vi", SampleLine: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A platform administrator hides it while its connection is perfectly fine: re-linking must not undo that decision.
+	e.exec(t, `UPDATE avatar_catalog SET status = 'hidden' WHERE id = $1`, avatar.ID)
+	got, err := e.ownerRepo.UpdateByokAvatar(ctx, tenant, "", avatar.ID, domain.ByokAvatarPatch{ConnectionID: &c2.ID})
+	if err != nil || got.Status != "hidden" {
+		t.Fatalf("admin-hidden avatar was re-activated: %+v %v", got, err)
+	}
+}
+
+func TestBYOKPostgresDeleteConnectionRacingAvatarCreate(t *testing.T) {
+	e := byokSetup(t)
+	ctx := context.Background()
+	tenant := e.tenant(t)
+	for i := 0; i < 15; i++ {
+		c := &domain.AvatarConnection{ID: uuid.NewString(), Provider: "lemonslice", Label: "x", SecretHint: "1234"}
+		if err := e.ownerRepo.CreateAvatarConnection(ctx, tenant, "", c, []byte("c"), "k1"); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = e.ownerRepo.CreateByokAvatar(ctx, tenant, "", domain.NewByokAvatar{ConnectionID: c.ID, AvatarID: "agent_race" + uuid.NewString()[:8], DisplayName: "r", Gender: "male", Language: "vi", SampleLine: "x"})
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = e.ownerRepo.DeleteAvatarConnection(ctx, tenant, "", c.ID)
+		}()
+		wg.Wait()
+		var bad int
+		if err := e.admin.QueryRow(ctx, `SELECT count(*) FROM avatar_catalog a JOIN tenant_avatar_connections c ON c.id = a.connection_id WHERE a.connection_id = $1 AND a.status = 'active' AND c.deleted_at IS NOT NULL`, c.ID).Scan(&bad); err != nil || bad != 0 {
+			t.Fatalf("round %d: an active avatar points at a deleted connection (%d, %v)", i, bad, err)
+		}
+	}
+}

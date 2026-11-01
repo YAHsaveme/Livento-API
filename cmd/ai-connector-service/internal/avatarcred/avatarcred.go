@@ -90,9 +90,10 @@ func open(key, nonce, ct, aad []byte) ([]byte, error) {
 	return out, nil
 }
 
-// Hint is the only part of a secret that may be shown again: its last 4 characters.
+// Hint is the only part of a secret that may be shown again: its last 4 characters, and only for a key long enough
+// (16+) that 4 characters are not a large share of it. Shorter keys get an empty hint.
 func Hint(secret string) string {
-	if len(secret) <= 4 {
+	if len(secret) < 16 {
 		return ""
 	}
 	return secret[len(secret)-4:]

@@ -28,12 +28,12 @@ Thứ tự bật: (1) migration 000098; (2) Runtime có `AVATAR_BYOK_ENABLED=tru
 - Xóa kết nối = xóa mềm và XÓA SẠCH bản mã (ràng buộc CHECK trong DB). Avatar dùng kết nối đó chuyển `hidden` (không xóa); phiên đang chạy không bị ảnh hưởng.
 - `avatar_catalog` có thêm `connection_id` và `provider` (suy ra từ `kind`). Khóa ngoại ghép `(connection_id, owner_tenant_id, provider)` buộc avatar chỉ dùng kết nối cùng workspace, cùng nhà cung cấp. Avatar nền tảng không đổi (`connection_id` NULL).
 - Khi bắt đầu phiên: API kiểm tra kết nối còn sống TRƯỚC khi trừ ngân sách/gọi nhà cung cấp; lỗi `AVATAR_CONNECTION_UNAVAILABLE` (409). Sau đó giải mã và niêm phong thành envelope AES-256-GCM (AAD `session_id|tenant_id|provider|exp`, hiệu lực 120 giây) và chỉ gửi envelope sang Runtime (HTTP thường, không bao giờ gửi khóa dạng rõ). Runtime giải mã trong bộ nhớ cho phiên đó.
-- Nhật ký: tạo/kiểm tra/xóa kết nối và tạo/sửa/ngừng avatar riêng ghi vào `tenant_audit_events` (không có bí mật). Rate limit: tạo 10 lần/giờ/workspace, kiểm tra 10 lần/giờ/workspace, ghi avatar 30 lần/giờ/workspace (trong bộ nhớ một tiến trình; ai-connector chạy một bản).
+- Nhật ký: tạo/kiểm tra/xóa kết nối và tạo/sửa/ngừng avatar riêng ghi vào `tenant_audit_events` (không có bí mật). Rate limit: tạo 10 lần/giờ/workspace, kiểm tra 10 lần/giờ/workspace, ghi avatar 30 lần/giờ/workspace (trong bộ nhớ một tiến trình; ai-connector chạy một bản; NẾU chạy nhiều instance thì bộ giới hạn này phải chuyển sang Redis, nếu không mỗi instance đếm riêng). `secret_hint` là 4 ký tự cuối chỉ khi khóa dài từ 16 ký tự, khóa ngắn hơn thì hint rỗng.
 - Không có bí mật trong log, response, lỗi: lỗi từ Runtime khi có khóa khách bị lược chỉ còn mã `AVATAR_*`.
 
 ## Xoay master key
 
-1. Đặt `AVATAR_CRED_MASTER_KEY_PREV`/`_PREV_ID` = khóa hiện tại, đặt khóa mới + id mới (ví dụ `k2`), khởi động lại. Kết nối cũ vẫn đọc được; kết nối mới dùng `k2`.
+1. Đặt `AVATAR_CRED_MASTER_KEY_PREV` = khóa hiện tại và `AVATAR_CRED_MASTER_KEY_PREV_ID` = ĐÚNG id đang lưu trong cột `secret_key_id` của các dòng cũ (kiểm bằng truy vấn ở bước 2; mặc định `k1`, nếu đặt sai thì kết nối cũ không giải mã được). Đặt khóa mới với id MỚI khác id cũ (ví dụ `k2`), khởi động lại. Kết nối cũ vẫn đọc được; kết nối mới dùng `k2`.
 2. Hiện chưa có lệnh mã hóa lại hàng loạt: các kết nối cũ vẫn dùng `k1` đến khi khách thêm lại. Chỉ bỏ khóa PREV khi không còn dòng nào có `secret_key_id` cũ:
    `SELECT secret_key_id, count(*) FROM tenant_avatar_connections WHERE deleted_at IS NULL GROUP BY 1;`
 
@@ -51,3 +51,11 @@ Vector kiểm tra chung Go/Python: `cmd/ai-connector-service/internal/avatarcred
 - Chưa chạy với Runtime thật, chưa có tài khoản Simli/bitHuman trả phí để thử.
 - Đường dẫn trợ giúp (`help_url`) của nhà cung cấp là trang chủ, chưa kiểm tra liên kết sâu.
 - Mẫu mã avatar bitHuman (`[A-Za-z0-9_-]{3,64}`) là suy đoán.
+
+## Trước khi deploy
+
+- Role của ai-connector phải là chủ (owner) các bảng mới, vì `avatar_catalog` không có policy cho role thường: `SELECT relname, pg_get_userbyid(relowner) FROM pg_class WHERE relname IN ('tenant_avatar_connections','avatar_catalog','tenant_audit_events');` phải ra đúng role mà ai-connector đăng nhập. Nếu không phải owner thì cấp quyền cần thiết (SELECT/INSERT/UPDATE trên `tenant_avatar_connections`, INSERT trên `tenant_audit_events`, và quyền ghi `avatar_catalog` kèm policy) trước khi bật cờ.
+
+## Rollback
+
+Trên production rollback bằng rollback stamp của gói deploy (đặt lại cờ TẮT và bản code trước). KHÔNG chạy `000098_byok_avatar_connections.down.sql`: file đó chỉ dành cho môi trường dev, nó xóa avatar riêng và toàn bộ kết nối. Migration 000098 chỉ thêm, bản code cũ vẫn chạy được trên schema mới.

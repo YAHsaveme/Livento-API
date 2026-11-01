@@ -54,7 +54,8 @@ export LIVENTO_BYOK_TEST_APP_DATABASE_URL="postgres://byok_app:$password@127.0.0
 (cd cmd/ai-connector-service && go test $race -count=1 -v -run '^TestBYOKPostgres' ./internal/repository) | tee "$log"
 for t in TestBYOKPostgresRowLevelSecurityIsolatesTenants TestBYOKPostgresMaxFiveLiveConnections \
   TestBYOKPostgresSoftDeleteWipesCiphertext TestBYOKPostgresAvatarReferencesOnlySameTenantSameProvider \
-  TestBYOKPostgresDeleteHidesAvatarsAndInUseGuard TestBYOKPostgresPlatformCatalogUnaffected TestBYOKPostgresAuditTrailHasNoSecret; do
+  TestBYOKPostgresDeleteHidesAvatarsAndInUseGuard TestBYOKPostgresPlatformCatalogUnaffected TestBYOKPostgresAuditTrailHasNoSecret \
+  TestBYOKPostgresRelinkDoesNotUnhideAnAdminHiddenAvatar TestBYOKPostgresDeleteConnectionRacingAvatarCreate; do
   grep -q "^--- PASS: $t " "$log"
 done
 # Pure suites (crypto + Go/Python interop vector, service, session start, HTTP handlers, startup refusal) are required too.

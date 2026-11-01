@@ -294,6 +294,7 @@ func (r *postgresAvatarConnectionRepo) CreateByokAvatar(ctx context.Context, ten
 			$8, NULLIF($9, ''), $10, 'standard', 'active', 1000, c.tenant_id, c.id
 		FROM tenant_avatar_connections c
 		WHERE c.id = $2 AND c.tenant_id = $1 AND c.deleted_at IS NULL
+		FOR UPDATE OF c
 		RETURNING id::text`,
 		tenantID, in.ConnectionID, slug, in.DisplayName, in.Gender, in.Language, in.ThumbnailURL, in.AvatarID, in.SuggestedVoiceID, in.SampleLine).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -326,7 +327,7 @@ func (r *postgresAvatarConnectionRepo) UpdateByokAvatar(ctx context.Context, ten
 	}
 	if p.ConnectionID != nil {
 		var provider string
-		err := tx.QueryRow(ctx, `SELECT provider FROM tenant_avatar_connections WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL`,
+		err := tx.QueryRow(ctx, `SELECT provider FROM tenant_avatar_connections WHERE id = $1 AND tenant_id = $2 AND deleted_at IS NULL FOR UPDATE`,
 			*p.ConnectionID, tenantID).Scan(&provider)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.ErrAvatarConnectionNotFound
@@ -346,7 +347,10 @@ func (r *postgresAvatarConnectionRepo) UpdateByokAvatar(ctx context.Context, ten
 			sample_line = COALESCE($7, sample_line),
 			provider_ref = COALESCE($8, provider_ref),
 			connection_id = COALESCE($9::uuid, connection_id),
-			status = CASE WHEN $9::uuid IS NOT NULL AND status = 'hidden' THEN 'active' ELSE status END
+			-- re-activate only an avatar hidden BECAUSE of its old connection (deleted or rejected), never one a platform admin hid
+			status = CASE WHEN $9::uuid IS NOT NULL AND status = 'hidden' AND EXISTS (
+				SELECT 1 FROM tenant_avatar_connections oc WHERE oc.id = avatar_catalog.connection_id AND oc.tenant_id = avatar_catalog.owner_tenant_id
+				AND (oc.deleted_at IS NOT NULL OR oc.status = 'invalid')) THEN 'active' ELSE status END
 		WHERE owner_tenant_id = $1 AND id = $2 AND connection_id IS NOT NULL AND status <> 'retired'`,
 		tenantID, avatarID, p.DisplayName, p.Gender, p.ThumbnailURL, p.SuggestedVoiceID, p.SampleLine, p.AvatarID, p.ConnectionID)
 	if err != nil {

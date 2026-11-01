@@ -579,3 +579,30 @@ func TestAvatarErrorCode(t *testing.T) {
 		t.Fatal("code extraction")
 	}
 }
+
+func TestBYOKInvalidConnectionCannotStartUntilCheckedValid(t *testing.T) {
+	checker := &fakeChecker{code: "ok"}
+	svc, repo, _ := newByokService(t, checker)
+	c := createSimli(t, svc, byokTenantA)
+	repo.rows[c.ID].Status = domain.AvatarConnectionInvalid
+	if err := svc.Verify(context.Background(), byokTenantA, c.ID); !errors.Is(err, domain.ErrAvatarConnectionUnavailable) {
+		t.Fatalf("verify invalid: %v", err)
+	}
+	if _, err := svc.SealForSession(context.Background(), byokTenantA, "s", c.ID, "simli"); !errors.Is(err, domain.ErrAvatarConnectionUnavailable) {
+		t.Fatalf("seal invalid: %v", err)
+	}
+	if res, err := svc.Check(context.Background(), byokTenantA, "u", c.ID, ""); err != nil || res.Status != "valid" {
+		t.Fatalf("a fresh check must still run on an invalid connection: %+v %v", res, err)
+	}
+	if err := svc.Verify(context.Background(), byokTenantA, c.ID); err != nil {
+		t.Fatalf("after a valid check: %v", err)
+	}
+}
+
+func TestBYOKShortKeyGetsNoHint(t *testing.T) {
+	svc, _, _ := newByokService(t, nil)
+	c, err := svc.Create(context.Background(), byokTenantA, "u", CreateAvatarConnectionInput{Provider: "simli", Label: "x", APIKey: "short-key-12", AcceptTerms: true})
+	if err != nil || c.SecretHint != "" {
+		t.Fatalf("hint %q err %v", c.SecretHint, err)
+	}
+}

@@ -53,16 +53,19 @@ func (w *LiveCreditIntake) RunOnce(ctx context.Context) (LiveCreditPassStats, er
 			// one row's failure must not block every tenant's intake: log, count, continue
 			w.logger.Error("live credit intake decide failed", "webhook_event_id", row.WebhookEventID, "error", err)
 			stats.Failed++
+			w.deferRow(ctx, row)
 			continue
 		}
 		if skip {
 			stats.Skipped++
+			w.deferRow(ctx, row)
 			continue
 		}
 		status, err := w.store.RecordIntake(ctx, rec, now)
 		if err != nil {
 			w.logger.Error("live credit intake record failed", "webhook_event_id", row.WebhookEventID, "tenant_id", row.TenantID, "error", err)
 			stats.Failed++
+			w.deferRow(ctx, row)
 			continue
 		}
 		stats.ByStatus[status]++
@@ -92,6 +95,15 @@ func (w *LiveCreditIntake) RunOnce(ctx context.Context) (LiveCreditPassStats, er
 		stats.Settled++
 	}
 	return stats, firstErr
+}
+
+// deferRow moves an undecided row out of the next passes for a short backoff, so the oldest waiting
+// rows cannot fill every batch and hold later, decidable rows back. Best effort: if the deferral fails
+// (for example the EXECUTE grant is missing) the row is simply read again next pass, as before.
+func (w *LiveCreditIntake) deferRow(ctx context.Context, row LiveCreditPendingRow) {
+	if err := w.store.DeferEvidence(ctx, row.WebhookEventID); err != nil {
+		w.logger.Warn("live credit intake defer failed", "webhook_event_id", row.WebhookEventID, "error", err)
+	}
 }
 
 // decide validates one row. skip is true for a row that must be retried on a later pass.

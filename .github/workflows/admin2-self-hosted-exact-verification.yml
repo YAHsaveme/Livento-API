@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: f37a13c2b93c20917dbaa435e5028d5ff5f430bf
+  CANDIDATE_SHA: f6f42901a80964ca6cdddf64c70dedf678f56a54
 
 jobs:
 
@@ -522,6 +522,30 @@ jobs:
       - name: Prove order tracking (dedupe, RLS, privacy, TTL) on disposable PostgreSQL
         shell: bash
         run: bash scripts/test-order-tracking-postgres.sh
+
+  byok-avatar-postgres:
+    name: Test (BYOK avatar connections on disposable PostgreSQL)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Assert exact candidate revision
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Prove BYOK avatar connections (RLS, ciphertext wipe, limits) on disposable PostgreSQL
+        shell: bash
+        run: bash scripts/test-byok-avatar-postgres.sh
+      - name: Prove workspace erasure still removes every tenant row
+        shell: bash
+        run: bash scripts/test-m8-erasure-postgres.sh
 
   usage-service-live-credit-postgres:
     name: Test (usage-service incl. Live Credit on disposable PostgreSQL)

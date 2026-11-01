@@ -156,3 +156,37 @@ CREATE POLICY order_intent_stats_tenant_isolation ON order_intent_stats
     WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
 
 REVOKE ALL ON session_order_settings, session_order_codes, order_intent_results, order_intent_claims, order_intent_stats FROM PUBLIC;
+
+-- Retention sweep across tenants. A non-owner service role sees no row without app.current_tenant, so the sweep is a
+-- narrow SECURITY DEFINER function owned by the migrator (the table owner; RLS is not forced): it only deletes person
+-- keys and secrets of sessions that ended more than 24 h ago or whose retention expired, and results past
+-- expires_at, and returns three counts. EXECUTE is revoked from PUBLIC; grant it to a non-owner service role
+-- (docs/runbooks/order-comment-tracking.md).
+CREATE OR REPLACE FUNCTION public.order_tracking_sweep_v1(p_now timestamptz)
+RETURNS TABLE (claims_deleted bigint, secrets_cleared bigint, results_deleted bigint)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+DECLARE
+    c bigint;
+    s bigint;
+    r bigint;
+BEGIN
+    DELETE FROM public.order_intent_claims cl
+    USING public.session_order_settings st, public.stream_sessions ss
+    WHERE st.tenant_id = cl.tenant_id AND st.session_id = cl.session_id
+      AND ss.tenant_id = cl.tenant_id AND ss.id = cl.session_id
+      AND (st.expires_at < p_now
+           OR COALESCE(ss.actual_end_at, CASE WHEN ss.status IN ('ended', 'failed', 'canceled') THEN ss.updated_at END) < p_now - interval '24 hours');
+    GET DIAGNOSTICS c = ROW_COUNT;
+    UPDATE public.session_order_settings st SET secret = NULL, updated_at = p_now
+    FROM public.stream_sessions ss
+    WHERE ss.tenant_id = st.tenant_id AND ss.id = st.session_id AND st.secret IS NOT NULL
+      AND (st.expires_at < p_now
+           OR COALESCE(ss.actual_end_at, CASE WHEN ss.status IN ('ended', 'failed', 'canceled') THEN ss.updated_at END) < p_now - interval '24 hours');
+    GET DIAGNOSTICS s = ROW_COUNT;
+    DELETE FROM public.order_intent_results WHERE expires_at < p_now;
+    GET DIAGNOSTICS r = ROW_COUNT;
+    RETURN QUERY SELECT c, s, r;
+END
+$fn$;
+
+REVOKE ALL ON FUNCTION public.order_tracking_sweep_v1(timestamptz) FROM PUBLIC;

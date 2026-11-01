@@ -39,9 +39,12 @@ recorded comment switches the session to `count_mode = comments` ("lượt chố
 - Results expire 90 days after tracking started (`expires_at`); GET then answers `410 ORDER_TRACKING_EXPIRED`.
 - Comments are counted only between `tracking_started_at` and the session end, and only delivered within 24 h of
   the end (drain window).
-- The hourly sweeper (`SweepOrderTracking`) runs without a tenant context, so it needs the service role that OWNS
-  the tables (current production setup, RLS is ENABLE not FORCE). With a non-owner role it removes nothing; the
-  per-ingest purge then only covers tenants that keep streaming.
+- Claims and the secret are also deleted once retention expired (`expires_at`), even if the session never ended.
+- The hourly sweeper calls `order_tracking_sweep_v1(now)`, a narrow `SECURITY DEFINER` function owned by the
+  migrator (pinned `search_path`, EXECUTE revoked from PUBLIC), so it purges across tenants for the owning role and
+  for a non-owner role granted EXECUTE. Each run logs `order tracking retention sweep` with `claims_deleted`,
+  `secrets_cleared`, `results_deleted`. At startup the service logs an ERROR
+  (`order tracking retention sweep cannot run ...`) when its role lacks EXECUTE: then nothing is purged.
 
 ## Database roles
 
@@ -51,7 +54,13 @@ The migration issues no grants. If ai-connector-service ever runs as a non-owner
 GRANT SELECT ON stream_sessions, stream_session_products, product_catalog_items TO livento_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON session_order_settings, session_order_codes, order_intent_results,
     order_intent_claims, order_intent_stats TO livento_app;
+GRANT EXECUTE ON FUNCTION order_tracking_sweep_v1(timestamptz) TO livento_app;
 ```
+
+Every ingest/settings transaction sets `lock_timeout = 2s` and `statement_timeout = 5s` locally; the ingest step as a
+whole is bounded to 2 s (`OrderTrackingTimeout`) and a panic in it becomes a retryable error, never a stalled or
+crashed Q&A. Redelivery is safe: the order step dedupes by source hash, the budget decision is unique per
+`(tenant, request_id)` (usage-service replays it) and the Q&A runtime call is fenced by the AI request claim.
 
 Every statement already sets `app.current_tenant` in its transaction, so RLS works for such a role.
 

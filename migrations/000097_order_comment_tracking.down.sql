@@ -15,6 +15,7 @@ BEGIN
         RAISE NOTICE 'order tracking rollback preserved existing results and its tables';
         RETURN;
     END IF;
+    DROP FUNCTION IF EXISTS public.order_tracking_sweep_v1(timestamptz);
     DROP TABLE IF EXISTS public.order_intent_stats;
     DROP TABLE IF EXISTS public.order_intent_claims;
     DROP TABLE IF EXISTS public.order_intent_results;

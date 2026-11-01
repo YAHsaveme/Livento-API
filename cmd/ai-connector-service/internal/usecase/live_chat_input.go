@@ -33,6 +33,8 @@ type LiveChatInputOptions struct {
 	StreamBindingResolver StreamBindingResolver
 	// OrderTracking is nil unless LIVENTO_ORDER_TRACKING_ENABLED is on ("chốt qua comment").
 	OrderTracking *OrderTrackingService
+	// OrderTrackingTimeout bounds the order step (default 2s); a timeout is a retryable error.
+	OrderTrackingTimeout time.Duration
 }
 
 type StreamBindingResolver interface {
@@ -58,6 +60,9 @@ func NewLiveChatInputUsecase(runtime LiveInputRuntimeClient, logger *slog.Logger
 	}
 	if opts.RequestTimeout <= 0 {
 		opts.RequestTimeout = 10 * time.Second
+	}
+	if opts.OrderTrackingTimeout <= 0 {
+		opts.OrderTrackingTimeout = 2 * time.Second
 	}
 	if opts.IdempotencyLockTTL <= 0 {
 		opts.IdempotencyLockTTL = 2 * time.Minute
@@ -129,7 +134,7 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 		if binding != nil && binding.ConnectedAccountID != "" {
 			accountID = binding.ConnectedAccountID
 		}
-		if orderErr := u.opts.OrderTracking.TrackComment(ctx, message, accountID); orderErr != nil {
+		if orderErr := u.trackOrderIntent(ctx, message, accountID); orderErr != nil {
 			u.logger.Warn("order intent tracking failed; the event will be redelivered", "event_id", event.EventID,
 				"tenant_id", message.TenantID, "session_id", message.SessionID, "error", orderErr)
 			defer func() {
@@ -335,6 +340,19 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 		Output:         request.OutputRequested,
 		Attempts:       attempts,
 	}, nil
+}
+
+// trackOrderIntent bounds the order step by its own deadline and turns a panic into an error, so neither a slow
+// store nor a bug in the order slice can hold or kill the Q&A path. Both outcomes are retryable.
+func (u *LiveChatInputUsecase) trackOrderIntent(ctx context.Context, message domain.NormalizedChatMessage, accountID string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("order intent tracking panicked: %v", r)
+		}
+	}()
+	orderCtx, cancel := context.WithTimeout(ctx, u.opts.OrderTrackingTimeout)
+	defer cancel()
+	return u.opts.OrderTracking.TrackComment(orderCtx, message, accountID)
 }
 
 // deliveryFailureReason names why the bounded retries ran out. An upstream 404

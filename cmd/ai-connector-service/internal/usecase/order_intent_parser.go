@@ -34,22 +34,24 @@ var (
 	// Looks like a number but is not a whole positive count: negative or decimal.
 	orderNumeric = regexp.MustCompile(`^[x\-]?\d+(?:[.,]\d+)?$`)
 
-	// At most one greeting before the (optional) pronoun; two-token greetings are tried first.
+	// At most one greeting (or polite "dạ"/"vâng") before the (optional) pronoun; two-token forms are tried first.
 	orderGreetings = [][]string{
 		{"chao", "shop"}, {"shop", "oi"}, {"sop", "oi"}, {"ad", "oi"}, {"admin", "oi"}, {"chi", "oi"},
-		{"chao", "chi"}, {"chao", "ad"}, {"shop"}, {"ad"},
+		{"chao", "chi"}, {"chao", "ad"}, {"shop"}, {"ad"}, {"da"}, {"vang"},
 	}
-	orderPronouns  = map[string]bool{"em": true, "minh": true, "e": true}
+	orderPronouns  = map[string]bool{"em": true, "minh": true, "e": true, "chi": true, "anh": true, "tui": true, "toi": true}
 	orderNegations = map[string]bool{"khong": true, "ko": true, "k": true, "kg": true, "hong": true, "hok": true, "chua": true}
-	orderJokes     = map[string]bool{"dua": true, "test": true, "thu": true}
+	// Matched on the ORIGINAL token (with diacritics), so "thứ 6", "đưa", "dừa" or a name "Huy" are not excluded.
+	orderJokesRaw = map[string]bool{"đùa": true, "thử": true}
+	// Question words: folded, or with diacritics where the plain form is a common product word ("dầu", "máy").
+	orderQuestionsRaw = map[string]bool{"mấy": true, "đâu": true}
 	// "chốt lại giá", "chốt lịch", "chốt sổ", "chốt hạ giá": not an order.
 	orderNotOrderAfterChot = map[string]bool{"lai": true, "gia": true, "lich": true, "so": true, "ha": true}
 	orderChangeTargets     = map[string]bool{"size": true, "sz": true, "mau": true, "sang": true, "qua": true, "thanh": true}
 )
 
-// normalizeOrderText applies NFKC, lower case, d-stroke -> d, strips diacritics and collapses whitespace.
-func normalizeOrderText(s string) string {
-	s = strings.ToLower(norm.NFKC.String(s))
+// foldOrderText drops diacritics and maps d-stroke to d (input already lower case).
+func foldOrderText(s string) string {
 	var b strings.Builder
 	for _, r := range norm.NFD.String(s) {
 		if unicode.Is(unicode.Mn, r) {
@@ -60,26 +62,37 @@ func normalizeOrderText(s string) string {
 		}
 		b.WriteRune(r)
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	return b.String()
 }
 
-func orderTokens(n string) []string {
-	n = orderDecimalComma.ReplaceAllString(n, "$1.$2")
-	raw := strings.FieldsFunc(n, func(r rune) bool {
+func lowerOrderText(s string) string {
+	return norm.NFC.String(strings.ToLower(norm.NFKC.String(s)))
+}
+
+// normalizeOrderText applies NFKC, lower case, d-stroke -> d, strips diacritics and collapses whitespace.
+func normalizeOrderText(s string) string {
+	return strings.Join(strings.Fields(foldOrderText(lowerOrderText(s))), " ")
+}
+
+// orderTokens splits the lower-cased text into aligned token pairs: the original (raw, with diacritics) and the
+// folded form the grammar matches on.
+func orderTokens(lowered string) (raw, toks []string) {
+	lowered = orderDecimalComma.ReplaceAllString(lowered, "$1.$2")
+	fields := strings.FieldsFunc(lowered, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune(",;!()[]{}|", r)
 	})
-	out := make([]string, 0, len(raw))
-	for _, t := range raw {
+	for _, t := range fields {
 		t = strings.TrimLeft(strings.TrimRight(t, ".:~"), ":~#")
-		if t != "" {
-			out = append(out, t)
+		f := foldOrderText(t)
+		if t != "" && f != "" {
+			raw, toks = append(raw, t), append(toks, f)
 		}
 	}
-	return out
+	return raw, toks
 }
 
-func skipOrderGreeting(toks []string) int {
-	for _, g := range orderGreetings {
+func matchOrderPrefix(toks []string, forms [][]string) int {
+	for _, g := range forms {
 		if len(toks) < len(g) {
 			continue
 		}
@@ -97,6 +110,12 @@ func skipOrderGreeting(toks []string) int {
 	return 0
 }
 
+var orderPronounPhrases = [][]string{{"cho", "em"}, {"cho", "minh"}, {"cho", "e"}, {"cho", "chi"}, {"cho", "anh"}, {"cho", "tui"}, {"cho", "toi"}}
+
+func skipOrderGreeting(toks []string) int {
+	return matchOrderPrefix(toks, orderGreetings)
+}
+
 func hasOrderDigit(s string) bool {
 	return strings.ContainsAny(s, "0123456789")
 }
@@ -104,13 +123,16 @@ func hasOrderDigit(s string) bool {
 // ParseOrderComment classifies one approved comment against the session's configured codes (upper case code ->
 // accepting). Form: [greeting] [pronoun] chốt [đơn] [mã] <CODE> [quantity 1..10] [ignored extra words].
 func ParseOrderComment(text string, codes map[string]bool) ParsedOrderIntent {
-	n := normalizeOrderText(text)
+	lowered := lowerOrderText(text)
+	n := strings.Join(strings.Fields(foldOrderText(lowered)), " ")
 	if !strings.Contains(n, "chot") {
 		return ParsedOrderIntent{}
 	}
-	toks := orderTokens(n)
+	raw, toks := orderTokens(lowered)
 	i := skipOrderGreeting(toks)
-	if i < len(toks) && orderPronouns[toks[i]] {
+	if p := matchOrderPrefix(toks[i:], orderPronounPhrases); p > 0 {
+		i += p
+	} else if i < len(toks) && orderPronouns[toks[i]] {
 		i++
 	}
 	if i >= len(toks) || toks[i] != "chot" {
@@ -146,13 +168,16 @@ func ParseOrderComment(text string, codes map[string]bool) ParsedOrderIntent {
 		switch {
 		case t == "chot":
 			chots++
+		case t == "sao" || t == "nhieu" || orderQuestionsRaw[raw[k]] || (t == "the" && k+1 < len(toks) && toks[k+1] == "nao"):
+			return verdict(domain.OrderIntentIgnored, "question")
 		case orderNegations[t]:
 			return verdict(domain.OrderIntentIgnored, "negation")
-		case t == "huy":
+		// "hủy" with its diacritics, or plain "huy" only as "huy đơn"/"huy chốt" (a name "Huy" is not a cancel).
+		case raw[k] == "hủy" || raw[k] == "huỷ" || (t == "huy" && k+1 < len(toks) && (toks[k+1] == "don" || toks[k+1] == "chot")):
 			return verdict(domain.OrderIntentIgnored, "cancel")
 		case t == "doi" && k+1 < len(toks) && orderChangeTargets[toks[k+1]]:
 			return verdict(domain.OrderIntentIgnored, "change")
-		case orderJokes[t]:
+		case t == "test" || orderJokesRaw[raw[k]]:
 			return verdict(domain.OrderIntentIgnored, "joke_or_test")
 		case t == "vd" || (t == "vi" && k+1 < len(toks) && toks[k+1] == "du"):
 			return verdict(domain.OrderIntentIgnored, "quoted")

@@ -136,8 +136,17 @@ type OrderTrackingRepository interface {
 	GetOrderSettings(ctx context.Context, tenantID, sessionID string, now time.Time) (OrderSettingsView, error)
 	PutOrderSettings(ctx context.Context, tenantID, sessionID string, input OrderSettingsInput, now time.Time) (OrderSettingsView, error)
 	ReadOrderTracking(ctx context.Context, tenantID, sessionID string, now time.Time) (OrderTrackingSnapshot, error)
-	// SweepOrderTracking deletes claims and secrets 24 h after the session ended and results past expires_at.
-	SweepOrderTracking(ctx context.Context, now time.Time) error
+	// SweepOrderTracking deletes claims and secrets 24 h after the session ended (or once retention expired) and
+	// results past expires_at, across tenants, and reports what it removed.
+	SweepOrderTracking(ctx context.Context, now time.Time) (OrderSweepCounts, error)
+	// CanSweepOrderTracking reports whether the connected role may run the cross-tenant sweep.
+	CanSweepOrderTracking(ctx context.Context) (bool, error)
+}
+
+type OrderSweepCounts struct {
+	ClaimsDeleted  int64
+	SecretsCleared int64
+	ResultsDeleted int64
 }
 
 // OrderSourceHash is the dedupe key of one source comment: sha256(tenant, session, comment key) in hex.

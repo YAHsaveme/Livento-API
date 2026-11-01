@@ -34,7 +34,9 @@ func (r *postgresOrderTrackingRepo) beginTenant(ctx context.Context, tenantID st
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenantID); err != nil {
+	// Transaction-local bounds: a held settings lock or a slow statement fails fast instead of piling up.
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true), set_config('lock_timeout', '2s', true),
+		set_config('statement_timeout', '5s', true)`, tenantID); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -545,23 +547,20 @@ func (r *postgresOrderTrackingRepo) ReadOrderTracking(ctx context.Context, tenan
 	return snap, nil
 }
 
-// SweepOrderTracking purges person keys and secrets 24 h after the session ended, and results past expires_at. It
-// runs without a tenant context: in production the service role owns the tables (RLS ENABLE, not FORCE).
-func (r *postgresOrderTrackingRepo) SweepOrderTracking(ctx context.Context, now time.Time) error {
-	cutoff := now.UTC().Add(-orderDrainAfter)
-	if _, err := r.db.Exec(ctx, `
-		DELETE FROM order_intent_claims c USING stream_sessions ss
-		WHERE ss.tenant_id = c.tenant_id AND ss.id = c.session_id AND `+orderSessionEndedAtSQL+` < $1`, cutoff); err != nil {
-		return fmt.Errorf("order tracking sweep claims: %w", err)
+// SweepOrderTracking runs the cross-tenant retention purge through the SECURITY DEFINER function of 000097, so it
+// works for the owning role and for a non-owner role granted EXECUTE alike (a plain DELETE without a tenant
+// context would silently see nothing under RLS).
+func (r *postgresOrderTrackingRepo) SweepOrderTracking(ctx context.Context, now time.Time) (domain.OrderSweepCounts, error) {
+	var out domain.OrderSweepCounts
+	if err := r.db.QueryRow(ctx, `SELECT claims_deleted, secrets_cleared, results_deleted FROM order_tracking_sweep_v1($1)`, now.UTC()).
+		Scan(&out.ClaimsDeleted, &out.SecretsCleared, &out.ResultsDeleted); err != nil {
+		return out, fmt.Errorf("order tracking sweep: %w", err)
 	}
-	if _, err := r.db.Exec(ctx, `
-		UPDATE session_order_settings st SET secret = NULL, updated_at = now()
-		FROM stream_sessions ss
-		WHERE ss.tenant_id = st.tenant_id AND ss.id = st.session_id AND st.secret IS NOT NULL AND `+orderSessionEndedAtSQL+` < $1`, cutoff); err != nil {
-		return fmt.Errorf("order tracking sweep secrets: %w", err)
-	}
-	if _, err := r.db.Exec(ctx, `DELETE FROM order_intent_results WHERE expires_at < $1`, now.UTC()); err != nil {
-		return fmt.Errorf("order tracking sweep results: %w", err)
-	}
-	return nil
+	return out, nil
+}
+
+func (r *postgresOrderTrackingRepo) CanSweepOrderTracking(ctx context.Context) (bool, error) {
+	var ok bool
+	err := r.db.QueryRow(ctx, `SELECT has_function_privilege(current_user, 'public.order_tracking_sweep_v1(timestamptz)', 'EXECUTE')`).Scan(&ok)
+	return ok, err
 }

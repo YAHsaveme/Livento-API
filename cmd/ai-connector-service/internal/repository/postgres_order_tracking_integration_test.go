@@ -399,9 +399,13 @@ func TestOrderTrackingPostgresWindowTTLAndRetention(t *testing.T) {
 	if snap := readOrders(t, repo, f); snap.Session.KnownPeople != 1 {
 		t.Fatalf("the frozen distinct count must survive the purge: %+v", snap.Session)
 	}
-	// The owner's sweep removes the per-session secret and expired results.
-	if err := NewPostgresOrderTrackingRepository(admin).SweepOrderTracking(ctx, time.Now()); err != nil {
-		t.Fatal(err)
+	// The sweep runs as the restricted NON-owner role (EXECUTE on the definer function) and still purges across
+	// tenants: the per-session secret now, expired results below.
+	if ok, err := repo.CanSweepOrderTracking(ctx); err != nil || !ok {
+		t.Fatalf("the app role must be able to sweep: %v %v", ok, err)
+	}
+	if counts, err := repo.SweepOrderTracking(ctx, time.Now()); err != nil || counts.SecretsCleared < 1 {
+		t.Fatalf("sweep: %+v %v", counts, err)
 	}
 	var secretLeft bool
 	if err := admin.QueryRow(ctx, `SELECT secret IS NOT NULL FROM session_order_settings WHERE session_id = $1`, f.session).Scan(&secretLeft); err != nil || secretLeft {
@@ -412,8 +416,16 @@ func TestOrderTrackingPostgresWindowTTLAndRetention(t *testing.T) {
 	if _, err := repo.ReadOrderTracking(ctx, f.tenant, f.session, time.Now()); !errors.Is(err, domain.ErrOrderTrackingExpired) {
 		t.Fatalf("expired read must be 410: %v", err)
 	}
-	if err := NewPostgresOrderTrackingRepository(admin).SweepOrderTracking(ctx, time.Now()); err != nil {
-		t.Fatal(err)
+	// Retention expiry alone (session g is still live) also purges person keys and the secret.
+	orderExec(t, admin, `UPDATE session_order_settings SET tracking_started_at = now() - interval '91 days', expires_at = now() - interval '1 day' WHERE session_id = $1`, g.session)
+	if counts, err := repo.SweepOrderTracking(ctx, time.Now()); err != nil || counts.ResultsDeleted < 1 || counts.ClaimsDeleted < 1 || counts.SecretsCleared < 1 {
+		t.Fatalf("sweep: %+v %v", counts, err)
+	}
+	var gClaims int
+	var gSecret bool
+	if err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM order_intent_claims WHERE session_id = $1),
+		(SELECT secret IS NOT NULL FROM session_order_settings WHERE session_id = $1)`, g.session).Scan(&gClaims, &gSecret); err != nil || gClaims != 0 || gSecret {
+		t.Fatalf("expired retention must purge keys: claims=%d secret=%v err=%v", gClaims, gSecret, err)
 	}
 	var results int
 	if err := admin.QueryRow(ctx, `SELECT count(*) FROM order_intent_results WHERE session_id = $1`, f.session).Scan(&results); err != nil || results != 0 {

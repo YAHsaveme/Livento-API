@@ -55,7 +55,50 @@ func (f *fakeOrderRepo) ReadOrderTracking(context.Context, string, string, time.
 	return f.snap, f.readErr
 }
 
-func (f *fakeOrderRepo) SweepOrderTracking(context.Context, time.Time) error { return nil }
+func (f *fakeOrderRepo) SweepOrderTracking(context.Context, time.Time) (domain.OrderSweepCounts, error) {
+	return domain.OrderSweepCounts{}, nil
+}
+
+func (f *fakeOrderRepo) CanSweepOrderTracking(context.Context) (bool, error) { return true, nil }
+
+// hangingOrderRepo blocks until its context ends, or panics: the order step must never hold or kill Q&A.
+type hangingOrderRepo struct {
+	fakeOrderRepo
+	panics bool
+}
+
+func (h *hangingOrderRepo) LoadOrderIngestConfig(ctx context.Context, _, _ string) (domain.OrderTrackingIngestConfig, error) {
+	if h.panics {
+		panic("order slice bug")
+	}
+	<-ctx.Done()
+	return domain.OrderTrackingIngestConfig{}, ctx.Err()
+}
+
+func TestOrderTrackingHangOrPanicNeverBlocksQA(t *testing.T) {
+	for _, panics := range []bool{false, true} {
+		runtime := &fakeLiveInputRuntime{}
+		uc := NewLiveChatInputUsecase(runtime, nil, LiveChatInputOptions{
+			IdempotencyStore:     &fakeAIRequestStore{},
+			OrderTracking:        NewOrderTrackingService(&hangingOrderRepo{panics: panics}, nil),
+			OrderTrackingTimeout: 50 * time.Millisecond,
+		})
+		started := time.Now()
+		result, err := uc.HandleChatEvent(context.Background(), orderChatEvent("chốt A01", "viewer-1", nil))
+		if time.Since(started) > 2*time.Second {
+			t.Fatalf("panics=%v: the order step was not bounded", panics)
+		}
+		if runtime.calls != 1 || result == nil || result.Status != "accepted" {
+			t.Fatalf("panics=%v: Q&A must still run: calls=%d result=%+v", panics, runtime.calls, result)
+		}
+		if err == nil || errors.Is(err, domain.ErrLiveChatInputSkipped) {
+			t.Fatalf("panics=%v: a hang or panic must surface as a retryable error, got %v", panics, err)
+		}
+		if !panics && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a hang must end with the order deadline, got %v", err)
+		}
+	}
+}
 
 func enabledOrderRepo() *fakeOrderRepo {
 	return &fakeOrderRepo{cfg: domain.OrderTrackingIngestConfig{Enabled: true, Codes: []domain.OrderCode{

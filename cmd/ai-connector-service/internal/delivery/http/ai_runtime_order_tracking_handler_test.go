@@ -49,7 +49,11 @@ func (f *fakeOrderStore) ReadOrderTracking(_ context.Context, _, _ string, now t
 	return domain.OrderTrackingSnapshot{ReadAt: now}, f.readErr
 }
 
-func (f *fakeOrderStore) SweepOrderTracking(context.Context, time.Time) error { return nil }
+func (f *fakeOrderStore) SweepOrderTracking(context.Context, time.Time) (domain.OrderSweepCounts, error) {
+	return domain.OrderSweepCounts{}, nil
+}
+
+func (f *fakeOrderStore) CanSweepOrderTracking(context.Context) (bool, error) { return true, nil }
 
 // serveOrders mounts the facade behind the real WorkspaceContext middleware; the JWT grants roles per tenant.
 func serveOrders(store *fakeOrderStore, roles map[string]string, method, tenant, path, body string) *httptest.ResponseRecorder {

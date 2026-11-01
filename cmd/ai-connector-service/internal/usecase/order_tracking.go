@@ -106,10 +106,10 @@ func (s *OrderTrackingService) GetSettings(ctx context.Context, tenantID, sessio
 func isReservedOrderWord(code string) bool {
 	w := strings.ToLower(code)
 	switch w {
-	case "chot", "don", "ma", "vd", "vi", "du", "huy", "doi":
+	case "chot", "don", "ma", "vd", "vi", "du", "huy", "doi", "test", "thu", "dua", "sao", "nhieu", "may", "dau", "the", "nao", "cho":
 		return true
 	}
-	return orderNegations[w] || orderJokes[w] || orderNotOrderAfterChot[w] || orderPronouns[w] || orderChangeTargets[w] ||
+	return orderNegations[w] || orderNotOrderAfterChot[w] || orderPronouns[w] || orderChangeTargets[w] ||
 		skipOrderGreeting([]string{w}) > 0 || w == "chao" || w == "oi" || w == "admin" || w == "chi"
 }
 

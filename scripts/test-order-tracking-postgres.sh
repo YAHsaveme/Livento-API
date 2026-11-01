@@ -36,7 +36,10 @@ CREATE ROLE order_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$password';
 GRANT USAGE ON SCHEMA public TO order_app;
 GRANT SELECT ON stream_sessions, stream_session_products, product_catalog_items TO order_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON session_order_settings, session_order_codes, order_intent_results, order_intent_claims, order_intent_stats TO order_app;
+GRANT EXECUTE ON FUNCTION order_tracking_sweep_v1(timestamptz) TO order_app;
 SQL
+# EXECUTE is not open to PUBLIC.
+test "$(docker exec "$container" psql -X -U postgres -d "$db" -Atc "SELECT has_function_privilege('public', 'order_tracking_sweep_v1(timestamptz)', 'EXECUTE')")" = f
 export LIVENTO_ORDER_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/$db?sslmode=disable"
 export LIVENTO_ORDER_TEST_APP_DATABASE_URL="postgres://order_app:$password@127.0.0.1:$port/$db?sslmode=disable"
 (cd cmd/ai-connector-service && go test -race -count=1 -v -run '^TestOrderTrackingPostgres' ./internal/repository) | tee "$log"
@@ -49,7 +52,7 @@ done
 (cd cmd/ai-connector-service && go test -race -count=1 -v -run '^(TestOrderCommentParserGolden|TestOrderTextNormalization|TestOrderTracking.*)$' ./internal/usecase ./internal/delivery/http) | tee -a "$log"
 for t in TestOrderCommentParserGolden TestOrderTextNormalization TestOrderTrackingHookRecordsAndTheCommentStillReachesQA \
   TestOrderTrackingStoreErrorIsRetryableButNeverBlocksQA TestOrderTrackingHiddenAuthorIsNotAPerson TestOrderTrackingCheapPrefilterAndOffSwitches \
-  TestOrderTrackingViewCountModeAndPrivacy TestOrderTrackingSettingsValidation TestOrderTrackingRoutesDisabledByDefault \
+  TestOrderTrackingViewCountModeAndPrivacy TestOrderTrackingSettingsValidation TestOrderTrackingHangOrPanicNeverBlocksQA TestOrderTrackingRoutesDisabledByDefault \
   TestOrderTrackingRolesAndTenantMembership TestOrderTrackingErrorMapping; do
   grep -q "^--- PASS: $t " "$log"
 done

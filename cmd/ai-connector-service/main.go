@@ -1028,11 +1028,20 @@ func resolveAIRuntimeCallbackURL() string {
 // runOrderTrackingSweep enforces order-tracking retention hourly: person keys and secrets 24 h after the session
 // ended, results 90 days after tracking started.
 func runOrderTrackingSweep(ctx context.Context, repo domain.OrderTrackingRepository, logger *slog.Logger) {
+	if ok, err := repo.CanSweepOrderTracking(ctx); err != nil || !ok {
+		logger.Error("order tracking retention sweep cannot run: the service database role lacks EXECUTE on order_tracking_sweep_v1(timestamptz); person keys and expired results will NOT be purged (see docs/runbooks/order-comment-tracking.md)",
+			"error", err)
+	}
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	for {
-		if err := repo.SweepOrderTracking(ctx, time.Now()); err != nil && ctx.Err() == nil {
+		counts, err := repo.SweepOrderTracking(ctx, time.Now())
+		switch {
+		case err != nil && ctx.Err() == nil:
 			logger.Warn("order tracking retention sweep failed", "error", err)
+		case err == nil:
+			logger.Info("order tracking retention sweep", "claims_deleted", counts.ClaimsDeleted,
+				"secrets_cleared", counts.SecretsCleared, "results_deleted", counts.ResultsDeleted)
 		}
 		select {
 		case <-ctx.Done():

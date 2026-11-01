@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 9b9c53acdde94d11e4d1d8ba3c440734981c9799
+  CANDIDATE_SHA: 8a234195f9c390465eba8d86ed7762545fb55e6b
 
 jobs:
 
@@ -501,6 +501,27 @@ jobs:
       - name: Prove platform admin V2 on disposable PostgreSQL (all migrations, round trip)
         shell: bash
         run: bash scripts/test-platform-admin-postgres.sh
+
+  order-tracking-postgres:
+    name: Test (order tracking on disposable PostgreSQL)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+      - name: Assert exact candidate revision
+        run: test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Prove order tracking (dedupe, RLS, privacy, TTL) on disposable PostgreSQL
+        shell: bash
+        run: bash scripts/test-order-tracking-postgres.sh
 
   usage-service-live-credit-postgres:
     name: Test (usage-service incl. Live Credit on disposable PostgreSQL)

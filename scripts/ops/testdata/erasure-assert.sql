@@ -8,8 +8,10 @@ DECLARE
   tbl text;
 BEGIN
   -- tenant A: no row left in any non-retained tenant table, no token anywhere
-  FOR tbl IN SELECT DISTINCT table_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'tenant_id'
-      AND table_name NOT IN ('tenants','billing_usage_events','billing_usage_ledger_entries','budget_cost_events','budget_decisions',
+  FOR tbl IN SELECT DISTINCT c.table_name FROM information_schema.columns c
+      JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name AND t.table_type = 'BASE TABLE' -- views are not erasable data (and show the anonymized tenant row)
+      WHERE c.table_schema = 'public' AND c.column_name = 'tenant_id'
+      AND c.table_name NOT IN ('tenants','billing_usage_events','billing_usage_ledger_entries','budget_cost_events','budget_decisions',
         'live_credit_evidence_intake','live_credit_health_observations','live_credit_ledger_entries','live_credit_leases','live_credit_session_meters',
         'payment_orders','customer_subscriptions','subscription_entitlement_counters','subscription_entitlement_events','platform_admin_credit_commands','tenant_audit_events') LOOP
     EXECUTE format('SELECT count(*) FROM %I WHERE tenant_id = $1', tbl) INTO n USING a;
@@ -70,5 +72,15 @@ BEGIN
   IF n <> 1 THEN RAISE EXCEPTION 'tenant B viewer changed'; END IF;
   SELECT count(*) INTO n FROM tenant_members WHERE tenant_id = b;
   IF n <> 2 THEN RAISE EXCEPTION 'tenant B members changed'; END IF;
+
+  -- BYOK avatar (000098): tenant A's connections (ciphertext) and private avatars are gone, tenant B's are untouched
+  SELECT count(*) INTO n FROM tenant_avatar_connections WHERE tenant_id = a;
+  IF n <> 0 THEN RAISE EXCEPTION 'tenant A avatar connections survived: %', n; END IF;
+  SELECT count(*) INTO n FROM avatar_catalog WHERE owner_tenant_id = a;
+  IF n <> 0 THEN RAISE EXCEPTION 'tenant A private avatars survived: %', n; END IF;
+  SELECT count(*) INTO n FROM tenant_avatar_connections WHERE tenant_id = b AND secret_ciphertext IS NOT NULL;
+  IF n <> 1 THEN RAISE EXCEPTION 'tenant B avatar connection changed'; END IF;
+  SELECT count(*) INTO n FROM avatar_catalog WHERE owner_tenant_id = b;
+  IF n <> 1 THEN RAISE EXCEPTION 'tenant B private avatar changed'; END IF;
 END
 $assert$;

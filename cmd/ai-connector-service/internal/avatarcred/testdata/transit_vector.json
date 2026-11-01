@@ -1,0 +1,13 @@
+{
+  "description": "Shared Go/Python interop vector for the BYOK avatar transit envelope (AES-256-GCM). plaintext is the exact byte string; ct_b64 is ciphertext||16-byte tag, standard base64.",
+  "key_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "kid": "t1",
+  "nonce_b64": "oKGio6Slpqeoqaqr",
+  "session_id": "33333333-3333-4333-8333-333333333333",
+  "tenant_id": "22222222-2222-4222-8222-222222222222",
+  "provider": "simli",
+  "exp": 1893456000,
+  "aad": "33333333-3333-4333-8333-333333333333|22222222-2222-4222-8222-222222222222|simli|1893456000",
+  "plaintext": "{\"api_key\":\"key_test_0123456789\",\"provider\":\"simli\"}",
+  "ct_b64": "nTodXSyUadobR73xbB+5gQTJKmTNh3NerzoTsEiTTCP+VDeNwFQ6WTruJvIrCeqUK3JkNTXHDh7FJfoHwy63xe24v0k="
+}

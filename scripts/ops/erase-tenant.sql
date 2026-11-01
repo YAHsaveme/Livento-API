@@ -9,6 +9,8 @@
 --   * DELETES every row of the tenant in every public table that has a tenant_id column, EXCEPT the retained records
 --     listed below. The table list comes from the catalog, so a table added later is erased without editing this file;
 --     deletes run in foreign-key order (children first) by retrying until no progress.
+--     The workspace's private avatars (avatar_catalog.owner_tenant_id) are deleted too, and its avatar-provider connections
+--     (tenant_avatar_connections, the encrypted provider keys of the BYOK avatar feature) go with the tenant_id tables.
 --   * KEEPS (retained records, no direct personal data: ids, amounts, timestamps): payment and subscription records,
 --     the Live Credit / billing / budget ledgers and meters, platform-admin credit commands, and the append-only
 --     tenant audit trail. These are accounting/audit records the law or the system's integrity requires.
@@ -58,6 +60,7 @@ DECLARE
   removed bigint;
   left_rows text := '';
   code text := encode(gen_random_bytes(6), 'hex');
+  avatars_done boolean := false;
 BEGIN
   PERFORM set_config('app.current_tenant', tid::text, true); -- row security, in case a table FORCEs it
   IF current_setting('erase.confirm') <> 'ERASE' THEN
@@ -100,10 +103,23 @@ BEGIN
         NULL; -- a child table still references it: try again after the others
       END;
     END LOOP;
-    EXIT WHEN pending IS NULL OR cardinality(pending) = 0 OR NOT progress OR pass > 20;
+    -- the workspace's private avatars (owner_tenant_id, not tenant_id) are erased in the same retry: a host configuration pins them (RESTRICT)
+    -- and a BYOK avatar references its connection, so they go after the host configs and before the connections.
+    IF NOT avatars_done THEN
+      BEGIN
+        DELETE FROM avatar_catalog WHERE owner_tenant_id = tid;
+        GET DIAGNOSTICS removed = ROW_COUNT;
+        avatars_done := true;
+        progress := true;
+        IF removed > 0 THEN RAISE NOTICE 'erased % rows of avatar_catalog (private avatars)', removed; END IF;
+      EXCEPTION WHEN foreign_key_violation OR restrict_violation THEN
+        NULL;
+      END;
+    END IF;
+    EXIT WHEN ((pending IS NULL OR cardinality(pending) = 0) AND avatars_done) OR NOT progress OR pass > 20;
   END LOOP;
-  IF pending IS NOT NULL AND cardinality(pending) > 0 THEN
-    RAISE EXCEPTION 'could not erase (foreign keys from retained records?): %', pending;
+  IF (pending IS NOT NULL AND cardinality(pending) > 0) OR NOT avatars_done THEN
+    RAISE EXCEPTION 'could not erase (foreign keys from retained records?): % (private avatars done: %)', pending, avatars_done;
   END IF;
 
   -- support records of those accounts live in tables WITHOUT a tenant_id (keyed by user id or by the e-mail the person typed):

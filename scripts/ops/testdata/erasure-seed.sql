@@ -32,7 +32,7 @@ INSERT INTO customer_inquiries (user_id, full_name, email, phone, company, topic
 DO $seed$
 DECLARE
   t record;
-  host uuid; cfg uuid; sess uuid; conn uuid; binding uuid;
+  host uuid; cfg uuid; sess uuid; conn uuid; binding uuid; byok uuid;
 BEGIN
   FOR t IN SELECT * FROM (VALUES
       ('aaaaaaaa-0000-4000-8000-00000000000a'::uuid, 'a0000000-0000-4000-8000-0000000000a1'::uuid, 'A'),
@@ -81,6 +81,14 @@ BEGIN
     INSERT INTO product_catalog_items (tenant_id, name) VALUES (t.tid, 'Sản phẩm ' || t.tag);
     INSERT INTO scripts (tenant_id, title, content) VALUES (t.tid, 'Kịch bản ' || t.tag, 'Nội dung ' || t.tag);
     INSERT INTO tenant_audit_events (tenant_id, actor_user_id, action, target_type, target_id) VALUES (t.tid, t.uid, 'profile.update', 'tenant_profile', t.tid::text);
+    -- BYOK avatar (000098): a connection with ciphertext, a private avatar that uses it, pinned by the host configuration
+    -- (the RESTRICT reference that erasure has to order correctly).
+    byok := gen_random_uuid();
+    INSERT INTO tenant_avatar_connections (id, tenant_id, provider, label, secret_ciphertext, secret_key_id, secret_hint)
+      VALUES (byok, t.tid, 'simli', 'Simli ' || t.tag, '\x00112233445566778899aabbccddeeff', 'k1', '1234');
+    INSERT INTO avatar_catalog (slug, display_name, gender, language, kind, provider_ref, sample_line, tier, owner_tenant_id, connection_id)
+      VALUES ('byok-seed-' || lower(t.tag), 'Avatar ' || t.tag, 'female', 'vi', 'simli_face', '6ebf0aa7-6fed-443d-a4c6-fd1e8d6a8ed5', 'xin chao', 'standard', t.tid, byok);
+    UPDATE ai_host_configs SET avatar_catalog_id = (SELECT id FROM avatar_catalog WHERE slug = 'byok-seed-' || lower(t.tag)) WHERE id = cfg;
   END LOOP;
 END
 $seed$;

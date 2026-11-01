@@ -62,6 +62,9 @@ type AIRuntimeControlOptions struct {
 	// LeaseGate (LIVE_CREDIT_ENFORCEMENT) acquires the first Live Credit lease
 	// before autonomous start. Nil (default) leaves start untouched.
 	LeaseGate StartLeaseGate
+	// AvatarCredentials (LIVENTO_BYOK_AVATAR_ENABLED) seals a workspace's own avatar-provider key for the Runtime. Nil (the
+	// default) means BYOK avatars cannot start and no credential field is ever sent.
+	AvatarCredentials AvatarCredentialSealer
 }
 
 type aiRuntimeControlUsecase struct {
@@ -79,6 +82,7 @@ type aiRuntimeControlUsecase struct {
 
 	requireLiveFacebook bool
 	leaseGate           StartLeaseGate
+	credentials         AvatarCredentialSealer
 }
 
 func NewAIRuntimeControlUsecase(
@@ -116,6 +120,7 @@ func NewAIRuntimeControlUsecase(
 
 		requireLiveFacebook: opts.RequireLiveForFacebookP0,
 		leaseGate:           opts.LeaseGate,
+		credentials:         opts.AvatarCredentials,
 	}
 }
 
@@ -304,6 +309,23 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		}
 	}
 
+	// A workspace's own avatar needs its connection alive. Refuse before the budget and any provider call (a replay of an
+	// already running session returned above and is unaffected).
+	for _, spec := range memberSpecs {
+		if spec.AvatarCatalog == nil || spec.AvatarCatalog.ConnectionID == "" {
+			continue
+		}
+		var verifyErr error
+		if u.credentials == nil {
+			verifyErr = domain.ErrAvatarConnectionUnavailable
+		} else {
+			verifyErr = u.credentials.Verify(ctx, tenantID, spec.AvatarCatalog.ConnectionID)
+		}
+		if verifyErr != nil {
+			u.markStartFailed(ctx, tenantID, streamSessionID, verifyErr)
+			return nil, verifyErr
+		}
+	}
 	budgetRequestID := "ai-runtime-session:" + record.ID
 	// The claimed row owns the identity. Replays/legacy retries never read a
 	// newly edited host name. Validate before reserving money or starting media.
@@ -349,6 +371,21 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		var started AIRuntimeProviderSessionStart
 		var startErr error
 		catalogStart := catalogRuntimeStart(spec.AvatarCatalog)
+		if catalogStart != nil && u.credentials != nil {
+			catalogStart.CredentialSource = "platform"
+			if spec.AvatarCatalog.ConnectionID != "" {
+				// Sealed now, right before the call: the envelope is valid for 120 seconds.
+				env, sealErr := u.credentials.SealForSession(ctx, tenantID, streamSessionID, spec.AvatarCatalog.ConnectionID, catalogStart.AvatarProvider)
+				if sealErr != nil {
+					u.compensateRuntimeMembers(startedMembers, streamSessionID)
+					u.markStartFailed(ctx, tenantID, streamSessionID, sealErr)
+					u.releaseRuntimeBudget(ctx, tenantID, budgetRequestID, "ai_runtime_avatar_connection_unavailable")
+					return nil, sealErr
+				}
+				catalogStart.CredentialSource, catalogStart.CredentialEnvelope = "tenant", env
+				catalogStart.CredentialSessionID, catalogStart.CredentialTenantID = streamSessionID, tenantID
+			}
+		}
 		_, catalogCapable := u.runtime().(RuntimeAvatarCatalogStartClient)
 		if spec.AvatarCatalog != nil && (catalogStart == nil || !catalogCapable) {
 			// Falling back to the default avatar would silently show the wrong host (and skip the internal-token check).

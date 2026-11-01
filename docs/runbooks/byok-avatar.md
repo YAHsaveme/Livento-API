@@ -1,0 +1,53 @@
+# Avatar riêng của khách (BYOK avatar)
+
+Khách (workspace) có thể dùng tài khoản nhà cung cấp avatar của CHÍNH HỌ (LemonSlice, Simli, bitHuman) để chi phí avatar do họ chịu.
+Hai avatar mặc định của Livento vẫn dùng tài khoản LemonSlice của nền tảng, không đổi.
+Hợp đồng gốc: `BYOK_AVATAR_CONTRACT_2026-11-01.md` (023-prep); hợp đồng JSON cho Web: `BYOK_AVATAR_API_CONTRACT_2026-11-01.md`.
+
+## Cờ và biến môi trường (mặc định TẮT)
+
+| Biến | Dịch vụ | Ý nghĩa |
+|---|---|---|
+| `LIVENTO_BYOK_AVATAR_ENABLED` | ai-connector-service (S1) | Bật tính năng. Tắt: không đọc khóa, không dựng mã hóa, các route trả 404 `BYOK_AVATAR_DISABLED`, avatar riêng không hiện trong picker và không khởi động được. |
+| `AVATAR_CRED_MASTER_KEY` | S1 | base64 của đúng 32 byte. Mã hóa khóa nhà cung cấp khi lưu (AES-256-GCM). Chỉ S1. |
+| `AVATAR_CRED_MASTER_KEY_ID` | S1 | Mã khóa, mặc định `k1` (lưu cạnh bản mã để xoay khóa). |
+| `AVATAR_CRED_MASTER_KEY_PREV` / `_PREV_ID` | S1 | Tùy chọn: khóa cũ chỉ để GIẢI MÃ khi xoay khóa (id khác khóa chính). |
+| `AVATAR_CRED_TRANSIT_KEY` | S1 và S2 (Runtime) | base64 32 byte, khác hẳn master key. Niêm phong khóa khi gửi S1 -> S2. |
+| `AVATAR_CRED_TRANSIT_KEY_ID` | S1 và S2 | mặc định `t1`. |
+| `AI_RUNTIME_INTERNAL_TOKEN` | S1 | Bắt buộc khi bật (đã dùng cho avatar catalog). |
+| `LIVENTO_BYOK_PROVIDERS` | S1 | Danh sách nhà cung cấp được bật, mặc định `lemonslice`. Ví dụ `lemonslice,simli`. `bithuman` chỉ bật khi ghi rõ (chưa kiểm chứng). |
+
+Bật cờ mà thiếu khóa, khóa sai độ dài, trùng master/transit, thiếu `AI_RUNTIME_INTERNAL_TOKEN` hoặc tên nhà cung cấp lạ: dịch vụ TỪ CHỐI KHỞI ĐỘNG và log ra tên biến thiếu (không bao giờ in giá trị khóa).
+Sinh khóa: `openssl rand -base64 32`. Đặt trong file env của dịch vụ, không đưa vào git, không dán vào chat.
+Thứ tự bật: (1) migration 000098; (2) Runtime có `AVATAR_BYOK_ENABLED=true` + cùng `AVATAR_CRED_TRANSIT_KEY`; (3) API; (4) Web `VITE_BYOK_AVATAR_ENABLED=true`.
+
+## Dữ liệu và bảo mật
+
+- Bảng `tenant_avatar_connections` (RLS theo `app.current_tenant`): khóa chỉ lưu dạng bản mã `nonce||ciphertext||tag`, AAD = `tenant_id|connection_id|provider`. Chỉ một câu lệnh (`GetAvatarConnectionSecret`) đọc cột bí mật; list/get không bao giờ chọn nó.
+- Tối đa 5 kết nối còn sống mỗi workspace (trigger trong DB, an toàn khi tạo song song).
+- Xóa kết nối = xóa mềm và XÓA SẠCH bản mã (ràng buộc CHECK trong DB). Avatar dùng kết nối đó chuyển `hidden` (không xóa); phiên đang chạy không bị ảnh hưởng.
+- `avatar_catalog` có thêm `connection_id` và `provider` (suy ra từ `kind`). Khóa ngoại ghép `(connection_id, owner_tenant_id, provider)` buộc avatar chỉ dùng kết nối cùng workspace, cùng nhà cung cấp. Avatar nền tảng không đổi (`connection_id` NULL).
+- Khi bắt đầu phiên: API kiểm tra kết nối còn sống TRƯỚC khi trừ ngân sách/gọi nhà cung cấp; lỗi `AVATAR_CONNECTION_UNAVAILABLE` (409). Sau đó giải mã và niêm phong thành envelope AES-256-GCM (AAD `session_id|tenant_id|provider|exp`, hiệu lực 120 giây) và chỉ gửi envelope sang Runtime (HTTP thường, không bao giờ gửi khóa dạng rõ). Runtime giải mã trong bộ nhớ cho phiên đó.
+- Nhật ký: tạo/kiểm tra/xóa kết nối và tạo/sửa/ngừng avatar riêng ghi vào `tenant_audit_events` (không có bí mật). Rate limit: tạo 10 lần/giờ/workspace, kiểm tra 10 lần/giờ/workspace, ghi avatar 30 lần/giờ/workspace (trong bộ nhớ một tiến trình; ai-connector chạy một bản).
+- Không có bí mật trong log, response, lỗi: lỗi từ Runtime khi có khóa khách bị lược chỉ còn mã `AVATAR_*`.
+
+## Xoay master key
+
+1. Đặt `AVATAR_CRED_MASTER_KEY_PREV`/`_PREV_ID` = khóa hiện tại, đặt khóa mới + id mới (ví dụ `k2`), khởi động lại. Kết nối cũ vẫn đọc được; kết nối mới dùng `k2`.
+2. Hiện chưa có lệnh mã hóa lại hàng loạt: các kết nối cũ vẫn dùng `k1` đến khi khách thêm lại. Chỉ bỏ khóa PREV khi không còn dòng nào có `secret_key_id` cũ:
+   `SELECT secret_key_id, count(*) FROM tenant_avatar_connections WHERE deleted_at IS NULL GROUP BY 1;`
+
+## Xóa dữ liệu workspace
+
+`scripts/ops/erase-tenant.sql` xóa `tenant_avatar_connections` (có cột `tenant_id`) và avatar riêng của workspace (`avatar_catalog.owner_tenant_id`), theo đúng thứ tự khóa ngoại. Kiểm chứng bằng `scripts/test-m8-erasure-postgres.sh` và `scripts/test-byok-avatar-postgres.sh`.
+
+## Kiểm thử (cổng S4)
+
+`bash scripts/test-byok-avatar-postgres.sh` (cần Docker, Go, openssl). Chạy Postgres tạm thời, áp mọi migration, kiểm: RLS với role không phải owner NOBYPASSRLS, tối đa 5 kết nối khi tạo song song, xóa mềm xóa bản mã, avatar chỉ tham chiếu kết nối cùng tenant/provider, catalog nền tảng không đổi, nhật ký không lộ bí mật, xóa workspace, migration 000098 down/up. Cùng script chạy luôn test thuần (mã hóa + vector Go/Python, service, bắt đầu phiên, handler HTTP, từ chối khởi động). Cục bộ không có cgo: `LIVENTO_GO_RACE=off`.
+Vector kiểm tra chung Go/Python: `cmd/ai-connector-service/internal/avatarcred/testdata/transit_vector.json`.
+
+## Chưa kiểm chứng
+
+- Chưa chạy với Runtime thật, chưa có tài khoản Simli/bitHuman trả phí để thử.
+- Đường dẫn trợ giúp (`help_url`) của nhà cung cấp là trang chủ, chưa kiểm tra liên kết sâu.
+- Mẫu mã avatar bitHuman (`[A-Za-z0-9_-]{3,64}`) là suy đoán.

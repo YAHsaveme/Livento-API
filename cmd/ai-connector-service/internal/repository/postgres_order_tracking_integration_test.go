@@ -440,4 +440,13 @@ func TestOrderTrackingPostgresWindowTTLAndRetention(t *testing.T) {
 	if _, err := repo.PutOrderSettings(ctx, h.tenant, h.session, domain.OrderSettingsInput{Enabled: true, Codes: []domain.OrderCodeInput{{SessionProductID: h.spA, Code: "Z09"}}}, time.Now()); !errors.Is(err, domain.ErrOrderTrackingLocked) {
 		t.Fatalf("codes with recorded results must stay: %v", err)
 	}
+	// A caller cannot purge live data by passing a future time: the function clamps to the database clock.
+	if _, err := repo.SweepOrderTracking(ctx, time.Now().Add(200*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var hResults, hClaims int
+	if err := admin.QueryRow(ctx, `SELECT (SELECT count(*) FROM order_intent_results WHERE session_id = $1),
+		(SELECT count(*) FROM order_intent_claims WHERE session_id = $1)`, h.session).Scan(&hResults, &hClaims); err != nil || hResults != 1 || hClaims != 1 {
+		t.Fatalf("a future p_now must not purge live data: results=%d claims=%d err=%v", hResults, hClaims, err)
+	}
 }

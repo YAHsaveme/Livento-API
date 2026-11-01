@@ -20,6 +20,7 @@ const (
 	orderRetention  = 90 * 24 * time.Hour
 	orderDrainAfter = 24 * time.Hour
 	// When the session ended: actual_end_at, or the last update of a final session that never recorded one.
+	// KEEP IN SYNC with the same expression in order_tracking_sweep_v1 (migrations/000097_order_comment_tracking.up.sql).
 	orderSessionEndedAtSQL = `COALESCE(ss.actual_end_at, CASE WHEN ss.status IN ('ended', 'failed', 'canceled') THEN ss.updated_at END)`
 )
 

@@ -162,10 +162,15 @@ REVOKE ALL ON session_order_settings, session_order_codes, order_intent_results,
 -- keys and secrets of sessions that ended more than 24 h ago or whose retention expired, and results past
 -- expires_at, and returns three counts. EXECUTE is revoked from PUBLIC; grant it to a non-owner service role
 -- (docs/runbooks/order-comment-tracking.md).
+-- The caller's p_now is never trusted beyond the database clock (LEAST with now()): a role holding EXECUTE cannot
+-- purge live data by passing a future time.
+-- KEEP IN SYNC: the "session ended at" expression below must match orderSessionEndedAtSQL in
+-- cmd/ai-connector-service/internal/repository/postgres_order_tracking.go.
 CREATE OR REPLACE FUNCTION public.order_tracking_sweep_v1(p_now timestamptz)
 RETURNS TABLE (claims_deleted bigint, secrets_cleared bigint, results_deleted bigint)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $fn$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $fn$
 DECLARE
+    v_now timestamptz := LEAST(COALESCE(p_now, now()), now());
     c bigint;
     s bigint;
     r bigint;
@@ -174,16 +179,16 @@ BEGIN
     USING public.session_order_settings st, public.stream_sessions ss
     WHERE st.tenant_id = cl.tenant_id AND st.session_id = cl.session_id
       AND ss.tenant_id = cl.tenant_id AND ss.id = cl.session_id
-      AND (st.expires_at < p_now
-           OR COALESCE(ss.actual_end_at, CASE WHEN ss.status IN ('ended', 'failed', 'canceled') THEN ss.updated_at END) < p_now - interval '24 hours');
+      AND (st.expires_at < v_now
+           OR COALESCE(ss.actual_end_at, CASE WHEN ss.status IN ('ended', 'failed', 'canceled') THEN ss.updated_at END) < v_now - interval '24 hours');
     GET DIAGNOSTICS c = ROW_COUNT;
-    UPDATE public.session_order_settings st SET secret = NULL, updated_at = p_now
+    UPDATE public.session_order_settings st SET secret = NULL, updated_at = v_now
     FROM public.stream_sessions ss
     WHERE ss.tenant_id = st.tenant_id AND ss.id = st.session_id AND st.secret IS NOT NULL
-      AND (st.expires_at < p_now
-           OR COALESCE(ss.actual_end_at, CASE WHEN ss.status IN ('ended', 'failed', 'canceled') THEN ss.updated_at END) < p_now - interval '24 hours');
+      AND (st.expires_at < v_now
+           OR COALESCE(ss.actual_end_at, CASE WHEN ss.status IN ('ended', 'failed', 'canceled') THEN ss.updated_at END) < v_now - interval '24 hours');
     GET DIAGNOSTICS s = ROW_COUNT;
-    DELETE FROM public.order_intent_results WHERE expires_at < p_now;
+    DELETE FROM public.order_intent_results WHERE expires_at < v_now;
     GET DIAGNOSTICS r = ROW_COUNT;
     RETURN QUERY SELECT c, s, r;
 END

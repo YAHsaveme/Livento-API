@@ -24,6 +24,7 @@ type AIRuntimeHandler struct {
 	catalog             usecase.RuntimeCatalogManager
 	merchantPreparation usecase.MerchantPreparationManager
 	outcomes            usecase.MerchantOutcomesReader
+	orders              *usecase.OrderTrackingService
 }
 
 // SetMerchantPreparation wires the bounded merchant authoring facade without
@@ -83,6 +84,9 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/live-follow", h.GetLiveFollow)
 		r.Get("/execution/commands/{commandID}", h.GetMerchantCommand)
 		r.Get("/outcomes", h.GetMerchantOutcomes)
+		r.Get("/order-tracking", h.GetOrderTracking)
+		r.Get("/order-tracking/settings", h.GetOrderTrackingSettings)
+		r.Put("/order-tracking/settings", h.PutOrderTrackingSettings)
 		r.With(requireAIRuntimeOperator).Post("/execution/commands", h.RequestExecutionCommand)
 		r.With(requireAIRuntimeOperator).Post("/start", h.StartSession)
 		r.With(requireAIRuntimeOperator).Post("/say", h.Say)

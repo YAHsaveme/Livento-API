@@ -28,12 +28,35 @@ type AvatarProviderInfo struct {
 	AvatarIDLabel   string `json:"avatar_id_label"`
 	AvatarIDPattern string `json:"avatar_id_pattern"`
 	HelpURL         string `json:"help_url"`
+	// Additive (wave 2): label of the secret field and the extra per-avatar parameters the form must render.
+	SecretLabel  string            `json:"secret_label"`
+	AvatarParams []AvatarParamInfo `json:"avatar_params"`
+}
+
+// AvatarParamOption is one fixed choice of an enum parameter.
+type AvatarParamOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+// AvatarParamInfo describes one avatar_params key (the Web builds its form from this).
+type AvatarParamInfo struct {
+	Key      string              `json:"key"`
+	Label    string              `json:"label"`
+	Pattern  string              `json:"pattern"`
+	Required bool                `json:"required"`
+	Default  string              `json:"default,omitempty"`
+	Options  []AvatarParamOption `json:"options,omitempty"`
 }
 
 type providerSpec struct {
 	info    AvatarProviderInfo
 	pattern *regexp.Regexp
+	params  map[string]*regexp.Regexp
 }
+
+// Same shape the database enforces (avatar_params_valid) and the Runtime accepts.
+const paramValuePattern = `^[A-Za-z0-9_.-]{1,64}$`
 
 const uuidPattern = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
 
@@ -45,12 +68,64 @@ var providerSpecs = []providerSpec{
 		AvatarIDPattern: uuidPattern, HelpURL: "https://www.simli.com"}},
 	{info: AvatarProviderInfo{Provider: domain.AvatarProviderBitHuman, Name: "bitHuman", AvatarIDLabel: "Agent code",
 		AvatarIDPattern: `^[A-Za-z0-9_-]{3,64}$`, HelpURL: "https://www.bithuman.ai"}},
+	{info: AvatarProviderInfo{Provider: domain.AvatarProviderBeyondPresence, Name: "Beyond Presence", AvatarIDLabel: "Avatar ID",
+		AvatarIDPattern: `^[A-Za-z0-9_-]{8,64}$`, HelpURL: "https://bey.dev"}},
+	{info: AvatarProviderInfo{Provider: domain.AvatarProviderTavus, Name: "Tavus", AvatarIDLabel: "Face ID",
+		AvatarIDPattern: `^[A-Za-z0-9_-]{6,40}$`, HelpURL: "https://www.tavus.io",
+		AvatarParams: []AvatarParamInfo{{Key: "pal_id", Label: "PAL ID (tuỳ chọn)", Pattern: `^[A-Za-z0-9_-]{6,40}$`}}}},
+	{info: AvatarProviderInfo{Provider: domain.AvatarProviderAnam, Name: "Anam", AvatarIDLabel: "Avatar ID",
+		AvatarIDPattern: `^[A-Za-z0-9_-]{8,64}$`, HelpURL: "https://anam.ai",
+		AvatarParams: []AvatarParamInfo{{Key: "avatar_model", Label: "Model avatar (tuỳ chọn)", Pattern: paramValuePattern}}}},
+	{info: AvatarProviderInfo{Provider: domain.AvatarProviderRunway, Name: "Runway", SecretLabel: "API secret", AvatarIDLabel: "Avatar ID hoặc Preset ID",
+		AvatarIDPattern: `^[A-Za-z0-9_-]{6,64}$`, HelpURL: "https://dev.runwayml.com",
+		AvatarParams: []AvatarParamInfo{{Key: "kind", Label: "Loại avatar", Pattern: `^(avatar|preset)$`, Required: true, Default: "avatar",
+			Options: []AvatarParamOption{{Value: "avatar", Label: "Avatar tuỳ chỉnh"}, {Value: "preset", Label: "Avatar mẫu của Runway"}}}}}},
 }
 
 func init() {
 	for i := range providerSpecs {
-		providerSpecs[i].pattern = regexp.MustCompile(providerSpecs[i].info.AvatarIDPattern)
+		spec := &providerSpecs[i]
+		spec.pattern = regexp.MustCompile(spec.info.AvatarIDPattern)
+		if spec.info.SecretLabel == "" {
+			spec.info.SecretLabel = "API key"
+		}
+		if spec.info.AvatarParams == nil {
+			spec.info.AvatarParams = []AvatarParamInfo{} // always an array in JSON
+		}
+		spec.params = map[string]*regexp.Regexp{}
+		for _, p := range spec.info.AvatarParams {
+			spec.params[p.Key] = regexp.MustCompile(p.Pattern)
+		}
 	}
+}
+
+// validateParams checks avatar_params for the provider: whitelisted keys only, every value matching its pattern, required keys
+// present. Empty values of optional keys are dropped. The result is never nil.
+func (spec *providerSpec) validateParams(in map[string]string) (map[string]string, error) {
+	if len(in) > 4 {
+		return nil, validation("avatar_params accepts at most 4 keys")
+	}
+	out := make(map[string]string, len(in))
+	for key, value := range in {
+		re, ok := spec.params[key]
+		if !ok {
+			return nil, validation("avatar_params has a key that %s does not accept", spec.info.Name)
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if !re.MatchString(value) {
+			return nil, validation("avatar_params.%s has an invalid format", key)
+		}
+		out[key] = value
+	}
+	for _, p := range spec.info.AvatarParams {
+		if _, ok := out[p.Key]; p.Required && !ok {
+			return nil, validation("avatar_params.%s is required for %s", p.Key, spec.info.Name)
+		}
+	}
+	return out, nil
 }
 
 func specFor(provider string) *providerSpec {
@@ -352,16 +427,19 @@ type ByokAvatarInput struct {
 	ThumbnailURL     string `json:"thumbnail_url"`
 	SuggestedVoiceID string `json:"suggested_voice_id"`
 	SampleLine       string `json:"sample_line"`
+	// AvatarParams: provider-specific extras (string values); see providers[].avatar_params.
+	AvatarParams map[string]string `json:"avatar_params"`
 }
 
 type ByokAvatarPatchInput struct {
-	DisplayName      *string `json:"display_name"`
-	Gender           *string `json:"gender"`
-	ThumbnailURL     *string `json:"thumbnail_url"`
-	SuggestedVoiceID *string `json:"suggested_voice_id"`
-	SampleLine       *string `json:"sample_line"`
-	AvatarID         *string `json:"avatar_id"`
-	ConnectionID     *string `json:"connection_id"`
+	AvatarParams     map[string]string `json:"avatar_params"`
+	DisplayName      *string           `json:"display_name"`
+	Gender           *string           `json:"gender"`
+	ThumbnailURL     *string           `json:"thumbnail_url"`
+	SuggestedVoiceID *string           `json:"suggested_voice_id"`
+	SampleLine       *string           `json:"sample_line"`
+	AvatarID         *string           `json:"avatar_id"`
+	ConnectionID     *string           `json:"connection_id"`
 }
 
 const defaultByokSampleLine = "Chào cả nhà, mình rất vui được giới thiệu những sản phẩm tuyệt vời cho bạn hôm nay."
@@ -445,12 +523,16 @@ func (s *AvatarConnectionService) CreateAvatar(ctx context.Context, tenantID, ac
 	if !spec.pattern.MatchString(in.AvatarID) {
 		return nil, validation("avatar_id does not match the %s format", spec.info.AvatarIDLabel)
 	}
+	params, err := spec.validateParams(in.AvatarParams)
+	if err != nil {
+		return nil, err
+	}
 	if err := s.take("avatar", tenantID, avatarWriteLimit); err != nil {
 		return nil, err
 	}
 	return s.repo.CreateByokAvatar(ctx, tenantID, actorID, domain.NewByokAvatar{
 		ConnectionID: conn.ID, AvatarID: in.AvatarID, DisplayName: in.DisplayName, Gender: in.Gender, Language: in.Language,
-		ThumbnailURL: in.ThumbnailURL, SuggestedVoiceID: in.SuggestedVoiceID, SampleLine: in.SampleLine,
+		ThumbnailURL: in.ThumbnailURL, SuggestedVoiceID: in.SuggestedVoiceID, SampleLine: in.SampleLine, AvatarParams: params,
 	})
 }
 
@@ -497,14 +579,20 @@ func (s *AvatarConnectionService) UpdateAvatar(ctx context.Context, tenantID, ac
 			return nil, err
 		}
 	}
-	if p.AvatarID != nil {
-		// The provider comes from the avatar's own row; validate against every provider pattern the avatar could have.
+	if p.AvatarID != nil || in.AvatarParams != nil {
+		// The provider comes from the avatar's own row.
 		current, err := s.currentProvider(ctx, tenantID, avatarID)
 		if err != nil {
 			return nil, err
 		}
-		if !specFor(current).pattern.MatchString(*p.AvatarID) {
-			return nil, validation("avatar_id does not match the %s format", specFor(current).info.AvatarIDLabel)
+		spec := specFor(current)
+		if p.AvatarID != nil && !spec.pattern.MatchString(*p.AvatarID) {
+			return nil, validation("avatar_id does not match the %s format", spec.info.AvatarIDLabel)
+		}
+		if in.AvatarParams != nil {
+			if p.AvatarParams, err = spec.validateParams(in.AvatarParams); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := s.take("avatar", tenantID, avatarWriteLimit); err != nil {

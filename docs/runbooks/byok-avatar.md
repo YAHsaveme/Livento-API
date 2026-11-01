@@ -56,6 +56,27 @@ Vector kiểm tra chung Go/Python: `cmd/ai-connector-service/internal/avatarcred
 
 - Role của ai-connector phải là chủ (owner) các bảng mới, vì `avatar_catalog` không có policy cho role thường: `SELECT relname, pg_get_userbyid(relowner) FROM pg_class WHERE relname IN ('tenant_avatar_connections','avatar_catalog','tenant_audit_events');` phải ra đúng role mà ai-connector đăng nhập. Nếu không phải owner thì cấp quyền cần thiết (SELECT/INSERT/UPDATE trên `tenant_avatar_connections`, INSERT trên `tenant_audit_events`, và quyền ghi `avatar_catalog` kèm policy) trước khi bật cờ.
 
+## Đợt 2: Beyond Presence, Tavus, Anam, Runway (migration 000099, TẤT CẢ CHƯA KIỂM CHỨNG)
+
+Cùng cơ chế BYOK, cùng envelope, khóa theo phiên. `LIVENTO_BYOK_PROVIDERS` nhận thêm `beyondpresence`, `tavus`, `anam`, `runway` (gọi tên rõ mới bật; mặc định chỉ `lemonslice`). Provider không có trong danh sách vẫn được liệt kê nhưng `available=false` (Web ẩn). Ví dụ giá trị: `lemonslice` (mặc định), `lemonslice,simli`, `lemonslice,simli,tavus`.
+
+Điều kiện BẬT từng provider (cả hai phía, mới được đưa cho khách):
+
+| Provider | Cờ API (`LIVENTO_BYOK_PROVIDERS`) | Cờ Runtime S2 | Trạng thái |
+|---|---|---|---|
+| lemonslice | mặc định bật | (backend sẵn có) | đã chạy thật (khóa nền tảng) |
+| simli | `simli` | Runtime #138 đã deploy | CHƯA thử với khóa khách thật |
+| bithuman | `bithuman` | `BITHUMAN_ENABLED` | UNVERIFIED, chưa có tài khoản |
+| beyondpresence | `beyondpresence` | `BEYOND_PRESENCE_ENABLED` | UNVERIFIED |
+| tavus | `tavus` | `TAVUS_ENABLED` | UNVERIFIED |
+| anam | `anam` | `ANAM_ENABLED` | UNVERIFIED |
+| runway | `runway` | `RUNWAY_ENABLED` | UNVERIFIED |
+
+Tất cả provider đợt 2 PHẢI giữ TẮT ở cả hai phía cho tới khi có một spike thật (khóa thật, một phiên thử: vào phòng LiveKit, nhận audio PCM, ra video, interrupt, kết thúc, kiểm mã lỗi 401/402/429). Các giả định về URL, header, rate lấy mẫu và mã lỗi nằm trong docstring `byok_providers.py` của Runtime PR #140. Mẫu mã avatar của bốn hãng này là suy đoán từ tài liệu công khai.
+
+`avatar_catalog.avatar_params` (JSONB, mặc định `{}`): tối đa 4 khóa, giá trị chuỗi khớp `[A-Za-z0-9_.-]{1,64}`; DB chỉ ép HÌNH DẠNG, danh sách khóa cho phép theo provider do Go kiểm (tavus `pal_id` tuỳ chọn, anam `avatar_model` tuỳ chọn, runway `kind` bắt buộc `avatar|preset`). Chỉ hàng avatar riêng (có `connection_id`) mới mang params. Params được gửi sang Runtime cạnh `avatar_agent_id`, KHÔNG nằm trong envelope bí mật (không phải bí mật). Avatar đã được host config/phiên tham chiếu thì không đổi được `provider_ref`, `kind` và `avatar_params` (trigger AV001, API trả 409 `AVATAR_IN_USE`).
+Kind mới: `beyondpresence_avatar`, `tavus_face`, `anam_avatar`, `runway_avatar` (provider suy ra từ kind). Migration 000099 dựng lại cột `provider` (cột sinh ra không đổi biểu thức tại chỗ); giá trị cũ giữ nguyên. Down 000099 xóa avatar/kết nối của bốn hãng mới (chỉ dùng cho dev).
+
 ## Rollback
 
 Trên production rollback bằng rollback stamp của gói deploy (đặt lại cờ TẮT và bản code trước). KHÔNG chạy `000098_byok_avatar_connections.down.sql`: file đó chỉ dành cho môi trường dev, nó xóa avatar riêng và toàn bộ kết nối. Migration 000098 chỉ thêm, bản code cũ vẫn chạy được trên schema mới.

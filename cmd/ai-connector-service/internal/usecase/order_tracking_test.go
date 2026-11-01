@@ -1,0 +1,234 @@
+package usecase
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/eventbus"
+)
+
+const (
+	orderTestTenant  = "11111111-1111-4111-8111-111111111111"
+	orderTestSession = "22222222-2222-4222-8222-222222222222"
+)
+
+type fakeOrderRepo struct {
+	cfg     domain.OrderTrackingIngestConfig
+	loadErr error
+	recErr  error
+	loads   int
+	records []domain.OrderIntentRecord
+	puts    []domain.OrderSettingsInput
+	putErr  error
+	snap    domain.OrderTrackingSnapshot
+	readErr error
+}
+
+func (f *fakeOrderRepo) LoadOrderIngestConfig(context.Context, string, string) (domain.OrderTrackingIngestConfig, error) {
+	f.loads++
+	return f.cfg, f.loadErr
+}
+
+func (f *fakeOrderRepo) RecordOrderIntent(_ context.Context, rec domain.OrderIntentRecord) (domain.OrderIntentOutcome, error) {
+	if f.recErr != nil {
+		return domain.OrderIntentOutcome{}, f.recErr
+	}
+	f.records = append(f.records, rec)
+	return domain.OrderIntentOutcome{Status: rec.Status}, nil
+}
+
+func (f *fakeOrderRepo) GetOrderSettings(context.Context, string, string, time.Time) (domain.OrderSettingsView, error) {
+	return domain.OrderSettingsView{}, nil
+}
+
+func (f *fakeOrderRepo) PutOrderSettings(_ context.Context, _, _ string, in domain.OrderSettingsInput, _ time.Time) (domain.OrderSettingsView, error) {
+	f.puts = append(f.puts, in)
+	return domain.OrderSettingsView{Enabled: in.Enabled}, f.putErr
+}
+
+func (f *fakeOrderRepo) ReadOrderTracking(context.Context, string, string, time.Time) (domain.OrderTrackingSnapshot, error) {
+	return f.snap, f.readErr
+}
+
+func (f *fakeOrderRepo) SweepOrderTracking(context.Context, time.Time) error { return nil }
+
+func enabledOrderRepo() *fakeOrderRepo {
+	return &fakeOrderRepo{cfg: domain.OrderTrackingIngestConfig{Enabled: true, Codes: []domain.OrderCode{
+		{ID: "code-a01", Code: "A01", Accepting: true}, {ID: "code-b02", Code: "B02", Accepting: true},
+	}}}
+}
+
+func orderChatEvent(message, userID string, metadata map[string]any) eventbus.Event {
+	now := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+	meta := map[string]any{"ai_session_id": "ai-sess-1", "platform_account_id": "page-1"}
+	for k, v := range metadata {
+		meta[k] = v
+	}
+	return eventbus.Event{
+		EventID: "evt-" + userID, EventType: domain.TopicChatMessageApproved, TenantID: orderTestTenant, SessionID: orderTestSession, OccurredAt: now,
+		Payload: map[string]any{
+			"tenant_id": orderTestTenant, "session_id": orderTestSession, "platform": "facebook", "platform_message_id": "msg-1",
+			"user_id": userID, "user_name": "Người xem", "message": message, "metadata": meta,
+		},
+	}
+}
+
+func orderUsecase(repo *fakeOrderRepo, runtime *fakeLiveInputRuntime) *LiveChatInputUsecase {
+	return NewLiveChatInputUsecase(runtime, nil, LiveChatInputOptions{
+		IdempotencyStore: &fakeAIRequestStore{},
+		OrderTracking:    NewOrderTrackingService(repo, nil),
+	})
+}
+
+func TestOrderTrackingHookRecordsAndTheCommentStillReachesQA(t *testing.T) {
+	repo, runtime := enabledOrderRepo(), &fakeLiveInputRuntime{}
+	result, err := orderUsecase(repo, runtime).HandleChatEvent(context.Background(), orderChatEvent("Chốt A01 2", "viewer-1", nil))
+	if err != nil || result.Status != "accepted" || runtime.calls != 1 {
+		t.Fatalf("Q&A must still run: result=%+v err=%v calls=%d", result, err, runtime.calls)
+	}
+	if len(repo.records) != 1 {
+		t.Fatalf("records = %d, want 1", len(repo.records))
+	}
+	got := repo.records[0]
+	want := domain.OrderSourceHash(orderTestTenant, orderTestSession, "facebook:msg-1")
+	if got.Status != domain.OrderIntentRecorded || got.CodeID != "code-a01" || got.Quantity != 2 || got.Hidden ||
+		got.AuthorID != "viewer-1" || got.AccountID != "page-1" || got.Platform != "facebook" || got.SourceHash != want || got.OccurredAt.IsZero() {
+		t.Fatalf("record = %+v", got)
+	}
+}
+
+func TestOrderTrackingStoreErrorIsRetryableButNeverBlocksQA(t *testing.T) {
+	repo, runtime := enabledOrderRepo(), &fakeLiveInputRuntime{}
+	repo.recErr = errors.New("db down")
+	result, err := orderUsecase(repo, runtime).HandleChatEvent(context.Background(), orderChatEvent("chốt A01", "viewer-1", nil))
+	if runtime.calls != 1 || result == nil || result.Status != "accepted" {
+		t.Fatalf("Q&A must run before the order error is reported: calls=%d result=%+v", runtime.calls, result)
+	}
+	if err == nil || errors.Is(err, domain.ErrLiveChatInputSkipped) || !strings.Contains(err.Error(), "db down") {
+		t.Fatalf("a store error must surface as a retryable (non-skipped) error, got %v", err)
+	}
+	repo.recErr, repo.loadErr = nil, errors.New("db down")
+	if _, err := orderUsecase(repo, &fakeLiveInputRuntime{}).HandleChatEvent(context.Background(), orderChatEvent("chốt A01", "viewer-1", nil)); err == nil {
+		t.Fatal("a config read error must also be retryable")
+	}
+}
+
+func TestOrderTrackingHiddenAuthorIsNotAPerson(t *testing.T) {
+	for _, tc := range []struct {
+		user string
+		meta map[string]any
+	}{
+		{"facebook-hidden:0123456789abcdef", nil},
+		{"viewer-2", map[string]any{"facebook_author_hidden": true}},
+	} {
+		repo := enabledOrderRepo()
+		if _, err := orderUsecase(repo, &fakeLiveInputRuntime{}).HandleChatEvent(context.Background(), orderChatEvent("chốt B02", tc.user, tc.meta)); err != nil {
+			t.Fatal(err)
+		}
+		if len(repo.records) != 1 || !repo.records[0].Hidden {
+			t.Fatalf("%s: hidden author must be flagged: %+v", tc.user, repo.records)
+		}
+	}
+}
+
+func TestOrderTrackingCheapPrefilterAndOffSwitches(t *testing.T) {
+	repo := enabledOrderRepo()
+	uc := orderUsecase(repo, &fakeLiveInputRuntime{})
+	for _, text := range []string{"Giá bao nhiêu vậy?", "lấy A01", "mua A01 2"} {
+		if _, err := uc.HandleChatEvent(context.Background(), orderChatEvent(text, "viewer-1", nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if repo.loads != 0 || len(repo.records) != 0 {
+		t.Fatalf("comments without 'chốt' must not touch the store: loads=%d records=%d", repo.loads, len(repo.records))
+	}
+	repo.cfg.Enabled = false
+	if _, err := uc.HandleChatEvent(context.Background(), orderChatEvent("chốt A01", "viewer-1", nil)); err != nil || len(repo.records) != 0 {
+		t.Fatalf("session switch off must record nothing: %v %d", err, len(repo.records))
+	}
+	// Flag off: no service at all, Q&A unchanged.
+	runtime := &fakeLiveInputRuntime{}
+	off := NewLiveChatInputUsecase(runtime, nil, LiveChatInputOptions{IdempotencyStore: &fakeAIRequestStore{}})
+	if result, err := off.HandleChatEvent(context.Background(), orderChatEvent("chốt A01", "viewer-1", nil)); err != nil || result.Status != "accepted" || runtime.calls != 1 {
+		t.Fatalf("flag off: %+v %v", result, err)
+	}
+}
+
+func TestOrderTrackingViewCountModeAndPrivacy(t *testing.T) {
+	started := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+	snap := domain.OrderTrackingSnapshot{
+		Configured: true, Enabled: true, TrackingStartedAt: &started, Watermark: 7, ReadAt: started.Add(time.Minute),
+		Session: domain.OrderStatsRow{RecordedComments: 3, RecordedQuantity: 5, KnownPeople: 2, NeedsInfo: 1, NeedsReview: 1},
+		PerCode: []domain.OrderStatsRow{{Code: "A01", ProductName: "Áo", Accepting: true, RecordedComments: 3, RecordedQuantity: 5, KnownPeople: 2, NeedsReview: 1}},
+	}
+	view := buildOrderTrackingView(snap, started.Add(time.Minute))
+	if view.CountMode != "people" || view.PrimaryCount != 2 || view.PrimaryLabel != "người chốt" || view.QuantityTotal != 5 || view.Coverage.State != "live" {
+		t.Fatalf("people view = %+v", view)
+	}
+	body, _ := json.Marshal(view)
+	for _, key := range []string{`"count_mode":"people"`, `"primary_count":2`, `"quantity_total":5`, `"people":2`, `"needs_info":0`, `"needs_review":1`, `"watermark":7`, `"read_at"`, `"coverage"`} {
+		if !strings.Contains(string(body), key) {
+			t.Fatalf("missing %s in %s", key, body)
+		}
+	}
+	if strings.Contains(string(body), `"comments"`) {
+		t.Fatalf("people mode must not carry comments: %s", body)
+	}
+	snap.Session.HiddenComments = 1
+	view = buildOrderTrackingView(snap, started.Add(time.Minute))
+	body, _ = json.Marshal(view)
+	if view.CountMode != "comments" || view.PrimaryCount != 3 || view.PrimaryLabel != "lượt chốt" || !strings.Contains(string(body), `"comments":3`) || strings.Contains(string(body), `"people"`) {
+		t.Fatalf("hidden author must switch to comments: %s", body)
+	}
+	ended := started.Add(time.Hour)
+	snap.SessionEndedAt = &ended
+	if s := buildOrderTrackingView(snap, ended.Add(time.Hour)).Coverage.State; s != "draining" {
+		t.Fatalf("state = %s, want draining", s)
+	}
+	if s := buildOrderTrackingView(snap, ended.Add(25*time.Hour)).Coverage.State; s != "complete" {
+		t.Fatalf("state = %s, want complete", s)
+	}
+	snap.Enabled = false
+	if s := buildOrderTrackingView(snap, ended).Coverage.State; s != "paused" {
+		t.Fatalf("state = %s, want paused", s)
+	}
+	if s := buildOrderTrackingView(domain.OrderTrackingSnapshot{}, ended).Coverage.State; s != "not_started" {
+		t.Fatalf("state = %s, want not_started", s)
+	}
+}
+
+func TestOrderTrackingSettingsValidation(t *testing.T) {
+	product := "33333333-3333-4333-8333-333333333333"
+	cases := map[string]domain.OrderSettingsInput{
+		"too short":         {Codes: []domain.OrderCodeInput{{SessionProductID: product, Code: "A"}}},
+		"starts with digit": {Codes: []domain.OrderCodeInput{{SessionProductID: product, Code: "1A"}}},
+		"too long":          {Codes: []domain.OrderCodeInput{{SessionProductID: product, Code: "ABCDEFGH1"}}},
+		"diacritics":        {Codes: []domain.OrderCodeInput{{SessionProductID: product, Code: "Á01"}}},
+		"reserved word":     {Codes: []domain.OrderCodeInput{{SessionProductID: product, Code: "don"}}},
+		"no product":        {Codes: []domain.OrderCodeInput{{Code: "A01"}}},
+		"bad product id":    {Codes: []domain.OrderCodeInput{{ProductID: "nope", Code: "A01"}}},
+		"duplicate":         {Codes: []domain.OrderCodeInput{{SessionProductID: product, Code: "A01"}, {ProductID: product, Code: "a01"}}},
+		"enabled no codes":  {Enabled: true},
+	}
+	for name, in := range cases {
+		repo := &fakeOrderRepo{}
+		if _, err := NewOrderTrackingService(repo, nil).PutSettings(context.Background(), orderTestTenant, orderTestSession, in); !errors.Is(err, domain.ErrOrderTrackingValidation) || len(repo.puts) != 0 {
+			t.Errorf("%s: want validation error before the store, got %v (puts=%d)", name, err, len(repo.puts))
+		}
+	}
+	repo := &fakeOrderRepo{}
+	svc := NewOrderTrackingService(repo, nil)
+	if _, err := svc.PutSettings(context.Background(), orderTestTenant, orderTestSession, domain.OrderSettingsInput{
+		Enabled: true, Codes: []domain.OrderCodeInput{{SessionProductID: " " + product + " ", Code: " a01 "}},
+	}); err != nil || len(repo.puts) != 1 || repo.puts[0].Codes[0].Code != "A01" || repo.puts[0].Codes[0].SessionProductID != product {
+		t.Fatalf("valid input must be normalized and stored: %v %+v", err, repo.puts)
+	}
+	if _, err := svc.GetSettings(context.Background(), orderTestTenant, "not-a-uuid"); !errors.Is(err, domain.ErrOrderTrackingSessionNotFound) {
+		t.Fatalf("a malformed session id is not found, got %v", err)
+	}
+}

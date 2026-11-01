@@ -115,6 +115,14 @@ func main() {
 		TimestampTolerance: webhookTimestampTolerance,
 		MaxBodyBytes:       int64(config.GetEnvInt("AI_WEBHOOK_MAX_BODY_BYTES", 1<<20)),
 	})
+	// "Chốt qua comment" order tracking: DEFAULT OFF (LIVENTO_ORDER_TRACKING_ENABLED). Unset, no comment is parsed,
+	// nothing is written and the order-tracking routes answer 404 ORDER_TRACKING_DISABLED.
+	var orderRepo domain.OrderTrackingRepository
+	var orderTracking *usecase.OrderTrackingService
+	if getEnvBool("LIVENTO_ORDER_TRACKING_ENABLED", false) {
+		orderRepo = repository.NewPostgresOrderTrackingRepository(dbPool)
+		orderTracking = usecase.NewOrderTrackingService(orderRepo, logger)
+	}
 	liveChatUsecase := usecase.NewLiveChatInputUsecase(aiRuntime, logger, usecase.LiveChatInputOptions{
 		CallbackURL:        resolveAIRuntimeCallbackURL(),
 		DefaultAISessionID: strings.TrimSpace(os.Getenv("AI_RUNTIME_DEFAULT_SESSION_ID")),
@@ -131,6 +139,7 @@ func main() {
 		BudgetGuard:           budgetGuard,
 		AISessionResolver:     aiRuntimeRepo,
 		StreamBindingResolver: aiRuntimeRepo,
+		OrderTracking:         orderTracking,
 	})
 	runtimeObserver, resumeRuntimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
 	scriptEndBridge, _ := runtimeObserver.(*usecase.RuntimeControlEventBridge)
@@ -264,6 +273,10 @@ func main() {
 		deps.Commands, _ = any(aiRuntimeRepo).(domain.AIRuntimeExecutionCommandReader)
 		deps.Execution, _ = any(aiRuntime).(usecase.RuntimeExecutionClient)
 		runtimeHandler.SetMerchantOutcomes(usecase.NewMerchantOutcomesReader(deps))
+	}
+	if orderTracking != nil {
+		runtimeHandler.SetOrderTracking(orderTracking)
+		go runOrderTrackingSweep(ctx, orderRepo, logger)
 	}
 	// P0-FB-020 failure supervisor: DEFAULT OFF (LIVENTO_FAILURE_SUPERVISOR_ENABLED). When off
 	// nothing is built, no goroutine runs and the health route answers 503.
@@ -1010,6 +1023,23 @@ func resolveAIRuntimeCallbackURL() string {
 		return ""
 	}
 	return baseURL + "/webhooks/ai/events/"
+}
+
+// runOrderTrackingSweep enforces order-tracking retention hourly: person keys and secrets 24 h after the session
+// ended, results 90 days after tracking started.
+func runOrderTrackingSweep(ctx context.Context, repo domain.OrderTrackingRepository, logger *slog.Logger) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if err := repo.SweepOrderTracking(ctx, time.Now()); err != nil && ctx.Err() == nil {
+			logger.Warn("order tracking retention sweep failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func firstNonEmptyString(values ...string) string {

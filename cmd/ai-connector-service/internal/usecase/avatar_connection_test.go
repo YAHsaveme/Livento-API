@@ -207,11 +207,11 @@ func TestBYOKCreateEncryptsAndNeverReturnsTheKey(t *testing.T) {
 	// The overview lists no secret either.
 	ov, err := svc.Overview(context.Background(), byokTenantA)
 	raw, _ = json.Marshal(ov)
-	if err != nil || strings.Contains(string(raw), "TOPSECRET") || len(ov.Connections) != 1 || ov.MaxConnections != 5 || len(ov.Providers) != 3 {
+	if err != nil || strings.Contains(string(raw), "TOPSECRET") || len(ov.Connections) != 1 || ov.MaxConnections != 5 || len(ov.Providers) != 7 {
 		t.Fatalf("overview: %s %v", raw, err)
 	}
 	for _, p := range ov.Providers {
-		if p.Available != (p.Provider != "bithuman") {
+		if p.Available != (p.Provider == "lemonslice" || p.Provider == "simli") {
 			t.Fatalf("provider availability %+v", p)
 		}
 	}

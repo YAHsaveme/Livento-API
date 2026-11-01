@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -201,7 +202,7 @@ func (r *postgresAvatarConnectionRepo) DeleteAvatarConnection(ctx context.Contex
 
 // ---- custom (BYOK) avatars ----
 
-const byokAvatarColumns = `a.id::text, a.slug, a.display_name, a.gender, a.language, a.provider, a.provider_ref, a.connection_id::text,
+const byokAvatarColumns = `a.id::text, a.slug, a.display_name, a.gender, a.language, a.provider, a.provider_ref, a.avatar_params, a.connection_id::text,
 	COALESCE(a.thumbnail_url, ''), COALESCE(a.suggested_voice_id, ''), a.sample_line, a.status, a.created_at,
 	c.deleted_at IS NOT NULL, COALESCE(c.status, '')`
 
@@ -211,9 +212,14 @@ func scanByokAvatar(row rowScanner) (*domain.ByokAvatar, error) {
 	var a domain.ByokAvatar
 	var connDeleted bool
 	var connStatus string
-	if err := row.Scan(&a.ID, &a.Slug, &a.DisplayName, &a.Gender, &a.Language, &a.Provider, &a.AvatarID, &a.ConnectionID,
+	var params []byte
+	if err := row.Scan(&a.ID, &a.Slug, &a.DisplayName, &a.Gender, &a.Language, &a.Provider, &a.AvatarID, &params, &a.ConnectionID,
 		&a.ThumbnailURL, &a.SuggestedVoiceID, &a.SampleLine, &a.Status, &a.CreatedAt, &connDeleted, &connStatus); err != nil {
 		return nil, err
+	}
+	var perr error
+	if a.AvatarParams, perr = decodeAvatarParams(params); perr != nil {
+		return nil, perr
 	}
 	switch {
 	case connDeleted:
@@ -288,15 +294,17 @@ func (r *postgresAvatarConnectionRepo) CreateByokAvatar(ctx context.Context, ten
 	// The provider (and so the kind) comes from the connection row itself, so an avatar can never claim another provider.
 	err = tx.QueryRow(ctx, `
 		INSERT INTO avatar_catalog (slug, display_name, gender, language, thumbnail_url, kind, provider_ref, suggested_voice_id,
-			sample_line, tier, status, sort_order, owner_tenant_id, connection_id)
+			sample_line, tier, status, sort_order, owner_tenant_id, connection_id, avatar_params)
 		SELECT $3, $4, $5, $6, NULLIF($7, ''),
-			CASE c.provider WHEN 'simli' THEN 'simli_face' WHEN 'bithuman' THEN 'bithuman_agent' ELSE 'lemonslice_agent' END,
-			$8, NULLIF($9, ''), $10, 'standard', 'active', 1000, c.tenant_id, c.id
+			CASE c.provider WHEN 'simli' THEN 'simli_face' WHEN 'bithuman' THEN 'bithuman_agent'
+				WHEN 'beyondpresence' THEN 'beyondpresence_avatar' WHEN 'tavus' THEN 'tavus_face' WHEN 'anam' THEN 'anam_avatar'
+				WHEN 'runway' THEN 'runway_avatar' ELSE 'lemonslice_agent' END,
+			$8, NULLIF($9, ''), $10, 'standard', 'active', 1000, c.tenant_id, c.id, $11::jsonb
 		FROM tenant_avatar_connections c
 		WHERE c.id = $2 AND c.tenant_id = $1 AND c.deleted_at IS NULL
 		FOR UPDATE OF c
 		RETURNING id::text`,
-		tenantID, in.ConnectionID, slug, in.DisplayName, in.Gender, in.Language, in.ThumbnailURL, in.AvatarID, in.SuggestedVoiceID, in.SampleLine).Scan(&id)
+		tenantID, in.ConnectionID, slug, in.DisplayName, in.Gender, in.Language, in.ThumbnailURL, in.AvatarID, in.SuggestedVoiceID, in.SampleLine, encodeAvatarParams(in.AvatarParams)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrAvatarConnectionNotFound
 	}
@@ -347,12 +355,13 @@ func (r *postgresAvatarConnectionRepo) UpdateByokAvatar(ctx context.Context, ten
 			sample_line = COALESCE($7, sample_line),
 			provider_ref = COALESCE($8, provider_ref),
 			connection_id = COALESCE($9::uuid, connection_id),
+			avatar_params = COALESCE($10::jsonb, avatar_params),
 			-- re-activate only an avatar hidden BECAUSE of its old connection (deleted or rejected), never one a platform admin hid
 			status = CASE WHEN $9::uuid IS NOT NULL AND status = 'hidden' AND EXISTS (
 				SELECT 1 FROM tenant_avatar_connections oc WHERE oc.id = avatar_catalog.connection_id AND oc.tenant_id = avatar_catalog.owner_tenant_id
 				AND (oc.deleted_at IS NOT NULL OR oc.status = 'invalid')) THEN 'active' ELSE status END
 		WHERE owner_tenant_id = $1 AND id = $2 AND connection_id IS NOT NULL AND status <> 'retired'`,
-		tenantID, avatarID, p.DisplayName, p.Gender, p.ThumbnailURL, p.SuggestedVoiceID, p.SampleLine, p.AvatarID, p.ConnectionID)
+		tenantID, avatarID, p.DisplayName, p.Gender, p.ThumbnailURL, p.SuggestedVoiceID, p.SampleLine, p.AvatarID, p.ConnectionID, patchAvatarParams(p.AvatarParams))
 	if err != nil {
 		switch pgCode(err) {
 		case "AV001":
@@ -392,4 +401,33 @@ func (r *postgresAvatarConnectionRepo) RetireByokAvatar(ctx context.Context, ten
 		return fmt.Errorf("audit custom avatar retire: %w", err)
 	}
 	return tx.Commit(ctx)
+}
+
+// encodeAvatarParams: the jsonb value for an insert; nil means the empty object.
+func encodeAvatarParams(p map[string]string) string {
+	if len(p) == 0 {
+		return "{}"
+	}
+	b, _ := json.Marshal(p) // a string map cannot fail to marshal
+	return string(b)
+}
+
+// patchAvatarParams: nil leaves the column unchanged (SQL NULL), a non-nil map replaces it.
+func patchAvatarParams(p map[string]string) *string {
+	if p == nil {
+		return nil
+	}
+	s := encodeAvatarParams(p)
+	return &s
+}
+
+func decodeAvatarParams(raw []byte) (map[string]string, error) {
+	out := map[string]string{}
+	if len(raw) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("decode avatar_params: %w", err)
+	}
+	return out, nil
 }

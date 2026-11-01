@@ -374,14 +374,37 @@ func TestBYOKListShapeHasProviders(t *testing.T) {
 			AvatarIDPattern string `json:"avatar_id_pattern"`
 			HelpURL         string `json:"help_url"`
 			Available       bool   `json:"available"`
+			SecretLabel     string `json:"secret_label"`
+			AvatarParams    []struct {
+				Key      string `json:"key"`
+				Required bool   `json:"required"`
+				Options  []struct {
+					Value string `json:"value"`
+				} `json:"options"`
+			} `json:"avatar_params"`
 		}
 		Connections []any
 	}
-	if err := json.Unmarshal(env.Data, &data); err != nil || data.Max != 5 || len(data.Providers) != 3 || data.Connections == nil || len(data.Connections) != 0 {
+	if err := json.Unmarshal(env.Data, &data); err != nil || data.Max != 5 || len(data.Providers) != 7 || data.Connections == nil || len(data.Connections) != 0 {
 		t.Fatalf("shape: %s", rec.Body.String())
 	}
 	if p := data.Providers[2]; p.Provider != "bithuman" || p.Available || p.AvatarIDLabel != "Agent code" {
 		t.Fatalf("bithuman must be listed but unavailable: %+v", p)
+	}
+	byName := map[string]int{}
+	for i, p := range data.Providers {
+		byName[p.Provider] = i
+		if p.AvatarParams == nil || p.SecretLabel == "" {
+			t.Fatalf("%s must carry secret_label and an avatar_params array: %s", p.Provider, rec.Body.String())
+		}
+	}
+	runway := data.Providers[byName["runway"]]
+	if runway.Available || runway.SecretLabel != "API secret" || len(runway.AvatarParams) != 1 || !runway.AvatarParams[0].Required ||
+		runway.AvatarParams[0].Key != "kind" || len(runway.AvatarParams[0].Options) != 2 {
+		t.Fatalf("runway entry: %+v", runway)
+	}
+	if tavus := data.Providers[byName["tavus"]]; tavus.Available || tavus.AvatarParams[0].Key != "pal_id" || tavus.AvatarParams[0].Required {
+		t.Fatalf("tavus entry: %+v", tavus)
 	}
 }
 

@@ -54,6 +54,9 @@ type RuntimeAvatarCatalogStartClient interface {
 type RuntimeAvatarCatalogStart struct {
 	AvatarProvider string
 	AvatarAgentID  string
+	// AvatarParams: provider extras (tavus pal_id, anam avatar_model, runway kind). Sent next to avatar_agent_id, never inside the
+	// secret envelope: they are not secret.
+	AvatarParams   map[string]string
 	AvatarImageURL string
 	VoiceID        string
 	// BYOK avatar (LIVENTO_BYOK_AVATAR_ENABLED): CredentialSource is "platform" or "tenant" (empty = not sent). For "tenant"
@@ -84,8 +87,19 @@ func catalogRuntimeStart(catalog *domain.AvatarCatalog) *RuntimeAvatarCatalogSta
 		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderSimli, strings.TrimSpace(catalog.ProviderRef)
 	case "bithuman_agent":
 		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderBitHuman, strings.TrimSpace(catalog.ProviderRef)
+	case "beyondpresence_avatar":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderBeyondPresence, strings.TrimSpace(catalog.ProviderRef)
+	case "tavus_face":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderTavus, strings.TrimSpace(catalog.ProviderRef)
+	case "anam_avatar":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderAnam, strings.TrimSpace(catalog.ProviderRef)
+	case "runway_avatar":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderRunway, strings.TrimSpace(catalog.ProviderRef)
 	default:
 		return nil
+	}
+	if len(catalog.AvatarParams) > 0 && start.AvatarAgentID != "" {
+		start.AvatarParams = catalog.AvatarParams
 	}
 	if start.AvatarAgentID == "" && start.AvatarImageURL == "" {
 		return nil
@@ -243,6 +257,9 @@ func (c *HTTPAIRuntimeClient) startRuntimeSession(ctx context.Context, avatarID 
 		payload["avatar_provider"] = avatar.AvatarProvider
 		if avatar.AvatarAgentID != "" {
 			payload["avatar_agent_id"] = avatar.AvatarAgentID
+		}
+		if len(avatar.AvatarParams) > 0 {
+			payload["avatar_params"] = avatar.AvatarParams
 		}
 		if avatar.AvatarImageURL != "" {
 			payload["avatar_image_url"] = avatar.AvatarImageURL

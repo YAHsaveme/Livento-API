@@ -212,6 +212,8 @@ type AvatarCatalog struct {
 	// Provider and ConnectionID: a workspace's own BYOK avatar (ConnectionID empty = the platform account).
 	Provider     string
 	ConnectionID string
+	// AvatarParams: provider-specific extra ids (tavus pal_id, anam avatar_model, runway kind); empty for most rows.
+	AvatarParams map[string]string
 	// Eligible is filled for the asking tenant: its active plan reaches MinPlanCode (always true without one).
 	Eligible bool
 	// HostVoiceID is the voice stored on the host configuration the row was resolved for (empty when none).

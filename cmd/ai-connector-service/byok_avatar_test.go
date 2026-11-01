@@ -71,3 +71,16 @@ func TestParseBYOKProvidersDefaultsToLemonSliceOnly(t *testing.T) {
 		t.Fatal("a list of blanks must be rejected")
 	}
 }
+
+func TestParseBYOKProvidersWave2NamesAreExplicit(t *testing.T) {
+	got, err := parseBYOKProviders("lemonslice,beyondpresence,Tavus,anam,runway")
+	if err != nil || len(got) != 5 || !got["beyondpresence"] || !got["tavus"] || !got["anam"] || !got["runway"] {
+		t.Fatalf("wave 2: %v %v", got, err)
+	}
+	if def, _ := parseBYOKProviders(""); def["tavus"] || def["runway"] || def["anam"] || def["beyondpresence"] {
+		t.Fatalf("wave 2 providers must be off by default: %v", def)
+	}
+	if _, err := parseBYOKProviders("lemonslice,heygen"); err == nil {
+		t.Fatal("an unknown provider must be rejected")
+	}
+}

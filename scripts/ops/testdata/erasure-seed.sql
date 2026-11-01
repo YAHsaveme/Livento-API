@@ -81,13 +81,13 @@ BEGIN
     INSERT INTO product_catalog_items (tenant_id, name) VALUES (t.tid, 'Sản phẩm ' || t.tag);
     INSERT INTO scripts (tenant_id, title, content) VALUES (t.tid, 'Kịch bản ' || t.tag, 'Nội dung ' || t.tag);
     INSERT INTO tenant_audit_events (tenant_id, actor_user_id, action, target_type, target_id) VALUES (t.tid, t.uid, 'profile.update', 'tenant_profile', t.tid::text);
-    -- BYOK avatar (000098): a connection with ciphertext, a private avatar that uses it, pinned by the host configuration
+    -- BYOK avatar (000098, wave-2 tavus + avatar_params from 000099): a connection with ciphertext, a private avatar that uses it, pinned by the host configuration
     -- (the RESTRICT reference that erasure has to order correctly).
     byok := gen_random_uuid();
     INSERT INTO tenant_avatar_connections (id, tenant_id, provider, label, secret_ciphertext, secret_key_id, secret_hint)
-      VALUES (byok, t.tid, 'simli', 'Simli ' || t.tag, '\x00112233445566778899aabbccddeeff', 'k1', '1234');
-    INSERT INTO avatar_catalog (slug, display_name, gender, language, kind, provider_ref, sample_line, tier, owner_tenant_id, connection_id)
-      VALUES ('byok-seed-' || lower(t.tag), 'Avatar ' || t.tag, 'female', 'vi', 'simli_face', '6ebf0aa7-6fed-443d-a4c6-fd1e8d6a8ed5', 'xin chao', 'standard', t.tid, byok);
+      VALUES (byok, t.tid, 'tavus', 'Tavus ' || t.tag, '\x00112233445566778899aabbccddeeff', 'k1', '1234');
+    INSERT INTO avatar_catalog (slug, display_name, gender, language, kind, provider_ref, sample_line, tier, owner_tenant_id, connection_id, avatar_params)
+      VALUES ('byok-seed-' || lower(t.tag), 'Avatar ' || t.tag, 'female', 'vi', 'tavus_face', 'r4067604db72', 'xin chao', 'standard', t.tid, byok, '{"pal_id": "pb87e71797da"}');
     UPDATE ai_host_configs SET avatar_catalog_id = (SELECT id FROM avatar_catalog WHERE slug = 'byok-seed-' || lower(t.tag)) WHERE id = cfg;
   END LOOP;
 END

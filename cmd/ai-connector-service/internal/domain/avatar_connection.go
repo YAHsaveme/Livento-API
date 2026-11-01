@@ -25,6 +25,12 @@ const (
 	AvatarProviderSimli      = "simli"
 	AvatarProviderBitHuman   = "bithuman"
 
+	// Wave 2 (UNVERIFIED against the real services; enabled only via LIVENTO_BYOK_PROVIDERS).
+	AvatarProviderBeyondPresence = "beyondpresence"
+	AvatarProviderTavus          = "tavus"
+	AvatarProviderAnam           = "anam"
+	AvatarProviderRunway         = "runway"
+
 	AvatarConnectionUnverified = "unverified"
 	AvatarConnectionValid      = "valid"
 	AvatarConnectionInvalid    = "invalid"
@@ -53,31 +59,36 @@ type AvatarConnectionSecret struct {
 
 // ByokAvatar is a workspace's own catalog avatar that uses one of its connections.
 type ByokAvatar struct {
-	ID                string    `json:"id"`
-	Slug              string    `json:"slug"`
-	DisplayName       string    `json:"display_name"`
-	Gender            string    `json:"gender"`
-	Language          string    `json:"language"`
-	Provider          string    `json:"provider"`
-	AvatarID          string    `json:"avatar_id"`
-	ConnectionID      string    `json:"connection_id"`
-	ThumbnailURL      string    `json:"thumbnail_url,omitempty"`
-	SuggestedVoiceID  string    `json:"suggested_voice_id,omitempty"`
-	SampleLine        string    `json:"sample_line"`
-	Status            string    `json:"status"`
-	Available         bool      `json:"available"`
-	UnavailableReason string    `json:"unavailable_reason,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
+	ID          string `json:"id"`
+	Slug        string `json:"slug"`
+	DisplayName string `json:"display_name"`
+	Gender      string `json:"gender"`
+	Language    string `json:"language"`
+	Provider    string `json:"provider"`
+	AvatarID    string `json:"avatar_id"`
+	// AvatarParams is the provider-specific extra identifiers (never a secret); always an object, {} when none.
+	AvatarParams      map[string]string `json:"avatar_params"`
+	ConnectionID      string            `json:"connection_id"`
+	ThumbnailURL      string            `json:"thumbnail_url,omitempty"`
+	SuggestedVoiceID  string            `json:"suggested_voice_id,omitempty"`
+	SampleLine        string            `json:"sample_line"`
+	Status            string            `json:"status"`
+	Available         bool              `json:"available"`
+	UnavailableReason string            `json:"unavailable_reason,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
 }
 
 type NewByokAvatar struct {
 	ConnectionID, AvatarID, DisplayName, Gender, Language string
 	ThumbnailURL, SuggestedVoiceID, SampleLine            string
+	AvatarParams                                          map[string]string
 }
 
 // ByokAvatarPatch: nil fields are unchanged.
 type ByokAvatarPatch struct {
 	DisplayName, Gender, ThumbnailURL, SuggestedVoiceID, SampleLine, AvatarID, ConnectionID *string
+	// AvatarParams non-nil replaces the whole object ({} clears it).
+	AvatarParams map[string]string
 }
 
 // AvatarConnectionRepository stores connections and the workspace's custom avatars. Every method filters by tenant_id,

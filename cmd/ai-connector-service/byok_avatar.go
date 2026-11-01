@@ -34,7 +34,7 @@ func buildBYOKAvatar(repo domain.AvatarConnectionRepository, runtime any, getenv
 	}), nil
 }
 
-// parseBYOKProviders reads LIVENTO_BYOK_PROVIDERS (comma list, default "lemonslice"). bithuman must be named explicitly.
+// parseBYOKProviders reads LIVENTO_BYOK_PROVIDERS (comma list, default "lemonslice"). bithuman and the wave-2 providers (beyondpresence, tavus, anam, runway) must be named explicitly.
 func parseBYOKProviders(raw string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if strings.TrimSpace(raw) == "" {
@@ -44,7 +44,8 @@ func parseBYOKProviders(raw string) (map[string]bool, error) {
 		name = strings.ToLower(strings.TrimSpace(name))
 		switch name {
 		case "":
-		case domain.AvatarProviderLemonSlice, domain.AvatarProviderSimli, domain.AvatarProviderBitHuman:
+		case domain.AvatarProviderLemonSlice, domain.AvatarProviderSimli, domain.AvatarProviderBitHuman,
+			domain.AvatarProviderBeyondPresence, domain.AvatarProviderTavus, domain.AvatarProviderAnam, domain.AvatarProviderRunway:
 			out[name] = true
 		default:
 			return nil, fmt.Errorf("LIVENTO_BYOK_PROVIDERS names an unknown provider %q", name)

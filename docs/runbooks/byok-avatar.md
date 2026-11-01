@@ -4,6 +4,19 @@ Khách (workspace) có thể dùng tài khoản nhà cung cấp avatar của CH�
 Hai avatar mặc định của Livento vẫn dùng tài khoản LemonSlice của nền tảng, không đổi.
 Hợp đồng gốc: `BYOK_AVATAR_CONTRACT_2026-11-01.md` (023-prep); hợp đồng JSON cho Web: `BYOK_AVATAR_API_CONTRACT_2026-11-01.md`.
 
+## Chỉ dành cho gói trả phí (không cần cờ, không migration)
+
+Chỉ workspace đang có gói trả phí mới dùng được avatar riêng. Định nghĩa "trả phí" (cùng kiểu điều kiện với `min_plan_code` của avatar catalog):
+`customer_subscriptions.status = 'active'`, `current_period_end` rỗng hoặc còn hạn, và gói (`service_plans`) có `product_kind = 'plan'` và `amount_vnd > 0`.
+Gói `free` (0 đ), gói hết hạn/`past_due`/`cancelled`/`expired`, và workspace chỉ mua thêm phút (top-up/credit pack, không đổi subscription) đều là KHÔNG trả phí.
+Không biết (không có bộ kiểm tra, lỗi truy vấn) = không trả phí (fail closed).
+
+- Chặn bằng `402 AVATAR_PLAN_REQUIRED`: thêm khóa, kiểm tra khóa, tạo/sửa avatar riêng, và bắt đầu phiên (`Verify` trước khi trừ ngân sách, `SealForSession` ngay trước khi niêm khóa). Workspace hết hạn không bắt đầu được phiên BYOK.
+- Vẫn cho phép: liệt kê, xóa kết nối, gỡ (retire) avatar, để workspace hết hạn tự xóa khóa.
+- Lỗi truy vấn gói: `503 AVATAR_PROVIDER_UNAVAILABLE` ở các thao tác ghi (vẫn chặn), `byok_allowed=false` ở danh sách.
+- `GET /avatar-connections` trả thêm `byok_allowed` (bool) để Web ẩn/khóa panel.
+- Không cần grant mới: service ai-connector đọc `customer_subscriptions`/`service_plans` bằng role sở hữu như `ListVisibleAvatarCatalog`.
+
 ## Cờ và biến môi trường (mặc định TẮT)
 
 | Biến | Dịch vụ | Ý nghĩa |

@@ -192,7 +192,14 @@ func (l *windowLimiter) allow(key string, limit int, window time.Duration, now t
 	return true, 0
 }
 
+// PaidPlanChecker says whether the workspace is on a paid plan. The Postgres repository implements it.
+type PaidPlanChecker interface {
+	TenantHasPaidPlan(ctx context.Context, tenantID string) (bool, error)
+}
+
 type AvatarConnectionOptions struct {
+	// Plans gates BYOK to paid workspaces. nil = nobody is paid (fail closed).
+	Plans PaidPlanChecker
 	// Providers lists the providers switched on (LIVENTO_BYOK_PROVIDERS); others are shown as available=false.
 	Providers map[string]bool
 	Vault     *avatarcred.Vault
@@ -226,6 +233,23 @@ func (s *AvatarConnectionService) take(kind, tenantID string, limit int) error {
 	return nil
 }
 
+// requirePaid fails closed: no checker, a lookup error or an unpaid workspace never passes. A lookup error is reported as a
+// temporary provider problem (not as "upgrade your plan"); the caller still gets nothing.
+func (s *AvatarConnectionService) requirePaid(ctx context.Context, tenantID string) error {
+	if s.opts.Plans == nil {
+		return domain.ErrAvatarPlanRequired
+	}
+	ok, err := s.opts.Plans.TenantHasPaidPlan(ctx, tenantID)
+	if err != nil {
+		s.opts.Logger.Error("avatar paid-plan lookup failed", "error", sanitizeRuntimeError(err))
+		return domain.ErrBYOKProviderUnavailable
+	}
+	if !ok {
+		return domain.ErrAvatarPlanRequired
+	}
+	return nil
+}
+
 func validID(id string) bool { _, err := uuid.Parse(id); return err == nil }
 
 func (s *AvatarConnectionService) providerList() []AvatarProviderInfo {
@@ -239,6 +263,8 @@ func (s *AvatarConnectionService) providerList() []AvatarProviderInfo {
 }
 
 type AvatarConnectionOverview struct {
+	// ByokAllowed: the workspace is on a paid plan (false = hide/disable the panel; writes answer 402 AVATAR_PLAN_REQUIRED).
+	ByokAllowed    bool                       `json:"byok_allowed"`
 	MaxConnections int                        `json:"max_connections"`
 	Providers      []AvatarProviderInfo       `json:"providers"`
 	Connections    []*domain.AvatarConnection `json:"connections"`
@@ -249,7 +275,8 @@ func (s *AvatarConnectionService) Overview(ctx context.Context, tenantID string)
 	if err != nil {
 		return nil, err
 	}
-	return &AvatarConnectionOverview{MaxConnections: MaxAvatarConnections, Providers: s.providerList(), Connections: conns}, nil
+	allowed := s.requirePaid(ctx, tenantID) == nil // lookup error => false (fail closed)
+	return &AvatarConnectionOverview{ByokAllowed: allowed, MaxConnections: MaxAvatarConnections, Providers: s.providerList(), Connections: conns}, nil
 }
 
 type CreateAvatarConnectionInput struct {
@@ -264,6 +291,9 @@ func validation(format string, args ...any) error {
 }
 
 func (s *AvatarConnectionService) Create(ctx context.Context, tenantID, actorID string, in CreateAvatarConnectionInput) (*domain.AvatarConnection, error) {
+	if err := s.requirePaid(ctx, tenantID); err != nil {
+		return nil, err
+	}
 	in.Provider = strings.TrimSpace(in.Provider)
 	in.Label = strings.TrimSpace(in.Label)
 	spec := specFor(in.Provider)
@@ -311,6 +341,9 @@ var checkCodes = map[string]string{"ok": domain.AvatarConnectionValid, "invalid_
 
 // Check asks the Runtime to verify the key (sealed). It never starts a billable session.
 func (s *AvatarConnectionService) Check(ctx context.Context, tenantID, actorID, connectionID, avatarID string) (*AvatarConnectionCheckResult, error) {
+	if err := s.requirePaid(ctx, tenantID); err != nil {
+		return nil, err
+	}
 	if !validID(connectionID) {
 		return nil, domain.ErrAvatarConnectionNotFound
 	}
@@ -380,6 +413,9 @@ func (s *AvatarConnectionService) Delete(ctx context.Context, tenantID, actorID,
 
 // Verify is the cheap pre-check used before any side effect: the connection is live and not revoked.
 func (s *AvatarConnectionService) Verify(ctx context.Context, tenantID, connectionID string) error {
+	if err := s.requirePaid(ctx, tenantID); err != nil { // a lapsed workspace cannot start a BYOK session
+		return err
+	}
 	conn, err := s.repo.GetAvatarConnection(ctx, tenantID, connectionID)
 	if err != nil {
 		if errors.Is(err, domain.ErrAvatarConnectionNotFound) {
@@ -395,6 +431,9 @@ func (s *AvatarConnectionService) Verify(ctx context.Context, tenantID, connecti
 
 // SealForSession builds the transit envelope for one Runtime session. The plaintext key lives only inside this call.
 func (s *AvatarConnectionService) SealForSession(ctx context.Context, tenantID, sessionID, connectionID, provider string) (*avatarcred.Envelope, error) {
+	if err := s.requirePaid(ctx, tenantID); err != nil { // re-checked right before sealing, not only at Verify
+		return nil, err
+	}
 	if s.opts.Vault == nil || s.opts.Transit == nil {
 		return nil, domain.ErrAvatarConnectionUnavailable
 	}
@@ -485,6 +524,9 @@ func (s *AvatarConnectionService) usableConnection(ctx context.Context, tenantID
 }
 
 func (s *AvatarConnectionService) CreateAvatar(ctx context.Context, tenantID, actorID string, in ByokAvatarInput) (*domain.ByokAvatar, error) {
+	if err := s.requirePaid(ctx, tenantID); err != nil {
+		return nil, err
+	}
 	in.AvatarID, in.DisplayName = strings.TrimSpace(in.AvatarID), strings.TrimSpace(in.DisplayName)
 	in.ThumbnailURL, in.SuggestedVoiceID = strings.TrimSpace(in.ThumbnailURL), strings.TrimSpace(in.SuggestedVoiceID)
 	in.SampleLine, in.Gender, in.Language = strings.TrimSpace(in.SampleLine), strings.TrimSpace(in.Gender), strings.TrimSpace(in.Language)
@@ -545,6 +587,9 @@ func trimPtr(p *string) *string {
 }
 
 func (s *AvatarConnectionService) UpdateAvatar(ctx context.Context, tenantID, actorID, avatarID string, in ByokAvatarPatchInput) (*domain.ByokAvatar, error) {
+	if err := s.requirePaid(ctx, tenantID); err != nil {
+		return nil, err
+	}
 	if !validID(avatarID) {
 		return nil, domain.ErrBYOKAvatarNotFound
 	}

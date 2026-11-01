@@ -576,6 +576,8 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 	case errors.Is(err, domain.ErrAIRuntimeSessionNotFound):
 		response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_SESSION_NOT_FOUND", "AI runtime session was not found")
+	case errors.Is(err, domain.ErrAvatarPlanRequired):
+		response.Error(w, r, http.StatusPaymentRequired, "AVATAR_PLAN_REQUIRED", "Avatar riêng chỉ dành cho workspace đang dùng gói trả phí.")
 	case errors.Is(err, domain.ErrAvatarConnectionUnavailable):
 		response.Error(w, r, http.StatusConflict, "AVATAR_CONNECTION_UNAVAILABLE", "Kết nối avatar riêng không còn dùng được. Hãy thêm lại khóa hoặc chọn avatar khác.")
 	case errors.Is(err, domain.ErrAIRuntimeAvatarNotFound):

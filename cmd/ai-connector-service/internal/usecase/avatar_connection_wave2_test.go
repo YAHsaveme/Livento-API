@@ -46,7 +46,7 @@ func wave2Service(t *testing.T) (*AvatarConnectionService, *paramsRepo) {
 	for _, p := range wave2Provider {
 		on[p] = true
 	}
-	return NewAvatarConnectionService(repo, AvatarConnectionOptions{Providers: on, Vault: vault, Transit: transit}), repo
+	return NewAvatarConnectionService(repo, AvatarConnectionOptions{Providers: on, Vault: vault, Transit: transit, Plans: &fakePlans{paid: true}}), repo
 }
 
 func wave2Connection(t *testing.T, svc *AvatarConnectionService, provider string) *domain.AvatarConnection {

@@ -57,6 +57,28 @@ func auditAvatar(ctx context.Context, tx pgx.Tx, tenantID, actorID, action, targ
 	return err
 }
 
+// TenantHasPaidPlan: BYOK avatar is paid-only. Paid = an active subscription to a priced plan (not a top-up, amount_vnd > 0)
+// whose period has not ended. Same predicate shape as ListVisibleAvatarCatalog; top-up credit alone does not count.
+func (r *postgresAvatarConnectionRepo) TenantHasPaidPlan(ctx context.Context, tenantID string) (bool, error) {
+	tx, err := r.beginTenant(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var paid bool
+	err = tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM customer_subscriptions s
+			JOIN service_plans p ON p.id = s.plan_id
+			WHERE s.tenant_id = $1 AND s.status = 'active'
+			  AND (s.current_period_end IS NULL OR s.current_period_end > CURRENT_TIMESTAMP)
+			  AND p.product_kind = 'plan' AND p.amount_vnd > 0)`, tenantID).Scan(&paid)
+	if err != nil {
+		return false, fmt.Errorf("check paid plan: %w", err)
+	}
+	return paid, nil
+}
+
 const connectionColumns = `id::text, provider, label, secret_hint, status, last_checked_at, last_check_code, created_at`
 
 func scanConnection(row rowScanner) (*domain.AvatarConnection, error) {

@@ -37,22 +37,23 @@ var (
 )
 
 type Product struct {
-	ID               string    `json:"id"`
-	TenantID         string    `json:"tenant_id"`
-	SKU              string    `json:"sku,omitempty"`
-	Name             string    `json:"name"`
-	ShortDescription string    `json:"short_description"`
-	Description      string    `json:"description"`
-	Brand            string    `json:"brand,omitempty"`
-	Category         string    `json:"category,omitempty"`
-	Status           string    `json:"status"`
-	PriceVND         int64     `json:"price_vnd"`
-	Stock            int       `json:"stock"`
-	ApprovedClaims   int       `json:"approved_claims"`
-	PendingClaims    int       `json:"pending_claims"`
-	Claims           []Claim   `json:"claims,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID                 string    `json:"id"`
+	TenantID           string    `json:"tenant_id"`
+	SKU                string    `json:"sku,omitempty"`
+	Name               string    `json:"name"`
+	ShortDescription   string    `json:"short_description"`
+	Description        string    `json:"description"`
+	Brand              string    `json:"brand,omitempty"`
+	BrandPronunciation string    `json:"brand_pronunciation,omitempty"` // how the brand is spoken: "Lai-ven-to" for "Livento"
+	Category           string    `json:"category,omitempty"`
+	Status             string    `json:"status"`
+	PriceVND           int64     `json:"price_vnd"`
+	Stock              int       `json:"stock"`
+	ApprovedClaims     int       `json:"approved_claims"`
+	PendingClaims      int       `json:"pending_claims"`
+	Claims             []Claim   `json:"claims,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
 }
 
 type Claim struct {
@@ -67,15 +68,16 @@ type Claim struct {
 
 // ProductInput carries create and update fields. Nil pointers on update mean "unchanged".
 type ProductInput struct {
-	Name             *string `json:"name"`
-	SKU              *string `json:"sku"`
-	ShortDescription *string `json:"short_description"`
-	Description      *string `json:"description"`
-	Brand            *string `json:"brand"`
-	Category         *string `json:"category"`
-	Status           *string `json:"status"`
-	PriceVND         *int64  `json:"price_vnd"`
-	Stock            *int    `json:"stock"`
+	Name               *string `json:"name"`
+	SKU                *string `json:"sku"`
+	ShortDescription   *string `json:"short_description"`
+	Description        *string `json:"description"`
+	Brand              *string `json:"brand"`
+	BrandPronunciation *string `json:"brand_pronunciation"` // "" clears; clearing the brand also clears it
+	Category           *string `json:"category"`
+	Status             *string `json:"status"`
+	PriceVND           *int64  `json:"price_vnd"`
+	Stock              *int    `json:"stock"`
 }
 
 type ClaimInput struct {

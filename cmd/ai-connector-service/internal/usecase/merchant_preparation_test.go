@@ -153,6 +153,19 @@ func TestMerchantFactsClaimsByTypeAndProductInfo(t *testing.T) {
 	}
 }
 
+func TestMerchantProductInfoBrandPronunciation(t *testing.T) {
+	info := merchantProductInfo(domain.AIProductContext{Brand: "Livento", BrandPronunciation: " Lai-ven-to "})
+	if info["brand"] != "Livento" || info["brand_pronunciation"] != "Lai-ven-to" || len(info) != 2 {
+		t.Fatalf("product_info = %v", info)
+	}
+	if _, ok := merchantProductInfo(domain.AIProductContext{Brand: "Livento"})["brand_pronunciation"]; ok {
+		t.Fatal("brand_pronunciation must be omitted when it is not set, so existing facts versions do not move")
+	}
+	if info := merchantProductInfo(domain.AIProductContext{BrandPronunciation: "Lai-ven-to"}); len(info) != 0 {
+		t.Fatalf("a pronunciation without a brand is dropped: %v", info)
+	}
+}
+
 func TestMerchantPreparationDefaultClaimCap(t *testing.T) {
 	repo := &fakeAIContextRepository{}
 	m := NewMerchantPreparationManager(repo, &runtimeCatalogControlStub{}, nil, merchantAuthoringStub{}, MerchantPreparationOptions{})

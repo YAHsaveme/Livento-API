@@ -32,27 +32,28 @@ type AIContextGuardrails struct {
 }
 
 type AIProductContext struct {
-	ID                string                    `json:"id"`
-	ExternalProductID string                    `json:"external_product_id,omitempty"`
-	SKU               string                    `json:"sku,omitempty"`
-	Slug              string                    `json:"slug,omitempty"`
-	Name              string                    `json:"name"`
-	ShortDescription  string                    `json:"short_description,omitempty"`
-	Brand             string                    `json:"brand,omitempty"`
-	Category          string                    `json:"category,omitempty"`
-	Tags              []string                  `json:"tags,omitempty"`
-	Status            string                    `json:"status"`
-	Language          string                    `json:"language,omitempty"`
-	PrimaryImageURL   string                    `json:"primary_image_url,omitempty"`
-	LandingURL        string                    `json:"landing_url,omitempty"`
-	AISummary         string                    `json:"ai_summary,omitempty"`
-	AISalesNotes      string                    `json:"ai_sales_notes,omitempty"`
-	PolicyNotes       string                    `json:"policy_notes,omitempty"`
-	CurrentPrice      *AIPriceContext           `json:"current_price,omitempty"`
-	CurrentInventory  *AIInventoryContext       `json:"current_inventory,omitempty"`
-	LivePromotion     *AILivePromotionContext   `json:"live_promotion,omitempty"`
-	Variants          []AIProductVariantContext `json:"variants,omitempty"`
-	Claims            []AIProductClaimContext   `json:"claims,omitempty"`
+	ID                 string                    `json:"id"`
+	ExternalProductID  string                    `json:"external_product_id,omitempty"`
+	SKU                string                    `json:"sku,omitempty"`
+	Slug               string                    `json:"slug,omitempty"`
+	Name               string                    `json:"name"`
+	ShortDescription   string                    `json:"short_description,omitempty"`
+	Brand              string                    `json:"brand,omitempty"`
+	BrandPronunciation string                    `json:"brand_pronunciation,omitempty"`
+	Category           string                    `json:"category,omitempty"`
+	Tags               []string                  `json:"tags,omitempty"`
+	Status             string                    `json:"status"`
+	Language           string                    `json:"language,omitempty"`
+	PrimaryImageURL    string                    `json:"primary_image_url,omitempty"`
+	LandingURL         string                    `json:"landing_url,omitempty"`
+	AISummary          string                    `json:"ai_summary,omitempty"`
+	AISalesNotes       string                    `json:"ai_sales_notes,omitempty"`
+	PolicyNotes        string                    `json:"policy_notes,omitempty"`
+	CurrentPrice       *AIPriceContext           `json:"current_price,omitempty"`
+	CurrentInventory   *AIInventoryContext       `json:"current_inventory,omitempty"`
+	LivePromotion      *AILivePromotionContext   `json:"live_promotion,omitempty"`
+	Variants           []AIProductVariantContext `json:"variants,omitempty"`
+	Claims             []AIProductClaimContext   `json:"claims,omitempty"`
 }
 
 type AIProductVariantContext struct {

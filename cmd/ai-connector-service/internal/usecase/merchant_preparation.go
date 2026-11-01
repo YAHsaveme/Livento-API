@@ -614,11 +614,15 @@ func merchantClaimsByType(product domain.AIProductContext) map[string][]string {
 func merchantProductInfo(product domain.AIProductContext) map[string]string {
 	info := map[string]string{}
 	for key, value := range map[string]string{
-		"brand": product.Brand, "category": product.Category, "short_description": product.ShortDescription,
+		"brand": product.Brand, "brand_pronunciation": product.BrandPronunciation,
+		"category": product.Category, "short_description": product.ShortDescription,
 	} {
 		if v := strings.TrimSpace(value); v != "" {
 			info[key] = v
 		}
+	}
+	if info["brand"] == "" {
+		delete(info, "brand_pronunciation") // a pronunciation means nothing without the brand it replaces
 	}
 	return info
 }

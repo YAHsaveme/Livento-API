@@ -35,6 +35,7 @@ func NewHandler(customerUsecase *usecase.CustomerUsecase, jwt config.JWTConfig, 
 
 func (h *Handler) RegisterRoutes(router chi.Router) {
 	router.Route("/api/v1/customer", func(router chi.Router) {
+		router.Get("/payments/capabilities", h.PaymentCapabilities)
 		router.Get("/plans", h.ListPlans)
 		router.Get("/topups", h.ListTopups)
 		router.Get("/plans/catalog", h.GetPlanCatalog)
@@ -78,6 +79,11 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 	router.With(h.requireInternal).Post("/internal/v1/payments/orders/{orderID}/retry-credit", h.RetryCreditGrant)
 	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/workspaces/{tenantID}/business-profile", h.changeBusinessProfile)
 	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/support-cases/{caseID}/commands", h.supportCaseCommand)
+}
+
+func (h *Handler) PaymentCapabilities(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	response.JSON(w, r, http.StatusOK, h.usecase.PaymentCapabilities())
 }
 
 // RetryCreditGrant resumes a parked Live Credit grant with the order's frozen key and payload.

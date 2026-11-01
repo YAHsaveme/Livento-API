@@ -32,6 +32,11 @@ var version = "dev"
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
+	paymentConfig, err := loadPaymentCapabilityConfig(os.Getenv)
+	if err != nil {
+		logger.Error("invalid payment capability configuration", "error", err)
+		os.Exit(1)
+	}
 	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	stopTracing, err := observability.BootstrapTracing(rootCtx, "customer-service", version)
@@ -77,17 +82,17 @@ func main() {
 		Timeout:  config.GetEnvDuration("SUPPORT_AI_TIMEOUT", 15*time.Second),
 	})
 	momoProvider := payment.NewMoMo(payment.MoMoConfig{
-		Endpoint:    config.GetEnv("MOMO_ENDPOINT", "https://test-payment.momo.vn/v2/gateway/api/create"),
+		Endpoint:    config.GetEnv("MOMO_ENDPOINT", ""),
 		PartnerCode: config.GetEnv("MOMO_PARTNER_CODE", ""), AccessKey: config.GetEnv("MOMO_ACCESS_KEY", ""),
-		SecretKey: config.GetEnv("MOMO_SECRET_KEY", ""), PartnerName: config.GetEnv("MOMO_PARTNER_NAME", "LIVENTO"),
-		StoreID: config.GetEnv("MOMO_STORE_ID", "LIVENTO"), RequestType: config.GetEnv("MOMO_REQUEST_TYPE", "captureWallet"),
+		SecretKey: config.GetEnv("MOMO_SECRET_KEY", ""), PartnerName: config.GetEnv("MOMO_PARTNER_NAME", ""),
+		StoreID: config.GetEnv("MOMO_STORE_ID", ""), RequestType: config.GetEnv("MOMO_REQUEST_TYPE", ""),
 		Timeout: config.GetEnvDuration("MOMO_TIMEOUT", 10*time.Second),
 	})
 
 	// PayOS is always constructed from its credentials: webhooks and reconciliation for links that
 	// are already issued keep working. PAYOS_ENABLED only controls NEW checkouts.
 	payosProvider := payment.NewPayOS(payment.PayOSConfig{
-		Endpoint:    config.GetEnv("PAYOS_ENDPOINT", "https://api-merchant.payos.vn"),
+		Endpoint:    config.GetEnv("PAYOS_ENDPOINT", ""),
 		ClientID:    config.GetEnv("PAYOS_CLIENT_ID", ""),
 		APIKey:      config.GetEnv("PAYOS_API_KEY", ""),
 		ChecksumKey: config.GetEnv("PAYOS_CHECKSUM_KEY", ""),
@@ -115,13 +120,12 @@ func main() {
 			domain.PaymentProviderMoMo:  momoProvider,
 			domain.PaymentProviderPayOS: payosProvider,
 		}, emailNotifier, usecase.Config{
-			PublicWebURL: strings.TrimRight(config.GetEnv("PUBLIC_WEB_URL", "http://localhost:5173"), "/"),
-			PublicAPIURL: strings.TrimRight(config.GetEnv("PUBLIC_API_URL", config.GetEnv("PUBLIC_BASE_URL", "http://localhost:8080")), "/"),
-			CheckoutTTL:  config.GetEnvDuration("PAYMENT_CHECKOUT_TTL", 15*time.Minute),
-			CheckoutProviders: map[string]bool{
-				domain.PaymentProviderMoMo:  true,
-				domain.PaymentProviderPayOS: config.GetEnv("PAYOS_ENABLED", "false") == "true",
-			},
+			PublicWebURL:            strings.TrimRight(config.GetEnv("PUBLIC_WEB_URL", "http://localhost:5173"), "/"),
+			PublicAPIURL:            strings.TrimRight(config.GetEnv("PUBLIC_API_URL", config.GetEnv("PUBLIC_BASE_URL", "http://localhost:8080")), "/"),
+			CheckoutTTL:             config.GetEnvDuration("PAYMENT_CHECKOUT_TTL", 15*time.Minute),
+			CheckoutProviders:       paymentConfig.CheckoutProviders,
+			DefaultCheckoutProvider: paymentConfig.DefaultCheckoutProvider,
+			ProviderPublicConfig:    paymentConfig.ProviderPublicConfig,
 		})
 	if usageCredits.Configured() {
 		customerUsecase.WithCreditGranter(usageCredits)

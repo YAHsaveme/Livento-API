@@ -38,13 +38,15 @@ func NewMoMo(config MoMoConfig) *MoMo {
 	if config.Timeout <= 0 {
 		config.Timeout = 10 * time.Second
 	}
-	if config.RequestType == "" {
-		config.RequestType = "captureWallet"
-	}
 	return &MoMo{config: config, client: &http.Client{Timeout: config.Timeout}}
 }
 
 func (m *MoMo) Enabled() bool {
+	return m.verificationReady() && strings.TrimSpace(m.config.RequestType) != ""
+}
+
+// verificationReady keeps callbacks for existing payments independent of new-checkout settings.
+func (m *MoMo) verificationReady() bool {
 	endpoint, err := url.Parse(strings.TrimSpace(m.config.Endpoint))
 	return err == nil && endpoint.Scheme == "https" && endpoint.Host != "" &&
 		strings.TrimSpace(m.config.PartnerCode) != "" &&
@@ -175,7 +177,7 @@ type momoIPN struct {
 }
 
 func (m *MoMo) ParseAndVerifyCallback(payload []byte) (*domain.PaymentCallback, error) {
-	if !m.Enabled() {
+	if !m.verificationReady() {
 		return nil, domain.ErrProviderDisabled
 	}
 	var event momoIPN

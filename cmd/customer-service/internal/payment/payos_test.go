@@ -243,3 +243,18 @@ func TestPayOSClientNeverFollowsRedirects(t *testing.T) {
 		t.Fatal("the credential headers must never reach another host")
 	}
 }
+
+func TestPayOSNeedsAnExplicitHTTPSOperationalEndpoint(t *testing.T) {
+	credentials := PayOSConfig{ClientID: "cid", APIKey: "key", ChecksumKey: "checksum"}
+	if NewPayOS(credentials).Enabled() {
+		t.Fatal("PayOS must stay disabled when the endpoint is not explicitly configured")
+	}
+	credentials.Endpoint = "http://payos.example"
+	if NewPayOS(credentials).Enabled() {
+		t.Fatal("PayOS must reject a non-HTTPS endpoint")
+	}
+	credentials.Endpoint = "https://payos.example"
+	if !NewPayOS(credentials).Enabled() {
+		t.Fatal("complete explicit PayOS configuration must be enabled")
+	}
+}

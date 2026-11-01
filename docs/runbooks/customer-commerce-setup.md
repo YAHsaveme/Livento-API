@@ -67,13 +67,16 @@ Without both key and model, chat remains available but returns an honest human-h
 Obtain production merchant credentials from MoMo and keep them outside Git:
 
 ```dotenv
-MOMO_ENDPOINT=https://payment.momo.vn/v2/gateway/api/create
+MOMO_ENDPOINT=<merchant-approved-create-endpoint>
 MOMO_PARTNER_CODE=
 MOMO_ACCESS_KEY=
 MOMO_SECRET_KEY=
-MOMO_PARTNER_NAME=LIVENTO
-MOMO_STORE_ID=LIVENTO
+MOMO_PARTNER_NAME=<optional-operator-merchant-name>
+MOMO_STORE_ID=<optional-operator-store-id>
+MOMO_REQUEST_TYPE=<provider-approved-request-type>
 ```
+
+New MoMo checkout requires an explicit merchant-approved endpoint, credentials, and provider-approved `MOMO_REQUEST_TYPE`. `MOMO_PARTNER_NAME` and `MOMO_STORE_ID` are optional operator values; leave them empty when unused. Existing signed callbacks do not require a checkout request type.
 
 Register this IPN URL with MoMo:
 
@@ -86,8 +89,7 @@ https://api.your-domain.com/api/v1/customer/payments/momo/ipn
 PayOS is the second provider. Keep the credentials outside Git (server env file only):
 
 ```dotenv
-PAYOS_ENABLED=true            # false = no NEW checkout; webhooks/reconciliation keep settling issued links
-PAYOS_ENDPOINT=https://api-merchant.payos.vn
+PAYOS_ENDPOINT=<merchant-approved-api-endpoint>
 PAYOS_CLIENT_ID=
 PAYOS_API_KEY=
 PAYOS_CHECKSUM_KEY=
@@ -102,6 +104,38 @@ https://api.your-domain.com/api/v1/customer/payments/payos/webhook
 ```
 
 PayOS signs only the webhook `data` object (HMAC-SHA256 with the checksum key). The service accepts a payment only when the signed `data.code` is success, the order code, amount and currency match the stored order, and the PayOS lookup API confirms the full amount was received.
+
+### Server-owned checkout capabilities
+
+Credentials alone do not enable checkout. Both enable flags default to false. The backend owns provider availability, public labels and trusted checkout host suffixes; clients read them from `GET /api/v1/customer/payments/capabilities` in the existing `{success, data}` envelope. Keep these safe defaults until the account and public metadata are ready:
+
+```dotenv
+MOMO_ENABLED=false
+PAYOS_ENABLED=false
+PAYMENT_DEFAULT_PROVIDER=
+PAYMENT_PROVIDER_PUBLIC_CONFIG={}
+```
+
+> **Upgrade / rollout warning:** before deploying this build to any environment that already has issued or pending payment orders, explicitly configure `MOMO_ENDPOINT` and/or `PAYOS_ENDPOINT` for every provider whose callbacks or reconciliation must continue. Earlier source/deployment endpoint fallbacks have been removed intentionally. Leaving an endpoint empty fails closed: new checkout is unavailable and callback verification / provider lookup that requires that endpoint cannot proceed. Verify endpoint + retained credentials first, then deploy, then confirm the capability endpoint and reconciliation health before accepting new payments.
+`PAYMENT_PROVIDER_PUBLIC_CONFIG` is a JSON object keyed by registered provider ID. Each entry supplies `display_label` and `checkout_host_suffixes`. Replace every placeholder in this shape with operator-approved public metadata before use; no provider checkout domain or label is built into capability defaults:
+
+```json
+{"<registered-provider-id>":{"display_label":"<approved-public-label>","checkout_host_suffixes":["<approved-checkout-host-suffix>"]}}
+```
+
+Suffixes are DNS hostnames only, without a scheme, path, port, wildcard or credentials; their final label must contain an ASCII letter. A suffix trusts that exact host and its subdomains. Obtain the narrowest approved suffixes for the merchant environment from the provider. They are public trust metadata, never secrets.
+
+Checkout fails closed: a provider must have usable credentials, its explicit enable flag, a nonempty public label and valid host suffix metadata. Invalid public JSON/configuration prevents startup; invalid suffixes are discarded and cannot authorize checkout. `checkout_enabled` reports whether any provider is checkout-available. Set `PAYMENT_DEFAULT_PROVIDER` explicitly to a registered, checkout-available provider ID only when a default is wanted. An empty, unknown or unavailable default produces `default_provider: null`; there is no automatic fallback default. Checkout requests still require an explicit provider string.
+
+Operator sequence before any real payment:
+
+1. Configure the selected provider's merchant credentials and API endpoint, and register its callback above.
+2. Set `PAYMENT_PROVIDER_PUBLIC_CONFIG` with approved public metadata for that provider ID.
+3. Set `MOMO_ENABLED=true` and/or `PAYOS_ENABLED=true` only for the provider(s) approved for new checkout.
+4. Optionally set `PAYMENT_DEFAULT_PROVIDER` to one available provider ID; otherwise leave it empty.
+5. Apply the configuration and restart customer-service through the normal controlled process. Fetch `GET /api/v1/customer/payments/capabilities`; verify `data.version` is 1, `checkout_enabled`, each intended provider's `checkout_available`, label and suffixes, and the expected default (or null). Complete sandbox success/failure acceptance before a real payment.
+
+Disabling a provider blocks new checkout. Same-provider pending idempotency replay remains available; changing providers on that key remains a conflict. Existing orders keep settling through signed callbacks and reconciliation with retained credentials. Disabling checkout or changing public metadata does not cancel old orders or alter settlement, subscription or credit-grant semantics.
 
 ### Credit per plan
 

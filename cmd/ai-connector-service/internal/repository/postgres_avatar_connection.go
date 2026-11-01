@@ -21,6 +21,11 @@ import (
 
 type postgresAvatarConnectionRepo struct{ db *pgxpool.Pool }
 
+// the paid-only gate wires this by type assertion; a renamed method must fail the build, not silently disable BYOK.
+var _ interface {
+	TenantHasPaidPlan(ctx context.Context, tenantID string) (bool, error)
+} = (*postgresAvatarConnectionRepo)(nil)
+
 func NewPostgresAvatarConnectionRepository(db *pgxpool.Pool) domain.AvatarConnectionRepository {
 	return &postgresAvatarConnectionRepo{db: db}
 }

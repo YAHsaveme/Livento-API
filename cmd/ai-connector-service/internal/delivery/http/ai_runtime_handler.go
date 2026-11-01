@@ -25,6 +25,7 @@ type AIRuntimeHandler struct {
 	merchantPreparation usecase.MerchantPreparationManager
 	outcomes            usecase.MerchantOutcomesReader
 	orders              *usecase.OrderTrackingService
+	byok                *usecase.AvatarConnectionService
 }
 
 // SetMerchantPreparation wires the bounded merchant authoring facade without
@@ -77,6 +78,7 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/avatar-catalog", h.ListAvatarCatalog)
 	r.Get("/tts-voices", h.ListTTSVoices)
 	r.Post("/tts-voices/preview", h.PreviewTTSVoice)
+	h.registerAvatarConnectionRoutes(r)
 
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)
@@ -574,6 +576,8 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 	case errors.Is(err, domain.ErrAIRuntimeSessionNotFound):
 		response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_SESSION_NOT_FOUND", "AI runtime session was not found")
+	case errors.Is(err, domain.ErrAvatarConnectionUnavailable):
+		response.Error(w, r, http.StatusConflict, "AVATAR_CONNECTION_UNAVAILABLE", "Kết nối avatar riêng không còn dùng được. Hãy thêm lại khóa hoặc chọn avatar khác.")
 	case errors.Is(err, domain.ErrAIRuntimeAvatarNotFound):
 		response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_AVATAR_NOT_FOUND", "AI runtime avatar was not found")
 	case errors.Is(err, domain.ErrAIRuntimeIdempotency):
@@ -592,6 +596,11 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		status := runtimeErr.StatusCode
 		if status < 400 || status > 599 {
 			status = http.StatusBadGateway
+		}
+		if code := usecase.AvatarErrorCode(runtimeErr.Detail); code != "" {
+			// Stable BYOK avatar code from the Runtime (the Web shows a fixed Vietnamese message per code).
+			response.Error(w, r, status, code, "Avatar provider rejected the request")
+			return
 		}
 		response.Error(w, r, status, "AI_RUNTIME_UPSTREAM_ERROR", runtimeErr.Detail)
 	case errors.Is(err, domain.ErrAIRuntimeUnavailable):

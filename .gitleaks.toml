@@ -6,3 +6,12 @@ description = "AI compatibility manifest stores a public SHA-256 digest, not a c
 regexTarget = "line"
 paths = ['''^docs/architecture/ai-runtime-compatibility\.json$''']
 regexes = ['''"openapi_sha256"\s*:\s*"[a-f0-9]{64}"''']
+
+[[allowlists]]
+description = "BYOK avatar tests use fixed, fake key material (test vector shared with the Runtime, key_test_* placeholders); none of it is a credential"
+paths = [
+  '''^cmd/ai-connector-service/internal/avatarcred/avatarcred_test\.go$''',
+  '''^cmd/ai-connector-service/internal/avatarcred/testdata/transit_vector\.json$''',
+  '''^cmd/ai-connector-service/internal/delivery/http/ai_runtime_avatar_connection_handler_test\.go$''',
+  '''^cmd/ai-connector-service/internal/usecase/avatar_connection_test\.go$''',
+]

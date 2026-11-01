@@ -158,6 +158,17 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	// BYOK avatar (a workspace's own avatar-provider account): DEFAULT OFF (LIVENTO_BYOK_AVATAR_ENABLED). Off, no key is read,
+	// nothing is built and the routes answer 404 BYOK_AVATAR_DISABLED. On without keys the service refuses to start.
+	var byokAvatars *usecase.AvatarConnectionService
+	if getEnvBool("LIVENTO_BYOK_AVATAR_ENABLED", false) {
+		svc, err := buildBYOKAvatar(repository.NewPostgresAvatarConnectionRepository(dbPool), aiRuntime, os.Getenv)
+		if err != nil {
+			logger.Error("LIVENTO_BYOK_AVATAR_ENABLED is on but the service cannot start", "reason", err.Error())
+			os.Exit(1)
+		}
+		byokAvatars = svc
+	}
 	runtimeControlOptions := usecase.AIRuntimeControlOptions{
 		Logger:                   logger,
 		Observer:                 runtimeObserver,
@@ -168,6 +179,9 @@ func main() {
 	}
 	if leaseLoop != nil {
 		runtimeControlOptions.LeaseGate = leaseLoop
+	}
+	if byokAvatars != nil {
+		runtimeControlOptions.AvatarCredentials = byokAvatars
 	}
 	if ending := newStreamRuntimeNotifier(streamServiceURL); ending != nil {
 		runtimeControlOptions.ExecutionEnding = ending
@@ -228,7 +242,10 @@ func main() {
 
 	webhookHandler := aihttp.NewAIWebhookHandler(webhookReceiver, logger)
 	runtimeHandler := aihttp.NewAIRuntimeHandler(runtimeControlUsecase, runtimeAvatarUsecase, runtimeCatalogPreparer)
-	runtimeHandler.SetAvatarCatalog(usecase.NewAvatarCatalogUsecase(aiRuntimeRepo))
+	runtimeHandler.SetAvatarCatalog(usecase.NewAvatarCatalogUsecaseWithCustom(aiRuntimeRepo, byokAvatars != nil))
+	if byokAvatars != nil {
+		runtimeHandler.SetAvatarConnections(byokAvatars)
+	}
 	runtimeHandler.SetMerchantPreparation(merchantPreparation)
 	if voiceSource, ok := aiRuntime.(domain.TTSVoiceSource); ok {
 		runtimeHandler.SetTTSVoices(usecase.NewTTSVoiceUsecase(voiceSource))

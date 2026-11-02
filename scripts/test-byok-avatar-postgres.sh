@@ -53,6 +53,7 @@ GRANT USAGE ON SCHEMA public TO byok_app;
 GRANT SELECT, INSERT, UPDATE ON tenant_avatar_connections TO byok_app;
 GRANT SELECT, UPDATE ON avatar_catalog TO byok_app;
 GRANT INSERT ON tenant_audit_events TO byok_app;
+GRANT SELECT ON customer_subscriptions, service_plans, payment_orders, live_credit_lots TO byok_app;
 SQL
 # Nothing is open to PUBLIC.
 test "$(docker exec "$container" psql -X -U postgres -d "$db" -Atc "SELECT has_table_privilege('public', 'tenant_avatar_connections', 'SELECT')")" = f

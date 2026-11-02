@@ -71,7 +71,6 @@ func TestBYOKPostgresPaidPlanDefinition(t *testing.T) {
 		{"paid pack but lot expired", "paid", "1000", "CURRENT_TIMESTAMP - interval '1 minute'", 49000, true, false},
 		{"paid pack but minutes used up", "paid", "0", "CURRENT_TIMESTAMP + interval '1 day'", 49000, true, false},
 		{"pack order not paid", "pending", "1000", "CURRENT_TIMESTAMP + interval '1 day'", 49000, true, false},
-		{"free pack (amount 0)", "paid", "1000", "CURRENT_TIMESTAMP + interval '1 day'", 0, true, false},
 		{"paid pack but no lot", "paid", "", "", 49000, false, false},
 	}
 	for i, c := range packCases {

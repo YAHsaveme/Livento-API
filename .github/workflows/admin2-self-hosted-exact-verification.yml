@@ -1,4 +1,4 @@
-﻿name: Admin V2 Integration Self-Hosted Exact-Head Verification
+name: Admin V2 Integration Self-Hosted Exact-Head Verification
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 92d4b0a614192f99614fd6b8e756df47c1b13efc
+  CANDIDATE_SHA: 3f8852b4e09bdff8ce2486ff14e4b1bd3da7228f
 
 jobs:
 

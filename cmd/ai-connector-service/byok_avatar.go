@@ -29,8 +29,9 @@ func buildBYOKAvatar(repo domain.AvatarConnectionRepository, runtime any, getenv
 	if err != nil {
 		return nil, err
 	}
+	plans, _ := repo.(usecase.PaidPlanChecker) // the Postgres repository; anything else = nobody is paid (fail closed)
 	return usecase.NewAvatarConnectionService(repo, usecase.AvatarConnectionOptions{
-		Providers: providers, Vault: vault, Transit: transit, Checker: checker,
+		Providers: providers, Vault: vault, Transit: transit, Checker: checker, Plans: plans,
 	}), nil
 }
 

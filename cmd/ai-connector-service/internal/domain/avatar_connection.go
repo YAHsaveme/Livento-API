@@ -17,7 +17,9 @@ var (
 	ErrBYOKAvatarDuplicate         = errors.New("custom avatar already registered")
 	ErrBYOKAvatarInUse             = errors.New("custom avatar is in use")
 	ErrBYOKProviderUnavailable     = errors.New("avatar provider check unavailable")
-	ErrBYOKRateLimited             = errors.New("avatar connection rate limited")
+	// ErrAvatarPlanRequired: BYOK avatar is for workspaces on a paid plan (active, unexpired, amount_vnd > 0).
+	ErrAvatarPlanRequired = errors.New("avatar plan required")
+	ErrBYOKRateLimited    = errors.New("avatar connection rate limited")
 )
 
 const (

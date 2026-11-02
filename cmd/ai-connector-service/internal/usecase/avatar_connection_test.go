@@ -173,9 +173,18 @@ func newByokService(t *testing.T, checker AvatarCredentialChecker) (*AvatarConne
 	vault, transit := byokKeys(t)
 	svc := NewAvatarConnectionService(repo, AvatarConnectionOptions{
 		Providers: map[string]bool{"lemonslice": true, "simli": true}, Vault: vault, Transit: transit, Checker: checker,
+		Plans: &fakePlans{paid: true},
 	})
 	return svc, repo, transit
 }
+
+// fakePlans is a switchable paid-plan answer (paid, or an error).
+type fakePlans struct {
+	paid bool
+	err  error
+}
+
+func (f *fakePlans) TenantHasPaidPlan(context.Context, string) (bool, error) { return f.paid, f.err }
 
 func createSimli(t *testing.T, svc *AvatarConnectionService, tenant string) *domain.AvatarConnection {
 	t.Helper()

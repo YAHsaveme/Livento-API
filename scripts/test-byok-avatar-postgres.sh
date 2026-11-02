@@ -64,7 +64,7 @@ for t in TestBYOKPostgresRowLevelSecurityIsolatesTenants TestBYOKPostgresMaxFive
   TestBYOKPostgresDeleteHidesAvatarsAndInUseGuard TestBYOKPostgresPlatformCatalogUnaffected TestBYOKPostgresAuditTrailHasNoSecret \
   TestBYOKPostgresRelinkDoesNotUnhideAnAdminHiddenAvatar TestBYOKPostgresDeleteConnectionRacingAvatarCreate \
   TestBYOKPostgresWave2ProvidersKindsAndParamsRoundTrip TestBYOKPostgresWave2ParamsShapeCheckAndFrozenWhenInUse \
-  TestBYOKPostgresWave2PlatformCatalogAndLegacyKindsUnchanged; do
+  TestBYOKPostgresWave2PlatformCatalogAndLegacyKindsUnchanged TestBYOKPostgresPaidPlanDefinition; do
   grep -q "^--- PASS: $t " "$log"
 done
 # Pure suites (crypto + Go/Python interop vector, service, session start, HTTP handlers, startup refusal) are required too.

@@ -200,6 +200,8 @@ func writeBYOKError(w http.ResponseWriter, r *http.Request, err error) {
 		wait := int(limited.RetryAfter.Seconds()) + 1
 		w.Header().Set("Retry-After", strconv.Itoa(wait))
 		response.Error(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Bạn thao tác quá nhiều lần. Vui lòng thử lại sau.")
+	case errors.Is(err, domain.ErrAvatarPlanRequired):
+		response.Error(w, r, http.StatusPaymentRequired, "AVATAR_PLAN_REQUIRED", "Avatar riêng chỉ dành cho workspace đang dùng gói trả phí.")
 	case errors.Is(err, usecase.ErrAcceptTerms):
 		response.Error(w, r, http.StatusBadRequest, "ACCEPT_TERMS_REQUIRED", "Bạn cần xác nhận tài khoản và avatar thuộc quyền sử dụng của mình.")
 	case errors.Is(err, usecase.ErrProviderNotAvailable):

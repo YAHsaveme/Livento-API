@@ -110,8 +110,13 @@ func byokService(t *testing.T, repo domain.AvatarConnectionRepository, checker u
 	}
 	return usecase.NewAvatarConnectionService(repo, usecase.AvatarConnectionOptions{
 		Providers: map[string]bool{"lemonslice": true, "simli": true}, Vault: vault, Transit: transit, Checker: checker,
+		Plans: paidTenant{},
 	})
 }
+
+type paidTenant struct{}
+
+func (paidTenant) TenantHasPaidPlan(context.Context, string) (bool, error) { return true, nil }
 
 // serveByok mounts the real routes behind the real WorkspaceContext; the JWT grants roles per tenant.
 func serveByok(svc *usecase.AvatarConnectionService, roles map[string]string, method, tenant, path, body string) *httptest.ResponseRecorder {
@@ -414,6 +419,13 @@ func TestBYOKUnavailableConnectionOnStartMapsTo409(t *testing.T) {
 	(&AIRuntimeHandler{}).writeError(rec, req, domain.ErrAvatarConnectionUnavailable)
 	if rec.Code != 409 || errCode(t, rec) != "AVATAR_CONNECTION_UNAVAILABLE" {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	for _, write := range []func(http.ResponseWriter, *http.Request, error){(&AIRuntimeHandler{}).writeError, writeBYOKError} {
+		rec = httptest.NewRecorder()
+		write(rec, req, domain.ErrAvatarPlanRequired)
+		if rec.Code != 402 || errCode(t, rec) != "AVATAR_PLAN_REQUIRED" {
+			t.Fatalf("plan required: %d %s", rec.Code, rec.Body.String())
+		}
 	}
 	rec = httptest.NewRecorder()
 	(&AIRuntimeHandler{}).writeError(rec, req, &usecase.AIRuntimeHTTPError{StatusCode: 402, Detail: "AVATAR_OUT_OF_CREDIT"})

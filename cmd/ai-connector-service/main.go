@@ -169,6 +169,17 @@ func main() {
 		}
 		byokAvatars = svc
 	}
+	// Product intake (free text -> facts the merchant ticks): DEFAULT OFF (LIVENTO_PRODUCT_INTAKE_ENABLED). Off, nothing is built
+	// and the routes answer 404. On without the Runtime internal token the service refuses to start.
+	var productIntake *usecase.ProductIntakeService
+	if getEnvBool("LIVENTO_PRODUCT_INTAKE_ENABLED", false) {
+		svc, err := buildProductIntake(repository.NewPostgresProductIntakeRepository(dbPool), aiRuntime, os.Getenv, logger)
+		if err != nil {
+			logger.Error("LIVENTO_PRODUCT_INTAKE_ENABLED is on but the service cannot start", "reason", err.Error())
+			os.Exit(1)
+		}
+		productIntake = svc
+	}
 	runtimeControlOptions := usecase.AIRuntimeControlOptions{
 		Logger:                   logger,
 		Observer:                 runtimeObserver,
@@ -250,6 +261,9 @@ func main() {
 		runtimeHandler.SetAvatarConnections(byokAvatars)
 	}
 	runtimeHandler.SetMerchantPreparation(merchantPreparation)
+	if productIntake != nil {
+		runtimeHandler.SetProductIntake(productIntake)
+	}
 	if voiceSource, ok := aiRuntime.(domain.TTSVoiceSource); ok {
 		runtimeHandler.SetTTSVoices(usecase.NewTTSVoiceUsecase(voiceSource))
 	}
@@ -358,6 +372,12 @@ func main() {
 		r.Use(liventomw.Auth(config.LoadJWTConfig()))
 		r.Use(liventomw.WorkspaceContext)
 		runtimeHandler.RegisterRoutes(r)
+	})
+	// The public product-intake path (nginx sends /workspaces/*/products/*/intake here; the rest of /products stays in ai-host-service).
+	r.Route("/api/v1/workspaces/{tenantID}/products/{productID}/intake", func(r chi.Router) {
+		r.Use(liventomw.Auth(config.LoadJWTConfig()))
+		r.Use(liventomw.WorkspaceContext)
+		runtimeHandler.RegisterProductIntakeRoutes(r)
 	})
 	r.Route("/api/v1/workspaces/{tenantID}/live-avatar", func(r chi.Router) {
 		r.Use(liventomw.Auth(config.LoadJWTConfig()))

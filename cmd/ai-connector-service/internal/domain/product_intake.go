@@ -1,0 +1,103 @@
+package domain
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+// Product intake: a merchant pastes free text, the Runtime proposes facts, the merchant ticks them, and only ticked
+// facts become APPROVED claims (product_claims). Stateless: nothing is stored until commit.
+
+const (
+	IntakeMaxExtractRunes   = 20000
+	IntakeMaxExtractBytes   = 60000 // the Runtime's global request body cap is 64 KiB; refuse before calling it
+	IntakeMaxCommitFacts    = 40
+	IntakeMaxClaimsPerProd  = 40 // same ceiling the Studio form and the AI context use (maxClaimsPerProduct)
+	IntakeMinClaimRunes     = 5
+	IntakeMaxClaimRunes     = 500
+	IntakeMaxFlagsPerFact   = 12
+	IntakeMaxFlagNameLength = 40
+)
+
+// IntakeClaimTypes are the product_claims.claim_type values (migration 000015).
+var IntakeClaimTypes = map[string]bool{
+	"feature": true, "benefit": true, "ingredient": true, "usage": true, "promotion": true,
+	"warranty": true, "shipping": true, "compliance": true, "limitation": true, "faq": true,
+}
+
+// IntakeRiskFlags need an explicit owner confirmation. They are the exact flag names of the Runtime extractor
+// (product_intake/extractor.py _RISK_PATTERNS keys: health, certification, guarantee, superlative, discount, time_limited);
+// "health_claim" is accepted as an alias. "unknown_proper_name" and "edited" are informational only.
+var IntakeRiskFlags = map[string]bool{
+	"health": true, "health_claim": true, "certification": true, "guarantee": true,
+	"superlative": true, "discount": true, "time_limited": true,
+}
+
+var (
+	ErrIntakeProductNotFound = errors.New("product intake: product not found")
+	ErrIntakeProductInUse    = errors.New("product intake: product is frozen by a running session")
+	ErrIntakeTooManyClaims   = errors.New("product intake: too many claims on this product")
+)
+
+// IntakeCommitFact is one ticked fact. Origin says where the text came from; Flags and ConfirmedRisk are stored as evidence.
+type IntakeCommitFact struct {
+	Type          string   `json:"type"`
+	Text          string   `json:"text"`
+	Origin        string   `json:"origin"`
+	Flags         []string `json:"flags"`
+	ConfirmedRisk bool     `json:"confirmed_risk"`
+}
+
+type IntakeCreatedClaim struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type IntakeCommitResult struct {
+	Created           []IntakeCreatedClaim `json:"created"`
+	SkippedDuplicates int                  `json:"skipped_duplicates"`
+}
+
+type ProductIntakeRepository interface {
+	// ProductExists is a tenant-scoped existence check (a product of another workspace is "not found").
+	ProductExists(ctx context.Context, tenantID, productID string) (bool, error)
+	// CommitIntakeClaims inserts the facts as approved claims in ONE transaction under the product row lock: it refuses a
+	// product frozen by a running session (ErrIntakeProductInUse), skips facts whose normalised text already exists among the
+	// product's approved/draft claims or earlier in the batch, and returns ErrIntakeTooManyClaims when the product would end
+	// above IntakeMaxClaimsPerProd approved+draft claims (nothing is written then).
+	CommitIntakeClaims(ctx context.Context, tenantID, productID, actorID string, facts []IntakeCommitFact) (*IntakeCommitResult, error)
+}
+
+// PlanIntakeCommit decides what a commit writes: facts whose normalised text already exists among the product's approved/draft
+// claims (existing) or earlier in the batch are skipped and counted; the product may not end above IntakeMaxClaimsPerProd.
+func PlanIntakeCommit(existing []string, facts []IntakeCommitFact) (fresh []IntakeCommitFact, skipped int, err error) {
+	seen := make(map[string]bool, len(existing)+len(facts))
+	for _, text := range existing {
+		seen[IntakeKey(text)] = true
+	}
+	for _, f := range facts {
+		key := IntakeKey(f.Text)
+		if seen[key] {
+			skipped++
+			continue
+		}
+		seen[key] = true
+		fresh = append(fresh, f)
+	}
+	if len(existing)+len(fresh) > IntakeMaxClaimsPerProd {
+		return nil, 0, ErrIntakeTooManyClaims
+	}
+	return fresh, skipped, nil
+}
+
+// IntakeKey is the duplicate key of a claim text: NFC, lower case, single spaces, no trailing sentence punctuation.
+func IntakeKey(text string) string {
+	text = strings.ToLower(norm.NFC.String(text))
+	text = strings.Join(strings.Fields(text), " ")
+	return strings.TrimRightFunc(text, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSpace(r) })
+}

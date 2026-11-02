@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 )
 
@@ -119,5 +122,116 @@ func TestBYOKPostgresProductIntakeSkipsDuplicatesAndEnforcesTheCap(t *testing.T)
 	_, err = repo.CommitIntakeClaims(context.Background(), tenant, product, actor, intakeFacts("Thông tin thứ bốn mươi mốt"))
 	if !errors.Is(err, domain.ErrIntakeTooManyClaims) || countClaims(t, e, tenant, product) != 40 {
 		t.Fatalf("the 41st claim must be refused with nothing written: %v (%d rows)", err, countClaims(t, e, tenant, product))
+	}
+}
+
+// freezeIntakeProduct puts the product in a stream session whose runtime session has the given status and age, the way a
+// running session freezes its products (ai-host-service productInUse).
+func freezeIntakeProduct(t *testing.T, e byokEnv, tenant, product, status, age string) {
+	t.Helper()
+	host, config, stream, generation := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	e.exec(t, `INSERT INTO ai_hosts (id, tenant_id, name) VALUES ($1, $2, 'host')`, host, tenant)
+	e.exec(t, `INSERT INTO ai_host_configs (id, ai_host_id, tenant_id, version, status) VALUES ($1, $2, $3, 1, 'active')`, config, host, tenant)
+	e.exec(t, `INSERT INTO stream_sessions (id, tenant_id, ai_host_id, ai_host_config_id, title, platform_account_id, status, scheduled_start_at, scheduled_end_at, catalog_preparation_mode)
+		VALUES ($1, $2, $3, $4, 'intake', 'account-1', 'live', now(), now() + interval '2 hours', 'merchant_preparation_required')`, stream, tenant, host, config)
+	e.exec(t, `INSERT INTO stream_session_products (tenant_id, session_id, product_id) VALUES ($1, $2, $3)`, tenant, stream, product)
+	e.exec(t, `INSERT INTO ai_runtime_sessions (tenant_id, stream_session_id, ai_host_id, ai_host_config_id, runtime_session_id, idempotency_key, request_hash, status, metadata, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $7, repeat('a', 64), $8, jsonb_build_object('execution_contract', 'p0.execution.v1', 'execution_generation', $6::text), now() - $9::interval)`,
+		tenant, stream, host, config, "rt-"+stream, generation, "k-"+stream, status, age)
+}
+
+func TestBYOKPostgresProductIntakeFrozenProductIsRefused(t *testing.T) {
+	e := byokSetup(t)
+	repo := NewPostgresProductIntakeRepository(e.app)
+	for _, status := range []string{"active", "starting", "stopping"} {
+		tenant := e.tenant(t)
+		product, actor := intakeProduct(t, e, tenant), intakeActor(t, e, tenant)
+		freezeIntakeProduct(t, e, tenant, product, status, "0 minutes")
+		_, err := repo.CommitIntakeClaims(context.Background(), tenant, product, actor, intakeFacts("Thông tin không được ghi"))
+		if !errors.Is(err, domain.ErrIntakeProductInUse) || countClaims(t, e, tenant, product) != 0 {
+			t.Fatalf("a %s runtime session must freeze the product and nothing may be written: %v (%d rows)", status, err, countClaims(t, e, tenant, product))
+		}
+	}
+	// A start that has not moved for 20 minutes is treated as crashed (15-minute rule) and does not freeze the product.
+	tenant := e.tenant(t)
+	product, actor := intakeProduct(t, e, tenant), intakeActor(t, e, tenant)
+	freezeIntakeProduct(t, e, tenant, product, "starting", "20 minutes")
+	if _, err := repo.CommitIntakeClaims(context.Background(), tenant, product, actor, intakeFacts("Thông tin được ghi")); err != nil {
+		t.Fatalf("a stale starting session must not freeze the product: %v", err)
+	}
+}
+
+// commitTwice runs two commits at the same moment on the same product and returns both outcomes.
+func commitTwice(repo domain.ProductIntakeRepository, tenant, product, actor string, a, b []domain.IntakeCommitFact) (ra, rb *domain.IntakeCommitResult, ea, eb error) {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		ra, ea = repo.CommitIntakeClaims(context.Background(), tenant, product, actor, a)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		rb, eb = repo.CommitIntakeClaims(context.Background(), tenant, product, actor, b)
+	}()
+	close(start)
+	wg.Wait()
+	return
+}
+
+func TestBYOKPostgresProductIntakeConcurrentCommitsRespectTheCap(t *testing.T) {
+	e := byokSetup(t)
+	repo := NewPostgresProductIntakeRepository(e.app)
+	tenant := e.tenant(t)
+	product, actor := intakeProduct(t, e, tenant), intakeActor(t, e, tenant)
+	e.exec(t, `INSERT INTO product_claims (tenant_id, product_id, claim_type, claim_text, status, locale)
+		SELECT $1, $2, 'feature', 'Thông tin có sẵn số ' || g, 'approved', 'vi' FROM generate_series(1, 38) g`, tenant, product)
+	_, _, ea, eb := commitTwice(repo, tenant, product, actor, intakeFacts("Thông tin mới A một", "Thông tin mới A hai"), intakeFacts("Thông tin mới B một", "Thông tin mới B hai"))
+	succeeded := 0
+	refused := 0
+	for _, err := range []error{ea, eb} {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, domain.ErrIntakeTooManyClaims):
+			refused++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if succeeded != 1 || refused != 1 || countClaims(t, e, tenant, product) != 40 {
+		t.Fatalf("exactly one commit may take the last two slots: ok=%d refused=%d rows=%d", succeeded, refused, countClaims(t, e, tenant, product))
+	}
+}
+
+func TestBYOKPostgresProductIntakeConcurrentIdenticalFactsMakeOneRow(t *testing.T) {
+	e := byokSetup(t)
+	repo := NewPostgresProductIntakeRepository(e.app)
+	tenant := e.tenant(t)
+	product, actor := intakeProduct(t, e, tenant), intakeActor(t, e, tenant)
+	ra, rb, ea, eb := commitTwice(repo, tenant, product, actor, intakeFacts("Giao hàng toàn quốc"), intakeFacts("giao hàng toàn quốc."))
+	if ea != nil || eb != nil {
+		t.Fatalf("both commits must succeed: %v %v", ea, eb)
+	}
+	if created := len(ra.Created) + len(rb.Created); created != 1 || ra.SkippedDuplicates+rb.SkippedDuplicates != 1 || countClaims(t, e, tenant, product) != 1 {
+		t.Fatalf("dedupe under the product lock must leave one row: created=%d skipped=%d rows=%d", len(ra.Created)+len(rb.Created), ra.SkippedDuplicates+rb.SkippedDuplicates, countClaims(t, e, tenant, product))
+	}
+}
+
+// No database needed: a lock timeout (55P03) or statement timeout (57014) is a retryable "busy", anything else stays as it is.
+func TestBYOKPostgresProductIntakeBusyMapsLockAndStatementTimeouts(t *testing.T) {
+	for _, code := range []string{"55P03", "57014"} {
+		if !errors.Is(busyIntake(&pgconn.PgError{Code: code}), domain.ErrIntakeBusy) {
+			t.Fatalf("pg code %s must map to ErrIntakeBusy", code)
+		}
+	}
+	other := errors.New("boom")
+	if busyIntake(other) != other || busyIntake(&pgconn.PgError{Code: "23505"}) == nil || errors.Is(busyIntake(&pgconn.PgError{Code: "23505"}), domain.ErrIntakeBusy) {
+		t.Fatal("other errors must pass through unchanged")
+	}
+	if busyIntake(nil) != nil {
+		t.Fatal("nil stays nil")
 	}
 }

@@ -66,6 +66,48 @@ func TestPlanIntakeCommitDuplicatesDoNotCountTowardsTheCap(t *testing.T) {
 	}
 }
 
+func TestPlanIntakeCommitAcceptsAnAllDuplicatesCommitOnAProductAlreadyOverTheCap(t *testing.T) {
+	fresh, skipped, err := PlanIntakeCommit(existingClaims(45), []IntakeCommitFact{fact("thông tin hiện có số 3")})
+	if err != nil || len(fresh) != 0 || skipped != 1 {
+		t.Fatalf("a product already over 40 from another path must still accept duplicates only: fresh=%v skipped=%d err=%v", fresh, skipped, err)
+	}
+}
+
+func TestPlanIntakeCommitStillRefusesNewClaimsOnAProductOverTheCap(t *testing.T) {
+	_, _, err := PlanIntakeCommit(existingClaims(45), []IntakeCommitFact{fact("Một thông tin hoàn toàn mới")})
+	if !errors.Is(err, ErrIntakeTooManyClaims) {
+		t.Fatalf("want ErrIntakeTooManyClaims, got %v", err)
+	}
+}
+
+func TestCleanClaimTextCollapsesEveryKindOfWhitespaceRun(t *testing.T) {
+	got, ok := CleanClaimText("  Vải\tcotton\r\n  thoáng   mát \n")
+	if !ok || got != "Vải cotton thoáng mát" {
+		t.Fatalf("got %q ok=%v", got, ok)
+	}
+}
+
+func TestCleanClaimTextNormalisesToNFC(t *testing.T) {
+	got, _ := CleanClaimText("Các loại")
+	if got != "Các loại" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCleanClaimTextRefusesAnyRemainingControlCharacter(t *testing.T) {
+	for _, bad := range []string{"a\x00b", "a\x1bb", "a\x7fb", "a\u0085b\u0090c", "a\u009fb"} {
+		if _, ok := CleanClaimText(bad); ok {
+			t.Fatalf("%q must be refused", bad)
+		}
+	}
+}
+
+func TestCleanClaimTextRefusesInvalidUTF8(t *testing.T) {
+	if _, ok := CleanClaimText("Vải \xff cotton"); ok {
+		t.Fatal("invalid UTF-8 must be refused")
+	}
+}
+
 func TestRiskFlagsMatchTheRuntimeExtractorNames(t *testing.T) {
 	for _, name := range []string{"health", "certification", "guarantee", "superlative", "discount", "time_limited"} {
 		if !IntakeRiskFlags[name] {

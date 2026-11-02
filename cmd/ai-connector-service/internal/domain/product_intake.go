@@ -41,6 +41,7 @@ var (
 	ErrIntakeProductNotFound = errors.New("product intake: product not found")
 	ErrIntakeProductInUse    = errors.New("product intake: product is frozen by a running session")
 	ErrIntakeTooManyClaims   = errors.New("product intake: too many claims on this product")
+	ErrIntakeBusy            = errors.New("product intake: the product is locked by another writer, try again")
 )
 
 // IntakeCommitFact is one ticked fact. Origin says where the text came from; Flags and ConfirmedRisk are stored as evidence.
@@ -89,10 +90,38 @@ func PlanIntakeCommit(existing []string, facts []IntakeCommitFact) (fresh []Inta
 		seen[key] = true
 		fresh = append(fresh, f)
 	}
-	if len(existing)+len(fresh) > IntakeMaxClaimsPerProd {
+	// Only a commit that would ADD claims can overflow: a product already over the cap (written through another path) still
+	// accepts a commit whose facts are all duplicates.
+	if len(fresh) > 0 && len(existing)+len(fresh) > IntakeMaxClaimsPerProd {
 		return nil, 0, ErrIntakeTooManyClaims
 	}
 	return fresh, skipped, nil
+}
+
+// CleanClaimText prepares a claim text that will later be SPOKEN: NFC, every run of whitespace (newline, CR, tab, U+2028/2029,
+// NBSP, other Unicode spaces) becomes one space, and any remaining control character (C0/C1, NUL included) or invalid UTF-8
+// rejects the text. ok is false for such text.
+func CleanClaimText(raw string) (string, bool) {
+	raw = norm.NFC.String(raw)
+	var b strings.Builder
+	space := false
+	for _, r := range raw {
+		switch {
+		case r == unicode.ReplacementChar:
+			return "", false
+		case unicode.IsSpace(r):
+			space = true
+		case unicode.IsControl(r):
+			return "", false
+		default:
+			if space && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			space = false
+			b.WriteRune(r)
+		}
+	}
+	return b.String(), true
 }
 
 // IntakeKey is the duplicate key of a claim text: NFC, lower case, single spaces, no trailing sentence punctuation.

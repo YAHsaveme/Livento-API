@@ -54,7 +54,20 @@ const intakeProductFrozen = `
 	  WHERE sp.tenant_id = $1 AND sp.product_id = $2
 	    AND (rs.status = 'active' OR (rs.status IN ('starting', 'stopping') AND rs.updated_at > now() - interval '15 minutes')))`
 
-func (r *postgresProductIntakeRepo) CommitIntakeClaims(ctx context.Context, tenantID, productID, actorID string, facts []domain.IntakeCommitFact) (*domain.IntakeCommitResult, error) {
+// busyIntake maps a lock or statement timeout (the product row is held by another writer, or the work ran long) to a retryable
+// answer instead of an opaque 500.
+func busyIntake(err error) error {
+	if err == nil {
+		return nil
+	}
+	if code := pgCode(err); code == "55P03" /* lock_not_available */ || code == "57014" /* query_canceled: statement_timeout */ {
+		return domain.ErrIntakeBusy
+	}
+	return err
+}
+
+func (r *postgresProductIntakeRepo) CommitIntakeClaims(ctx context.Context, tenantID, productID, actorID string, facts []domain.IntakeCommitFact) (result *domain.IntakeCommitResult, err error) {
+	defer func() { err = busyIntake(err) }()
 	tx, err := r.beginTenant(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -99,7 +112,7 @@ func (r *postgresProductIntakeRepo) CommitIntakeClaims(ctx context.Context, tena
 	if err != nil {
 		return nil, err
 	}
-	result := &domain.IntakeCommitResult{Created: []domain.IntakeCreatedClaim{}, SkippedDuplicates: skipped}
+	result = &domain.IntakeCommitResult{Created: []domain.IntakeCreatedClaim{}, SkippedDuplicates: skipped}
 	for _, f := range fresh {
 		evidence, merr := json.Marshal(map[string]any{"source": "intake", "origin": f.Origin, "flags": f.Flags, "confirmed_risk": f.ConfirmedRisk})
 		if merr != nil {

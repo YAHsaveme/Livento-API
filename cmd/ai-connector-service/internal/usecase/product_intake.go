@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"sort"
@@ -63,9 +64,16 @@ func intakeErr(status int, code, message string) *ProductIntakeError {
 }
 
 const (
-	intakeRateLimit      = 10
-	intakeRateWindow     = time.Hour
-	intakeExtractTimeout = 90 * time.Second // an LLM extraction of a long text outlives the 30 s default Runtime client timeout
+	intakeRateLimit  = 10
+	intakeRateWindow = time.Hour
+	// An LLM extraction of a long text outlives the 30 s default Runtime client timeout, but the answer must still fit inside the
+	// request budget in front of it: AI_CONNECTOR_WRITE_TIMEOUT (60 s default) and nginx's 60 s proxy_read_timeout on /ai-runtime.
+	// A Runtime reply slower than this counts as failed (502 INTAKE_LLM_FAILED) and gives the rate slot back.
+	intakeExtractTimeout = 55 * time.Second
+
+	intakeMaxEvidenceRunes   = 1000
+	intakeMaxDroppedEntries  = 20
+	intakeMaxDroppedReasonLn = 60
 )
 
 var (
@@ -106,6 +114,15 @@ func (l *intakeLimiter) take(key string) (bool, time.Duration) {
 	return true, 0
 }
 
+// refund gives back the most recent use (a Runtime failure must not cost the merchant a slot).
+func (l *intakeLimiter) refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if hits := l.hits[key]; len(hits) > 0 {
+		l.hits[key] = hits[:len(hits)-1]
+	}
+}
+
 type ProductIntakeService struct {
 	repo      domain.ProductIntakeRepository
 	extractor ProductIntakeExtractor
@@ -124,6 +141,16 @@ func NewProductIntakeService(repo domain.ProductIntakeRepository, extractor Prod
 func intakeText(raw string, minRunes, maxRunes int) (string, bool) {
 	text := strings.TrimSpace(norm.NFC.String(raw))
 	if !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		return "", false
+	}
+	n := utf8.RuneCountInString(text)
+	return text, n >= minRunes && n <= maxRunes
+}
+
+// claimText is the text of a claim that will be spoken: whitespace runs collapse to one space, control characters are refused.
+func claimText(raw string, minRunes, maxRunes int) (string, bool) {
+	text, ok := domain.CleanClaimText(raw)
+	if !ok {
 		return "", false
 	}
 	n := utf8.RuneCountInString(text)
@@ -162,6 +189,7 @@ func (s *ProductIntakeService) Extract(ctx context.Context, tenantID, productID,
 	}
 	out, err := s.extractor.ExtractProductIntake(ctx, text)
 	if err != nil {
+		s.limiter.refund(tenantID) // the merchant got nothing: let them retry
 		return nil, s.mapRuntimeError(tenantID, err)
 	}
 	return cleanIntakeResult(out), nil
@@ -190,7 +218,8 @@ func (s *ProductIntakeService) mapRuntimeError(tenantID string, err error) *Prod
 			}
 		}
 		s.logger.Warn("product intake: runtime refused", "tenant_id", tenantID, "runtime_status", httpErr.StatusCode)
-	case errors.Is(err, context.DeadlineExceeded):
+	case isTimeout(err):
+		// A reply slower than the budget counts as a failed extraction (502), not as "Runtime unreachable".
 		s.logger.Warn("product intake: runtime timed out", "tenant_id", tenantID)
 	case errors.Is(err, domain.ErrAIRuntimeUnavailable):
 		status, code, message = http.StatusServiceUnavailable, "INTAKE_UNAVAILABLE", "Tính năng tách thông tin chưa sẵn sàng."
@@ -201,6 +230,18 @@ func (s *ProductIntakeService) mapRuntimeError(tenantID string, err error) *Prod
 	return intakeErr(status, code, message)
 }
 
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
+}
+
+func truncateRunesTo(s string, max int) string {
+	if utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	return string([]rune(s)[:max])
+}
+
 // cleanIntakeResult is a defensive pass over the Runtime answer: only known types and sane text reach the Web, indexes are 0-based.
 func cleanIntakeResult(in *ProductIntakeExtractResult) *ProductIntakeExtractResult {
 	out := &ProductIntakeExtractResult{Facts: []ProductIntakeFact{}, Dropped: []ProductIntakeDropped{}}
@@ -208,10 +249,15 @@ func cleanIntakeResult(in *ProductIntakeExtractResult) *ProductIntakeExtractResu
 		return out
 	}
 	out.DroppedCount = in.DroppedCount
-	out.Dropped = append(out.Dropped, in.Dropped...)
+	for _, d := range in.Dropped {
+		if len(out.Dropped) >= intakeMaxDroppedEntries {
+			break
+		}
+		out.Dropped = append(out.Dropped, ProductIntakeDropped{Reason: truncateRunesTo(strings.TrimSpace(d.Reason), intakeMaxDroppedReasonLn), Count: d.Count})
+	}
 	rejected := 0
 	for _, f := range in.Facts {
-		text, ok := intakeText(f.Text, domain.IntakeMinClaimRunes, domain.IntakeMaxClaimRunes)
+		text, ok := claimText(f.Text, domain.IntakeMinClaimRunes, domain.IntakeMaxClaimRunes)
 		if !ok || !domain.IntakeClaimTypes[f.Type] || len(out.Facts) >= domain.IntakeMaxCommitFacts {
 			rejected++
 			continue
@@ -222,11 +268,14 @@ func cleanIntakeResult(in *ProductIntakeExtractResult) *ProductIntakeExtractResu
 				flags = append(flags, flag)
 			}
 		}
-		out.Facts = append(out.Facts, ProductIntakeFact{Index: len(out.Facts), Type: f.Type, Text: text, Evidence: strings.TrimSpace(f.Evidence), Flags: flags})
+		evidence := truncateRunesTo(strings.TrimSpace(f.Evidence), intakeMaxEvidenceRunes)
+		out.Facts = append(out.Facts, ProductIntakeFact{Index: len(out.Facts), Type: f.Type, Text: text, Evidence: evidence, Flags: flags})
 	}
 	if rejected > 0 {
 		out.DroppedCount += rejected
-		out.Dropped = append(out.Dropped, ProductIntakeDropped{Reason: "invalid_from_runtime", Count: rejected})
+		if len(out.Dropped) < intakeMaxDroppedEntries {
+			out.Dropped = append(out.Dropped, ProductIntakeDropped{Reason: "invalid_from_runtime", Count: rejected})
+		}
 	}
 	return out
 }
@@ -243,7 +292,7 @@ func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, 
 	clean := make([]domain.IntakeCommitFact, 0, len(facts))
 	var unconfirmed []int
 	for i, f := range facts {
-		text, ok := intakeText(f.Text, domain.IntakeMinClaimRunes, domain.IntakeMaxClaimRunes)
+		text, ok := claimText(f.Text, domain.IntakeMinClaimRunes, domain.IntakeMaxClaimRunes)
 		if !ok || !domain.IntakeClaimTypes[f.Type] || !intakeOrigins[f.Origin] || len(f.Flags) > domain.IntakeMaxFlagsPerFact {
 			return nil, intakeErr(http.StatusBadRequest, "INTAKE_INVALID", fmt.Sprintf("Thông tin số %d không hợp lệ (loại, độ dài 5-500 ký tự).", i+1))
 		}
@@ -267,6 +316,8 @@ func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, 
 		return nil, intakeErr(http.StatusNotFound, "PRODUCT_NOT_FOUND", "Không tìm thấy sản phẩm.")
 	case errors.Is(err, domain.ErrIntakeProductInUse):
 		return nil, intakeErr(http.StatusConflict, "PRODUCT_IN_USE", "Sản phẩm đang được dùng trong một phiên đang chuẩn bị hoặc đang phát nên chưa sửa được.")
+	case errors.Is(err, domain.ErrIntakeBusy):
+		return nil, intakeErr(http.StatusConflict, "INTAKE_BUSY_TRY_AGAIN", "Hệ thống đang bận, thử lại.")
 	case errors.Is(err, domain.ErrIntakeTooManyClaims):
 		return nil, intakeErr(http.StatusConflict, "INTAKE_TOO_MANY_CLAIMS", fmt.Sprintf("Mỗi sản phẩm tối đa %d thông tin.", domain.IntakeMaxClaimsPerProd))
 	case err != nil:

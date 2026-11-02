@@ -71,11 +71,13 @@ for t in TestBYOKPostgresRowLevelSecurityIsolatesTenants TestBYOKPostgresMaxFive
   TestBYOKPostgresWave2ProvidersKindsAndParamsRoundTrip TestBYOKPostgresWave2ParamsShapeCheckAndFrozenWhenInUse \
   TestBYOKPostgresWave2PlatformCatalogAndLegacyKindsUnchanged TestBYOKPostgresPaidPlanDefinition \
   TestBYOKPostgresProductIntakeCommitRowShapeAndAudit TestBYOKPostgresProductIntakeIsolatesTenants \
-  TestBYOKPostgresProductIntakeSkipsDuplicatesAndEnforcesTheCap; do
+  TestBYOKPostgresProductIntakeSkipsDuplicatesAndEnforcesTheCap TestBYOKPostgresProductIntakeFrozenProductIsRefused \
+  TestBYOKPostgresProductIntakeConcurrentCommitsRespectTheCap TestBYOKPostgresProductIntakeConcurrentIdenticalFactsMakeOneRow \
+  TestBYOKPostgresProductIntakeBusyMapsLockAndStatementTimeouts; do
   grep -q "^--- PASS: $t " "$log"
 done
 # Pure suites (crypto + Go/Python interop vector, service, session start, HTTP handlers, startup refusal) are required too.
-(cd cmd/ai-connector-service && go test $race -count=1 -v -run '^(TestInteropVectorMatchesPythonOutput|TestVaultRoundTripAADAndRotation|TestTransitRoundTripAndRejections|TestBYOK.*|TestSessionStart.*|TestHTTPClient.*|TestCatalogRuntimeStart.*|TestParseBYOKProviders.*|TestBuildBYOKAvatarRefusesToStartWithoutKeys|TestProductIntake.*|TestExtract.*|TestCommit.*|TestIntakeLimiter.*|TestBuildProductIntake.*|TestPlanIntakeCommit.*|TestIntakeKey.*|TestRiskFlags.*|TestSoftFlags.*)$' . ./internal/avatarcred ./internal/usecase ./internal/delivery/http ./internal/domain) | tee -a "$log"
+(cd cmd/ai-connector-service && go test $race -count=1 -v -run '^(TestInteropVectorMatchesPythonOutput|TestVaultRoundTripAADAndRotation|TestTransitRoundTripAndRejections|TestBYOK.*|TestSessionStart.*|TestHTTPClient.*|TestCatalogRuntimeStart.*|TestParseBYOKProviders.*|TestBuildBYOKAvatarRefusesToStartWithoutKeys|TestProductIntake.*|TestExtract.*|TestCommit.*|TestIntakeLimiter.*|TestBuildProductIntake.*|TestPlanIntakeCommit.*|TestIntakeKey.*|TestRiskFlags.*|TestSoftFlags.*|TestCleanClaimText.*|TestIntakeExtract.*)$' . ./internal/avatarcred ./internal/usecase ./internal/delivery/http ./internal/domain) | tee -a "$log"
 for t in TestInteropVectorMatchesPythonOutput TestVaultRoundTripAADAndRotation TestTransitRoundTripAndRejections \
   TestBYOKCreateEncryptsAndNeverReturnsTheKey TestBYOKCheckSealsTheKeyAndMapsCodes TestBYOKDeleteWipesAndSessionStartRefusesTheConnection \
   TestSessionStartSendsTheEnvelopeNotThePlaintextKey TestSessionStartRefusesGoneConnectionBeforeAnyProviderCall \

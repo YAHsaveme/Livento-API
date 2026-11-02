@@ -54,6 +54,10 @@ GRANT SELECT, INSERT, UPDATE ON tenant_avatar_connections TO byok_app;
 GRANT SELECT, UPDATE ON avatar_catalog TO byok_app;
 GRANT INSERT ON tenant_audit_events TO byok_app;
 GRANT SELECT ON customer_subscriptions, service_plans, payment_orders, live_credit_lots TO byok_app;
+-- Product intake (approved claims from the merchant's ticked facts): lock the product row, check the freeze, read and write claims.
+GRANT SELECT, UPDATE ON product_catalog_items TO byok_app;
+GRANT SELECT, INSERT ON product_claims TO byok_app;
+GRANT SELECT ON stream_session_products, ai_runtime_sessions TO byok_app;
 SQL
 # Nothing is open to PUBLIC.
 test "$(docker exec "$container" psql -X -U postgres -d "$db" -Atc "SELECT has_table_privilege('public', 'tenant_avatar_connections', 'SELECT')")" = f
@@ -65,11 +69,15 @@ for t in TestBYOKPostgresRowLevelSecurityIsolatesTenants TestBYOKPostgresMaxFive
   TestBYOKPostgresDeleteHidesAvatarsAndInUseGuard TestBYOKPostgresPlatformCatalogUnaffected TestBYOKPostgresAuditTrailHasNoSecret \
   TestBYOKPostgresRelinkDoesNotUnhideAnAdminHiddenAvatar TestBYOKPostgresDeleteConnectionRacingAvatarCreate \
   TestBYOKPostgresWave2ProvidersKindsAndParamsRoundTrip TestBYOKPostgresWave2ParamsShapeCheckAndFrozenWhenInUse \
-  TestBYOKPostgresWave2PlatformCatalogAndLegacyKindsUnchanged TestBYOKPostgresPaidPlanDefinition; do
+  TestBYOKPostgresWave2PlatformCatalogAndLegacyKindsUnchanged TestBYOKPostgresPaidPlanDefinition \
+  TestBYOKPostgresProductIntakeCommitRowShapeAndAudit TestBYOKPostgresProductIntakeIsolatesTenants \
+  TestBYOKPostgresProductIntakeSkipsDuplicatesAndEnforcesTheCap TestBYOKPostgresProductIntakeFrozenProductIsRefused \
+  TestBYOKPostgresProductIntakeConcurrentCommitsRespectTheCap TestBYOKPostgresProductIntakeConcurrentIdenticalFactsMakeOneRow \
+  TestBYOKPostgresProductIntakeBusyMapsLockAndStatementTimeouts; do
   grep -q "^--- PASS: $t " "$log"
 done
 # Pure suites (crypto + Go/Python interop vector, service, session start, HTTP handlers, startup refusal) are required too.
-(cd cmd/ai-connector-service && go test $race -count=1 -v -run '^(TestInteropVectorMatchesPythonOutput|TestVaultRoundTripAADAndRotation|TestTransitRoundTripAndRejections|TestBYOK.*|TestSessionStart.*|TestHTTPClient.*|TestCatalogRuntimeStart.*|TestParseBYOKProviders.*|TestBuildBYOKAvatarRefusesToStartWithoutKeys)$' . ./internal/avatarcred ./internal/usecase ./internal/delivery/http) | tee -a "$log"
+(cd cmd/ai-connector-service && go test $race -count=1 -v -run '^(TestInteropVectorMatchesPythonOutput|TestVaultRoundTripAADAndRotation|TestTransitRoundTripAndRejections|TestBYOK.*|TestSessionStart.*|TestHTTPClient.*|TestCatalogRuntimeStart.*|TestParseBYOKProviders.*|TestBuildBYOKAvatarRefusesToStartWithoutKeys|TestProductIntake.*|TestExtract.*|TestCommit.*|TestIntakeLimiter.*|TestBuildProductIntake.*|TestPlanIntakeCommit.*|TestIntakeKey.*|TestRiskFlags.*|TestSoftFlags.*|TestCleanClaimText.*|TestIntakeExtract.*)$' . ./internal/avatarcred ./internal/usecase ./internal/delivery/http ./internal/domain) | tee -a "$log"
 for t in TestInteropVectorMatchesPythonOutput TestVaultRoundTripAADAndRotation TestTransitRoundTripAndRejections \
   TestBYOKCreateEncryptsAndNeverReturnsTheKey TestBYOKCheckSealsTheKeyAndMapsCodes TestBYOKDeleteWipesAndSessionStartRefusesTheConnection \
   TestSessionStartSendsTheEnvelopeNotThePlaintextKey TestSessionStartRefusesGoneConnectionBeforeAnyProviderCall \
@@ -78,7 +86,10 @@ for t in TestInteropVectorMatchesPythonOutput TestVaultRoundTripAADAndRotation T
   TestBYOKProviderListShapeWave2 TestBYOKWave2ProviderUnavailableUntilNamed TestBYOKAvatarParamsValidationTable \
   TestBYOKAvatarIDPatternsWave2 TestBYOKAvatarUpdateParamsValidatedAgainstOwnProvider TestCatalogRuntimeStartWave2KindsAndParams \
   TestHTTPClientWave2SendsParamsOutsideTheEnvelopeAndNeverTheKey TestSessionStartCarriesParamsForTenantAvatar \
-  TestParseBYOKProvidersWave2NamesAreExplicit TestBYOKListShapeHasProviders; do
+  TestParseBYOKProvidersWave2NamesAreExplicit TestBYOKListShapeHasProviders \
+  TestProductIntakeRoutesAreNotFoundWhenTheFlagIsOff TestProductIntakeEleventhExtractIs429WithRetryAfterHeaderAndJSONField \
+  TestProductIntakeCommitRiskWithoutConfirmationListsTheIndexes TestExtractNeverLogsMerchantTextOrRuntimeBody \
+  TestPlanIntakeCommitRefusesTheFortyFirstClaim TestBuildProductIntakeRefusesWithoutTheRuntimeInternalToken; do
   grep -q "^--- PASS: $t " "$log"
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'BYOK avatar proof must not skip tests' >&2; exit 1; fi

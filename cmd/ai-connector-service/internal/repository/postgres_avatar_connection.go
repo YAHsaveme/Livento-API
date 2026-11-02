@@ -62,8 +62,10 @@ func auditAvatar(ctx context.Context, tx pgx.Tx, tenantID, actorID, action, targ
 	return err
 }
 
-// TenantHasPaidPlan: BYOK avatar is paid-only. Paid = an active subscription to a priced plan (not a top-up, amount_vnd > 0)
-// whose period has not ended. Same predicate shape as ListVisibleAvatarCatalog; top-up credit alone does not count.
+// TenantHasPaidPlan: BYOK avatar is paid-only. Paid = EITHER an active subscription to a priced plan (amount_vnd > 0, period not
+// ended, same predicate shape as ListVisibleAvatarCatalog) OR a PAID credit-pack order (priced top-up, PayOS settled) whose credit
+// lot still has minutes left and has not expired. The lot is tied to the order by grant_key, so credit granted by an admin (no
+// paid order) and the free allowance never count.
 func (r *postgresAvatarConnectionRepo) TenantHasPaidPlan(ctx context.Context, tenantID string) (bool, error) {
 	tx, err := r.beginTenant(ctx, tenantID)
 	if err != nil {
@@ -77,7 +79,12 @@ func (r *postgresAvatarConnectionRepo) TenantHasPaidPlan(ctx context.Context, te
 			JOIN service_plans p ON p.id = s.plan_id
 			WHERE s.tenant_id = $1 AND s.status = 'active'
 			  AND (s.current_period_end IS NULL OR s.current_period_end > CURRENT_TIMESTAMP)
-			  AND p.product_kind = 'plan' AND p.amount_vnd > 0)`, tenantID).Scan(&paid)
+			  AND p.product_kind = 'plan' AND p.amount_vnd > 0)
+			OR EXISTS (
+				SELECT 1 FROM payment_orders po
+				JOIN live_credit_lots l ON l.tenant_id = po.tenant_id AND l.grant_key = po.grant_key
+				WHERE po.tenant_id = $1 AND po.status = 'paid' AND po.product_kind = 'topup' AND po.amount_vnd > 0
+				  AND l.remaining_ms > 0 AND (l.expires_at IS NULL OR l.expires_at > CURRENT_TIMESTAMP))`, tenantID).Scan(&paid)
 	if err != nil {
 		return false, fmt.Errorf("check paid plan: %w", err)
 	}

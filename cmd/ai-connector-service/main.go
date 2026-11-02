@@ -373,12 +373,6 @@ func main() {
 		r.Use(liventomw.WorkspaceContext)
 		runtimeHandler.RegisterRoutes(r)
 	})
-	// The public product-intake path (nginx sends /workspaces/*/products/*/intake here; the rest of /products stays in ai-host-service).
-	r.Route("/api/v1/workspaces/{tenantID}/products/{productID}/intake", func(r chi.Router) {
-		r.Use(liventomw.Auth(config.LoadJWTConfig()))
-		r.Use(liventomw.WorkspaceContext)
-		runtimeHandler.RegisterProductIntakeRoutes(r)
-	})
 	r.Route("/api/v1/workspaces/{tenantID}/live-avatar", func(r chi.Router) {
 		r.Use(liventomw.Auth(config.LoadJWTConfig()))
 		r.Use(liventomw.WorkspaceContext)

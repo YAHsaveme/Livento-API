@@ -30,9 +30,10 @@ const (
 	intakeCommitBodyLimit  = 256 << 10 // 40 facts of up to 500 characters plus flags
 )
 
-// RegisterProductIntakeRoutes is mounted twice by main: under /workspaces/{tenantID}/products/{productID}/intake (the public path,
-// nginx routes it here) and, through RegisterRoutes, under /workspaces/{tenantID}/ai-runtime/products/{productID}/intake.
-func (h *AIRuntimeHandler) RegisterProductIntakeRoutes(r chi.Router) {
+// registerProductIntakeRoutes is mounted by RegisterRoutes, so the one public path is
+// /api/v1/workspaces/{tenantID}/ai-runtime/products/{productID}/intake/{extract,commit} (the existing nginx /ai-runtime rule
+// routes it to this service; /workspaces/*/products/* stays with ai-host-service).
+func (h *AIRuntimeHandler) registerProductIntakeRoutes(r chi.Router) {
 	r.Post("/extract", h.ExtractProductIntake)
 	r.Post("/commit", h.CommitProductIntake)
 }

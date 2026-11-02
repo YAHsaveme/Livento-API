@@ -80,7 +80,7 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/tts-voices", h.ListTTSVoices)
 	r.Post("/tts-voices/preview", h.PreviewTTSVoice)
 	h.registerAvatarConnectionRoutes(r)
-	r.Route("/products/{productID}/intake", h.RegisterProductIntakeRoutes)
+	r.Route("/products/{productID}/intake", h.registerProductIntakeRoutes)
 
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)

@@ -233,6 +233,9 @@ func main() {
 	if readiness := newStreamRuntimeNotifier(streamServiceURL); readiness != nil {
 		merchantPreparationOptions.Readiness = readiness
 	}
+	if orderRepo != nil {
+		merchantPreparationOptions.OrderCodes = orderRepo
+	}
 	merchantPreparation := usecase.NewMerchantPreparationManager(
 		aiContextRepo, runtimeControlUsecase, aiRuntimeRepo, aiRuntime, merchantPreparationOptions,
 	)

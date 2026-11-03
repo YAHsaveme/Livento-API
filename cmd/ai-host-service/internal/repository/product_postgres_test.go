@@ -341,3 +341,52 @@ func TestStaleRuntimeStartDoesNotFreezeProducts(t *testing.T) {
 		t.Fatalf("an active session keeps the freeze: %v", err)
 	}
 }
+
+// The pronunciation round-trips: nil keeps it, "" clears it, and the database refuses one without a brand.
+func TestBrandPronunciationRoundTrip(t *testing.T) {
+	db := productTestDB(t)
+	repo := NewPostgresProductRepository(db)
+	ctx := context.Background()
+	s := seed(t, db)
+	p, err := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{
+		Name: ptr("Áo"), Brand: ptr("Livento"), BrandPronunciation: ptr("Lai-ven-to"), PriceVND: ptr(int64(1)), Stock: ptr(1), Status: ptr("active"),
+	})
+	if err != nil || p.Brand != "Livento" || p.BrandPronunciation != "Lai-ven-to" {
+		t.Fatalf("create: %+v %v", p, err)
+	}
+	p, err = repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Name: ptr("Áo thun")})
+	if err != nil || p.BrandPronunciation != "Lai-ven-to" {
+		t.Fatalf("an update that does not send it keeps it: %+v %v", p, err)
+	}
+	if list, _ := repo.ListProducts(ctx, s.tenant, false); len(list) != 1 || list[0].BrandPronunciation != "Lai-ven-to" {
+		t.Fatalf("list carries it: %+v", list)
+	}
+	p, err = repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{BrandPronunciation: ptr("")})
+	if err != nil || p.BrandPronunciation != "" || p.Brand != "Livento" {
+		t.Fatalf("an empty value clears it: %+v %v", p, err)
+	}
+	var stored *string
+	if err := db.QueryRow(ctx, `SELECT brand_pronunciation FROM product_catalog_items WHERE id = $1`, p.ID).Scan(&stored); err != nil || stored != nil {
+		t.Fatalf("cleared means NULL: %v %v", stored, err)
+	}
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Brand: ptr(""), BrandPronunciation: ptr("Lai-ven-to")}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("a pronunciation without a brand is refused: %v", err)
+	}
+	// The repository validates against the row it locked, not against what a caller read earlier:
+	// A sets the pronunciation, then B (validated by nobody else) changes the brand to a word it contains.
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{BrandPronunciation: ptr("Lai-ven-to")}); err != nil {
+		t.Fatalf("A: %v", err)
+	}
+	if _, err := repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Brand: ptr("Lai")}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("B must be refused against the stored pronunciation: %v", err)
+	}
+	p, err = repo.UpdateProduct(ctx, s.tenant, p.ID, domain.ProductInput{Brand: ptr("")})
+	if err != nil || p.Brand != "" || p.BrandPronunciation != "" {
+		t.Fatalf("clearing the brand clears its pronunciation in the same write: %+v %v", p, err)
+	}
+	if _, err := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{
+		Name: ptr("Mũ"), BrandPronunciation: ptr("Lai-ven-to"), PriceVND: ptr(int64(1)), Stock: ptr(1), Status: ptr("active"),
+	}); !errors.Is(err, domain.ErrProductInvalid) {
+		t.Fatalf("create without a brand is refused by the CHECK: %v", err)
+	}
+}

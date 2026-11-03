@@ -19,6 +19,9 @@ var (
 	// ErrIgnoredCallback marks a verified callback that does not concern any order (for example the
 	// provider's webhook registration probe). The HTTP layer acknowledges it without effect.
 	ErrIgnoredCallback = errors.New("callback does not match an order")
+	// ErrPlanChanged means the plan row no longer matches what checkout read (price, credit, catalog
+	// version, kind or validity): no order was written; read the plan again and retry.
+	ErrPlanChanged = errors.New("plan changed during checkout")
 )
 
 type Repository interface {

@@ -31,6 +31,10 @@ type LiveChatInputOptions struct {
 	BudgetGuard           *BudgetGuard
 	AISessionResolver     AISessionResolver
 	StreamBindingResolver StreamBindingResolver
+	// OrderTracking is nil unless LIVENTO_ORDER_TRACKING_ENABLED is on ("chốt qua comment").
+	OrderTracking *OrderTrackingService
+	// OrderTrackingTimeout bounds the order step (default 2s); a timeout is a retryable error.
+	OrderTrackingTimeout time.Duration
 }
 
 type StreamBindingResolver interface {
@@ -57,6 +61,9 @@ func NewLiveChatInputUsecase(runtime LiveInputRuntimeClient, logger *slog.Logger
 	if opts.RequestTimeout <= 0 {
 		opts.RequestTimeout = 10 * time.Second
 	}
+	if opts.OrderTrackingTimeout <= 0 {
+		opts.OrderTrackingTimeout = 2 * time.Second
+	}
 	if opts.IdempotencyLockTTL <= 0 {
 		opts.IdempotencyLockTTL = 2 * time.Minute
 	}
@@ -73,7 +80,7 @@ func NewLiveChatInputUsecase(runtime LiveInputRuntimeClient, logger *slog.Logger
 	}
 }
 
-func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventbus.Event) (*domain.LiveChatInputResult, error) {
+func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventbus.Event) (result *domain.LiveChatInputResult, err error) {
 	if event.EventType != domain.TopicChatMessageApproved {
 		return &domain.LiveChatInputResult{
 			Status:  "skipped",
@@ -117,6 +124,24 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 			metadataString(message.Metadata, "moderation.status") != "approved" ||
 			metadataString(message.Metadata, "moderation.queue_item_id") == "" {
 			return skippedResult(event, message, "p0_provenance_missing_or_mismatched"), nil
+		}
+	}
+	// "Chốt qua comment": recorded before context/budget/Q&A, but it never blocks Q&A. A store error is reported
+	// only after the Q&A path ran, so the broker redelivers (the order step is idempotent by source, the Q&A step
+	// by its own claim) without delaying the answer.
+	if u.opts.OrderTracking != nil {
+		accountID := metadataString(message.Metadata, "platform_account_id")
+		if binding != nil && binding.ConnectedAccountID != "" {
+			accountID = binding.ConnectedAccountID
+		}
+		if orderErr := u.trackOrderIntent(ctx, message, accountID); orderErr != nil {
+			u.logger.Warn("order intent tracking failed; the event will be redelivered", "event_id", event.EventID,
+				"tenant_id", message.TenantID, "session_id", message.SessionID, "error", orderErr)
+			defer func() {
+				if err == nil {
+					err = fmt.Errorf("order intent tracking: %w", orderErr)
+				}
+			}()
 		}
 	}
 
@@ -315,6 +340,19 @@ func (u *LiveChatInputUsecase) HandleChatEvent(ctx context.Context, event eventb
 		Output:         request.OutputRequested,
 		Attempts:       attempts,
 	}, nil
+}
+
+// trackOrderIntent bounds the order step by its own deadline and turns a panic into an error, so neither a slow
+// store nor a bug in the order slice can hold or kill the Q&A path. Both outcomes are retryable.
+func (u *LiveChatInputUsecase) trackOrderIntent(ctx context.Context, message domain.NormalizedChatMessage, accountID string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("order intent tracking panicked: %v", r)
+		}
+	}()
+	orderCtx, cancel := context.WithTimeout(ctx, u.opts.OrderTrackingTimeout)
+	defer cancel()
+	return u.opts.OrderTracking.TrackComment(orderCtx, message, accountID)
 }
 
 // deliveryFailureReason names why the bounded retries ran out. An upstream 404

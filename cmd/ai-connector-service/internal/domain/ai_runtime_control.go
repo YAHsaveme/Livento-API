@@ -209,6 +209,11 @@ type AvatarCatalog struct {
 	SortOrder        int
 	MinPlanCode      string
 	OwnerTenantID    string
+	// Provider and ConnectionID: a workspace's own BYOK avatar (ConnectionID empty = the platform account).
+	Provider     string
+	ConnectionID string
+	// AvatarParams: provider-specific extra ids (tavus pal_id, anam avatar_model, runway kind); empty for most rows.
+	AvatarParams map[string]string
 	// Eligible is filled for the asking tenant: its active plan reaches MinPlanCode (always true without one).
 	Eligible bool
 	// HostVoiceID is the voice stored on the host configuration the row was resolved for (empty when none).
@@ -228,6 +233,9 @@ type AvatarCatalogPublic struct {
 	SuggestedVoiceID string `json:"suggested_voice_id,omitempty"`
 	Eligible         bool   `json:"eligible"`
 	LockedReason     string `json:"locked_reason,omitempty"`
+	// Provider and Custom are present only for a workspace's own BYOK avatar (platform avatars keep today's shape).
+	Provider string `json:"provider,omitempty"`
+	Custom   bool   `json:"custom,omitempty"`
 }
 
 // Public projects a catalog row for the asking tenant; a row the plan does not reach is returned locked, not hidden.
@@ -236,6 +244,9 @@ func (c *AvatarCatalog) Public() AvatarCatalogPublic {
 		ID: c.ID, Slug: c.Slug, DisplayName: c.DisplayName, Gender: c.Gender, Language: c.Language,
 		ThumbnailURL: c.ThumbnailURL, SampleLine: c.SampleLine, Tier: c.Tier,
 		SuggestedVoiceID: c.SuggestedVoiceID, Eligible: c.Eligible,
+	}
+	if c.ConnectionID != "" {
+		out.Provider, out.Custom = c.Provider, true
 	}
 	if !c.Eligible {
 		out.LockedReason = "plan_required"

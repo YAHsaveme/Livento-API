@@ -35,6 +35,8 @@ type fakeRepo struct {
 	resetErr        error
 	expireCalls     int
 	payosCodeCalls  int
+	planReads       int
+	createErrs      []error // returned by successive CreatePaymentOrder calls; nil once exhausted
 }
 
 type attempt struct {
@@ -52,6 +54,7 @@ func (f *fakeRepo) GetPaymentOrderByIdempotency(context.Context, string, string)
 	return nil, domain.ErrNotFound
 }
 func (f *fakeRepo) GetActivePlanByCode(context.Context, string) (*domain.ServicePlan, error) {
+	f.planReads++
 	return f.plan, nil
 }
 func (f *fakeRepo) NextPayOSOrderCode(context.Context) (int64, error) {
@@ -59,6 +62,13 @@ func (f *fakeRepo) NextPayOSOrderCode(context.Context) (int64, error) {
 	return 100000001, nil
 }
 func (f *fakeRepo) CreatePaymentOrder(_ context.Context, o *domain.PaymentOrder) error {
+	if len(f.createErrs) > 0 {
+		err := f.createErrs[0]
+		f.createErrs = f.createErrs[1:]
+		if err != nil {
+			return err
+		}
+	}
 	copy := *o
 	f.created = &copy
 	return nil
@@ -215,6 +225,26 @@ func TestCheckoutOfAPlanWithoutCreditFreezesNothingAndMoMoKeepsItsOpaqueId(t *te
 	}
 	if repo.created.CreditGrantMS != 0 || repo.created.GrantKey != "" || repo.payosCodeCalls != 0 || len(repo.created.ProviderOrderID) < 10 {
 		t.Fatalf("%+v", repo.created)
+	}
+}
+
+// A plan edited between the read and the insert: the repository writes nothing (ErrPlanChanged) and
+// checkout reads the plan again once; a second refusal is returned, never an order from two plan states.
+func TestCheckoutRereadsThePlanOnceWhenItChangedBeforeTheInsert(t *testing.T) {
+	repo := &fakeRepo{plan: checkoutPlan(minutes(60)), createErrs: []error{domain.ErrPlanChanged}}
+	momo := &momoLike{enabled: true}
+	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderMoMo: momo}, checkoutConfig(domain.PaymentProviderMoMo))
+	if err := checkout(t, u, domain.PaymentProviderMoMo); err != nil {
+		t.Fatal(err)
+	}
+	if repo.planReads != 2 || repo.created == nil || repo.created.PlanCatalogVersion != 3 || repo.created.CreditGrantMS != 3_600_000 {
+		t.Fatalf("the plan is read again and the order frozen from that read: reads=%d %+v", repo.planReads, repo.created)
+	}
+
+	again := &fakeRepo{plan: checkoutPlan(nil), createErrs: []error{domain.ErrPlanChanged, domain.ErrPlanChanged}}
+	u = newTestUsecase(again, map[string]domain.PaymentProvider{domain.PaymentProviderMoMo: momo}, checkoutConfig(domain.PaymentProviderMoMo))
+	if err := checkout(t, u, domain.PaymentProviderMoMo); !errors.Is(err, domain.ErrPlanChanged) || again.planReads != 2 || again.created != nil {
+		t.Fatalf("only one retry: err=%v reads=%d created=%+v", err, again.planReads, again.created)
 	}
 }
 

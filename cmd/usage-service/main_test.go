@@ -70,6 +70,7 @@ func TestLiveCreditRoutesEndToEnd(t *testing.T) {
 		`GRANT SELECT, INSERT ON live_credit_evidence_intake, live_credit_ledger_entries, live_credit_health_observations TO ` + role,
 		`GRANT SELECT, INSERT, UPDATE ON live_credit_session_meters, live_credit_leases TO ` + role,
 		`GRANT EXECUTE ON FUNCTION live_credit_pending_evidence_v1(integer), live_credit_bind_v1(text), live_credit_open_meters_v1(integer) TO ` + role,
+		`GRANT EXECUTE ON FUNCTION live_credit_defer_evidence_v1(uuid) TO ` + role,
 		`GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_intervals TO ` + role,
 	} {
 		if _, err := super.Exec(ctx, g); err != nil {

@@ -76,6 +76,12 @@ func (r *PostgresLiveCreditRepository) PendingEvidence(ctx context.Context, limi
 	return out, rows.Err()
 }
 
+// DeferEvidence schedules the next attempt of one pending row (migration 000094).
+func (r *PostgresLiveCreditRepository) DeferEvidence(ctx context.Context, webhookEventID string) error {
+	_, err := r.db.Exec(ctx, `SELECT live_credit_defer_evidence_v1($1::uuid)`, webhookEventID)
+	return err
+}
+
 func (r *PostgresLiveCreditRepository) BindRuntime(ctx context.Context, runtimeSessionID string) (*usecase.LiveCreditBinding, error) {
 	var b usecase.LiveCreditBinding
 	var gen *string

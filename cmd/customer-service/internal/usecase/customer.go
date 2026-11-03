@@ -314,35 +314,15 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	if !ok || !u.providerCapability(input.Provider, provider).CheckoutAvailable {
 		return nil, domain.ErrProviderDisabled
 	}
-	plan, err := u.repository.GetActivePlanByCode(ctx, input.PlanCode)
+	plan, order, err := u.createPaymentOrder(ctx, tenantID, userID, idempotencyKey, input)
+	if errors.Is(err, domain.ErrPlanChanged) {
+		// The plan was edited between our read and the insert: nothing was written. Read it again, once.
+		plan, order, err = u.createPaymentOrder(ctx, tenantID, userID, idempotencyKey, input)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if !plan.CheckoutEnabled || plan.AmountVND < 1_000 {
-		return nil, domain.ErrInvalidInput
-	}
-	now := time.Now().UTC()
-	providerOrderID, err := u.newProviderOrderID(ctx, input.Provider)
-	if err != nil {
-		return nil, err
-	}
-	orderID := uuid.NewString()
-	order := &domain.PaymentOrder{
-		ID: orderID, TenantID: tenantID, UserID: userID, PlanID: plan.ID, PlanCode: plan.Code,
-		Provider: input.Provider, ProviderOrderID: providerOrderID, IdempotencyKey: idempotencyKey,
-		AmountVND: plan.AmountVND, ExpiresAt: now.Add(u.config.CheckoutTTL),
-		PlanCatalogVersion: plan.CatalogVersion, ProductKind: plan.ProductKind, CreditValiditySeconds: plan.CreditValiditySeconds,
-	}
-	// The credit this purchase delivers is frozen on the order NOW (never re-read from the plan),
-	// with a fixed grant key and reason, so every retry sends exactly the same grant.
-	if plan.LiveCreditMinutes != nil && *plan.LiveCreditMinutes > 0 {
-		order.CreditGrantMS = int64(*plan.LiveCreditMinutes) * 60_000
-		order.GrantKey = "order:" + orderID
-		order.GrantReason = "plan purchase" // the ledger keeps 64 characters; the order id is the basis ref
-	}
-	if err := u.repository.CreatePaymentOrder(ctx, order); err != nil {
-		return nil, err
-	}
+	providerOrderID := order.ProviderOrderID
 	redirectURL, err := addQuery(u.config.PublicWebURL+"/thanh-toan/ket-qua", "livento_order_id", order.ID)
 	cancelURL, cancelErr := addQuery(u.config.PublicWebURL+"/thanh-toan/ket-qua", "livento_order_id", order.ID)
 	if cancelErr == nil {
@@ -371,6 +351,41 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 		return nil, err
 	}
 	return checkoutFromOrder(order), nil
+}
+
+// createPaymentOrder reads the active plan and writes the pending order frozen from it. The repository
+// refuses (ErrPlanChanged) when the plan changed after the read, so the order never mixes two plan states.
+func (u *CustomerUsecase) createPaymentOrder(ctx context.Context, tenantID, userID, idempotencyKey string, input CheckoutInput) (*domain.ServicePlan, *domain.PaymentOrder, error) {
+	plan, err := u.repository.GetActivePlanByCode(ctx, input.PlanCode)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !plan.CheckoutEnabled || plan.AmountVND < 1_000 {
+		return nil, nil, domain.ErrInvalidInput
+	}
+	now := time.Now().UTC()
+	providerOrderID, err := u.newProviderOrderID(ctx, input.Provider)
+	if err != nil {
+		return nil, nil, err
+	}
+	orderID := uuid.NewString()
+	order := &domain.PaymentOrder{
+		ID: orderID, TenantID: tenantID, UserID: userID, PlanID: plan.ID, PlanCode: plan.Code,
+		Provider: input.Provider, ProviderOrderID: providerOrderID, IdempotencyKey: idempotencyKey,
+		AmountVND: plan.AmountVND, ExpiresAt: now.Add(u.config.CheckoutTTL),
+		PlanCatalogVersion: plan.CatalogVersion, ProductKind: plan.ProductKind, CreditValiditySeconds: plan.CreditValiditySeconds,
+	}
+	// The credit this purchase delivers is frozen on the order NOW (never re-read from the plan),
+	// with a fixed grant key and reason, so every retry sends exactly the same grant.
+	if plan.LiveCreditMinutes != nil && *plan.LiveCreditMinutes > 0 {
+		order.CreditGrantMS = int64(*plan.LiveCreditMinutes) * 60_000
+		order.GrantKey = "order:" + orderID
+		order.GrantReason = "plan purchase" // the ledger keeps 64 characters; the order id is the basis ref
+	}
+	if err := u.repository.CreatePaymentOrder(ctx, order); err != nil {
+		return nil, nil, err
+	}
+	return plan, order, nil
 }
 
 // samePaymentLink requires the signed webhook link id and the provider's lookup link id to be present

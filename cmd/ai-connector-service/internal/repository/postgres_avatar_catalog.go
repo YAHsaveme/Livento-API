@@ -12,7 +12,7 @@ import (
 const avatarCatalogColumns = `
 	catalog.id, catalog.slug, catalog.display_name, catalog.gender, catalog.language, catalog.thumbnail_url, catalog.kind,
 	catalog.provider_ref, catalog.suggested_voice_id, catalog.sample_line, catalog.tier, catalog.status, catalog.sort_order,
-	catalog.min_plan_code, catalog.owner_tenant_id`
+	catalog.min_plan_code, catalog.owner_tenant_id, catalog.provider, catalog.connection_id::text, catalog.avatar_params`
 
 func (r *postgresAIRuntimeControlRepository) GetAvatarCatalogForHostConfig(ctx context.Context, tenantID, aiHostConfigID, castAvatarCatalogID string) (*domain.AvatarCatalog, error) {
 	row := r.db.QueryRow(ctx, `
@@ -77,7 +77,8 @@ func (r *postgresAIRuntimeControlRepository) ListVisibleAvatarCatalog(ctx contex
 // scanAvatarCatalog scans the catalog columns plus one trailing value (the host voice, or the eligibility flag).
 func scanAvatarCatalog(row rowScanner, trailing any) (*domain.AvatarCatalog, error) {
 	var catalog domain.AvatarCatalog
-	var thumbnailURL, suggestedVoice, minPlanCode, ownerTenant *string
+	var thumbnailURL, suggestedVoice, minPlanCode, ownerTenant, connectionID *string
+	var params []byte
 	if err := row.Scan(
 		&catalog.ID,
 		&catalog.Slug,
@@ -94,13 +95,21 @@ func scanAvatarCatalog(row rowScanner, trailing any) (*domain.AvatarCatalog, err
 		&catalog.SortOrder,
 		&minPlanCode,
 		&ownerTenant,
+		&catalog.Provider,
+		&connectionID,
+		&params,
 		trailing,
 	); err != nil {
+		return nil, err
+	}
+	var err error
+	if catalog.AvatarParams, err = decodeAvatarParams(params); err != nil {
 		return nil, err
 	}
 	catalog.ThumbnailURL = stringValue(thumbnailURL)
 	catalog.SuggestedVoiceID = stringValue(suggestedVoice)
 	catalog.MinPlanCode = stringValue(minPlanCode)
 	catalog.OwnerTenantID = stringValue(ownerTenant)
+	catalog.ConnectionID = stringValue(connectionID)
 	return &catalog, nil
 }

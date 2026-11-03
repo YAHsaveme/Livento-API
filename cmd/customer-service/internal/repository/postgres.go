@@ -257,20 +257,50 @@ func (r *PostgresRepository) GetPaymentOrderByIdempotency(ctx context.Context, t
 		WHERE po.tenant_id = $1 AND po.idempotency_key = $2`, tenantID, key)
 }
 
+// CreatePaymentOrder also freezes, from the plan row in the same statement, the billing period and the
+// plan/entitlement snapshots that settlement copies onto the subscription (frozen_*, migration 000095).
+// The row is inserted only while the plan still has the price, credit, catalog version, kind and validity
+// the caller read, so everything frozen on the order comes from one state of the plan; otherwise nothing
+// is written and ErrPlanChanged is returned.
 func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *domain.PaymentOrder) error {
-	return r.db.QueryRow(ctx, `
+	err := r.db.QueryRow(ctx, `
 		INSERT INTO payment_orders
 			(tenant_id, user_id, plan_id, provider, provider_order_id, idempotency_key,
 			 amount_vnd, currency, status, expires_at,
-			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id, product_kind, credit_validity_seconds)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'VND', 'pending', $8,
-		        $9, NULLIF($10::int, 0), NULLIF($11::text, ''), NULLIF($12::text, ''),
-		        COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()), COALESCE(NULLIF($14::text, ''), 'plan'), $15)
+			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id, product_kind, credit_validity_seconds,
+			 frozen_period_unit, frozen_period_count, frozen_plan_snapshot, frozen_entitlements)
+		SELECT $1::uuid, $2::uuid, p.id, $4::text, $5::text, $6::text,
+		       $7::bigint, 'VND', 'pending', $8::timestamptz,
+		       $9::bigint, NULLIF($10::int, 0), NULLIF($11::text, ''), NULLIF($12::text, ''),
+		       COALESCE(NULLIF($13::text, '')::uuid, gen_random_uuid()), COALESCE(NULLIF($14::text, ''), 'plan'), $15::bigint,
+		       p.billing_period_unit, p.billing_period_count,
+		       jsonb_build_object(
+		           'code', p.code,
+		           'name', p.name,
+		           'amount_vnd', p.amount_vnd,
+		           'original_amount_vnd', p.original_amount_vnd,
+		           'monthly_equivalent_vnd', p.monthly_equivalent_vnd,
+		           'billing_period_unit', p.billing_period_unit,
+		           'billing_period_count', p.billing_period_count,
+		           'benefit_groups', p.benefit_groups
+		       ),
+		       p.entitlements
+		FROM service_plans p
+		WHERE p.id = $3::uuid
+		  AND p.amount_vnd = $7::bigint
+		  AND COALESCE(p.live_credit_minutes, 0)::bigint * 60000 = $9::bigint
+		  AND p.catalog_version = $10::int
+		  AND p.product_kind = COALESCE(NULLIF($14::text, ''), 'plan')
+		  AND p.credit_validity_seconds IS NOT DISTINCT FROM $15::bigint
 		RETURNING id, currency, status, created_at, credit_grant_status`,
 		order.TenantID, order.UserID, order.PlanID, order.Provider, order.ProviderOrderID,
 		order.IdempotencyKey, order.AmountVND, order.ExpiresAt,
 		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID, order.ProductKind, order.CreditValiditySeconds,
 	).Scan(&order.ID, &order.Currency, &order.Status, &order.CreatedAt, &order.CreditGrantStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrPlanChanged
+	}
+	return err
 }
 
 func (r *PostgresRepository) SetPaymentCheckout(ctx context.Context, orderID, checkoutURL, paymentLinkID string) error {
@@ -310,8 +340,9 @@ func (r *PostgresRepository) getPaymentOrder(ctx context.Context, query string, 
 }
 
 // orderColumns is the single column list every order read uses (alias po = payment_orders,
-// sp = service_plans), in the order scanOrder expects.
-const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, sp.code, po.provider,
+// sp = service_plans), in the order scanOrder expects. The plan code is the one frozen at checkout
+// (000095); an order without a snapshot reports the plan's current code.
+const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, COALESCE(po.frozen_plan_snapshot->>'code', sp.code), po.provider,
 	       po.provider_order_id, COALESCE(po.provider_transaction_id, ''),
 	       po.idempotency_key, po.amount_vnd, po.currency, po.status,
 	       COALESCE(po.checkout_url, ''), po.expires_at, po.paid_at, po.created_at,
@@ -358,12 +389,15 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 	defer tx.Rollback(ctx)
 
 	var periodUnit string
-	var periodCount int
+	var periodCount, catalogVersion int
 	var planSnapshot, entitlementsSnapshot []byte
+	// What the purchase delivers comes from the order's checkout snapshot (frozen_*, 000095); only an
+	// order created before that migration (NULL snapshot) falls back to the current plan row.
 	order, err := scanOrder(tx.QueryRow(ctx, `
 		SELECT `+orderColumns+`,
-		       sp.billing_period_unit, sp.billing_period_count,
-		       jsonb_build_object(
+		       COALESCE(po.frozen_period_unit, sp.billing_period_unit),
+		       COALESCE(po.frozen_period_count, sp.billing_period_count),
+		       COALESCE(po.frozen_plan_snapshot, jsonb_build_object(
 		           'code', sp.code,
 		           'name', sp.name,
 		           'amount_vnd', sp.amount_vnd,
@@ -372,12 +406,14 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		           'billing_period_unit', sp.billing_period_unit,
 		           'billing_period_count', sp.billing_period_count,
 		           'benefit_groups', sp.benefit_groups
-		       ),
-		       sp.entitlements
+		       )),
+		       COALESCE(po.frozen_entitlements, sp.entitlements),
+		       CASE WHEN po.frozen_plan_snapshot IS NOT NULL THEN COALESCE(po.plan_catalog_version, sp.catalog_version)
+		            ELSE sp.catalog_version END
 		FROM payment_orders po JOIN service_plans sp ON sp.id = po.plan_id
 		WHERE po.provider = $1 AND po.provider_order_id = $2
 		FOR UPDATE OF po`, provider, callback.ProviderOrderID),
-		&periodUnit, &periodCount, &planSnapshot, &entitlementsSnapshot)
+		&periodUnit, &periodCount, &planSnapshot, &entitlementsSnapshot, &catalogVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -439,7 +475,7 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 	if settled {
 		// Buying minutes never changes or extends the plan: only a subscription product moves customer_subscriptions.
 		if order.ProductKind != "topup" {
-			if err := r.applySubscription(ctx, tx, order, provider, periodUnit, periodCount, planSnapshot, entitlementsSnapshot); err != nil {
+			if err := r.applySubscription(ctx, tx, order, provider, periodUnit, periodCount, catalogVersion, planSnapshot, entitlementsSnapshot); err != nil {
 				return nil, err
 			}
 		}
@@ -479,7 +515,7 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 //     again mid-period never discards paid time and an older order settling late still contributes.
 //   - The plan changes only when this order is the latest-created settled order of the tenant
 //     (deterministic tie-break on the order id), so a late older payment never replaces a newer plan.
-func (r *PostgresRepository) applySubscription(ctx context.Context, tx pgx.Tx, order *domain.PaymentOrder, provider, periodUnit string, periodCount int, planSnapshot, entitlementsSnapshot []byte) error {
+func (r *PostgresRepository) applySubscription(ctx context.Context, tx pgx.Tx, order *domain.PaymentOrder, provider, periodUnit string, periodCount, catalogVersion int, planSnapshot, entitlementsSnapshot []byte) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('customer_subscription:' || $1::text, 0))`, order.TenantID); err != nil {
 		return err
 	}
@@ -501,7 +537,7 @@ func (r *PostgresRepository) applySubscription(ctx context.Context, tx pgx.Tx, o
 			 plan_code_snapshot, plan_catalog_version, plan_snapshot, entitlements_snapshot)
 		VALUES ($1::uuid, $2::uuid, 'active', $3::text, CURRENT_TIMESTAMP,
 		        CURRENT_TIMESTAMP + CASE WHEN $4::text = 'day' THEN make_interval(days => $5::int) ELSE make_interval(months => $5::int) END,
-		        $6::text, (SELECT catalog_version FROM service_plans WHERE id = $2::uuid), $7::jsonb, $8::jsonb)
+		        $6::text, $10::int, $7::jsonb, $8::jsonb)
 		ON CONFLICT (tenant_id) DO UPDATE SET
 			current_period_start = CASE
 				WHEN customer_subscriptions.status = 'active' AND customer_subscriptions.current_period_end > CURRENT_TIMESTAMP
@@ -519,7 +555,7 @@ func (r *PostgresRepository) applySubscription(ctx context.Context, tx pgx.Tx, o
 			entitlements_snapshot = CASE WHEN $9::boolean THEN EXCLUDED.entitlements_snapshot ELSE customer_subscriptions.entitlements_snapshot END,
 			updated_at = CURRENT_TIMESTAMP`,
 		order.TenantID, order.PlanID, provider, periodUnit, periodCount, order.PlanCode,
-		string(planSnapshot), string(entitlementsSnapshot), latest)
+		string(planSnapshot), string(entitlementsSnapshot), latest, catalogVersion)
 	return err
 }
 

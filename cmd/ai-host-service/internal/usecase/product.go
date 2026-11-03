@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -15,6 +16,9 @@ const (
 	maxPriceVND       = 100_000_000_000 // fits NUMERIC(14,2)
 	maxStock          = 1_000_000
 	maxSessionProduct = 50
+
+	maxPronunciationChars     = 120 // matches the VARCHAR(120) column
+	maxPronunciationSyllables = 8
 )
 
 var claimTypes = map[string]bool{
@@ -76,6 +80,16 @@ func normalizeProduct(in domain.ProductInput, creating bool) (domain.ProductInpu
 	if out.Brand, err = clean("brand", in.Brand, 255, false); err != nil {
 		return out, err
 	}
+	if out.BrandPronunciation, err = clean("brand_pronunciation", in.BrandPronunciation, 1000, false); err != nil {
+		return out, err
+	}
+	if out.BrandPronunciation != nil {
+		pron, err := normalizePronunciation(*out.BrandPronunciation)
+		if err != nil {
+			return out, err
+		}
+		out.BrandPronunciation = &pron
+	}
 	if out.Category, err = clean("category", in.Category, 255, false); err != nil {
 		return out, err
 	}
@@ -111,6 +125,47 @@ func normalizeProduct(in domain.ProductInput, creating bool) (domain.ProductInpu
 	return out, nil
 }
 
+// normalizePronunciation keeps letters, spaces and hyphens only. A run of spaces and hyphens becomes one
+// hyphen when it holds a hyphen, otherwise one space, so "Lai - ven  to" is stored as "Lai-ven to".
+// An empty value stays empty: on update it clears the stored pronunciation.
+func normalizePronunciation(value string) (string, error) {
+	var out strings.Builder
+	syllables, sep, inWord := 0, "", false
+	for _, r := range value {
+		switch {
+		case unicode.IsLetter(r) || (inWord && unicode.IsMark(r)):
+			if !inWord {
+				if syllables > 0 {
+					out.WriteString(sep)
+				}
+				syllables++
+				sep, inWord = "", true
+			}
+			out.WriteRune(r)
+		case r == '-':
+			sep, inWord = "-", false
+		case unicode.IsSpace(r):
+			if sep == "" {
+				sep = " "
+			}
+			inWord = false
+		default:
+			return "", invalid("Cách đọc thương hiệu chỉ được dùng chữ cái, dấu cách hoặc gạch nối")
+		}
+	}
+	pron := out.String()
+	if pron == "" {
+		return "", nil
+	}
+	if n := utf8.RuneCountInString(pron); n < 2 || n > maxPronunciationChars {
+		return "", invalid("Cách đọc thương hiệu cần từ 2 đến %d ký tự", maxPronunciationChars)
+	}
+	if syllables > maxPronunciationSyllables {
+		return "", invalid("Cách đọc thương hiệu chỉ được tối đa %d âm tiết", maxPronunciationSyllables)
+	}
+	return pron, nil
+}
+
 func validID(id string) bool {
 	_, err := uuid.Parse(id)
 	return err == nil
@@ -119,6 +174,10 @@ func validID(id string) bool {
 func (u *productUsecase) CreateProduct(ctx context.Context, tenantID, actorID string, in domain.ProductInput) (*domain.Product, error) {
 	clean, err := normalizeProduct(in, true)
 	if err != nil {
+		return nil, err
+	}
+	// A new product has no stored pair; updates are checked by the repository under the row lock.
+	if err := domain.ResolveBrandPronunciation("", "", &clean); err != nil {
 		return nil, err
 	}
 	return u.repo.CreateProduct(ctx, tenantID, actorID, clean)
@@ -132,6 +191,8 @@ func (u *productUsecase) UpdateProduct(ctx context.Context, tenantID, productID 
 	if err != nil {
 		return nil, err
 	}
+	// The merged (brand, pronunciation) pair is validated by the repository against the locked row, in the
+	// transaction that writes it (domain.ResolveBrandPronunciation).
 	return u.repo.UpdateProduct(ctx, tenantID, productID, clean)
 }
 

@@ -23,7 +23,7 @@ func NewPostgresProductRepository(db *pgxpool.Pool) domain.ProductRepository {
 
 const productSelect = `
 	SELECT p.id::text, COALESCE(p.sku, ''), p.name, p.short_description, p.description,
-	       COALESCE(p.brand, ''), COALESCE(p.category, ''), p.status,
+	       COALESCE(p.brand, ''), COALESCE(p.brand_pronunciation, ''), COALESCE(p.category, ''), p.status,
 	       COALESCE(v.price_amount, 0)::bigint, COALESCE(v.inventory_quantity, 0),
 	       (SELECT count(*) FROM product_claims c WHERE c.tenant_id = p.tenant_id AND c.product_id = p.id AND c.status = 'approved'),
 	       (SELECT count(*) FROM product_claims c WHERE c.tenant_id = p.tenant_id AND c.product_id = p.id AND c.status = 'draft'),
@@ -37,7 +37,7 @@ const productSelect = `
 
 func scanProduct(row pgx.Row, tenantID string) (*domain.Product, error) {
 	p := &domain.Product{TenantID: tenantID}
-	err := row.Scan(&p.ID, &p.SKU, &p.Name, &p.ShortDescription, &p.Description, &p.Brand, &p.Category,
+	err := row.Scan(&p.ID, &p.SKU, &p.Name, &p.ShortDescription, &p.Description, &p.Brand, &p.BrandPronunciation, &p.Category,
 		&p.Status, &p.PriceVND, &p.Stock, &p.ApprovedClaims, &p.PendingClaims, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
@@ -88,6 +88,16 @@ func isUnique(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// brandPronunciationRefused maps the migration 000096 CHECK (a pronunciation needs a brand) to a 400. The pair is
+// validated before the write; this is the database backstop for a writer that skipped that validation.
+func brandPronunciationRefused(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23514" && pgErr.ConstraintName == "product_catalog_items_brand_pronunciation_check" {
+		return fmt.Errorf("%w: Hãy nhập tên thương hiệu trước khi nhập cách đọc thương hiệu", domain.ErrProductInvalid)
+	}
+	return err
+}
+
 func (r *postgresProductRepo) CreateProduct(ctx context.Context, tenantID, actorID string, in domain.ProductInput) (*domain.Product, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
@@ -98,16 +108,16 @@ func (r *postgresProductRepo) CreateProduct(ctx context.Context, tenantID, actor
 	var id string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO product_catalog_items
-		  (tenant_id, sku, name, short_description, description, brand, category, status, language, ai_visibility, created_by)
+		  (tenant_id, sku, name, short_description, description, brand, category, status, language, ai_visibility, created_by, brand_pronunciation)
 		VALUES ($1, NULLIF($2::text, ''), $3, COALESCE($4::text, ''), COALESCE($5::text, ''),
-		        NULLIF($6::text, ''), NULLIF($7::text, ''), $8, 'vi', 'full', NULLIF($9::text, '')::uuid)
+		        NULLIF($6::text, ''), NULLIF($7::text, ''), $8, 'vi', 'full', NULLIF($9::text, '')::uuid, NULLIF($10::text, ''))
 		RETURNING id::text`,
-		tenantID, in.SKU, *in.Name, in.ShortDescription, in.Description, in.Brand, in.Category, *in.Status, actorID).Scan(&id)
+		tenantID, in.SKU, *in.Name, in.ShortDescription, in.Description, in.Brand, in.Category, *in.Status, actorID, in.BrandPronunciation).Scan(&id)
 	if err != nil {
 		if isUnique(err) {
 			return nil, domain.ErrSKUTaken
 		}
-		return nil, err
+		return nil, brandPronunciationRefused(err)
 	}
 	if _, err = tx.Exec(ctx, `
 		INSERT INTO product_variants (tenant_id, product_id, name, price_amount, currency, inventory_quantity)
@@ -138,6 +148,20 @@ func (r *postgresProductRepo) UpdateProduct(ctx context.Context, tenantID, produ
 	if err = productInUse(ctx, tx, tenantID, productID); err != nil {
 		return nil, err
 	}
+	if in.Brand != nil || in.BrandPronunciation != nil {
+		// lockProduct holds the row lock, so this read sees the latest committed pair and nothing can change it
+		// before the UPDATE below: the merged pair is validated against what will really be stored.
+		var storedBrand, storedPron string
+		if err = tx.QueryRow(ctx, `
+			SELECT COALESCE(brand, ''), COALESCE(brand_pronunciation, '')
+			FROM product_catalog_items WHERE tenant_id = $1 AND id = $2`,
+			tenantID, productID).Scan(&storedBrand, &storedPron); err != nil {
+			return nil, err
+		}
+		if err = domain.ResolveBrandPronunciation(storedBrand, storedPron, &in); err != nil {
+			return nil, err
+		}
+	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE product_catalog_items SET
 		  name = COALESCE($3::text, name),
@@ -146,14 +170,15 @@ func (r *postgresProductRepo) UpdateProduct(ctx context.Context, tenantID, produ
 		  description = COALESCE($6::text, description),
 		  brand = CASE WHEN $7::text IS NULL THEN brand ELSE NULLIF($7::text, '') END,
 		  category = CASE WHEN $8::text IS NULL THEN category ELSE NULLIF($8::text, '') END,
-		  status = COALESCE($9::text, status)
+		  status = COALESCE($9::text, status),
+		  brand_pronunciation = CASE WHEN $10::text IS NULL THEN brand_pronunciation ELSE NULLIF($10::text, '') END
 		WHERE tenant_id = $1 AND id = $2`,
-		tenantID, productID, in.Name, in.SKU, in.ShortDescription, in.Description, in.Brand, in.Category, in.Status)
+		tenantID, productID, in.Name, in.SKU, in.ShortDescription, in.Description, in.Brand, in.Category, in.Status, in.BrandPronunciation)
 	if err != nil {
 		if isUnique(err) {
 			return nil, domain.ErrSKUTaken
 		}
-		return nil, err
+		return nil, brandPronunciationRefused(err)
 	}
 	if tag.RowsAffected() == 0 {
 		return nil, domain.ErrProductNotFound

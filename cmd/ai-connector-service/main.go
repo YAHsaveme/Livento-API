@@ -115,6 +115,14 @@ func main() {
 		TimestampTolerance: webhookTimestampTolerance,
 		MaxBodyBytes:       int64(config.GetEnvInt("AI_WEBHOOK_MAX_BODY_BYTES", 1<<20)),
 	})
+	// "Chốt qua comment" order tracking: DEFAULT OFF (LIVENTO_ORDER_TRACKING_ENABLED). Unset, no comment is parsed,
+	// nothing is written and the order-tracking routes answer 404 ORDER_TRACKING_DISABLED.
+	var orderRepo domain.OrderTrackingRepository
+	var orderTracking *usecase.OrderTrackingService
+	if getEnvBool("LIVENTO_ORDER_TRACKING_ENABLED", false) {
+		orderRepo = repository.NewPostgresOrderTrackingRepository(dbPool)
+		orderTracking = usecase.NewOrderTrackingService(orderRepo, logger)
+	}
 	liveChatUsecase := usecase.NewLiveChatInputUsecase(aiRuntime, logger, usecase.LiveChatInputOptions{
 		CallbackURL:        resolveAIRuntimeCallbackURL(),
 		DefaultAISessionID: strings.TrimSpace(os.Getenv("AI_RUNTIME_DEFAULT_SESSION_ID")),
@@ -131,6 +139,7 @@ func main() {
 		BudgetGuard:           budgetGuard,
 		AISessionResolver:     aiRuntimeRepo,
 		StreamBindingResolver: aiRuntimeRepo,
+		OrderTracking:         orderTracking,
 	})
 	runtimeObserver, resumeRuntimeObserver, closeRuntimeObserver := buildAIRuntimeEventBridge(ctx, aiRuntimeRepo, logger)
 	scriptEndBridge, _ := runtimeObserver.(*usecase.RuntimeControlEventBridge)
@@ -149,6 +158,28 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	// BYOK avatar (a workspace's own avatar-provider account): DEFAULT OFF (LIVENTO_BYOK_AVATAR_ENABLED). Off, no key is read,
+	// nothing is built and the routes answer 404 BYOK_AVATAR_DISABLED. On without keys the service refuses to start.
+	var byokAvatars *usecase.AvatarConnectionService
+	if getEnvBool("LIVENTO_BYOK_AVATAR_ENABLED", false) {
+		svc, err := buildBYOKAvatar(repository.NewPostgresAvatarConnectionRepository(dbPool), aiRuntime, os.Getenv)
+		if err != nil {
+			logger.Error("LIVENTO_BYOK_AVATAR_ENABLED is on but the service cannot start", "reason", err.Error())
+			os.Exit(1)
+		}
+		byokAvatars = svc
+	}
+	// Product intake (free text -> facts the merchant ticks): DEFAULT OFF (LIVENTO_PRODUCT_INTAKE_ENABLED). Off, nothing is built
+	// and the routes answer 404. On without the Runtime internal token the service refuses to start.
+	var productIntake *usecase.ProductIntakeService
+	if getEnvBool("LIVENTO_PRODUCT_INTAKE_ENABLED", false) {
+		svc, err := buildProductIntake(repository.NewPostgresProductIntakeRepository(dbPool), aiRuntime, os.Getenv, logger)
+		if err != nil {
+			logger.Error("LIVENTO_PRODUCT_INTAKE_ENABLED is on but the service cannot start", "reason", err.Error())
+			os.Exit(1)
+		}
+		productIntake = svc
+	}
 	runtimeControlOptions := usecase.AIRuntimeControlOptions{
 		Logger:                   logger,
 		Observer:                 runtimeObserver,
@@ -159,6 +190,9 @@ func main() {
 	}
 	if leaseLoop != nil {
 		runtimeControlOptions.LeaseGate = leaseLoop
+	}
+	if byokAvatars != nil {
+		runtimeControlOptions.AvatarCredentials = byokAvatars
 	}
 	if ending := newStreamRuntimeNotifier(streamServiceURL); ending != nil {
 		runtimeControlOptions.ExecutionEnding = ending
@@ -210,6 +244,9 @@ func main() {
 	if readiness := newStreamRuntimeNotifier(streamServiceURL); readiness != nil {
 		merchantPreparationOptions.Readiness = readiness
 	}
+	if orderRepo != nil {
+		merchantPreparationOptions.OrderCodes = orderRepo
+	}
 	merchantPreparation := usecase.NewMerchantPreparationManager(
 		aiContextRepo, runtimeControlUsecase, aiRuntimeRepo, aiRuntime, merchantPreparationOptions,
 	)
@@ -219,8 +256,14 @@ func main() {
 
 	webhookHandler := aihttp.NewAIWebhookHandler(webhookReceiver, logger)
 	runtimeHandler := aihttp.NewAIRuntimeHandler(runtimeControlUsecase, runtimeAvatarUsecase, runtimeCatalogPreparer)
-	runtimeHandler.SetAvatarCatalog(usecase.NewAvatarCatalogUsecase(aiRuntimeRepo))
+	runtimeHandler.SetAvatarCatalog(usecase.NewAvatarCatalogUsecaseWithCustom(aiRuntimeRepo, byokAvatars != nil))
+	if byokAvatars != nil {
+		runtimeHandler.SetAvatarConnections(byokAvatars)
+	}
 	runtimeHandler.SetMerchantPreparation(merchantPreparation)
+	if productIntake != nil {
+		runtimeHandler.SetProductIntake(productIntake)
+	}
 	if voiceSource, ok := aiRuntime.(domain.TTSVoiceSource); ok {
 		runtimeHandler.SetTTSVoices(usecase.NewTTSVoiceUsecase(voiceSource))
 	}
@@ -264,6 +307,10 @@ func main() {
 		deps.Commands, _ = any(aiRuntimeRepo).(domain.AIRuntimeExecutionCommandReader)
 		deps.Execution, _ = any(aiRuntime).(usecase.RuntimeExecutionClient)
 		runtimeHandler.SetMerchantOutcomes(usecase.NewMerchantOutcomesReader(deps))
+	}
+	if orderTracking != nil {
+		runtimeHandler.SetOrderTracking(orderTracking)
+		go runOrderTrackingSweep(ctx, orderRepo, logger)
 	}
 	// P0-FB-020 failure supervisor: DEFAULT OFF (LIVENTO_FAILURE_SUPERVISOR_ENABLED). When off
 	// nothing is built, no goroutine runs and the health route answers 503.
@@ -1010,6 +1057,32 @@ func resolveAIRuntimeCallbackURL() string {
 		return ""
 	}
 	return baseURL + "/webhooks/ai/events/"
+}
+
+// runOrderTrackingSweep enforces order-tracking retention hourly: person keys and secrets 24 h after the session
+// ended, results 90 days after tracking started.
+func runOrderTrackingSweep(ctx context.Context, repo domain.OrderTrackingRepository, logger *slog.Logger) {
+	if ok, err := repo.CanSweepOrderTracking(ctx); err != nil || !ok {
+		logger.Error("order tracking retention sweep cannot run: the service database role lacks EXECUTE on order_tracking_sweep_v1(timestamptz); person keys and expired results will NOT be purged (see docs/runbooks/order-comment-tracking.md)",
+			"error", err)
+	}
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		counts, err := repo.SweepOrderTracking(ctx, time.Now())
+		switch {
+		case err != nil && ctx.Err() == nil:
+			logger.Warn("order tracking retention sweep failed", "error", err)
+		case err == nil:
+			logger.Info("order tracking retention sweep", "claims_deleted", counts.ClaimsDeleted,
+				"secrets_cleared", counts.SecretsCleared, "results_deleted", counts.ResultsDeleted)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func firstNonEmptyString(values ...string) string {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/avatarcred"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -53,8 +54,17 @@ type RuntimeAvatarCatalogStartClient interface {
 type RuntimeAvatarCatalogStart struct {
 	AvatarProvider string
 	AvatarAgentID  string
+	// AvatarParams: provider extras (tavus pal_id, anam avatar_model, runway kind). Sent next to avatar_agent_id, never inside the
+	// secret envelope: they are not secret.
+	AvatarParams   map[string]string
 	AvatarImageURL string
 	VoiceID        string
+	// BYOK avatar (LIVENTO_BYOK_AVATAR_ENABLED): CredentialSource is "platform" or "tenant" (empty = not sent). For "tenant"
+	// the sealed envelope is sent, never the key; the two ids are the envelope's AAD session_id and tenant_id.
+	CredentialSource    string
+	CredentialEnvelope  *avatarcred.Envelope
+	CredentialSessionID string
+	CredentialTenantID  string
 }
 
 // catalogRuntimeStart builds the per-session identity sent to the Runtime. The voice is the host's own (media_profile
@@ -64,7 +74,7 @@ func catalogRuntimeStart(catalog *domain.AvatarCatalog) *RuntimeAvatarCatalogSta
 	if catalog == nil {
 		return nil
 	}
-	start := &RuntimeAvatarCatalogStart{AvatarProvider: "lemonslice", VoiceID: strings.TrimSpace(catalog.HostVoiceID)}
+	start := &RuntimeAvatarCatalogStart{AvatarProvider: domain.AvatarProviderLemonSlice, VoiceID: strings.TrimSpace(catalog.HostVoiceID)}
 	if start.VoiceID == "" {
 		start.VoiceID = strings.TrimSpace(catalog.SuggestedVoiceID)
 	}
@@ -73,8 +83,23 @@ func catalogRuntimeStart(catalog *domain.AvatarCatalog) *RuntimeAvatarCatalogSta
 		start.AvatarAgentID = strings.TrimSpace(catalog.ProviderRef)
 	case "lemonslice_image":
 		start.AvatarImageURL = strings.TrimSpace(catalog.ProviderRef)
+	case "simli_face":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderSimli, strings.TrimSpace(catalog.ProviderRef)
+	case "bithuman_agent":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderBitHuman, strings.TrimSpace(catalog.ProviderRef)
+	case "beyondpresence_avatar":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderBeyondPresence, strings.TrimSpace(catalog.ProviderRef)
+	case "tavus_face":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderTavus, strings.TrimSpace(catalog.ProviderRef)
+	case "anam_avatar":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderAnam, strings.TrimSpace(catalog.ProviderRef)
+	case "runway_avatar":
+		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderRunway, strings.TrimSpace(catalog.ProviderRef)
 	default:
 		return nil
+	}
+	if len(catalog.AvatarParams) > 0 && start.AvatarAgentID != "" {
+		start.AvatarParams = catalog.AvatarParams
 	}
 	if start.AvatarAgentID == "" && start.AvatarImageURL == "" {
 		return nil
@@ -233,11 +258,22 @@ func (c *HTTPAIRuntimeClient) startRuntimeSession(ctx context.Context, avatarID 
 		if avatar.AvatarAgentID != "" {
 			payload["avatar_agent_id"] = avatar.AvatarAgentID
 		}
+		if len(avatar.AvatarParams) > 0 {
+			payload["avatar_params"] = avatar.AvatarParams
+		}
 		if avatar.AvatarImageURL != "" {
 			payload["avatar_image_url"] = avatar.AvatarImageURL
 		}
 		if avatar.VoiceID != "" {
 			payload["voice_id"] = avatar.VoiceID
+		}
+		if avatar.CredentialSource != "" {
+			payload["avatar_credential_source"] = avatar.CredentialSource
+		}
+		if avatar.CredentialEnvelope != nil {
+			payload["avatar_credential_envelope"] = avatar.CredentialEnvelope
+			payload["avatar_credential_session_id"] = avatar.CredentialSessionID
+			payload["avatar_credential_tenant_id"] = avatar.CredentialTenantID
 		}
 		if c.internalToken == "" {
 			return AIRuntimeProviderSessionStart{}, fmt.Errorf("%w: AI_RUNTIME_INTERNAL_TOKEN is required to start a catalog avatar", domain.ErrValidation)
@@ -260,6 +296,11 @@ func (c *HTTPAIRuntimeClient) startRuntimeSession(ctx context.Context, avatarID 
 	}
 	err := c.doJSONWithHeaders(ctx, http.MethodPost, "/api/v1/sessions", payload, &response, runtimeAuthViewer, "", "", headers)
 	if err != nil {
+		var httpErr *AIRuntimeHTTPError
+		if avatar != nil && avatar.CredentialEnvelope != nil && errors.As(err, &httpErr) {
+			// A tenant key was in this request: keep only the status and the stable AVATAR_* code, never the Runtime's text.
+			return AIRuntimeProviderSessionStart{}, &AIRuntimeHTTPError{StatusCode: httpErr.StatusCode, Detail: AvatarErrorCode(httpErr.Detail)}
+		}
 		return AIRuntimeProviderSessionStart{}, err
 	}
 	if strings.TrimSpace(response.SessionID) == "" {

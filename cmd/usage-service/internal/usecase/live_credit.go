@@ -158,6 +158,9 @@ type LiveCreditLease struct {
 // intake write.
 type LiveCreditStore interface {
 	PendingEvidence(ctx context.Context, limit int) ([]LiveCreditPendingRow, error)
+	// DeferEvidence hides one pending row from PendingEvidence for a growing backoff (5 s up to 60 s), so
+	// rows that cannot be decided yet never hold later rows back. It never decides or drops the row.
+	DeferEvidence(ctx context.Context, webhookEventID string) error
 	BindRuntime(ctx context.Context, runtimeSessionID string) (*LiveCreditBinding, error)
 	RecordIntake(ctx context.Context, rec LiveCreditIntakeRecord, now time.Time) (string, error)
 	OpenMeters(ctx context.Context, limit int) ([]domain.LiveCreditIdentity, error)

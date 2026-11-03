@@ -152,7 +152,14 @@ func validateStructuredDraft(d MerchantDraft) error {
 	return nil
 }
 
+// OrderCodeSource reads a session's order-by-comment settings (satisfied by domain.OrderTrackingRepository).
+type OrderCodeSource interface {
+	GetOrderSettings(ctx context.Context, tenantID, sessionID string, now time.Time) (domain.OrderSettingsView, error)
+}
+
 type MerchantPreparationOptions struct {
+	// OrderCodes is nil when "chốt qua comment" is off on this deployment: scripts then carry no order code.
+	OrderCodes         OrderCodeSource
 	MaxProducts        int
 	ClaimsPerProduct   int
 	VariantsPerProduct int
@@ -231,6 +238,7 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 	if err != nil {
 		return nil, err
 	}
+	m.addOrderCodes(ctx, tenantID, sessionID, facts)
 	productIDs := make([]string, 0, len(products))
 	for _, product := range products {
 		productIDs = append(productIDs, product.ID)
@@ -522,6 +530,34 @@ func (m *merchantPreparationManager) products(ctx context.Context, tenantID, ses
 	return products, nil
 }
 
+// addOrderCodes puts each product's order-by-comment code into its facts entry so the Runtime CTA can invite
+// viewers to comment "Chốt CODE 1". Only codes of an enabled, still-accepting session setting are sent.
+//
+// It runs AFTER merchantFacts, on purpose: product_facts_version is the approval fingerprint (the Runtime hashes
+// the version string, not the map), and codes stay editable until the session is live. Keeping the code out of
+// the hash means changing a code never invalidates an approved script. The cost: a script generated with code
+// A still says A if the owner later changes it to B, so codes must be saved before the script is created.
+// A failed read must not block script generation: log and continue without codes.
+func (m *merchantPreparationManager) addOrderCodes(ctx context.Context, tenantID, sessionID string, facts map[string]map[string]any) {
+	if m.opts.OrderCodes == nil {
+		return
+	}
+	view, err := m.opts.OrderCodes.GetOrderSettings(ctx, tenantID, sessionID, m.opts.Clock())
+	if err != nil {
+		slog.Default().WarnContext(ctx, "order codes unavailable; scripts are generated without them",
+			"stream_session_id", sessionID, "error", sanitizeRuntimeError(err))
+		return
+	}
+	if !view.Enabled {
+		return
+	}
+	for _, c := range view.Codes {
+		if entry, ok := facts[c.ProductID]; ok && c.Accepting && strings.TrimSpace(c.Code) != "" {
+			entry["order_code"] = strings.TrimSpace(c.Code)
+		}
+	}
+}
+
 func merchantFacts(products []domain.AIProductContext, now time.Time) (map[string]map[string]any, string, string, string, error) {
 	facts := make(map[string]map[string]any, len(products))
 	promotions := make(map[string]any)
@@ -614,11 +650,15 @@ func merchantClaimsByType(product domain.AIProductContext) map[string][]string {
 func merchantProductInfo(product domain.AIProductContext) map[string]string {
 	info := map[string]string{}
 	for key, value := range map[string]string{
-		"brand": product.Brand, "category": product.Category, "short_description": product.ShortDescription,
+		"brand": product.Brand, "brand_pronunciation": product.BrandPronunciation,
+		"category": product.Category, "short_description": product.ShortDescription,
 	} {
 		if v := strings.TrimSpace(value); v != "" {
 			info[key] = v
 		}
+	}
+	if info["brand"] == "" {
+		delete(info, "brand_pronunciation") // a pronunciation means nothing without the brand it replaces
 	}
 	return info
 }

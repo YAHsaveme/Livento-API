@@ -24,6 +24,9 @@ type AIRuntimeHandler struct {
 	catalog             usecase.RuntimeCatalogManager
 	merchantPreparation usecase.MerchantPreparationManager
 	outcomes            usecase.MerchantOutcomesReader
+	orders              *usecase.OrderTrackingService
+	byok                *usecase.AvatarConnectionService
+	intake              *usecase.ProductIntakeService
 }
 
 // SetMerchantPreparation wires the bounded merchant authoring facade without
@@ -76,6 +79,8 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/avatar-catalog", h.ListAvatarCatalog)
 	r.Get("/tts-voices", h.ListTTSVoices)
 	r.Post("/tts-voices/preview", h.PreviewTTSVoice)
+	h.registerAvatarConnectionRoutes(r)
+	r.Route("/products/{productID}/intake", h.registerProductIntakeRoutes)
 
 	r.Route("/sessions/{sessionID}", func(r chi.Router) {
 		r.Get("/", h.GetSession)
@@ -83,6 +88,9 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/live-follow", h.GetLiveFollow)
 		r.Get("/execution/commands/{commandID}", h.GetMerchantCommand)
 		r.Get("/outcomes", h.GetMerchantOutcomes)
+		r.Get("/order-tracking", h.GetOrderTracking)
+		r.Get("/order-tracking/settings", h.GetOrderTrackingSettings)
+		r.Put("/order-tracking/settings", h.PutOrderTrackingSettings)
 		r.With(requireAIRuntimeOperator).Post("/execution/commands", h.RequestExecutionCommand)
 		r.With(requireAIRuntimeOperator).Post("/start", h.StartSession)
 		r.With(requireAIRuntimeOperator).Post("/say", h.Say)
@@ -570,6 +578,12 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 	case errors.Is(err, domain.ErrAIRuntimeSessionNotFound):
 		response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_SESSION_NOT_FOUND", "AI runtime session was not found")
+	case errors.Is(err, domain.ErrAvatarPlanRequired):
+		response.Error(w, r, http.StatusPaymentRequired, "AVATAR_PLAN_REQUIRED", "Avatar riêng chỉ dành cho workspace đang dùng gói trả phí.")
+	case errors.Is(err, domain.ErrBYOKProviderUnavailable):
+		response.Error(w, r, http.StatusServiceUnavailable, "AVATAR_PROVIDER_UNAVAILABLE", "Chưa kiểm tra được gói của workspace. Hãy thử lại sau.")
+	case errors.Is(err, domain.ErrAvatarConnectionUnavailable):
+		response.Error(w, r, http.StatusConflict, "AVATAR_CONNECTION_UNAVAILABLE", "Kết nối avatar riêng không còn dùng được. Hãy thêm lại khóa hoặc chọn avatar khác.")
 	case errors.Is(err, domain.ErrAIRuntimeAvatarNotFound):
 		response.Error(w, r, http.StatusNotFound, "AI_RUNTIME_AVATAR_NOT_FOUND", "AI runtime avatar was not found")
 	case errors.Is(err, domain.ErrAIRuntimeIdempotency):
@@ -588,6 +602,11 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		status := runtimeErr.StatusCode
 		if status < 400 || status > 599 {
 			status = http.StatusBadGateway
+		}
+		if code := usecase.AvatarErrorCode(runtimeErr.Detail); code != "" {
+			// Stable BYOK avatar code from the Runtime (the Web shows a fixed Vietnamese message per code).
+			response.Error(w, r, status, code, "Avatar provider rejected the request")
+			return
 		}
 		response.Error(w, r, status, "AI_RUNTIME_UPSTREAM_ERROR", runtimeErr.Detail)
 	case errors.Is(err, domain.ErrAIRuntimeUnavailable):

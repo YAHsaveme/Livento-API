@@ -113,11 +113,11 @@ Credentials alone do not enable checkout. Both enable flags default to false. Th
 MOMO_ENABLED=false
 PAYOS_ENABLED=false
 PAYMENT_DEFAULT_PROVIDER=
-PAYMENT_PROVIDER_PUBLIC_CONFIG={}
+PAYMENT_PROVIDER_PUBLIC_CONFIG=
 ```
 
 > **Upgrade / rollout warning:** before deploying this build, retain the credentials and any endpoint overrides needed by issued or pending orders. PayOS retains the merchant API endpoint default https://api-merchant.payos.vn at startup and Compose for zero-new-env S1 upgrades. Explicit nonempty endpoint overrides remain authoritative. MoMo still requires an explicit endpoint. PAYOS_ENABLED=false disables new checkout only; retained PayOS credentials continue to support issued-link callbacks and reconciliation. Verify endpoint + retained credentials first, then deploy, then confirm the capability endpoint and reconciliation health before accepting new payments.
-`PAYMENT_PROVIDER_PUBLIC_CONFIG` is a JSON object keyed by registered provider ID. Each entry supplies `display_label` and `checkout_host_suffixes`. When absent or whitespace-only, existing PAYOS_ENABLED=true installations inherit label PayOS, checkout suffix payos.vn and default provider payos (unless another default is explicit). Provider credentials are still required. This suffix describes checkout URLs, not the API endpoint. Explicit JSON, including {}, is authoritative and receives no fallback; malformed JSON stops startup. MoMo has no fallback. For explicit metadata, replace every placeholder with operator-approved public values:
+`PAYMENT_PROVIDER_PUBLIC_CONFIG` is a JSON object keyed by registered provider ID. Each entry supplies `display_label` and `checkout_host_suffixes`. When absent or whitespace-only, existing PAYOS_ENABLED=true installations inherit label PayOS, checkout suffix payos.vn and default provider payos (unless another default is explicit). Provider credentials are still required. This suffix describes checkout URLs, not the API endpoint. Public metadata is optional for existing S1 PayOS installations. Explicit `{}` deliberately disables capability metadata and blocks new checkout; it is not a ready-to-sell PayOS configuration. Explicit JSON is authoritative and receives no fallback; malformed JSON stops startup. MoMo has no fallback. For explicit metadata, replace every placeholder with operator-approved public values:
 
 ```json
 {"<registered-provider-id>":{"display_label":"<approved-public-label>","checkout_host_suffixes":["<approved-checkout-host-suffix>"]}}
@@ -125,12 +125,12 @@ PAYMENT_PROVIDER_PUBLIC_CONFIG={}
 
 Suffixes are DNS hostnames only, without a scheme, path, port, wildcard or credentials; their final label must contain an ASCII letter. A suffix trusts that exact host and its subdomains. Obtain the narrowest approved suffixes for the merchant environment from the provider. They are public trust metadata, never secrets.
 
-Checkout fails closed: a provider must have usable credentials, its explicit enable flag, a nonempty public label and valid host suffix metadata. Invalid public JSON/configuration prevents startup; invalid suffixes are discarded and cannot authorize checkout. `checkout_enabled` reports whether any provider is checkout-available. Set `PAYMENT_DEFAULT_PROVIDER` explicitly to a registered, checkout-available provider ID only when a default is wanted. An empty, unknown or unavailable default produces `default_provider: null`; there is no automatic fallback default. Checkout requests still require an explicit provider string.
+Checkout fails closed: a provider must have usable credentials, its explicit enable flag, a nonempty public label and valid host suffix metadata. Invalid public JSON/configuration prevents startup; invalid suffixes are discarded and cannot authorize checkout. `checkout_enabled` reports whether any provider is checkout-available. Set `PAYMENT_DEFAULT_PROVIDER` explicitly to a registered, checkout-available provider ID only when a default is wanted. With explicit metadata, an empty, unknown or unavailable default produces `default_provider: null`; there is no automatic fallback default. The blank-metadata S1 PayOS path selects payos when no default is specified. Checkout requests still require an explicit provider string.
 
 Operator sequence before any real payment:
 
 1. Configure the selected provider's merchant credentials and API endpoint, and register its callback above.
-2. Set `PAYMENT_PROVIDER_PUBLIC_CONFIG` with approved public metadata for that provider ID.
+2. For existing S1 PayOS, leave `PAYMENT_PROVIDER_PUBLIC_CONFIG` blank or omitted to use the safe PayOS-only defaults. For MoMo or another approved provider, set explicit operator-approved public metadata for that provider ID. When using explicit JSON with PayOS too, include its approved metadata because no fallback is added.
 3. Set `MOMO_ENABLED=true` and/or `PAYOS_ENABLED=true` only for the provider(s) approved for new checkout.
 4. Optionally set `PAYMENT_DEFAULT_PROVIDER` to one available provider ID; otherwise leave it empty.
 5. Apply the configuration and restart customer-service through the normal controlled process. Fetch `GET /api/v1/customer/payments/capabilities`; verify `data.version` is 1, `checkout_enabled`, each intended provider's `checkout_available`, label and suffixes, and the expected default (or null). Complete sandbox success/failure acceptance before a real payment.

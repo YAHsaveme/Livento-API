@@ -1,12 +1,79 @@
 package main
 
 import (
+	"bufio"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/cmd/customer-service/internal/payment"
 	"github.com/livento/livento/cmd/customer-service/internal/usecase"
 )
+
+func TestSampleEnvTemplatesSupportLegacyPayOS(t *testing.T) {
+	for _, name := range []string{".env.example", "deployments/free-preview/.env.example"} {
+		t.Run(name, func(t *testing.T) {
+			file, err := os.Open(filepath.Join("..", "..", filepath.FromSlash(name)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			values := map[string]string{}
+			scanner := bufio.NewScanner(file)
+			for scanner.Scan() {
+				line := strings.TrimSpace(scanner.Text())
+				if line == "" || strings.HasPrefix(line, "#") {
+					continue
+				}
+				key, value, ok := strings.Cut(line, "=")
+				if ok {
+					values[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(value), "\"'")
+				}
+			}
+			if err := scanner.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if values["PAYOS_ENABLED"] != "false" || values["MOMO_ENABLED"] != "false" {
+				t.Fatal("sample checkout flags must remain explicitly disabled")
+			}
+			provider := payment.NewPayOS(payment.PayOSConfig{
+				Endpoint: "https://api-merchant.payos.vn", ClientID: "test-client",
+				APIKey: "test-key", ChecksumKey: "test-checksum",
+			})
+			for _, enabled := range []string{"false", "true"} {
+				values["PAYOS_ENABLED"] = enabled
+				for _, explicitEmpty := range []bool{false, true} {
+					input := make(map[string]string, len(values))
+					for key, value := range values {
+						input[key] = value
+					}
+					if explicitEmpty {
+						input["PAYMENT_PROVIDER_PUBLIC_CONFIG"] = "{}"
+					}
+					cfg, err := loadPaymentCapabilityConfig(envGetter(input))
+					if err != nil {
+						t.Fatal(err)
+					}
+					caps := usecase.NewCustomerUsecase(nil, nil, map[string]domain.PaymentProvider{"payos": provider}, nil, cfg).PaymentCapabilities()
+					want := enabled == "true" && !explicitEmpty
+					if caps.CheckoutEnabled != want || caps.Providers[0].CheckoutAvailable != want || cfg.CheckoutProviders[domain.PaymentProviderMoMo] {
+						t.Fatalf("enabled=%s explicitEmpty=%v: %+v", enabled, explicitEmpty, caps)
+					}
+					if want {
+						meta := cfg.ProviderPublicConfig[domain.PaymentProviderPayOS]
+						if caps.DefaultProvider == nil || *caps.DefaultProvider != "payos" || meta.DisplayLabel != "PayOS" || len(meta.CheckoutHostSuffixes) != 1 || meta.CheckoutHostSuffixes[0] != "payos.vn" || len(cfg.ProviderPublicConfig) != 1 {
+							t.Fatalf("unsafe sample defaults: %+v", cfg)
+						}
+					} else if caps.DefaultProvider != nil {
+						t.Fatalf("disabled checkout advertises default: %+v", caps)
+					}
+				}
+			}
+		})
+	}
+}
 
 func envGetter(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }

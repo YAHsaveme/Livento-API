@@ -2,12 +2,14 @@ package httpdelivery
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/cmd/customer-service/internal/usecase"
 	"github.com/livento/livento/pkg/config"
 )
@@ -88,5 +90,25 @@ func TestPaymentCapabilitiesEndpointIsPublicAndNoStore(t *testing.T) {
 	}
 	if !body.Success || body.Data.Version != 1 || body.Data.Providers == nil {
 		t.Fatalf("unexpected envelope: %+v", body)
+	}
+}
+
+func TestPlanChangedReturnsReadableConflict(t *testing.T) {
+	h := NewHandler(nil, config.JWTConfig{}, "")
+	for _, err := range []error{domain.ErrPlanChanged, fmt.Errorf("checkout: %w", domain.ErrPlanChanged)} {
+		recorder := httptest.NewRecorder()
+		h.handleError(recorder, httptest.NewRequest(http.MethodPost, "/", nil), err)
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if recorder.Code != http.StatusConflict || body.Error.Code != "PLAN_CHANGED" || body.Error.Message != "Thông tin gói vừa thay đổi. Vui lòng tải lại gói và thử thanh toán." {
+			t.Fatalf("unexpected conflict: %d %s", recorder.Code, recorder.Body.String())
+		}
 	}
 }

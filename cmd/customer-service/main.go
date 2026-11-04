@@ -92,7 +92,7 @@ func main() {
 	// PayOS is always constructed from its credentials: webhooks and reconciliation for links that
 	// are already issued keep working. PAYOS_ENABLED only controls NEW checkouts.
 	payosProvider := payment.NewPayOS(payment.PayOSConfig{
-		Endpoint:    config.GetEnv("PAYOS_ENDPOINT", ""),
+		Endpoint:    config.GetEnv("PAYOS_ENDPOINT", "https://api-merchant.payos.vn"),
 		ClientID:    config.GetEnv("PAYOS_CLIENT_ID", ""),
 		APIKey:      config.GetEnv("PAYOS_API_KEY", ""),
 		ChecksumKey: config.GetEnv("PAYOS_CHECKSUM_KEY", ""),

@@ -99,6 +99,19 @@ paths:
                 provider: { type: string, minLength: 1 }
       responses:
         '201': { description: Trusted provider checkout URL }
+        '409':
+          description: 'PLAN_CHANGED: Thông tin gói vừa thay đổi. Vui lòng tải lại gói và thử thanh toán. No order is created for an unstable plan; refresh the catalog before retrying.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, enum: [false] }
+                  error:
+                    type: object
+                    properties:
+                      code: { type: string, enum: [PLAN_CHANGED] }
+                      message: { type: string }
         '403': { description: User is not a tenant member }
         '503': { description: Payment provider is not configured }
   /api/v1/workspaces/{tenantID}/billing/data-export:

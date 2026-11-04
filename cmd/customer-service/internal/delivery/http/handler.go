@@ -267,6 +267,8 @@ func (h *Handler) PayOSWebhook(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, domain.ErrPlanChanged):
+		response.Error(w, r, http.StatusConflict, "PLAN_CHANGED", "Thông tin gói vừa thay đổi. Vui lòng tải lại gói và thử thanh toán.")
 	case errors.Is(err, domain.ErrFeedbackConflict):
 		response.Error(w, r, 409, "IDEMPOTENCY_CONFLICT", "Khóa retry đã dùng cho góp ý khác")
 	case errors.Is(err, domain.ErrFeedbackRate):

@@ -76,3 +76,16 @@ func TestTrustedCheckoutURLUsesHTTPSAndHostBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyPayOSCheckoutDomainBoundaries(t *testing.T) {
+	for _, raw := range []string{"https://pay.payos.vn/web/order", "https://payos.vn/order"} {
+		if !trustedCheckoutURL(raw, []string{"payos.vn"}) {
+			t.Fatalf("legacy PayOS checkout rejected: %s", raw)
+		}
+	}
+	for _, raw := range []string{"https://evilpayos.vn/order", "https://payos.vn.evil.example/order", "http://pay.payos.vn/order", "https://pay.payos.vn@evil.example/order"} {
+		if trustedCheckoutURL(raw, []string{"payos.vn"}) {
+			t.Fatalf("untrusted checkout accepted: %s", raw)
+		}
+	}
+}

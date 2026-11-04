@@ -31,6 +31,16 @@ func loadPaymentCapabilityConfig(getenv func(string) string) (usecase.Config, er
 	}
 	raw := strings.TrimSpace(getenv("PAYMENT_PROVIDER_PUBLIC_CONFIG"))
 	if raw == "" {
+		// Legacy S1 has no public metadata env. Trust only PayOS' checkout domain.
+		// Provider.Enabled still requires credentials; this flag only permits new checkout.
+		if result.CheckoutProviders[domain.PaymentProviderPayOS] {
+			result.ProviderPublicConfig[domain.PaymentProviderPayOS] = domain.PaymentProviderPublicConfig{
+				DisplayLabel: "PayOS", CheckoutHostSuffixes: []string{"payos.vn"},
+			}
+			if result.DefaultCheckoutProvider == "" {
+				result.DefaultCheckoutProvider = domain.PaymentProviderPayOS
+			}
+		}
 		return result, nil
 	}
 

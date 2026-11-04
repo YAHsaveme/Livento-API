@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestPaymentOperationalConfigurationHasNoDefaults(t *testing.T) {
+func TestPaymentOperationalConfigurationPreservesPayOSLegacyDefault(t *testing.T) {
 	source, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
@@ -17,7 +17,6 @@ func TestPaymentOperationalConfigurationHasNoDefaults(t *testing.T) {
 		`config.GetEnv("MOMO_PARTNER_NAME", "LIVENTO")`,
 		`config.GetEnv("MOMO_STORE_ID", "LIVENTO")`,
 		`config.GetEnv("MOMO_REQUEST_TYPE", "captureWallet")`,
-		`config.GetEnv("PAYOS_ENDPOINT", "https://`,
 	}
 	for _, literal := range forbidden {
 		if strings.Contains(text, literal) {
@@ -29,11 +28,21 @@ func TestPaymentOperationalConfigurationHasNoDefaults(t *testing.T) {
 		`config.GetEnv("MOMO_PARTNER_NAME", "")`,
 		`config.GetEnv("MOMO_STORE_ID", "")`,
 		`config.GetEnv("MOMO_REQUEST_TYPE", "")`,
-		`config.GetEnv("PAYOS_ENDPOINT", "")`,
+		`config.GetEnv("PAYOS_ENDPOINT", "https://api-merchant.payos.vn")`,
 	}
 	for _, literal := range required {
 		if !strings.Contains(text, literal) {
 			t.Errorf("missing explicit empty default: %s", literal)
 		}
+	}
+}
+
+func TestComposePreservesPayOSLegacyEndpoint(t *testing.T) {
+	source, err := os.ReadFile("../../docker-compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), "PAYOS_ENDPOINT: ${PAYOS_ENDPOINT:-https://api-merchant.payos.vn}") {
+		t.Fatal("missing zero-env PayOS endpoint fallback")
 	}
 }

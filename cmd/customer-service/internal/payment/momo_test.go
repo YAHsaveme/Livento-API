@@ -47,3 +47,18 @@ func TestMoMoDisabledWithoutCredentials(t *testing.T) {
 		t.Fatal("provider unexpectedly enabled")
 	}
 }
+
+func TestMoMoCheckoutNeedsExplicitRequestTypeButCallbacksStayVerifiable(t *testing.T) {
+	base := MoMoConfig{
+		Endpoint:    "https://test-payment.momo.vn/v2/gateway/api/create",
+		PartnerCode: "partner", AccessKey: "access", SecretKey: "secret",
+		PartnerName: "LIVENTO", StoreID: "LIVENTO",
+	}
+	if NewMoMo(base).Enabled() {
+		t.Fatal("checkout must stay disabled until request type is explicitly configured")
+	}
+	base.RequestType = "captureWallet"
+	if !NewMoMo(base).Enabled() {
+		t.Fatal("complete explicit MoMo checkout configuration must be enabled")
+	}
+}

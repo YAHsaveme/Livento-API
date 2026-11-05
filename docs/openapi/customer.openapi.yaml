@@ -1,8 +1,19 @@
 openapi: 3.0.3
 info:
   title: LIVENTO Customer Support, Pricing and Billing API
-  version: 1.1.0
+  version: 1.2.0
 paths:
+  /api/v1/customer/payments/capabilities:
+    get:
+      summary: Read server-owned payment checkout capabilities
+      security: []
+      responses:
+        '200':
+          description: Current payment capabilities
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentCapabilitiesEnvelope'
   /internal/v1/admin/support-cases/{caseID}/commands:
     $ref: './customer-support.openapi.yaml#/paths/~1internal~1v1~1admin~1support-cases~1{caseID}~1commands'
   /internal/v1/admin/workspaces/{tenantID}/business-profile:
@@ -71,7 +82,7 @@ paths:
   /api/v1/workspaces/{tenantID}/billing/checkout:
     post:
       security: [{ bearerAuth: [] }]
-      summary: Create an idempotent MoMo or PayOS checkout using the current promotional amount. The Live Credit a plan delivers is frozen on the order at this point.
+      summary: Create an idempotent checkout using the current promotional amount. The Live Credit a plan delivers is frozen on the order at this point.
       parameters:
         - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
@@ -85,9 +96,22 @@ paths:
               required: [plan_code, provider]
               properties:
                 plan_code: { type: string, pattern: '^[a-z][a-z0-9_-]{1,49}$' }
-                provider: { type: string, enum: [momo, payos] }
+                provider: { type: string, minLength: 1 }
       responses:
         '201': { description: Trusted provider checkout URL }
+        '409':
+          description: 'PLAN_CHANGED: Thông tin gói vừa thay đổi. Vui lòng tải lại gói và thử thanh toán. No order is created for an unstable plan; refresh the catalog before retrying.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, enum: [false] }
+                  error:
+                    type: object
+                    properties:
+                      code: { type: string, enum: [PLAN_CHANGED] }
+                      message: { type: string }
         '403': { description: User is not a tenant member }
         '503': { description: Payment provider is not configured }
   /api/v1/workspaces/{tenantID}/billing/data-export:
@@ -227,6 +251,36 @@ components:
       properties:
         success: { type: boolean }
         data: {}
+    PaymentCapabilitiesEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/APIEnvelope'
+        - type: object
+          required: [data]
+          properties:
+            data: { $ref: '#/components/schemas/PaymentCapabilities' }
+    PaymentCapabilities:
+      type: object
+      required: [version, observed_at, checkout_enabled, default_provider, providers]
+      properties:
+        version: { type: integer, enum: [1] }
+        observed_at: { type: string, format: date-time }
+        checkout_enabled: { type: boolean }
+        default_provider: { type: string, nullable: true }
+        providers:
+          type: array
+          items: { $ref: '#/components/schemas/PaymentProviderCapability' }
+    PaymentProviderCapability:
+      type: object
+      required: [id, display_label, enabled, checkout_available, checkout_host_suffixes]
+      properties:
+        id: { type: string }
+        display_label: { type: string }
+        enabled: { type: boolean }
+        checkout_available: { type: boolean }
+        unavailable_reason: { type: string }
+        checkout_host_suffixes:
+          type: array
+          items: { type: string }
     PlanListEnvelope:
       allOf:
         - $ref: '#/components/schemas/APIEnvelope'

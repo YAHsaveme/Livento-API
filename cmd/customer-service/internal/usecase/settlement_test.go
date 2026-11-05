@@ -177,18 +177,30 @@ func checkoutPlan(m *int) *domain.ServicePlan {
 	return &domain.ServicePlan{ID: uuid.NewString(), Code: "month", Name: "Month", AmountVND: 100_000, CheckoutEnabled: true, CatalogVersion: 3, LiveCreditMinutes: m}
 }
 
+func checkoutAs(t *testing.T, u *CustomerUsecase, tenantID, userID, provider string) error {
+	t.Helper()
+	_, err := u.CreateCheckout(context.Background(), tenantID, userID, "idem-key-12345", CheckoutInput{PlanCode: "month", Provider: provider})
+	return err
+}
+
 func checkout(t *testing.T, u *CustomerUsecase, provider string) error {
 	t.Helper()
-	_, err := u.CreateCheckout(context.Background(), uuid.NewString(), uuid.NewString(), "idem-key-12345", CheckoutInput{PlanCode: "month", Provider: provider})
-	return err
+	return checkoutAs(t, u, uuid.NewString(), uuid.NewString(), provider)
+}
+
+func checkoutConfig(provider string) Config {
+	return Config{
+		CheckoutProviders: map[string]bool{provider: true},
+		ProviderPublicConfig: map[string]domain.PaymentProviderPublicConfig{
+			provider: {DisplayLabel: provider, CheckoutHostSuffixes: []string{"pay.example"}},
+		},
+	}
 }
 
 func TestCheckoutFreezesTheCreditAndUsesAnIntegerCodeForPayOS(t *testing.T) {
 	repo := &fakeRepo{plan: checkoutPlan(minutes(60))}
 	payos := &fakeProvider{enabled: true}
-	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderPayOS: payos}, Config{
-		CheckoutProviders: map[string]bool{domain.PaymentProviderPayOS: true},
-	})
+	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderPayOS: payos}, checkoutConfig(domain.PaymentProviderPayOS))
 	if err := checkout(t, u, "payos"); err != nil {
 		t.Fatal(err)
 	}
@@ -207,8 +219,8 @@ func TestCheckoutFreezesTheCreditAndUsesAnIntegerCodeForPayOS(t *testing.T) {
 func TestCheckoutOfAPlanWithoutCreditFreezesNothingAndMoMoKeepsItsOpaqueId(t *testing.T) {
 	repo := &fakeRepo{plan: checkoutPlan(nil)}
 	momo := &momoLike{enabled: true}
-	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderMoMo: momo}, Config{})
-	if err := checkout(t, u, ""); err != nil {
+	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderMoMo: momo}, checkoutConfig(domain.PaymentProviderMoMo))
+	if err := checkout(t, u, domain.PaymentProviderMoMo); err != nil {
 		t.Fatal(err)
 	}
 	if repo.created.CreditGrantMS != 0 || repo.created.GrantKey != "" || repo.payosCodeCalls != 0 || len(repo.created.ProviderOrderID) < 10 {
@@ -221,8 +233,8 @@ func TestCheckoutOfAPlanWithoutCreditFreezesNothingAndMoMoKeepsItsOpaqueId(t *te
 func TestCheckoutRereadsThePlanOnceWhenItChangedBeforeTheInsert(t *testing.T) {
 	repo := &fakeRepo{plan: checkoutPlan(minutes(60)), createErrs: []error{domain.ErrPlanChanged}}
 	momo := &momoLike{enabled: true}
-	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderMoMo: momo}, Config{})
-	if err := checkout(t, u, ""); err != nil {
+	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderMoMo: momo}, checkoutConfig(domain.PaymentProviderMoMo))
+	if err := checkout(t, u, domain.PaymentProviderMoMo); err != nil {
 		t.Fatal(err)
 	}
 	if repo.planReads != 2 || repo.created == nil || repo.created.PlanCatalogVersion != 3 || repo.created.CreditGrantMS != 3_600_000 {
@@ -230,8 +242,8 @@ func TestCheckoutRereadsThePlanOnceWhenItChangedBeforeTheInsert(t *testing.T) {
 	}
 
 	again := &fakeRepo{plan: checkoutPlan(nil), createErrs: []error{domain.ErrPlanChanged, domain.ErrPlanChanged}}
-	u = newTestUsecase(again, map[string]domain.PaymentProvider{domain.PaymentProviderMoMo: momo}, Config{})
-	if err := checkout(t, u, ""); !errors.Is(err, domain.ErrPlanChanged) || again.planReads != 2 || again.created != nil {
+	u = newTestUsecase(again, map[string]domain.PaymentProvider{domain.PaymentProviderMoMo: momo}, checkoutConfig(domain.PaymentProviderMoMo))
+	if err := checkout(t, u, domain.PaymentProviderMoMo); !errors.Is(err, domain.ErrPlanChanged) || again.planReads != 2 || again.created != nil {
 		t.Fatalf("only one retry: err=%v reads=%d created=%+v", err, again.planReads, again.created)
 	}
 }
@@ -394,13 +406,14 @@ func TestWorkerExpiresOrdersEvenWithoutACreditClient(t *testing.T) {
 }
 
 func TestReplayOfAnExpiredOrderDoesNotReturnItsDeadLink(t *testing.T) {
-	repo := &fakeRepo{plan: checkoutPlan(nil), existing: &domain.PaymentOrder{ID: uuid.NewString(), Status: domain.PaymentExpired, CheckoutURL: "https://pay.example/old"}}
-	u := newTestUsecase(repo, map[string]domain.PaymentProvider{"payos": &fakeProvider{enabled: true}}, Config{})
-	if err := checkout(t, u, "payos"); !errors.Is(err, domain.ErrInvalidInput) {
+	tenantID, userID := uuid.NewString(), uuid.NewString()
+	repo := &fakeRepo{plan: checkoutPlan(nil), existing: &domain.PaymentOrder{ID: uuid.NewString(), TenantID: tenantID, UserID: userID, Provider: domain.PaymentProviderPayOS, Status: domain.PaymentExpired, CheckoutURL: "https://pay.example/old"}}
+	u := newTestUsecase(repo, map[string]domain.PaymentProvider{domain.PaymentProviderPayOS: &fakeProvider{enabled: true}}, Config{})
+	if err := checkoutAs(t, u, tenantID, userID, domain.PaymentProviderPayOS); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("an expired order is not replayed: %v", err)
 	}
 	repo.existing.Status = domain.PaymentPending
-	if err := checkout(t, u, "payos"); err != nil {
+	if err := checkoutAs(t, u, tenantID, userID, domain.PaymentProviderPayOS); err != nil {
 		t.Fatalf("a pending order replays its live link: %v", err)
 	}
 }

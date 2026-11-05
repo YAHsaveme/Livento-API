@@ -2,6 +2,29 @@ package domain
 
 import "time"
 
+// PaymentProviderPublicConfig contains only customer-visible checkout metadata.
+type PaymentProviderPublicConfig struct {
+	DisplayLabel         string   `json:"display_label"`
+	CheckoutHostSuffixes []string `json:"checkout_host_suffixes"`
+}
+
+type PaymentProviderCapability struct {
+	ID                   string   `json:"id"`
+	DisplayLabel         string   `json:"display_label"`
+	Enabled              bool     `json:"enabled"`
+	CheckoutAvailable    bool     `json:"checkout_available"`
+	UnavailableReason    string   `json:"unavailable_reason,omitempty"`
+	CheckoutHostSuffixes []string `json:"checkout_host_suffixes"`
+}
+
+type PaymentCapabilities struct {
+	Version         int                         `json:"version"`
+	ObservedAt      time.Time                   `json:"observed_at"`
+	CheckoutEnabled bool                        `json:"checkout_enabled"`
+	DefaultProvider *string                     `json:"default_provider"`
+	Providers       []PaymentProviderCapability `json:"providers"`
+}
+
 const (
 	PaymentProviderMoMo  = "momo"
 	PaymentProviderPayOS = "payos"

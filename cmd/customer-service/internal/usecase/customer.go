@@ -32,7 +32,9 @@ type Config struct {
 	// CheckoutProviders lists the providers that may create NEW checkouts. A provider missing here
 	// is still verified and settled for links it already issued: switching a provider off must
 	// never strand a customer who already paid.
-	CheckoutProviders map[string]bool
+	CheckoutProviders       map[string]bool
+	DefaultCheckoutProvider string
+	ProviderPublicConfig    map[string]domain.PaymentProviderPublicConfig
 
 	GrantMaxAttempts  int           // attempts before a grant is parked as failed (default 8)
 	GrantRetryBase    time.Duration // first retry delay, doubled per attempt (default 30s)
@@ -280,15 +282,8 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	if _, err := uuid.Parse(tenantID); err != nil {
 		return nil, domain.ErrInvalidInput
 	}
-	if _, err := uuid.Parse(userID); err != nil || !idempotencyPattern.MatchString(idempotencyKey) || !planCodePattern.MatchString(input.PlanCode) {
+	if _, err := uuid.Parse(userID); err != nil || !idempotencyPattern.MatchString(idempotencyKey) || !planCodePattern.MatchString(input.PlanCode) || input.Provider == "" {
 		return nil, domain.ErrInvalidInput
-	}
-	if input.Provider == "" {
-		input.Provider = domain.PaymentProviderMoMo
-	}
-	provider, ok := u.providers[input.Provider]
-	if !ok || provider == nil || !provider.Enabled() || !u.checkoutAllowed(input.Provider) {
-		return nil, domain.ErrProviderDisabled
 	}
 	allowed, err := u.repository.CheckTenantMembership(ctx, tenantID, userID)
 	if err != nil {
@@ -299,6 +294,12 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	}
 	existing, err := u.repository.GetPaymentOrderByIdempotency(ctx, tenantID, idempotencyKey)
 	if err == nil {
+		if existing.TenantID != tenantID || existing.UserID != userID {
+			return nil, domain.ErrForbidden
+		}
+		if existing.Provider != input.Provider {
+			return nil, domain.ErrInvalidInput
+		}
 		// A failed, expired or cancelled order has no usable link: the client starts over with a new key.
 		if existing.Status == domain.PaymentFailed || existing.Status == domain.PaymentExpired ||
 			existing.Status == domain.PaymentCancelled || existing.CheckoutURL == "" {
@@ -308,6 +309,10 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	}
 	if !errors.Is(err, domain.ErrNotFound) {
 		return nil, err
+	}
+	provider, ok := u.providers[input.Provider]
+	if !ok || !u.providerCapability(input.Provider, provider).CheckoutAvailable {
+		return nil, domain.ErrProviderDisabled
 	}
 	plan, order, err := u.createPaymentOrder(ctx, tenantID, userID, idempotencyKey, input)
 	if errors.Is(err, domain.ErrPlanChanged) {
@@ -336,6 +341,10 @@ func (u *CustomerUsecase) CreateCheckout(ctx context.Context, tenantID, userID, 
 	if err != nil {
 		_ = u.repository.SetPaymentFailed(ctx, order.ID)
 		return nil, err
+	}
+	if !trustedCheckoutURL(link.URL, NormalizeProviderPublicConfig(u.config.ProviderPublicConfig[input.Provider]).CheckoutHostSuffixes) {
+		_ = u.repository.SetPaymentFailed(ctx, order.ID)
+		return nil, domain.ErrProviderDisabled
 	}
 	order.CheckoutURL = link.URL
 	if err := u.repository.SetPaymentCheckout(ctx, order.ID, link.URL, link.PaymentLinkID); err != nil {
@@ -389,9 +398,6 @@ func samePaymentLink(saved, webhook, lookup string) bool {
 }
 
 func (u *CustomerUsecase) checkoutAllowed(provider string) bool {
-	if u.config.CheckoutProviders == nil {
-		return true
-	}
 	return u.config.CheckoutProviders[provider]
 }
 

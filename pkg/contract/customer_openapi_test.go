@@ -24,6 +24,7 @@ func TestCustomerOpenAPIIncludesPricingCatalogAndEntitlements(t *testing.T) {
 		t.Fatal("paths are missing")
 	}
 	for _, requiredPath := range []string{
+		"/api/v1/customer/payments/capabilities",
 		"/api/v1/customer/plans",
 		"/api/v1/customer/plans/catalog",
 		"/api/v1/customer/topups",
@@ -37,6 +38,9 @@ func TestCustomerOpenAPIIncludesPricingCatalogAndEntitlements(t *testing.T) {
 		}
 	}
 	for _, ref := range []string{
+		"#/components/schemas/PaymentCapabilitiesEnvelope",
+		"#/components/schemas/PaymentCapabilities",
+		"#/components/schemas/PaymentProviderCapability",
 		"#/components/schemas/ServicePlan",
 		"#/components/schemas/PlanCatalog",
 		"#/components/schemas/EntitlementDefinition",

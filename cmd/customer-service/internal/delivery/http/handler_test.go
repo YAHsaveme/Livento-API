@@ -1,12 +1,16 @@
 package httpdelivery
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/livento/livento/cmd/customer-service/internal/domain"
+	"github.com/livento/livento/cmd/customer-service/internal/usecase"
 	"github.com/livento/livento/pkg/config"
 )
 
@@ -56,5 +60,55 @@ func TestDecodeJSONRejectsOversizedBody(t *testing.T) {
 	var destination map[string]string
 	if err := decodeJSON(recorder, request, &destination); err == nil {
 		t.Fatal("oversized request body must be rejected")
+	}
+}
+
+func TestPaymentCapabilitiesEndpointIsPublicAndNoStore(t *testing.T) {
+	customerUsecase := usecase.NewCustomerUsecase(nil, nil, nil, nil, usecase.Config{})
+	handler := NewHandler(customerUsecase, config.JWTConfig{}, "expected-secret")
+	router := chi.NewRouter()
+	handler.RegisterRoutes(router)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/customer/payments/capabilities", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	var body struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Version   int   `json:"version"`
+			Providers []any `json:"providers"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Success || body.Data.Version != 1 || body.Data.Providers == nil {
+		t.Fatalf("unexpected envelope: %+v", body)
+	}
+}
+
+func TestPlanChangedReturnsReadableConflict(t *testing.T) {
+	h := NewHandler(nil, config.JWTConfig{}, "")
+	for _, err := range []error{domain.ErrPlanChanged, fmt.Errorf("checkout: %w", domain.ErrPlanChanged)} {
+		recorder := httptest.NewRecorder()
+		h.handleError(recorder, httptest.NewRequest(http.MethodPost, "/", nil), err)
+		var body struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if recorder.Code != http.StatusConflict || body.Error.Code != "PLAN_CHANGED" || body.Error.Message != "Thông tin gói vừa thay đổi. Vui lòng tải lại gói và thử thanh toán." {
+			t.Fatalf("unexpected conflict: %d %s", recorder.Code, recorder.Body.String())
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -204,6 +205,46 @@ func (c *HTTPLiveCreditClient) IssueLease(ctx context.Context, req LiveCreditLea
 			GrantedMS: l.GrantedMS, GrantedUntil: l.GrantedUntil.UTC(), Final: l.Final}, nil
 	}
 	return LiveCreditLeaseDecision{}, fmt.Errorf("%w: invalid lease decision", domain.ErrLiveCreditUnavailable)
+}
+
+// CanPrepare asks usage-service's go-live check (the same availability maths as lease issuance) whether the workspace
+// has enough live minutes. It fails closed: an unreadable answer is "unavailable", never "eligible".
+func (c *HTTPLiveCreditClient) CanPrepare(ctx context.Context, tenantID string) error {
+	if c == nil || c.baseURL == "" || c.secret == "" {
+		return fmt.Errorf("%w: live credit client is not configured", domain.ErrLiveCreditUnavailable)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/internal/v1/live-credits/tenants/"+url.PathEscape(tenantID)+"/go-live-check", nil)
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrLiveCreditUnavailable, err)
+	}
+	httpReq.Header.Set("X-Livento-Internal-Secret", c.secret)
+	resp, err := c.client.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrLiveCreditUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	var envelope struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Eligible *bool `json:"eligible"`
+		} `json:"data"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &envelope) != nil || !envelope.Success || envelope.Data.Eligible == nil {
+		return fmt.Errorf("%w: usage-service go-live check unavailable (%d)", domain.ErrLiveCreditUnavailable, resp.StatusCode)
+	}
+	if !*envelope.Data.Eligible {
+		return domain.ErrEntitlementExhausted
+	}
+	return nil
+}
+
+// CanPrepare makes the lease loop the PrepareCreditGate of the control usecase.
+func (l *LiveCreditLeaseLoop) CanPrepare(ctx context.Context, tenantID string) error {
+	if g, ok := l.usage.(PrepareCreditGate); ok {
+		return g.CanPrepare(ctx, tenantID)
+	}
+	return fmt.Errorf("%w: live credit client cannot check the balance", domain.ErrLiveCreditUnavailable)
 }
 
 // LiveCreditLeaseLoop is the lease loop observer and the start gate.

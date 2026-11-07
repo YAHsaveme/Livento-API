@@ -65,6 +65,23 @@ type AIRuntimeControlOptions struct {
 	// AvatarCredentials (LIVENTO_BYOK_AVATAR_ENABLED) seals a workspace's own avatar-provider key for the Runtime. Nil (the
 	// default) means BYOK avatars cannot start and no credential field is ever sent.
 	AvatarCredentials AvatarCredentialSealer
+	// PrepareGate (LIVE_CREDIT_ENFORCEMENT) checks the workspace has live minutes before a provider session is
+	// started at prepare time. Nil (default) leaves prepare untouched. Nothing is charged.
+	PrepareGate PrepareCreditGate
+	// MaxUnbroadcastPrepares caps, per workspace and UTC day, the prepares that started a provider session but never
+	// went live. 0 disables the cap.
+	MaxUnbroadcastPrepares int
+}
+
+// PrepareCreditGate says whether a workspace can afford to go live (usage-service go-live check).
+type PrepareCreditGate interface {
+	CanPrepare(ctx context.Context, tenantID string) error
+}
+
+// UnbroadcastPrepareCounter is implemented by the Postgres repository: provider sessions started since `since` for
+// streams that never went live, leaving the stream being prepared out.
+type UnbroadcastPrepareCounter interface {
+	CountUnbroadcastPrepares(ctx context.Context, tenantID, excludeStreamSessionID string, since time.Time) (int, error)
 }
 
 type aiRuntimeControlUsecase struct {
@@ -83,6 +100,8 @@ type aiRuntimeControlUsecase struct {
 	requireLiveFacebook bool
 	leaseGate           StartLeaseGate
 	credentials         AvatarCredentialSealer
+	prepareGate         PrepareCreditGate
+	maxUnbroadcast      int
 }
 
 func NewAIRuntimeControlUsecase(
@@ -121,7 +140,28 @@ func NewAIRuntimeControlUsecase(
 		requireLiveFacebook: opts.RequireLiveForFacebookP0,
 		leaseGate:           opts.LeaseGate,
 		credentials:         opts.AvatarCredentials,
+		prepareGate:         opts.PrepareGate,
+		maxUnbroadcast:      opts.MaxUnbroadcastPrepares,
 	}
+}
+
+// checkPrepareAllowed runs before any provider (avatar) session is started: the daily cap of prepares that never
+// went live, then the live-minute balance. Both are off by default and charge nothing.
+func (u *aiRuntimeControlUsecase) checkPrepareAllowed(ctx context.Context, tenantID, streamSessionID string) error {
+	if counter, ok := u.sessions.(UnbroadcastPrepareCounter); ok && u.maxUnbroadcast > 0 {
+		now := u.clock().UTC()
+		n, err := counter.CountUnbroadcastPrepares(ctx, tenantID, streamSessionID, time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC))
+		if err != nil {
+			return err
+		}
+		if n >= u.maxUnbroadcast {
+			return domain.ErrPrepareLimit
+		}
+	}
+	if u.prepareGate != nil {
+		return u.prepareGate.CanPrepare(ctx, tenantID)
+	}
+	return nil
 }
 
 func (u *aiRuntimeControlUsecase) Health(ctx context.Context) (*domain.AIRuntimeHealth, error) {
@@ -325,6 +365,10 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			u.markStartFailed(ctx, tenantID, streamSessionID, verifyErr)
 			return nil, verifyErr
 		}
+	}
+	if err := u.checkPrepareAllowed(ctx, tenantID, streamSessionID); err != nil {
+		u.markStartFailed(ctx, tenantID, streamSessionID, err)
+		return nil, err
 	}
 	budgetRequestID := "ai-runtime-session:" + record.ID
 	// The claimed row owns the identity. Replays/legacy retries never read a

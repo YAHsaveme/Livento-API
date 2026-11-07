@@ -238,6 +238,13 @@ func (u *productUsecase) CreateClaim(ctx context.Context, tenantID, productID, a
 	if !claimTypes[claimType] {
 		return nil, invalid("claim_type is not supported")
 	}
+	product, err := u.repo.GetProduct(ctx, tenantID, productID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkClaimRules(*text, "", product.Claims); err != nil {
+		return nil, err
+	}
 	// A new claim is always a draft: the merchant approves it as a separate, explicit step.
 	return u.repo.CreateClaim(ctx, tenantID, productID, actorID, claimType, *text)
 }
@@ -278,9 +285,47 @@ func (u *productUsecase) UpdateClaim(ctx context.Context, tenantID, productID, c
 	if update.Status != nil && *update.Status == domain.ClaimStatusApproved && update.ExpectedText == nil {
 		return nil, invalid("expected_text is required to approve a claim")
 	}
+	if err := u.checkClaimUpdate(ctx, tenantID, productID, claimID, update); err != nil {
+		return nil, err
+	}
 	// Changing the wording means the approval no longer covers it: back to draft for a new review.
 	// The repository compares with the stored text and applies this only when the text really changed.
 	return u.repo.UpdateClaim(ctx, tenantID, productID, claimID, update)
+}
+
+// checkClaimUpdate runs the contradiction rules when an edit leaves the claim live (new wording, or back to
+// draft/approved). Archiving or rejecting a claim is how the owner resolves a conflict, so it is never refused.
+// ponytail: checked before the write, not under the row lock; two simultaneous saves of opposite claims can
+// both pass, and the Runtime planner still leaves such a pair out of the script.
+func (u *productUsecase) checkClaimUpdate(ctx context.Context, tenantID, productID, claimID string, update domain.ClaimInput) error {
+	if update.Text == nil && update.Status == nil {
+		return nil
+	}
+	product, err := u.repo.GetProduct(ctx, tenantID, productID)
+	if err != nil {
+		return err
+	}
+	var stored *domain.Claim
+	for i := range product.Claims {
+		if product.Claims[i].ID == claimID {
+			stored = &product.Claims[i]
+		}
+	}
+	if stored == nil {
+		return nil // the repository answers claim not found
+	}
+	status := stored.Status
+	if update.Status != nil {
+		status = *update.Status
+	}
+	if status != domain.ClaimStatusDraft && status != domain.ClaimStatusApproved {
+		return nil
+	}
+	text := stored.Text
+	if update.Text != nil {
+		text = *update.Text
+	}
+	return checkClaimRules(text, claimID, product.Claims)
 }
 
 func (u *productUsecase) GetSessionProducts(ctx context.Context, tenantID, sessionID string) (*domain.SessionProducts, error) {

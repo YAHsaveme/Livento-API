@@ -15,6 +15,14 @@ type stubProductRepo struct {
 	updated  *domain.ProductInput
 	claimIn  *domain.ClaimInput
 	sessions []string
+	product  *domain.Product // what GetProduct answers; an empty product when nil
+}
+
+func (s *stubProductRepo) GetProduct(_ context.Context, _, _ string) (*domain.Product, error) {
+	if s.product != nil {
+		return s.product, nil
+	}
+	return &domain.Product{ID: "p"}, nil
 }
 
 func (s *stubProductRepo) CreateProduct(_ context.Context, _, _ string, in domain.ProductInput) (*domain.Product, error) {

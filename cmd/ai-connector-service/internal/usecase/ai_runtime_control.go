@@ -83,7 +83,7 @@ type PrepareCreditGate interface {
 // UnbroadcastPrepareCounter is implemented by the Postgres repository: provider sessions started since `since` for
 // streams that never went live, leaving the stream being prepared out.
 type UnbroadcastPrepareCounter interface {
-	CountUnbroadcastPrepares(ctx context.Context, tenantID, excludeStreamSessionID string, since time.Time) (int, error)
+	CountUnbroadcastPrepares(ctx context.Context, tenantID, excludeStreamSessionID string, since, inFlightSince time.Time) (int, error)
 }
 
 type aiRuntimeControlUsecase struct {
@@ -157,6 +157,10 @@ func vietnamDayStart(t time.Time) time.Time {
 	return time.Date(v.Year(), v.Month(), v.Day(), 0, 0, 0, 0, vietnamZone)
 }
 
+// prepareInFlightWindow is how long a claim still `starting` is assumed to be in flight and keeps its capacity,
+// across the Vietnam midnight too.
+const prepareInFlightWindow = 30 * time.Minute
+
 // lockPrepare serializes the cap check and the claim of one workspace, so concurrent prepares cannot all pass the
 // count before any of them is visible in it. The returned unlock is idempotent. Off (no cap) it is a no-op.
 // ponytail: in-process mutex, valid because ai-connector runs as ONE instance; with several instances take a
@@ -165,6 +169,7 @@ func (u *aiRuntimeControlUsecase) lockPrepare(tenantID string) func() {
 	if u.maxUnbroadcast <= 0 {
 		return func() {}
 	}
+	// ponytail: the per-tenant mutex map is never pruned; fine for a bounded tenant count, prune idle entries if it grows.
 	m, _ := u.prepareMu.LoadOrStore(tenantID, &sync.Mutex{})
 	mu := m.(*sync.Mutex)
 	mu.Lock()
@@ -176,7 +181,7 @@ func (u *aiRuntimeControlUsecase) lockPrepare(tenantID string) func() {
 // of prepares that never went live, then the live-minute balance. Both are off by default and charge nothing.
 func (u *aiRuntimeControlUsecase) checkPrepareAllowed(ctx context.Context, tenantID, streamSessionID string) error {
 	if counter, ok := u.sessions.(UnbroadcastPrepareCounter); ok && u.maxUnbroadcast > 0 {
-		n, err := counter.CountUnbroadcastPrepares(ctx, tenantID, streamSessionID, vietnamDayStart(u.clock()))
+		n, err := counter.CountUnbroadcastPrepares(ctx, tenantID, streamSessionID, vietnamDayStart(u.clock()), u.clock().Add(-prepareInFlightWindow))
 		if err != nil {
 			return err
 		}
@@ -325,21 +330,16 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		record.RuntimeAvatarID = primarySpec.Avatar.RuntimeAvatarID
 	}
 
-	// New prepares and retries of a failed start are checked BEFORE anything is written, so a denial leaves the
-	// stream retryable with the same idempotency key; replays of a running or pending session skip the check.
+	// A new prepare is checked BEFORE anything is written, so a denial leaves the stream retryable with the same
+	// idempotency key. A retry of a failed start is checked right before it restarts (below); replays skip the check.
 	unlock := u.lockPrepare(tenantID)
 	defer unlock()
 	existing, err := u.sessions.GetRuntimeSession(ctx, tenantID, streamSessionID)
 	if err != nil && !errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
 		return nil, err
 	}
-	if existing == nil || existing.Status == domain.AIRuntimeSessionStatusFailed {
+	if existing == nil {
 		if err := u.checkPrepareAllowed(ctx, tenantID, streamSessionID); err != nil {
-			// A definitive denial frees the budget an earlier attempt may still hold (its decision could have
-			// committed after a timeout); an unavailable usage-service says nothing, so it is kept.
-			if existing != nil && (errors.Is(err, domain.ErrEntitlementExhausted) || errors.Is(err, domain.ErrPrepareLimit)) {
-				u.releaseRuntimeBudget(ctx, tenantID, "ai-runtime-session:"+existing.ID, "ai_runtime_prepare_denied")
-			}
 			return nil, err
 		}
 	}
@@ -377,6 +377,10 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		case domain.AIRuntimeSessionStatusFailed:
 			if p0Execution {
 				return nil, domain.ErrAIRuntimeInvalidTransition
+			}
+			// The status read before the claim may be stale, so a restart is gated here, before it is written.
+			if err := u.checkPrepareAllowed(ctx, tenantID, streamSessionID); err != nil {
+				return nil, err
 			}
 			if _, markErr := u.sessions.MarkRuntimeSessionStatus(
 				ctx,

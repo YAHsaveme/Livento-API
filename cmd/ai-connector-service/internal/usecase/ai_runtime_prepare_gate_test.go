@@ -19,7 +19,7 @@ type countingRepo struct {
 	n int
 }
 
-func (r countingRepo) CountUnbroadcastPrepares(context.Context, string, string, time.Time) (int, error) {
+func (r countingRepo) CountUnbroadcastPrepares(context.Context, string, string, time.Time, time.Time) (int, error) {
 	return r.n, nil
 }
 
@@ -111,22 +111,26 @@ func TestDeniedPrepareWritesNothingAndSameKeySucceedsOnceEligible(t *testing.T) 
 	}
 }
 
-func TestRetryDenialReleasesTheBudgetOfTheEarlierAttempt(t *testing.T) {
+func TestRestartOfAFailedStartIsGatedBeforeItIsWritten(t *testing.T) {
 	repo := prepareFixture()
-	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
-	client := &fakeBudgetClient{err: context.DeadlineExceeded}
 	gate := &toggleGate{}
-	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{BudgetGuard: NewBudgetGuard(client, nil, false, nil), PrepareGate: gate})
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil), failAt: 1}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{PrepareGate: gate})
 	start := func() error {
 		_, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "u", "k", domain.StartAIRuntimeSessionRequest{})
 		return err
 	}
-	if err := start(); !errors.Is(err, domain.ErrBudgetUnavailable) || client.releases != 0 {
-		t.Fatalf("first attempt: err=%v releases=%d", err, client.releases)
+	if err := start(); err == nil || repo.session == nil || repo.session.Status != domain.AIRuntimeSessionStatusFailed {
+		t.Fatalf("first attempt must fail the start: err=%v", err)
 	}
+	starts := provider.starts
 	gate.err = domain.ErrEntitlementExhausted
-	if err := start(); !errors.Is(err, domain.ErrEntitlementExhausted) || client.releases != 1 {
-		t.Fatalf("denied retry: err=%v releases=%d", err, client.releases)
+	if err := start(); !errors.Is(err, domain.ErrEntitlementExhausted) || provider.starts != starts || repo.session.Status != domain.AIRuntimeSessionStatusFailed {
+		t.Fatalf("denied restart must not start a provider nor leave FAILED: err=%v status=%s", err, repo.session.Status)
+	}
+	gate.err = nil
+	if err := start(); err != nil {
+		t.Fatalf("restart once eligible: %v", err)
 	}
 }
 
@@ -156,7 +160,15 @@ func (r *claimCountingRepo) ClaimRuntimeSession(_ context.Context, c *domain.AIR
 	return &domain.AIRuntimeSessionClaim{Session: &s, Acquired: true}, nil
 }
 
-func (r *claimCountingRepo) CountUnbroadcastPrepares(context.Context, string, string, time.Time) (int, error) {
+func (r *claimCountingRepo) CompleteRuntimeSessionStart(_ context.Context, _, _ string, c domain.AIRuntimeSessionStartCompletion) (*domain.AIRuntimeSession, error) {
+	return &domain.AIRuntimeSession{ID: "m", Status: domain.AIRuntimeSessionStatusActive, RuntimeSessionID: c.RuntimeSessionID}, nil
+}
+
+func (r *claimCountingRepo) MergeRuntimeSessionMetadata(context.Context, string, string, map[string]any) (*domain.AIRuntimeSession, error) {
+	return &domain.AIRuntimeSession{ID: "m", Status: domain.AIRuntimeSessionStatusActive}, nil
+}
+
+func (r *claimCountingRepo) CountUnbroadcastPrepares(context.Context, string, string, time.Time, time.Time) (int, error) {
 	r.mu.Lock()
 	n := r.claims
 	r.mu.Unlock()
@@ -177,6 +189,8 @@ func TestConcurrentPreparesCannotExceedTheDailyCap(t *testing.T) {
 			_, err := control.StartSession(context.Background(), "tenant-1", fmt.Sprintf("stream-%d", i), "u", fmt.Sprintf("k%d", i), domain.StartAIRuntimeSessionRequest{})
 			if errors.Is(err, domain.ErrPrepareLimit) {
 				limited.Add(1)
+			} else if err != nil {
+				t.Errorf("an allowed prepare must complete: %v", err)
 			}
 		}(i)
 	}

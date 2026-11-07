@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/executioncontract"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -102,6 +104,7 @@ type aiRuntimeControlUsecase struct {
 	credentials         AvatarCredentialSealer
 	prepareGate         PrepareCreditGate
 	maxUnbroadcast      int
+	prepareMu           sync.Map // tenant id -> *sync.Mutex
 }
 
 func NewAIRuntimeControlUsecase(
@@ -154,8 +157,23 @@ func vietnamDayStart(t time.Time) time.Time {
 	return time.Date(v.Year(), v.Month(), v.Day(), 0, 0, 0, 0, vietnamZone)
 }
 
-// checkPrepareAllowed runs before any provider (avatar) session is started: the daily cap of prepares that never
-// went live, then the live-minute balance. Both are off by default and charge nothing.
+// lockPrepare serializes the cap check and the claim of one workspace, so concurrent prepares cannot all pass the
+// count before any of them is visible in it. The returned unlock is idempotent. Off (no cap) it is a no-op.
+// ponytail: in-process mutex, valid because ai-connector runs as ONE instance; with several instances take a
+// pg_advisory_xact_lock(tenant) around the check + claim instead.
+func (u *aiRuntimeControlUsecase) lockPrepare(tenantID string) func() {
+	if u.maxUnbroadcast <= 0 {
+		return func() {}
+	}
+	m, _ := u.prepareMu.LoadOrStore(tenantID, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	var once sync.Once
+	return func() { once.Do(mu.Unlock) }
+}
+
+// checkPrepareAllowed runs before a prepare is persisted or any provider (avatar) session is started: the daily cap
+// of prepares that never went live, then the live-minute balance. Both are off by default and charge nothing.
 func (u *aiRuntimeControlUsecase) checkPrepareAllowed(ctx context.Context, tenantID, streamSessionID string) error {
 	if counter, ok := u.sessions.(UnbroadcastPrepareCounter); ok && u.maxUnbroadcast > 0 {
 		n, err := counter.CountUnbroadcastPrepares(ctx, tenantID, streamSessionID, vietnamDayStart(u.clock()))
@@ -163,7 +181,7 @@ func (u *aiRuntimeControlUsecase) checkPrepareAllowed(ctx context.Context, tenan
 			return err
 		}
 		if n >= u.maxUnbroadcast {
-			return domain.ErrPrepareLimit
+			return &domain.PrepareLimitError{Limit: u.maxUnbroadcast}
 		}
 	}
 	if u.prepareGate != nil {
@@ -307,6 +325,25 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		record.RuntimeAvatarID = primarySpec.Avatar.RuntimeAvatarID
 	}
 
+	// New prepares and retries of a failed start are checked BEFORE anything is written, so a denial leaves the
+	// stream retryable with the same idempotency key; replays of a running or pending session skip the check.
+	unlock := u.lockPrepare(tenantID)
+	defer unlock()
+	existing, err := u.sessions.GetRuntimeSession(ctx, tenantID, streamSessionID)
+	if err != nil && !errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
+		return nil, err
+	}
+	if existing == nil || existing.Status == domain.AIRuntimeSessionStatusFailed {
+		if err := u.checkPrepareAllowed(ctx, tenantID, streamSessionID); err != nil {
+			// A definitive denial frees the budget an earlier attempt may still hold (its decision could have
+			// committed after a timeout); an unavailable usage-service says nothing, so it is kept.
+			if existing != nil && (errors.Is(err, domain.ErrEntitlementExhausted) || errors.Is(err, domain.ErrPrepareLimit)) {
+				u.releaseRuntimeBudget(ctx, tenantID, "ai-runtime-session:"+existing.ID, "ai_runtime_prepare_denied")
+			}
+			return nil, err
+		}
+	}
+
 	claim, err := u.sessions.ClaimRuntimeSession(ctx, record)
 	if err != nil {
 		return nil, err
@@ -357,6 +394,8 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		}
 	}
 
+	unlock() // the claim is now visible to the cap count of other prepares
+
 	// A workspace's own avatar needs its connection alive. Refuse before the budget and any provider call (a replay of an
 	// already running session returned above and is unaffected).
 	for _, spec := range memberSpecs {
@@ -373,10 +412,6 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			u.markStartFailed(ctx, tenantID, streamSessionID, verifyErr)
 			return nil, verifyErr
 		}
-	}
-	if err := u.checkPrepareAllowed(ctx, tenantID, streamSessionID); err != nil {
-		u.markStartFailed(ctx, tenantID, streamSessionID, err)
-		return nil, err
 	}
 	budgetRequestID := "ai-runtime-session:" + record.ID
 	// The claimed row owns the identity. Replays/legacy retries never read a

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -597,7 +598,12 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 	case errors.Is(err, domain.ErrEntitlementExhausted):
 		response.Error(w, r, http.StatusConflict, "ENTITLEMENT_EXHAUSTED", "No Live Credit entitlement to start")
 	case errors.Is(err, domain.ErrPrepareLimit):
-		response.Error(w, r, http.StatusTooManyRequests, "PREPARE_LIMIT_REACHED", "Hôm nay bạn đã chuẩn bị 3 phiên nhưng chưa phát. Hãy phát một phiên đã chuẩn bị hoặc thử lại vào ngày mai.")
+		var limitErr *domain.PrepareLimitError
+		limit := 3
+		if errors.As(err, &limitErr) {
+			limit = limitErr.Limit
+		}
+		response.Error(w, r, http.StatusTooManyRequests, "PREPARE_LIMIT_REACHED", fmt.Sprintf("Hôm nay bạn đã chuẩn bị %d phiên nhưng chưa phát. Hãy phát một phiên đã chuẩn bị hoặc thử lại vào ngày mai.", limit))
 	case errors.Is(err, domain.ErrLiveCreditUnavailable):
 		response.Error(w, r, http.StatusServiceUnavailable, "LIVE_CREDIT_UNAVAILABLE", "Live Credit lease could not be obtained")
 	case errors.As(err, &runtimeErr):

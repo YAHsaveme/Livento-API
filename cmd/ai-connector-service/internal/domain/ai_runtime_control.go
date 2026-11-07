@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -563,3 +564,11 @@ type AIRuntimeAvatarUsecase interface {
 	DeleteAvatar(ctx context.Context, tenantID, avatarID string) error
 	RegenerateIdle(ctx context.Context, tenantID, avatarID string) (map[string]any, error)
 }
+
+// PrepareLimitError carries the configured cap so the message can name it; it matches ErrPrepareLimit.
+type PrepareLimitError struct{ Limit int }
+
+func (e *PrepareLimitError) Error() string {
+	return fmt.Sprintf("%s (limit %d)", ErrPrepareLimit, e.Limit)
+}
+func (e *PrepareLimitError) Is(target error) bool { return target == ErrPrepareLimit }

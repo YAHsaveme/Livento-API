@@ -3,8 +3,11 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,5 +86,102 @@ func TestVietnamDayStartSplitsDaysAtVietnamMidnight(t *testing.T) {
 	if !vietnamDayStart(at(23, 30, 7)).Equal(time.Date(2026, 11, 7, 0, 0, 0, 0, vietnamZone)) ||
 		!vietnamDayStart(at(0, 30, 8)).Equal(time.Date(2026, 11, 8, 0, 0, 0, 0, vietnamZone)) {
 		t.Fatal("23:30 and 00:30 VN must fall on different days")
+	}
+}
+
+type toggleGate struct{ err error }
+
+func (g *toggleGate) CanPrepare(context.Context, string) error { return g.err }
+
+func TestDeniedPrepareWritesNothingAndSameKeySucceedsOnceEligible(t *testing.T) {
+	repo := prepareFixture()
+	gate := &toggleGate{err: domain.ErrEntitlementExhausted}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{PrepareGate: gate})
+	start := func() error {
+		_, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "u", "same-key", domain.StartAIRuntimeSessionRequest{})
+		return err
+	}
+	if err := start(); !errors.Is(err, domain.ErrEntitlementExhausted) || repo.session != nil {
+		t.Fatalf("denial must write no row: err=%v session=%v", err, repo.session)
+	}
+	gate.err = nil
+	if err := start(); err != nil || provider.starts != 1 {
+		t.Fatalf("retry after top-up: err=%v starts=%d", err, provider.starts)
+	}
+}
+
+func TestRetryDenialReleasesTheBudgetOfTheEarlierAttempt(t *testing.T) {
+	repo := prepareFixture()
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	client := &fakeBudgetClient{err: context.DeadlineExceeded}
+	gate := &toggleGate{}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{BudgetGuard: NewBudgetGuard(client, nil, false, nil), PrepareGate: gate})
+	start := func() error {
+		_, err := control.StartSession(context.Background(), "tenant-1", "stream-1", "u", "k", domain.StartAIRuntimeSessionRequest{})
+		return err
+	}
+	if err := start(); !errors.Is(err, domain.ErrBudgetUnavailable) || client.releases != 0 {
+		t.Fatalf("first attempt: err=%v releases=%d", err, client.releases)
+	}
+	gate.err = domain.ErrEntitlementExhausted
+	if err := start(); !errors.Is(err, domain.ErrEntitlementExhausted) || client.releases != 1 {
+		t.Fatalf("denied retry: err=%v releases=%d", err, client.releases)
+	}
+}
+
+// claimCountingRepo makes every claim visible to the count, and widens the check-then-claim window.
+type claimCountingRepo struct {
+	*memoryRuntimeControlRepo
+	mu     sync.Mutex
+	claims int
+}
+
+func (r *claimCountingRepo) GetStreamBinding(_ context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeStreamBinding, error) {
+	b := *r.binding
+	b.StreamSessionID = streamSessionID
+	return &b, nil
+}
+
+func (r *claimCountingRepo) GetRuntimeSession(context.Context, string, string) (*domain.AIRuntimeSession, error) {
+	return nil, domain.ErrAIRuntimeSessionNotFound
+}
+
+func (r *claimCountingRepo) ClaimRuntimeSession(_ context.Context, c *domain.AIRuntimeSession) (*domain.AIRuntimeSessionClaim, error) {
+	r.mu.Lock()
+	r.claims++
+	r.mu.Unlock()
+	s := *c
+	s.ID = "m"
+	return &domain.AIRuntimeSessionClaim{Session: &s, Acquired: true}, nil
+}
+
+func (r *claimCountingRepo) CountUnbroadcastPrepares(context.Context, string, string, time.Time) (int, error) {
+	r.mu.Lock()
+	n := r.claims
+	r.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	return n, nil
+}
+
+func TestConcurrentPreparesCannotExceedTheDailyCap(t *testing.T) {
+	repo := &claimCountingRepo{memoryRuntimeControlRepo: prepareFixture()}
+	provider := &trackingRuntimeProvider{DummyAIRuntime: NewDummyAIRuntime(nil)}
+	control := NewAIRuntimeControlUsecase(repo, repo, provider, AIRuntimeControlOptions{MaxUnbroadcastPrepares: 2})
+	var wg sync.WaitGroup
+	var limited atomic.Int32
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := control.StartSession(context.Background(), "tenant-1", fmt.Sprintf("stream-%d", i), "u", fmt.Sprintf("k%d", i), domain.StartAIRuntimeSessionRequest{})
+			if errors.Is(err, domain.ErrPrepareLimit) {
+				limited.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if repo.claims != 2 || limited.Load() != 4 {
+		t.Fatalf("claims=%d limited=%d, want 2 and 4", repo.claims, limited.Load())
 	}
 }

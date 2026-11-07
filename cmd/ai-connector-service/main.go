@@ -188,7 +188,7 @@ func main() {
 		// Must stay below stream-service STREAM_EXECUTION_PROBE_TIMEOUT.
 		ExecutionProbeTimeout: config.GetEnvDuration("AI_RUNTIME_PROBE_TIMEOUT", usecase.DefaultExecutionProbeTimeout),
 	}
-	// 0 disables the daily cap of prepares that never went live (decided: 3 per workspace per UTC day).
+	// 0 disables the daily cap of prepares that never went live (decided: 3 per workspace per Vietnam day).
 	runtimeControlOptions.MaxUnbroadcastPrepares = config.GetEnvInt("AI_PREPARE_MAX_UNBROADCAST_PER_DAY", 3)
 	if leaseLoop != nil {
 		runtimeControlOptions.LeaseGate = leaseLoop

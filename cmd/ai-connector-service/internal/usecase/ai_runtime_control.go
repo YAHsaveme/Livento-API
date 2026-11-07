@@ -68,7 +68,7 @@ type AIRuntimeControlOptions struct {
 	// PrepareGate (LIVE_CREDIT_ENFORCEMENT) checks the workspace has live minutes before a provider session is
 	// started at prepare time. Nil (default) leaves prepare untouched. Nothing is charged.
 	PrepareGate PrepareCreditGate
-	// MaxUnbroadcastPrepares caps, per workspace and UTC day, the prepares that started a provider session but never
+	// MaxUnbroadcastPrepares caps, per workspace and Vietnam calendar day, the prepares that started a provider session but never
 	// went live. 0 disables the cap.
 	MaxUnbroadcastPrepares int
 }
@@ -145,12 +145,20 @@ func NewAIRuntimeControlUsecase(
 	}
 }
 
+// vietnamZone is Asia/Ho_Chi_Minh: fixed UTC+7, no DST, so no tzdata is needed in containers.
+var vietnamZone = time.FixedZone("ICT", 7*60*60)
+
+// vietnamDayStart is 00:00 of the Vietnam calendar day containing t, so "today" matches the customer's day.
+func vietnamDayStart(t time.Time) time.Time {
+	v := t.In(vietnamZone)
+	return time.Date(v.Year(), v.Month(), v.Day(), 0, 0, 0, 0, vietnamZone)
+}
+
 // checkPrepareAllowed runs before any provider (avatar) session is started: the daily cap of prepares that never
 // went live, then the live-minute balance. Both are off by default and charge nothing.
 func (u *aiRuntimeControlUsecase) checkPrepareAllowed(ctx context.Context, tenantID, streamSessionID string) error {
 	if counter, ok := u.sessions.(UnbroadcastPrepareCounter); ok && u.maxUnbroadcast > 0 {
-		now := u.clock().UTC()
-		n, err := counter.CountUnbroadcastPrepares(ctx, tenantID, streamSessionID, time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC))
+		n, err := counter.CountUnbroadcastPrepares(ctx, tenantID, streamSessionID, vietnamDayStart(u.clock()))
 		if err != nil {
 			return err
 		}

@@ -77,3 +77,11 @@ func TestHTTPLiveCreditClientCanPrepareMapsGoLiveCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestVietnamDayStartSplitsDaysAtVietnamMidnight(t *testing.T) {
+	at := func(h, m int, day int) time.Time { return time.Date(2026, 11, day, h, m, 0, 0, vietnamZone).UTC() }
+	if !vietnamDayStart(at(23, 30, 7)).Equal(time.Date(2026, 11, 7, 0, 0, 0, 0, vietnamZone)) ||
+		!vietnamDayStart(at(0, 30, 8)).Equal(time.Date(2026, 11, 8, 0, 0, 0, 0, vietnamZone)) {
+		t.Fatal("23:30 and 00:30 VN must fall on different days")
+	}
+}

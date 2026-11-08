@@ -1,4 +1,4 @@
-# Platform administrator: manual Live Credit grants (M4)
+# Platform administrator: manual wallet grants (M4; live minutes, photo units, video units)
 
 Default off. A platform operator can grant Live Credit to a tenant (for example a tester) through
 **durable commands**. Live Credit enforcement is on in production, so a tenant without credit cannot go
@@ -94,3 +94,14 @@ start otherwise. The usage secret stays server side.
 * Commands are never deleted. The trigger refuses any other transition.
 * Rollback: the schema is additive. Do not run migration `000055` down once commands exist (it discards the
   evidence); switch the feature off instead.
+
+## Photo and video units (3A, reshaped 2026-11-08)
+
+The same commands also grant, deduct and refund photo units (lượt tạo ảnh) and video units (lượt tạo video). Body: `wallet` is
+`minutes` (default), `photo` or `video`; units go in `units` (1..`LIVENTO_PLATFORM_ADMIN_MAX_GRANT_UNITS`, default 5000), minutes in
+`minutes`. The two unit wallets are separate and never convert; a refund with `consume_key` returns the units to the lots of the same
+kind. `GET /api/v1/platform-admin/tenants/{tenantId}/wallets` shows the three balances (`minutes`, `photo_units`, `video_units`) with
+their lots, sources and recent movements. `GET /api/v1/platform-admin/revenue/plans` reports `photo_units_sold` / `video_units_sold`
+per plan and `units_used` (net of refunds) per kind. Reading these needs migration 000111 (two read-only views).
+The switch and the route names keep their historical `credit` spelling (`LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED`,
+`/credit-commands`, `CREDIT_*` error codes): they belong to the deployed live-minute grant and were not renamed.

@@ -373,9 +373,11 @@ components:
         value_note: { type: string }
         cta_label: { type: string }
         catalog_version: { type: integer, minimum: 1 }
-        live_credit_minutes: { type: integer, minimum: 1, description: Live Credit a purchase delivers; absent when the plan carries none }
-        credit_granted: { type: integer, minimum: 0, description: "Photo/video credit wallet amount a purchase delivers (1 credit = 1000 VND; photo 5, video 49); 0 when none. Separate from live minutes." }
-        product_kind: { type: string, enum: [plan, topup], description: "plan = a subscription period; topup = credit minutes only, no subscription change" }
+        live_credit_minutes: { type: integer, minimum: 1, deprecated: true, description: Legacy name of live_minutes (the deployed web still reads it); absent when the plan carries none }
+        live_minutes: { type: integer, minimum: 0, description: "Live minutes a purchase delivers (0 when none); same value as the legacy live_credit_minutes" }
+        photo_units: { type: integer, minimum: 0, description: "Photo units (lượt tạo ảnh) a purchase delivers, 1 unit = 1 lượt; 0 when none" }
+        video_units: { type: integer, minimum: 0, description: "Video units (lượt tạo video) a purchase delivers, 1 unit = 1 lượt; 0 when none. Never exchangeable with photo units" }
+        product_kind: { type: string, enum: [plan, topup], description: "plan = a subscription period; topup = live minutes only, no subscription change" }
         featured: { type: boolean }
         checkout_enabled: { type: boolean }
     BenefitGroup:

@@ -1,7 +1,7 @@
 # Manual photo and video orders (Group 2)
 
-A customer files an order (form + product photos) and is charged credit at submit (1 credit = 1000 VND, photo 5, video 49
-per unit). The team makes the result by hand (ChatGPT / Google Flow), uploads it and delivers. Contracts:
+A customer files an order (form + product photos) and is charged units at submit: N photos take N photo units (lượt tạo ảnh), M videos take M video units (lượt tạo video);
+the two balances never convert into each other and an order can only be placed while the matching balance is enough. The team makes the result by hand (ChatGPT / Google Flow), uploads it and delivers. Contracts:
 `docs/openapi/customer-media-orders.openapi.yaml` (customer) and `docs/openapi/platform-admin-media-orders.openapi.yaml` (team).
 
 ## Where it runs
@@ -10,7 +10,7 @@ per unit). The team makes the result by hand (ChatGPT / Google Flow), uploads it
   `/internal/v1/admin/media-orders` for the team (internal secret + operator token, same guards as the support commands).
 - platform-admin-service serves the team UI at `/api/v1/platform-admin/media-orders` as an audited proxy (migration 000107 adds the
   access-log routes `media-orders` and `media-order-commands`).
-- usage-service holds the credit wallet; customer-service calls `/internal/v1/credit-wallet/{consumptions,refunds}`.
+- usage-service holds the unit wallet (photo and video balances); customer-service calls `/internal/v1/unit-wallet/{consumptions,refunds}` with the order type as `unit_kind`.
 - Files live in S3; the browser uploads and downloads directly with presigned URLs. Nothing passes through the API.
 
 ## Configuration (all optional; the feature is OFF by default)
@@ -32,10 +32,10 @@ to 10 MB, at most 10 photos per photo order and 5 per video order, quantity 1..5
 ## Rollout order
 
 1. Create the bucket and apply the CORS, lifecycle and IAM policies below.
-2. Deploy migrations 000106 to 000109 (additive; old binaries ignore them). 000109 adds the credit wallet fence table (usage-service).
-3. Deploy usage-service (wallet fence: a refund of a missing consumption closes that key, a later consume answers 409 `CREDIT_CONSUMPTION_FENCED`), then customer-service and platform-admin-service, with the feature still off.
+2. Deploy migrations 000106 to 000109 (additive; old binaries ignore them). 000109 adds the wallet fence table (usage-service); 000110 turns the credit schema into the photo/video unit schema (apply it before the first order: it refuses when credit-era orders or attempts exist).
+3. Deploy usage-service (wallet fence: a refund of a missing consumption closes that key, a later consume answers 409 `UNIT_CONSUMPTION_FENCED`), then customer-service and platform-admin-service, with the feature still off.
 4. Set the team grant on both services, set the bucket variables on customer-service, then `MEDIA_ORDERS_ENABLED=true`.
-5. Smoke: file a 1-photo order, claim it, upload a result, deliver, download, cancel another new order and check the credit returned.
+5. Smoke: file a 1-photo order, claim it, upload a result, deliver, download, cancel another new order and check the units returned to the same kind.
 
 Rollback: set `MEDIA_ORDERS_ENABLED=false` (orders and files stay; refunds that were pending finish once it is switched back on).
 Migration down keeps the tables when any order exists. Credit already charged is only returned by cancel or refund.
@@ -105,8 +105,8 @@ Minimal IAM policy of the customer-service role (no secrets in the policy; use t
 - History (`media_order_events`) is append-only (UPDATE, DELETE and TRUNCATE are refused) and keeps the operator uuid of every team
   action. The platform-admin access log records each team request before it is forwarded.
 - RLS: customer routes set `app.current_tenant`; the team routes and the sweeper set `app.media_orders_scope = 'team'`.
-- Wallet fences (`credit_wallet_fences`, usage-service): a refund sent with `fence_if_missing` (only the media-order compensation
+- Wallet fences (`unit_wallet_fences`, usage-service): a refund sent with `fence_if_missing` (only the media-order compensation
   sends it) for a consumption that does not exist yet closes that key for good. Fences are kept INDEFINITELY, because deleting them
   by age would let a very late worker consume a key whose attempt was already closed. One row per tenant and key, a few hundred
   bytes each, written only when an attempt is closed before it consumed, so growth is slow; watch
-  `SELECT count(*) FROM credit_wallet_fences` and its table size. The 000109 rollback refuses while any fence exists.
+  `SELECT count(*) FROM unit_wallet_fences` and its table size. The 000110 rollback refuses while any fence exists.

@@ -163,7 +163,7 @@ paths:
   /api/v1/platform-admin/media-orders/{orderID}/fix-decision:
     post:
       operationId: decideMediaOrderFix
-      summary: Accept (one free redo, status redo_in_progress, no extra credit) or reject (written reason required, shown to the customer) the customer's fix request
+      summary: Accept (one free redo, status redo_in_progress, no extra units) or reject (written reason required, shown to the customer) the customer's fix request
       x-required-scope: admin.media_orders.manage
       security: [{ bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/orderID' }]
@@ -188,7 +188,7 @@ paths:
   /api/v1/platform-admin/media-orders/{orderID}/refund:
     post:
       operationId: refundMediaOrder
-      summary: Return the credit and close the order (any open or delivered status); reason required; idempotent
+      summary: Return the units (same kind) and close the order (any open or delivered status); reason required; idempotent
       x-required-scope: admin.media_orders.manage
       security: [{ bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/orderID' }]

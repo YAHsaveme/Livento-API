@@ -39,6 +39,11 @@ func CurrentWorkspaceMembership(db *pgxpool.Pool) func(http.Handler) http.Handle
 	})
 }
 
+// WorkspaceLookupFunc installs a custom membership lookup (tests and non-Postgres callers).
+func WorkspaceLookupFunc(f func(context.Context, string, string) (string, error)) func(http.Handler) http.Handler {
+	return withWorkspaceLookup(f)
+}
+
 func withWorkspaceLookup(lookup workspaceLookup) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

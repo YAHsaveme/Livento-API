@@ -87,7 +87,7 @@ func main() {
 	defer closeChatGate()
 
 	rateLimitStore := middleware.NewRedisRateLimitStore(redisClient, httpCfg.RateLimitRedisPrefix)
-	r := httpserver.NewBaseRouterWithRateLimitStore(httpCfg, logger, rateLimitStore)
+	r := httpserver.NewBaseRouterWithRateLimitStore(httpCfg, logger, rateLimitStore, middleware.CurrentWorkspaceMembership(dbPool))
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

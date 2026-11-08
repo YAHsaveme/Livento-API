@@ -24,7 +24,10 @@ func NewBaseRouter(cfg config.HTTPServerConfig, logger *slog.Logger) *chi.Mux {
 // NewBaseRouterWithRateLimitStore applies a replica-safe logical quota when a
 // shared store is provided. NewBaseRouter remains available for isolated local
 // tests and single-process tools that intentionally use the legacy local gate.
-func NewBaseRouterWithRateLimitStore(cfg config.HTTPServerConfig, logger *slog.Logger, store middleware.RateLimitStore) *chi.Mux {
+//
+// extra middlewares are installed after the base chain and before /metrics is registered: chi panics
+// if Use is called once a route exists, so callers cannot add them to the returned mux.
+func NewBaseRouterWithRateLimitStore(cfg config.HTTPServerConfig, logger *slog.Logger, store middleware.RateLimitStore, extra ...func(http.Handler) http.Handler) *chi.Mux {
 	r := chi.NewRouter()
 
 	// 1. Request identity
@@ -85,6 +88,8 @@ func NewBaseRouterWithRateLimitStore(cfg config.HTTPServerConfig, logger *slog.L
 
 	// 10. Compression
 	r.Use(chimw.Compress(5))
+
+	r.Use(extra...)
 
 	r.Handle("/metrics", liventometrics.Handler(cfg))
 

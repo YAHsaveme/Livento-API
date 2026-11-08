@@ -58,6 +58,7 @@ func main() {
 	jwtCfg := config.LoadJWTConfig()
 
 	// Middlewares
+	r.Use(middleware.CurrentWorkspaceMembership(dbPool))
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Logger(logger))
 	r.Use(middleware.Recovery(logger))

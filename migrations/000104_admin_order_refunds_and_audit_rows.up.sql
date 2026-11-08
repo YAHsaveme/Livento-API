@@ -3,8 +3,8 @@
 SET LOCAL lock_timeout = '5s';
 
 -- 1. One refund per order (the primary key is the idempotency fence). Money is returned OUTSIDE the system: this row only
--- records what the operator did. 'pending' = recorded, entitlement clawback not finished; the two final states say whether
--- every granted unit could be recovered.
+-- records what the operator did (FULL refunds only: amount_vnd equals the order amount). 'pending' = recorded, entitlement clawback
+-- not finished; 'refunded' = finished, and recovered < granted says which units were already spent or expired.
 CREATE TABLE IF NOT EXISTS payment_order_refunds (
     order_id UUID PRIMARY KEY REFERENCES payment_orders(id) ON DELETE RESTRICT,
     tenant_id UUID NOT NULL,
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS payment_order_refunds (
     reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 200),
     operator TEXT NOT NULL CHECK (char_length(operator) BETWEEN 1 AND 100),
     provider_reference TEXT CHECK (provider_reference IS NULL OR char_length(provider_reference) BETWEEN 1 AND 120),
-    state TEXT NOT NULL CHECK (state IN ('pending', 'refunded', 'refunded_partial')),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'refunded')),
     minutes_granted_ms BIGINT NOT NULL CHECK (minutes_granted_ms >= 0),
     minutes_recovered_ms BIGINT CHECK (minutes_recovered_ms >= 0 AND minutes_recovered_ms <= minutes_granted_ms),
     credit_granted BIGINT NOT NULL CHECK (credit_granted >= 0),
@@ -21,9 +21,7 @@ CREATE TABLE IF NOT EXISTS payment_order_refunds (
     completed_at TIMESTAMPTZ,
     CONSTRAINT payment_order_refunds_final_check CHECK (
         (state = 'pending' AND completed_at IS NULL AND minutes_recovered_ms IS NULL AND credit_recovered IS NULL)
-        OR (state = 'refunded' AND completed_at IS NOT NULL AND minutes_recovered_ms = minutes_granted_ms AND credit_recovered = credit_granted)
-        OR (state = 'refunded_partial' AND completed_at IS NOT NULL AND minutes_recovered_ms IS NOT NULL AND credit_recovered IS NOT NULL
-            AND (minutes_recovered_ms < minutes_granted_ms OR credit_recovered < credit_granted)))
+        OR (state = 'refunded' AND completed_at IS NOT NULL AND minutes_recovered_ms IS NOT NULL AND credit_recovered IS NOT NULL))
 );
 CREATE OR REPLACE FUNCTION payment_order_refunds_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -39,6 +37,53 @@ END; $$;
 DROP TRIGGER IF EXISTS payment_order_refunds_guard ON payment_order_refunds;
 CREATE TRIGGER payment_order_refunds_guard BEFORE UPDATE OR DELETE ON payment_order_refunds
     FOR EACH ROW EXECUTE FUNCTION payment_order_refunds_guard();
+
+-- 1b. The customer-service login may differ from the migration owner: give every non-owner role that can UPDATE payment_orders the
+-- same access to the refund table (pattern of 000100).
+DO $grants$
+DECLARE r text;
+BEGIN
+    FOR r IN
+        SELECT DISTINCT a.grantee::regrole::text
+        FROM pg_class c, LATERAL aclexplode(c.relacl) a
+        WHERE c.oid = 'public.payment_orders'::regclass AND a.privilege_type = 'UPDATE' AND a.grantee <> 0 AND a.grantee <> c.relowner
+    LOOP
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON public.payment_order_refunds TO %s', r);
+    END LOOP;
+END $grants$;
+
+-- 1c. Revoked lots (a refunded purchase) never get spendable balance back, and a durable receipt per clawback request key makes
+-- every replay (including a zero-result or missing-lot success) a no-op that returns the stored result.
+ALTER TABLE live_credit_lots ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+ALTER TABLE credit_wallet_lots ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS clawback_receipts (
+    tenant_id UUID NOT NULL REFERENCES tenants(id),
+    wallet TEXT NOT NULL CHECK (wallet IN ('minutes', 'credit')),
+    request_key TEXT NOT NULL CHECK (char_length(request_key) BETWEEN 1 AND 200),
+    result JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, wallet, request_key)
+);
+CREATE OR REPLACE FUNCTION clawback_receipts_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN RAISE EXCEPTION 'clawback receipts are append-only'; END; $$;
+DROP TRIGGER IF EXISTS clawback_receipts_no_edit ON clawback_receipts;
+CREATE TRIGGER clawback_receipts_no_edit BEFORE UPDATE OR DELETE ON clawback_receipts
+    FOR EACH ROW EXECUTE FUNCTION clawback_receipts_append_only();
+ALTER TABLE clawback_receipts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE clawback_receipts FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON clawback_receipts;
+CREATE POLICY tenant_isolation ON clawback_receipts USING (tenant_id = current_setting('app.current_tenant', true)::uuid);
+DO $receipts$
+DECLARE r text;
+BEGIN
+    FOR r IN
+        SELECT DISTINCT a.grantee::regrole::text
+        FROM pg_class c, LATERAL aclexplode(c.relacl) a
+        WHERE c.oid = 'public.live_credit_lots'::regclass AND a.privilege_type = 'UPDATE' AND a.grantee <> 0 AND a.grantee <> c.relowner
+    LOOP
+        EXECUTE format('GRANT SELECT, INSERT ON public.clawback_receipts TO %s', r);
+    END LOOP;
+END $receipts$;
 
 -- 2. The money trail learns the operator steps.
 ALTER TABLE payment_order_events DROP CONSTRAINT IF EXISTS payment_order_events_event_check;

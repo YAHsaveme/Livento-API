@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -14,9 +15,15 @@ type OrderStateError struct{ Code string }
 func (e *OrderStateError) Error() string { return "order state refuses the command: " + e.Code }
 
 const (
-	OrderRefundPending = "pending"          // recorded, entitlement clawback not finished (safe to repeat the same command)
-	OrderRefunded      = "refunded"         // every granted unit was recovered
-	OrderRefundedPart  = "refunded_partial" // some granted units were already spent or expired and cannot be recovered
+	OrderRefundPending = "pending"  // recorded, entitlement clawback not finished (safe to repeat the same command)
+	OrderRefunded      = "refunded" // finished; recovered < granted says which units were already spent or expired
+)
+
+var (
+	// ErrRefundAmount: only FULL refunds are recorded (partial money refunds happen outside the system).
+	ErrRefundAmount = errors.New("refund amount must equal the order amount")
+	// ErrTenantLiveSessionActive: the tenant has an open session, unsettled usage or an active lease; the refund stays pending.
+	ErrTenantLiveSessionActive = errors.New("tenant has an active live session")
 )
 
 type OrderRefundInput struct {

@@ -81,6 +81,11 @@ func (h *Handler) orderAdminError(w http.ResponseWriter, r *http.Request, err er
 	switch {
 	case errors.As(err, &state):
 		response.Error(w, r, http.StatusConflict, state.Code, "Đơn hàng không ở trạng thái cho phép thao tác này")
+	case errors.Is(err, domain.ErrRefundAmount):
+		response.Error(w, r, http.StatusUnprocessableEntity, "REFUND_AMOUNT_MUST_EQUAL_ORDER", "Chỉ ghi nhận hoàn tiền toàn phần: số tiền phải bằng số tiền đơn hàng")
+	case errors.Is(err, domain.ErrTenantLiveSessionActive):
+		// The refund is recorded and pending: repeat the same command once the live session has ended.
+		response.Error(w, r, http.StatusConflict, "TENANT_LIVE_SESSION_ACTIVE", "Khách đang có phiên live hoặc phiên chưa quyết toán; thử lại sau khi phiên kết thúc")
 	case usecase.IsClawbackUnavailable(err):
 		// The refund is recorded and pending: the same command resumes it.
 		response.Error(w, r, http.StatusServiceUnavailable, "REFUND_CLAWBACK_UNAVAILABLE", "Đã ghi nhận hoàn tiền nhưng chưa thu hồi được quyền lợi; gửi lại cùng lệnh để tiếp tục")

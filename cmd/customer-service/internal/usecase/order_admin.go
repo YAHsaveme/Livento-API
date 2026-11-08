@@ -81,6 +81,9 @@ func (a *OrderAdmin) Refund(ctx context.Context, in domain.OrderRefundInput) (Or
 				return a.result(refund, replayed), errClawbackUnavailable
 			}
 			_, minutes, err = a.clawbacks.ClawbackMinutes(ctx, refund.TenantID, refund.GrantKey, key, actor)
+			if errors.Is(err, domain.ErrTenantLiveSessionActive) {
+				return a.result(refund, replayed), err
+			}
 			if err != nil {
 				return a.result(refund, replayed), errors.Join(errClawbackUnavailable, err)
 			}
@@ -110,7 +113,8 @@ func (a *OrderAdmin) result(f domain.OrderRefund, replayed bool) OrderRefundResu
 	out := OrderRefundResult{OrderRefund: f, Replayed: replayed}
 	out.Minutes = part(f.MinutesGrantedMS, f.MinutesRecoveredMS)
 	out.Credit = part(f.CreditGranted, f.CreditRecovered)
-	out.Partial = f.State == domain.OrderRefundedPart
+	out.Partial = f.State == domain.OrderRefunded && f.MinutesRecoveredMS != nil && f.CreditRecovered != nil &&
+		(*f.MinutesRecoveredMS < f.MinutesGrantedMS || *f.CreditRecovered < f.CreditGranted)
 	return out
 }
 

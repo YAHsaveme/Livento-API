@@ -266,6 +266,8 @@ func (h *LiveCreditHandler) writeError(w http.ResponseWriter, r *http.Request, e
 		response.Error(w, r, http.StatusConflict, "stale_generation", "The identity is not the one the API currently binds.")
 	case errors.Is(err, usecase.ErrLiveCreditInsufficient):
 		response.Error(w, r, http.StatusConflict, "LIVE_CREDIT_INSUFFICIENT", "Not enough live minutes.")
+	case errors.Is(err, usecase.ErrTenantLiveSessionActive):
+		response.Error(w, r, http.StatusConflict, "TENANT_LIVE_SESSION_ACTIVE", "The tenant has an open live session or unsettled usage.")
 	case errors.Is(err, usecase.ErrLiveCreditConflict):
 		response.Error(w, r, http.StatusConflict, "LIVE_CREDIT_KEY_CONFLICT", "The key was already used with different content.")
 	default:

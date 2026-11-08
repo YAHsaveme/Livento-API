@@ -90,8 +90,8 @@ func (r *PostgresRepository) AdminBeginRefund(ctx context.Context, in domain.Ord
 	if grantStatus != "none" && grantStatus != "granted" {
 		return domain.OrderRefund{}, false, &domain.OrderStateError{Code: "ORDER_GRANT_UNSETTLED"}
 	}
-	if in.AmountVND < 1 || in.AmountVND > amount {
-		return domain.OrderRefund{}, false, domain.ErrInvalidInput
+	if in.AmountVND != amount {
+		return domain.OrderRefund{}, false, domain.ErrRefundAmount
 	}
 	var minutes, wallet int64
 	if grantStatus == "granted" {
@@ -131,7 +131,7 @@ func (r *PostgresRepository) AdminFinishRefund(ctx context.Context, orderID stri
 		return domain.OrderRefund{}, err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE payment_order_refunds SET minutes_recovered_ms = $2, credit_recovered = $3, completed_at = CURRENT_TIMESTAMP,
-		state = CASE WHEN $2 = minutes_granted_ms AND $3 = credit_granted THEN 'refunded' ELSE 'refunded_partial' END
+		state = 'refunded'
 		WHERE order_id = $1::uuid AND state = 'pending'`, orderID, min(max(minutesRecoveredMS, 0), granted), min(max(creditRecovered, 0), grantedCredit))
 	if err != nil {
 		return domain.OrderRefund{}, err

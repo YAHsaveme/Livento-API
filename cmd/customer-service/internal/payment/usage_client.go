@@ -164,6 +164,16 @@ func (c *UsageCreditClient) postClawback(ctx context.Context, path, tenantID, gr
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if resp.StatusCode == http.StatusConflict {
+		var e struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(data, &e) == nil && e.Error.Code == "TENANT_LIVE_SESSION_ACTIVE" {
+			return domain.ErrTenantLiveSessionActive
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("usage-service answered HTTP %d", resp.StatusCode)
 	}

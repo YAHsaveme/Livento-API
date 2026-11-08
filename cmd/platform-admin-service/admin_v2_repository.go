@@ -295,7 +295,7 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 	}
 	// Manual refunds (migration 000104) of the orders paid in this window; a refund counts once its clawback finished.
 	var refunded float64
-	err = tx.QueryRow(ctx, `SELECT coalesce(sum(r.refund_amount_vnd),0)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.refund_state IN ('refunded','refunded_partial') AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter, args...).Scan(&refunded)
+	err = tx.QueryRow(ctx, `SELECT coalesce(sum(r.refund_amount_vnd),0)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.refund_state = 'refunded' AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter, args...).Scan(&refunded)
 	if err != nil {
 		return out, err
 	}

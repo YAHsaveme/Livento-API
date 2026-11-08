@@ -315,11 +315,13 @@ func (h *handler) customerOrderCall(ctx context.Context, orderID, action, subjec
 	switch {
 	case status == 200 && len(env.Data) > 0:
 		return 200, "", env.Data
+	case status == 422 && env.Error.Code == "REFUND_AMOUNT_MUST_EQUAL_ORDER":
+		return 422, env.Error.Code, nil
 	case status == 400:
 		return 400, "ORDER_COMMAND_INVALID", nil
 	case status == 404:
 		return 404, "ORDER_NOT_FOUND", nil
-	case status == 409 && (env.Error.Code == "ORDER_NOT_PENDING" || env.Error.Code == "ORDER_NOT_PAID" || env.Error.Code == "ORDER_GRANT_UNSETTLED"):
+	case status == 409 && (env.Error.Code == "ORDER_NOT_PENDING" || env.Error.Code == "ORDER_NOT_PAID" || env.Error.Code == "ORDER_GRANT_UNSETTLED" || env.Error.Code == "TENANT_LIVE_SESSION_ACTIVE"):
 		return 409, env.Error.Code, nil
 	case status == 503 && env.Error.Code == "REFUND_CLAWBACK_UNAVAILABLE":
 		return 503, env.Error.Code, nil

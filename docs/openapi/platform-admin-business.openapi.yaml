@@ -492,7 +492,7 @@ components:
         plan_code: {type: string}
         product_kind: {type: string, enum: [plan, topup], description: Frozen on the order at checkout}
         credit_grant_status: {type: string, enum: [none, pending, granted, failed]}
-        refund_state: {type: string, enum: [pending, refunded, refunded_partial], nullable: true, description: 'Manual refund record; null when none'}
+        refund_state: {type: string, enum: [pending, refunded], nullable: true, description: 'Manual refund record; null when none'}
         refund_amount_vnd: {type: number, nullable: true}
         paid_after_expiry: {type: boolean}
         merchant_id: {type: string, format: uuid}

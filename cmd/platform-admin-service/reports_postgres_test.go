@@ -63,7 +63,7 @@ func TestGroup3BRevenueByPlanNetOfRefundsAndFilters(t *testing.T) {
 		exec(`INSERT INTO payment_order_refunds(order_id,tenant_id,amount_vnd,reason,operator,state,minutes_granted_ms,minutes_recovered_ms,credit_granted,credit_recovered,completed_at)
 			VALUES($1,$2,$3,'r','op',$4,600000,$5,0,$6,$7)`, order, tenant, amount, state, minutes, map[bool]any{true: int64(0), false: nil}[state != "pending"], completed)
 	}
-	refund(o1, 100000, "refunded_partial", 250000)
+	refund(o1, 100000, "refunded", 250000)
 	refund(o4, 50000, "pending", 0) // not counted until the clawback finished
 	exec(`SET LOCAL ROLE platform_admin_test_reader`)
 	res, err := adminRevenuePlans(ctx, tx, businessQuery{From: from, To: to, Limit: 25, ObservedAt: to})
@@ -104,7 +104,7 @@ func TestGroup3BRevenueByPlanNetOfRefundsAndFilters(t *testing.T) {
 	}
 	refunded := 0
 	for _, o := range list.Items {
-		if o.OrderID == o1 && o.RefundState != nil && *o.RefundState == "refunded_partial" && o.Status == "paid" {
+		if o.OrderID == o1 && o.RefundState != nil && *o.RefundState == "refunded" && o.Status == "paid" {
 			refunded++
 		}
 	}

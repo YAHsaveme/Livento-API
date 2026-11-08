@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,8 +103,9 @@ func (w *PostgresCreditWallet) Grant(ctx context.Context, in usecase.CreditWalle
 }
 
 type walletLotRow struct {
-	id     string
-	amount int64
+	id      string
+	amount  int64
+	revoked bool
 }
 
 func (w *PostgresCreditWallet) Consume(ctx context.Context, in usecase.CreditWalletConsume) (bool, error) {
@@ -186,7 +189,7 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 			return usecase.ErrCreditWalletNotFound
 		}
 		// Return to the original lots, oldest expiry first; a refund into an expired lot stays unspendable.
-		rows, err := tx.Query(ctx, `SELECT a.lot_id::text, a.amount - a.refunded FROM credit_wallet_allocations a
+		rows, err := tx.Query(ctx, `SELECT a.lot_id::text, a.amount - a.refunded, l.revoked_at IS NOT NULL FROM credit_wallet_allocations a
 			JOIN credit_wallet_lots l ON l.id = a.lot_id
 			WHERE a.tenant_id = $1 AND a.consume_key = $2 AND a.refunded < a.amount
 			ORDER BY l.expires_at ASC NULLS LAST, l.available_at, l.id FOR UPDATE OF a, l`, in.TenantID, in.ConsumeKey)
@@ -197,7 +200,7 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 		need := in.Amount
 		for rows.Next() && need > 0 {
 			var lot walletLotRow
-			if err := rows.Scan(&lot.id, &lot.amount); err != nil {
+			if err := rows.Scan(&lot.id, &lot.amount, &lot.revoked); err != nil {
 				rows.Close()
 				return err
 			}
@@ -212,8 +215,13 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 		if need > 0 {
 			return usecase.ErrCreditWalletNotRefundable
 		}
+		// A lot revoked by an order refund never gets spendable balance back: the consumption is still marked refunded (so it cannot be
+		// refunded twice) and the ledger entry says the credit was not restored.
+		var notRestored int64
 		for _, g := range gives {
-			if _, err := tx.Exec(ctx, `UPDATE credit_wallet_lots SET remaining = remaining + $2 WHERE id = $1::uuid`, g.id, g.amount); err != nil {
+			if g.revoked {
+				notRestored += g.amount
+			} else if _, err := tx.Exec(ctx, `UPDATE credit_wallet_lots SET remaining = remaining + $2 WHERE id = $1::uuid`, g.id, g.amount); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE credit_wallet_allocations SET refunded = refunded + $4
@@ -221,7 +229,12 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 				return err
 			}
 		}
-		return addLedger(ctx, tx, in.TenantID, "refund", in.Amount, in.Key, in.ConsumeKey, in.Actor, in.Reason)
+		reason := in.Reason
+		if notRestored > 0 {
+			rs := []rune("revoked-not-restored:" + strconv.FormatInt(notRestored, 10) + " " + in.Reason)
+			reason = string(rs[:min(200, len(rs))])
+		}
+		return addLedger(ctx, tx, in.TenantID, "refund", in.Amount, in.Key, in.ConsumeKey, in.Actor, reason)
 	})
 	return replayed, err
 }
@@ -236,44 +249,65 @@ func (w *PostgresCreditWallet) Clawback(ctx context.Context, in usecase.CreditWa
 	}
 	key := "clawback:" + in.Key
 	err := w.tx(ctx, in.TenantID, func(tx pgx.Tx, now time.Time) error {
+		// A stored receipt answers every replay, including a zero-result or missing-lot success, without touching balances.
+		var stored []byte
+		switch err := tx.QueryRow(ctx, `SELECT result FROM clawback_receipts WHERE tenant_id = $1 AND wallet = 'credit' AND request_key = $2`, in.TenantID, in.Key).Scan(&stored); {
+		case err == nil:
+			var prior struct {
+				GrantKey  string `json:"grant_key"`
+				Granted   int64  `json:"granted"`
+				Recovered int64  `json:"recovered"`
+				LotFound  bool   `json:"lot_found"`
+			}
+			if err := json.Unmarshal(stored, &prior); err != nil {
+				return err
+			}
+			if prior.GrantKey != in.GrantKey {
+				return usecase.ErrCreditWalletConflict
+			}
+			out = usecase.CreditWalletClawbackResult{Granted: prior.Granted, Recovered: prior.Recovered, LotFound: prior.LotFound, Replayed: true}
+			return nil
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+		store := func() error {
+			result, err := json.Marshal(map[string]any{"grant_key": in.GrantKey, "granted": out.Granted, "recovered": out.Recovered, "lot_found": out.LotFound})
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO clawback_receipts (tenant_id, wallet, request_key, result) VALUES ($1, 'credit', $2, $3::jsonb)`, in.TenantID, in.Key, string(result))
+			return err
+		}
 		var lotID string
 		var remaining int64
 		var expires *time.Time
 		err := tx.QueryRow(ctx, `SELECT id::text, granted, remaining, expires_at FROM credit_wallet_lots
 			WHERE tenant_id = $1 AND grant_key = $2 FOR UPDATE`, in.TenantID, in.GrantKey).Scan(&lotID, &out.Granted, &remaining, &expires)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
+			return store()
 		}
 		if err != nil {
 			return err
 		}
 		out.LotFound = true
-		kind, amount, ref, found, err := priorEntry(ctx, tx, in.TenantID, key)
-		if err != nil {
-			return err
-		}
-		if found {
-			if kind != "consume" || ref != in.GrantKey {
-				return usecase.ErrCreditWalletConflict
-			}
-			out.Recovered, out.Replayed = amount, true
-			return nil
-		}
 		// Credit of an expired lot is already unusable: reported as unrecovered, never "recovered".
 		if expires == nil || expires.After(now) {
 			out.Recovered = max(remaining, 0)
 		}
-		if out.Recovered == 0 {
-			return nil
-		}
-		if _, err := tx.Exec(ctx, `UPDATE credit_wallet_lots SET remaining = remaining - $2 WHERE id = $1::uuid`, lotID, out.Recovered); err != nil {
+		// The lot is REVOKED even when nothing was left: a later refund of an earlier consumption must not resurrect it.
+		if _, err := tx.Exec(ctx, `UPDATE credit_wallet_lots SET remaining = remaining - $2, revoked_at = COALESCE(revoked_at, $3) WHERE id = $1::uuid`, lotID, out.Recovered, now); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO credit_wallet_allocations (tenant_id, consume_key, lot_id, amount) VALUES ($1, $2, $3::uuid, $4)`,
-			in.TenantID, key, lotID, out.Recovered); err != nil {
-			return err
+		if out.Recovered > 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO credit_wallet_allocations (tenant_id, consume_key, lot_id, amount) VALUES ($1, $2, $3::uuid, $4)`,
+				in.TenantID, key, lotID, out.Recovered); err != nil {
+				return err
+			}
+			if err := addLedger(ctx, tx, in.TenantID, "consume", out.Recovered, key, in.GrantKey, in.Actor, in.Reason); err != nil {
+				return err
+			}
 		}
-		return addLedger(ctx, tx, in.TenantID, "consume", out.Recovered, key, in.GrantKey, in.Actor, in.Reason)
+		return store()
 	})
 	return out, err
 }

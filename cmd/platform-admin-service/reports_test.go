@@ -223,8 +223,9 @@ func TestReportsRoutesFailClosedAndAudit(t *testing.T) {
 			if tc.want == 400 {
 				wantOutcome = "invalid_request"
 			}
-			if last := repo.audits[len(repo.audits)-1]; last.Outcome != wantOutcome || !strings.Contains(tc.path, strings.SplitN(strings.SplitN(last.Route, "-", 2)[0], "-", 2)[0]) && false {
-				t.Fatalf("audit %+v", last)
+			wantRoute := map[string]string{"revenue/plans": revenuePlansRoute, "costs/tenants": costsTenantsRoute, "costs/rates": costsRatesRoute, "audit/rows": auditRowsRoute}[strings.SplitN(tc.path, "?", 2)[0]]
+			if last := repo.audits[len(repo.audits)-1]; last.Outcome != wantOutcome || last.Route != wantRoute {
+				t.Fatalf("audit %+v want route %s", last, wantRoute)
 			}
 		})
 	}
@@ -245,7 +246,7 @@ func TestReportsRoutesFailClosedAndAudit(t *testing.T) {
 func TestOrderCommandsForwardToTheOwnerAndMapErrors(t *testing.T) {
 	order := "11111111-1111-4111-8111-111111111111"
 	var gotPath, gotOperator, gotSecret, gotBody string
-	status, reply := 200, `{"success":true,"data":{"order_id":"`+order+`","state":"refunded_partial","partial_clawback":true}}`
+	status, reply := 200, `{"success":true,"data":{"order_id":"`+order+`","state":"refunded","partial_clawback":true}}`
 	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		gotPath, gotOperator, gotSecret, gotBody = r.URL.Path, r.Header.Get("X-Livento-Operator"), r.Header.Get("X-Livento-Internal-Secret"), string(b)
@@ -259,7 +260,7 @@ func TestOrderCommandsForwardToTheOwnerAndMapErrors(t *testing.T) {
 	h := newHandler(c, repo, time.Now)
 	tok := adminToken(t, c)
 	w := postBody(h, adminPrefix+"orders/"+order+"/refund", tok, `{"amount_vnd":100000,"reason":" khach yeu cau ","provider_reference":"BANK-1"}`)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "refunded_partial") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "partial_clawback") {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	if gotPath != "/internal/v1/admin/orders/"+order+"/refund" || gotOperator != operatorSubject || gotSecret != c.InternalServiceSecret ||
@@ -278,6 +279,7 @@ func TestOrderCommandsForwardToTheOwnerAndMapErrors(t *testing.T) {
 		want   int
 		code   string
 	}{
+		{409, `{"error":{"code":"TENANT_LIVE_SESSION_ACTIVE"}}`, 409, "TENANT_LIVE_SESSION_ACTIVE"}, {422, `{"error":{"code":"REFUND_AMOUNT_MUST_EQUAL_ORDER"}}`, 422, "REFUND_AMOUNT_MUST_EQUAL_ORDER"},
 		{409, `{"error":{"code":"ORDER_NOT_PAID"}}`, 409, "ORDER_NOT_PAID"}, {409, `{"error":{"code":"ORDER_GRANT_UNSETTLED"}}`, 409, "ORDER_GRANT_UNSETTLED"},
 		{409, `{"error":{"code":"SOMETHING_ELSE"}}`, 503, "ORDER_COMMANDS_UNAVAILABLE"}, {404, `{}`, 404, "ORDER_NOT_FOUND"}, {400, `{}`, 400, "ORDER_COMMAND_INVALID"},
 		{503, `{"error":{"code":"REFUND_CLAWBACK_UNAVAILABLE"}}`, 503, "REFUND_CLAWBACK_UNAVAILABLE"}, {500, `{}`, 503, "ORDER_COMMANDS_UNAVAILABLE"},

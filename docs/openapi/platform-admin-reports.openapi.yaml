@@ -56,12 +56,15 @@ paths:
       x-required-role: platform_admin
       summary: Record a manual refund of a PAID order and claw back its unspent entitlement (audit route `order-commands`)
       description: >-
-        `amount_vnd` is what the operator returned (1..order amount; the entitlement clawback is always whole, never proportional).
+        `amount_vnd` must EQUAL the order amount (422 REFUND_AMOUNT_MUST_EQUAL_ORDER otherwise): only full refunds are recorded, partial money refunds happen outside the system.
         `provider_reference` is the operator's bank or provider transfer reference (optional, max 120).
         Refused while the order's credit grant is still queued or parked (409 ORDER_GRANT_UNSETTLED): resolve that first.
-        State machine of the stored refund: `pending` (recorded, clawback not finished) -> `refunded` (everything granted was
-        recovered) or `refunded_partial` (some granted units were already spent or expired). If the wallet service cannot be reached
-        the answer is 503 REFUND_CLAWBACK_UNAVAILABLE and the refund stays `pending`: send the SAME command again to resume.
+        State machine of the stored refund: `pending` (recorded, clawback not finished) -> `refunded`. When `refunded`, `partial_clawback`
+        is true if some granted units were already spent or expired (`unrecovered` > 0 per wallet). The clawback is refused with 409
+        TENANT_LIVE_SESSION_ACTIVE while the tenant has an open live session, unsettled usage or an active lease: the refund stays
+        `pending`; repeat the SAME command after the session ended. If the wallet service cannot be reached the answer is 503
+        REFUND_CLAWBACK_UNAVAILABLE and the refund stays `pending`: send the SAME command again to resume. The clawback REVOKES the
+        purchase's lots: a later refund of an earlier consumption never puts balance back into them.
         The first command wins: a repeat with other values returns the first record unchanged.
       parameters:
         - {name: orderId, in: path, required: true, schema: {type: string, format: uuid}}
@@ -74,18 +77,19 @@ paths:
               required: [amount_vnd, reason]
               additionalProperties: false
               properties:
-                amount_vnd: {type: integer, format: int64, minimum: 1}
+                amount_vnd: {type: integer, format: int64, minimum: 1, description: Must equal the order amount}
                 reason: {type: string, minLength: 1, maxLength: 200}
                 provider_reference: {type: string, minLength: 1, maxLength: 120}
       responses:
         '200':
-          description: Refund recorded (state refunded, refunded_partial, or the stored record of an earlier command)
+          description: Refund recorded (state refunded, or the stored record of an earlier command)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/OrderRefundResult'}
-        '400': {description: 'ORDER_COMMAND_INVALID (bad id/body, amount above the order amount is refused by the owner as 400 too)'}
+        '400': {description: 'ORDER_COMMAND_INVALID (bad id, body or unknown field)'}
         '404': {description: ORDER_NOT_FOUND, or ORDER_COMMANDS_UNAVAILABLE when the feature is not configured}
-        '409': {description: 'ORDER_NOT_PAID or ORDER_GRANT_UNSETTLED'}
+        '409': {description: 'ORDER_NOT_PAID, ORDER_GRANT_UNSETTLED or TENANT_LIVE_SESSION_ACTIVE (refund recorded and pending)'}
+        '422': {description: REFUND_AMOUNT_MUST_EQUAL_ORDER}
         '429': {description: Write rate limit}
         '503': {description: 'PLATFORM_ADMIN_AUDIT_UNAVAILABLE, ORDER_COMMANDS_UNAVAILABLE, or REFUND_CLAWBACK_UNAVAILABLE (refund recorded and pending)'}
   /api/v1/platform-admin/revenue/plans:
@@ -221,14 +225,14 @@ components:
       required: [order_id, state, amount_vnd, reason, operator, provider_reference, requested_at, completed_at, partial_clawback, minutes_ms, credit, replayed]
       properties:
         order_id: {type: string, format: uuid}
-        state: {type: string, enum: [pending, refunded, refunded_partial]}
+        state: {type: string, enum: [pending, refunded]}
         amount_vnd: {type: integer, format: int64}
         reason: {type: string}
         operator: {type: string, description: The operator subject that recorded the refund}
         provider_reference: {type: string, nullable: true}
         requested_at: {type: string, format: date-time}
         completed_at: {type: string, format: date-time, nullable: true}
-        partial_clawback: {type: boolean, description: True when state is refunded_partial}
+        partial_clawback: {type: boolean, description: True when state is refunded and some granted units could not be recovered}
         minutes_ms: {$ref: '#/components/schemas/OrderRefundPart'}
         credit: {$ref: '#/components/schemas/OrderRefundPart'}
         replayed: {type: boolean, description: True when the record already existed}

@@ -47,14 +47,14 @@ func (p *pgRepository) AdminRevenuePlans(c context.Context, q businessQuery) (Re
 }
 
 // Same cohort as GET /revenue: orders with paid evidence and paid_at in [from,to). A refund counts only once its clawback
-// finished (refund_state is then refunded or refunded_partial), and net = paid - refunded.
+// finished (refund_state is then refunded), and net = paid - refunded.
 func adminRevenuePlans(ctx context.Context, tx pgx.Tx, q businessQuery) (RevenuePlansResult, error) {
 	out := RevenuePlansResult{Window: window{q.From, q.To}, TimeZone: businessTimeZone, PlanCode: q.PlanCode, ProductKind: q.ProductKind,
 		Items: []RevenuePlanRow{}, ObservedAt: businessObservedAt(q)}
 	out.Totals = RevenuePlanRow{PlanCode: "*", ProductKind: "*"}
 	rows, err := tx.Query(ctx, `SELECT r.plan_code, r.product_kind, count(*), coalesce(sum(r.amount_vnd),0)::bigint,
- count(*) FILTER (WHERE r.refund_state IN ('refunded','refunded_partial')),
- coalesce(sum(r.refund_amount_vnd) FILTER (WHERE r.refund_state IN ('refunded','refunded_partial')),0)::bigint
+ count(*) FILTER (WHERE r.refund_state = 'refunded'),
+ coalesce(sum(r.refund_amount_vnd) FILTER (WHERE r.refund_state = 'refunded'),0)::bigint
  FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2
  AND ($3='' OR r.plan_code=$3) AND ($4='' OR r.product_kind=$4)
  GROUP BY r.plan_code, r.product_kind ORDER BY 4 DESC, r.plan_code LIMIT 500`, q.From, q.To, q.PlanCode, q.ProductKind)

@@ -8,6 +8,10 @@ ALTER TABLE service_plans ADD COLUMN IF NOT EXISTS credit_granted INTEGER NOT NU
 ALTER TABLE service_plans DROP CONSTRAINT IF EXISTS service_plans_credit_granted_check;
 ALTER TABLE service_plans ADD CONSTRAINT service_plans_credit_granted_check CHECK (credit_granted >= 0);
 
+-- Avatar eligibility ("minimum plan") compares this rank, not sort_order, so a plan's place in the catalog display
+-- order and its tier are independent. NULL means "use sort_order" (every legacy plan); 000101 sets it for the new packs.
+ALTER TABLE service_plans ADD COLUMN IF NOT EXISTS eligibility_rank INTEGER;
+
 -- Frozen on the order at checkout next to credit_grant_ms, so a catalog edit never changes a paid order.
 ALTER TABLE payment_orders ADD COLUMN IF NOT EXISTS credit_granted INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE payment_orders DROP CONSTRAINT IF EXISTS payment_orders_credit_granted_check;
@@ -73,3 +77,21 @@ DROP POLICY IF EXISTS tenant_isolation ON credit_wallet_ledger;
 CREATE POLICY tenant_isolation ON credit_wallet_ledger USING (tenant_id = current_setting('app.current_tenant', true)::uuid);
 DROP POLICY IF EXISTS tenant_isolation ON credit_wallet_allocations;
 CREATE POLICY tenant_isolation ON credit_wallet_allocations USING (tenant_id = current_setting('app.current_tenant', true)::uuid);
+
+-- Privileges. Migrations do not know the usage-service login, so mirror the live-minute wallet: every role that can
+-- UPDATE live_credit_lots (other than its owner) gets the same access to the credit wallet. Without such a role
+-- (owner-shaped deployment) nothing is granted and docs/runbooks/live-credit-ledger.md lists the statements.
+DO $grants$
+DECLARE r text;
+BEGIN
+    FOR r IN
+        SELECT DISTINCT a.grantee::regrole::text
+        FROM pg_class c, LATERAL aclexplode(c.relacl) a
+        WHERE c.oid = 'public.live_credit_lots'::regclass AND a.privilege_type = 'UPDATE'
+          AND a.grantee <> 0 AND a.grantee <> c.relowner
+    LOOP
+        EXECUTE format('GRANT SELECT, INSERT, UPDATE ON credit_wallet_lots, credit_wallet_allocations TO %s', r);
+        EXECUTE format('GRANT SELECT, INSERT ON credit_wallet_ledger TO %s', r);
+        EXECUTE format('GRANT USAGE ON SEQUENCE credit_wallet_ledger_id_seq TO %s', r);
+    END LOOP;
+END $grants$;

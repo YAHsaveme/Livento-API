@@ -179,6 +179,8 @@ GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_interva
 -- lease limit only) and nothing fails; grant it before enabling LIVENTO_FAILURE_SUPERVISOR_ENABLED.
 GRANT SELECT ON ai_runtime_terminal_outcomes TO <usage_role>;
 -- Group 1 credit wallet (migration 000100, photo/video credit; independent of LIVE_CREDIT_ENABLED). The ledger is append-only.
+-- Migration 000100 already grants this to every non-owner role that can UPDATE live_credit_lots; run it by hand only if
+-- the usage role was granted live_credit_lots AFTER the migration ran, or the migration role owns the tables.
 GRANT SELECT, INSERT, UPDATE ON credit_wallet_lots, credit_wallet_allocations TO <usage_role>;
 GRANT SELECT, INSERT ON credit_wallet_ledger TO <usage_role>;
 GRANT USAGE ON SEQUENCE credit_wallet_ledger_id_seq TO <usage_role>;
@@ -415,3 +417,15 @@ Known limit: the check does not reserve anything. Two Lives of the SAME tenant s
 it; the lease issued at start still decides, exactly as before. Needs `LIVE_CREDIT_INTERNAL_SECRET` in the stream-service
 environment (same value as usage-service; add it to the Kubernetes secret too); with the flag on and no secret the service
 refuses to start. Enable it only after a test Live proves both outcomes.
+
+## Plan catalog v2 and credit wallet rollout (Group 1)
+
+1. Apply migrations 000100 and 000101. The ten new packs are seeded with checkout OFF; every legacy plan and top-up is
+   switched off at once (their previous state is kept in `plan_catalog_v2_backup`, restored by the 000101 down migration).
+2. Deploy usage-service, then customer-service. An old customer-service must not be running when sale opens: it would
+   not freeze `credit_granted` and the credit would be lost.
+3. Verify the wallet: `POST /internal/v1/credit-wallet/grants` for a test tenant (key `admin:verify-...`) and
+   `GET /internal/v1/credit-wallet/tenants/{id}/summary` answer 200 (a 500 or permission error means the usage role lacks the grants above).
+4. Open sale: `psql -f scripts/activate-plan-catalog-v2.sql` (checks the ten plans, enables checkout for them only; trial stays closed).
+5. Rollback of the sale: `UPDATE service_plans SET checkout_enabled = FALSE` for the ten codes. 000100 down refuses to run
+   while any wallet lot or ledger row exists.

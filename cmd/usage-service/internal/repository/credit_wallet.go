@@ -77,8 +77,9 @@ func (w *PostgresCreditWallet) Grant(ctx context.Context, in usecase.CreditWalle
 		if found {
 			var sameExpiry bool
 			if kind == "grant" && amount == in.Amount {
-				err = tx.QueryRow(ctx, `SELECT expires_at IS NOT DISTINCT FROM $3::timestamptz FROM credit_wallet_lots
-					WHERE tenant_id = $1 AND grant_key = $2`, in.TenantID, in.Key, in.ExpiresAt).Scan(&sameExpiry)
+				err = tx.QueryRow(ctx, `SELECT expires_at IS NOT DISTINCT FROM $3::timestamptz
+					AND ($4::timestamptz IS NULL OR available_at = $4::timestamptz) FROM credit_wallet_lots
+					WHERE tenant_id = $1 AND grant_key = $2`, in.TenantID, in.Key, in.ExpiresAt, in.AvailableAt).Scan(&sameExpiry)
 				if err != nil {
 					return err
 				}

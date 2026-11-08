@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -10,28 +11,43 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/livento/livento/cmd/usage-service/internal/usecase"
 )
 
-// Credit wallet (migration 000100) on a real PostgreSQL: LIVENTO_M5_TEST_DATABASE_URL (superuser, seeds tenants).
-// LIVENTO_G1_TEST_APP_DATABASE_URL (a NOSUPERUSER NOBYPASSRLS role with DML on the wallet tables) is optional
-// and, when set, runs the wallet itself under RLS.
+// Credit wallet (migration 000100) on a real PostgreSQL: LIVENTO_M5_TEST_DATABASE_URL (superuser, seeds tenants and
+// re-runs migration 000100). The wallet itself runs as a NOSUPERUSER NOBYPASSRLS non-owner login that, like the real
+// usage-service role, only holds privileges on live_credit_lots; the migration must give it the wallet grants.
 
 var walletT0 = time.Date(2026, 11, 8, 3, 0, 0, 0, time.UTC)
+
+const walletRole = "g1_usage_role"
 
 func walletEnv(t *testing.T) (*noticeEnv, *PostgresCreditWallet, *time.Time) {
 	t.Helper()
 	e := newNoticeEnv(t, "")
-	pool := e.pool
-	if url := os.Getenv("LIVENTO_G1_TEST_APP_DATABASE_URL"); url != "" {
-		var err error
-		if pool, err = pgxpool.New(context.Background(), url); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(pool.Close)
+	ctx := context.Background()
+	e.exec(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '` + walletRole + `') THEN
+		CREATE ROLE ` + walletRole + ` LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'x'; END IF; END $r$`)
+	e.exec(`GRANT USAGE ON SCHEMA public TO ` + walletRole)
+	e.exec(`GRANT SELECT, INSERT, UPDATE ON live_credit_lots TO ` + walletRole)
+	up, err := os.ReadFile("../../../../migrations/000100_credit_wallet.up.sql")
+	if err != nil {
+		t.Fatal(err)
 	}
+	e.exec(string(up)) // idempotent; mirrors the live_credit_lots ACL onto the wallet tables
+	u, err := url.Parse(os.Getenv("LIVENTO_M5_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(walletRole, "x")
+	pool, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
 	now := walletT0
 	w := NewPostgresCreditWallet(pool)
 	w.now = func() time.Time { return now }
@@ -71,8 +87,31 @@ func TestCreditWalletGrantIsIdempotentAndConflictsOnDifferentContent(t *testing.
 			t.Fatalf("changed content must conflict: %v", err)
 		}
 	}
+	// available_at is part of the content when it is supplied explicitly; omitting it on a replay is fine.
+	early := walletT0.Add(-time.Hour)
+	g := usecase.CreditWalletGrant{TenantID: e.tenant, Amount: 5, Key: "order:av", Actor: "x", Reason: "x", AvailableAt: &early, ExpiresAt: day(30)}
+	if _, err := w.Grant(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if replayed, err := w.Grant(ctx, g); err != nil || !replayed {
+		t.Fatalf("same explicit availability replays: %v %v", replayed, err)
+	}
+	g.AvailableAt = nil
+	if replayed, err := w.Grant(ctx, g); err != nil || !replayed {
+		t.Fatalf("default availability on a replay is not compared: %v %v", replayed, err)
+	}
+	later := walletT0.Add(-30 * time.Minute)
+	g.AvailableAt = &later
+	if _, err := w.Grant(ctx, g); !errors.Is(err, usecase.ErrCreditWalletConflict) {
+		t.Fatalf("another explicit availability must conflict: %v", err)
+	}
+	grantLot(t, w, e.tenant, "order:def", 5, day(30)) // stored with the default availability (now)
+	g2 := usecase.CreditWalletGrant{TenantID: e.tenant, Amount: 5, Key: "order:def", Actor: "x", Reason: "x", AvailableAt: &early, ExpiresAt: day(30)}
+	if _, err := w.Grant(ctx, g2); !errors.Is(err, usecase.ErrCreditWalletConflict) {
+		t.Fatalf("explicit availability differing from the stored default must conflict: %v", err)
+	}
 	s, err := w.Summary(ctx, e.tenant)
-	if err != nil || s.Balance != 110 || len(s.Lots) != 1 || s.NearestExpiresAt == nil || !s.NearestExpiresAt.Equal(*day(30)) {
+	if err != nil || s.Balance != 120 || len(s.Lots) != 3 || s.NearestExpiresAt == nil || !s.NearestExpiresAt.Equal(*day(30)) {
 		t.Fatalf("summary: %+v %v", s, err)
 	}
 	if _, err := w.Grant(ctx, usecase.CreditWalletGrant{TenantID: "nope", Amount: 1, Key: "k", Actor: "a", Reason: "r"}); !errors.Is(err, usecase.ErrCreditWalletInvalid) {
@@ -241,11 +280,16 @@ func TestCreditWalletLedgerIsAppendOnlyAndTenantsAreIsolated(t *testing.T) {
 	if s, err := w.Summary(ctx, other); err != nil || s.Balance != 0 {
 		t.Fatalf("another tenant sees nothing: %+v %v", s, err)
 	}
-	if os.Getenv("LIVENTO_G1_TEST_APP_DATABASE_URL") != "" {
-		var n int
-		// Without a tenant context the policy either hides every row or refuses the query: never any data.
-		if err := w.db.QueryRow(ctx, `SELECT count(*) FROM credit_wallet_lots`).Scan(&n); err == nil && n != 0 {
-			t.Fatalf("RLS: a connection without tenant context sees %d lots", n)
-		}
+	// Without a tenant context the policy either hides every row or refuses the query (invalid uuid): never any data.
+	var n int
+	err := w.db.QueryRow(ctx, `SELECT count(*) FROM credit_wallet_lots`).Scan(&n)
+	var pgErr *pgconn.PgError
+	if err == nil && n != 0 || err != nil && !(errors.As(err, &pgErr) && (pgErr.Code == "22P02" || pgErr.Code == "42501")) {
+		t.Fatalf("RLS: want no rows or an invalid-tenant refusal, got n=%d err=%v", n, err)
+	}
+	// The role got only what the live minute wallet role has: no UPDATE/DELETE on the append-only ledger.
+	var canEdit bool
+	if err := e.pool.QueryRow(ctx, `SELECT has_table_privilege($1, 'credit_wallet_ledger', 'UPDATE') OR has_table_privilege($1, 'credit_wallet_ledger', 'DELETE')`, walletRole).Scan(&canEdit); err != nil || canEdit {
+		t.Fatalf("ledger edit privilege: %v %v", canEdit, err)
 	}
 }

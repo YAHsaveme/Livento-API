@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,8 +36,27 @@ func TestPlanCatalogV2OnlyNewPlansAreSold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.exec(string(up)) // idempotent: a second run keeps the same catalog
+	activate, err := os.ReadFile("../../../../scripts/activate-plan-catalog-v2.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten := `('img10','img20','img50','vid1','vid3','vid5','live30','live55','combo-shop','combo-pro')`
 	e.exec(string(up))
+	// ROLLOUT: the migration alone never opens sale (an old customer-service would lose the credit).
+	e.exec(`UPDATE service_plans SET checkout_enabled = FALSE WHERE code IN ` + ten)
+	e.exec(string(up))
+	if plans, err := e.repo.ListActivePlans(ctx); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, p := range plans {
+			if strings.Contains(ten, "'"+p.Code+"'") {
+				t.Fatalf("%s is on sale before the activation script", p.Code)
+			}
+		}
+	}
+	e.exec(string(activate))
+	e.exec(string(activate))
+	e.exec(string(up)) // a later re-run of the migration never closes the sale again
 
 	listed := map[string]domain.ServicePlan{}
 	plans, err := e.repo.ListActivePlans(ctx)
@@ -85,6 +105,47 @@ func TestPlanCatalogV2OnlyNewPlansAreSold(t *testing.T) {
 	}
 }
 
+// The previous catalog is restored by the down migration (and re-deactivated by the next up); a referenced new plan
+// stays but is closed and inactive; no new plan keeps checkout enabled after a rollback.
+func TestPlanCatalogV2DownRestoresTheLegacyCatalogAndClosesSale(t *testing.T) {
+	e := newSettleEnv(t)
+	ctx := context.Background()
+	read := func(name string) string {
+		b, err := os.ReadFile("../../../../" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	up, down, activate := read("migrations/000101_plan_catalog_v2.up.sql"), read("migrations/000101_plan_catalog_v2.down.sql"), read("scripts/activate-plan-catalog-v2.sql")
+	e.exec(up)
+	var recorded int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM plan_catalog_v2_backup WHERE was_active AND was_checkout_enabled`).Scan(&recorded); err != nil || recorded == 0 {
+		t.Fatalf("up must record the legacy plans it switches off: %d %v", recorded, err)
+	}
+	e.exec(activate)
+	var imgID string
+	if err := e.pool.QueryRow(ctx, `SELECT id::text FROM service_plans WHERE code = 'img10'`).Scan(&imgID); err != nil {
+		t.Fatal(err)
+	}
+	e.walletOrder(imgID, 0, 50) // img10 is now referenced by an order
+	e.exec(down)
+	var legacyOn, newOpen, newKept, imgActive int
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM service_plans WHERE code IN ('day','month','quarter','year') AND is_active AND checkout_enabled`).Scan(&legacyOn)
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM service_plans WHERE code IN ('img10','img20','img50','vid1','vid3','vid5','live30','live55','combo-shop','combo-pro','trial') AND checkout_enabled`).Scan(&newOpen)
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM service_plans WHERE code IN ('img10','img20','vid1','trial')`).Scan(&newKept)
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM service_plans WHERE code = 'img10' AND is_active`).Scan(&imgActive)
+	if legacyOn != 4 || newOpen != 0 || newKept != 1 || imgActive != 0 {
+		t.Fatalf("legacy restored=%d new open=%d new kept (only the referenced img10)=%d img10 active=%d", legacyOn, newOpen, newKept, imgActive)
+	}
+	// leave the database as the migration plus activation leave it
+	e.exec(up)
+	e.exec(activate)
+	if _, err := e.repo.GetActivePlanByCode(ctx, "month"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("month is deactivated again by the next up: %v", err)
+	}
+}
+
 func (e *settleEnv) walletOrder(planID string, ms int64, credit int) *domain.PaymentOrder {
 	e.t.Helper()
 	o := &domain.PaymentOrder{
@@ -92,7 +153,7 @@ func (e *settleEnv) walletOrder(planID string, ms int64, credit int) *domain.Pay
 		ProviderOrderID: "po-" + uuid.NewString()[:8], IdempotencyKey: "idem-" + uuid.NewString(), AmountVND: 100_000,
 		ExpiresAt: time.Now().Add(15 * time.Minute), PlanCatalogVersion: 1, ProductKind: "plan", CreditGrantMS: ms, CreditGranted: credit,
 	}
-	_ = e.pool.QueryRow(context.Background(), `SELECT credit_validity_seconds FROM service_plans WHERE id = $1`, planID).Scan(&o.CreditValiditySeconds)
+	_ = e.pool.QueryRow(context.Background(), `SELECT credit_validity_seconds, amount_vnd, catalog_version FROM service_plans WHERE id = $1`, planID).Scan(&o.CreditValiditySeconds, &o.AmountVND, &o.PlanCatalogVersion)
 	if ms > 0 || credit > 0 {
 		o.GrantKey, o.GrantReason = "order:"+o.ID, "plan purchase"
 	}

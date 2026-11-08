@@ -7,17 +7,34 @@
 -- Old rows are only deactivated, never deleted: payment_orders and subscriptions still reference them.
 -- 'free' stays active ON PURPOSE: it is the entitlement fallback for tenants without a subscription
 -- (customer, ai-connector and platform-connector read it by code), but it is never checkout-enabled.
--- Idempotent: re-running restores the catalog values below.
+-- ROLLOUT: the new packs are seeded with checkout OFF. An old customer-service binary would sell them, freeze no
+-- credit_granted and settle them as "no credit" (the credit would be lost), so sale is opened only by the operator
+-- script scripts/activate-plan-catalog-v2.sql after the new services run. Deactivating the old plans is safe at once.
+-- Idempotent: re-running restores the catalog values below but never touches checkout_enabled of an existing row.
 SET LOCAL lock_timeout = '5s';
+
+-- What the migration is about to switch off, so the down migration can restore it (first run wins).
+CREATE TABLE IF NOT EXISTS plan_catalog_v2_backup (
+    code VARCHAR(50) PRIMARY KEY,
+    was_active BOOLEAN NOT NULL,
+    was_checkout_enabled BOOLEAN NOT NULL
+);
+INSERT INTO plan_catalog_v2_backup (code, was_active, was_checkout_enabled)
+SELECT code, is_active, checkout_enabled FROM service_plans
+WHERE code NOT IN ('img10', 'img20', 'img50', 'vid1', 'vid3', 'vid5', 'live30', 'live55', 'combo-shop', 'combo-pro', 'trial', 'free')
+  AND (is_active OR checkout_enabled)
+ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO service_plans
     (code, name, description, amount_vnd, original_amount_vnd, billing_period_months, billing_period_unit,
      billing_period_count, features, is_active, is_featured, checkout_enabled, sort_order, product_kind,
-     live_credit_minutes, credit_granted, credit_validity_seconds, cta_label, value_note, benefit_groups, entitlements)
+     live_credit_minutes, credit_granted, credit_validity_seconds, cta_label, value_note, benefit_groups, entitlements, eligibility_rank)
 SELECT v.code, v.name, v.description, v.amount_vnd, v.amount_vnd, 0, 'day', v.days, '[]'::jsonb, TRUE, FALSE,
-       v.amount_vnd > 0 AND v.code <> 'trial', v.sort_order, 'plan',
+       FALSE, v.sort_order, 'plan',
        NULLIF(v.minutes, 0), v.credit, v.days * 86400, 'Mua gói', v.value_note, '[]'::jsonb,
-       COALESCE((SELECT entitlements FROM service_plans WHERE code = CASE WHEN v.code = 'trial' THEN 'free' ELSE 'month' END), '{}'::jsonb)
+       COALESCE((SELECT entitlements FROM service_plans WHERE code = CASE WHEN v.code = 'trial' THEN 'free' ELSE 'month' END), '{}'::jsonb),
+       -- same avatar tier as the plan whose entitlements they copy: paid packs = month, trial = free
+       (SELECT COALESCE(eligibility_rank, sort_order) FROM service_plans WHERE code = CASE WHEN v.code = 'trial' THEN 'free' ELSE 'month' END)
 FROM (VALUES
     ('img10',      'Ảnh 10',        'Gói tạo ảnh AI, dùng trong 30 ngày.',                          50000, 0,   50, 30,  10, 'Đổi được ảnh hoặc video'),
     ('img20',      'Ảnh 20',        'Gói tạo ảnh AI, đã gồm ảnh tặng, dùng trong 30 ngày.',        100000, 0,  110, 30,  20, 'Đã gồm ảnh tặng'),
@@ -35,7 +52,7 @@ ON CONFLICT (code) DO UPDATE SET
     name = EXCLUDED.name, description = EXCLUDED.description, amount_vnd = EXCLUDED.amount_vnd,
     original_amount_vnd = EXCLUDED.original_amount_vnd, billing_period_unit = EXCLUDED.billing_period_unit,
     billing_period_count = EXCLUDED.billing_period_count, billing_period_months = EXCLUDED.billing_period_months,
-    is_active = TRUE, checkout_enabled = EXCLUDED.checkout_enabled, sort_order = EXCLUDED.sort_order,
+    is_active = TRUE, sort_order = EXCLUDED.sort_order, eligibility_rank = EXCLUDED.eligibility_rank,
     product_kind = 'plan', live_credit_minutes = EXCLUDED.live_credit_minutes, credit_granted = EXCLUDED.credit_granted,
     credit_validity_seconds = EXCLUDED.credit_validity_seconds, value_note = EXCLUDED.value_note,
     updated_at = CURRENT_TIMESTAMP;

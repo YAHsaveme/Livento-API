@@ -10,7 +10,8 @@ BEGIN
             EXECUTE format('REVOKE SELECT ON public.unit_wallet_ledger FROM %I', owner_role);
         END IF;
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = owner_role) THEN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = owner_role) AND EXISTS (
+        SELECT 1 FROM information_schema.columns WHERE table_name = 'payment_orders' AND column_name = 'photo_units_granted') THEN
         EXECUTE format('REVOKE SELECT (photo_units_granted, video_units_granted) ON public.payment_orders FROM %I', owner_role);
     END IF;
 END $mig$;

@@ -34,6 +34,10 @@ BEGIN
     END IF;
 END $guard$;
 
+-- The report views of 000111 read the unit columns and tables this rollback removes: they go first (000111 down is then a no-op for them).
+DROP VIEW IF EXISTS public.platform_admin_unit_usage_v1;
+DROP VIEW IF EXISTS public.platform_admin_unit_sales_v1;
+
 -- 6. media orders (and the kind of their charge attempts)
 ALTER TABLE IF EXISTS media_order_intents DROP COLUMN IF EXISTS unit_kind;
 DO $media$

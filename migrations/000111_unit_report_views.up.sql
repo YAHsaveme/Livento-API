@@ -10,6 +10,12 @@ DECLARE
     owner_role text := 'platform_admin_view_' || suffix;
     reader_role text := 'platform_admin_read_' || suffix;
 BEGIN
+    -- The A2 round trip replays this migration on chains that stop before the unit schema: nothing to project there.
+    IF to_regclass('public.unit_wallet_ledger') IS NULL OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns WHERE table_name = 'payment_orders' AND column_name = 'photo_units_granted') THEN
+        RAISE NOTICE 'unit report views skipped: the unit schema (000110) is not present';
+        RETURN;
+    END IF;
     IF (SELECT count(*) FROM pg_roles WHERE rolname IN (owner_role, reader_role)) <> 2 THEN
         RAISE EXCEPTION 'missing platform admin roles';
     END IF;

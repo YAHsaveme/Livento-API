@@ -262,7 +262,11 @@ func TestMigrationsKeepTheAuditRoutesAndAllowAnOperatorDeductionInTheLedger(t *t
 			t.Fatal(err)
 		}
 		if filepath.Base(f) >= "000092_" && strings.Contains(string(raw), "platform_admin_audit_route_check") {
-			e.exec(string(raw))
+			// 000110 reshaped what 000102 (plans role grants: credit_granted) and 000104 (credit_wallet_lots, the 'credit' receipt wallet)
+			// still name: replay them with the names of today.
+			replay := strings.NewReplacer("credit_granted, ", "photo_units, video_units, ", "credit_wallet_lots", "unit_wallet_lots",
+				"wallet IN ('minutes', 'credit')", "wallet IN ('minutes', 'photo', 'video')").Replace(string(raw))
+			e.exec(replay)
 		}
 	}
 	var def string
@@ -367,15 +371,24 @@ func TestMigration103RerunsAndDownUpKeepTheRowsWithTheirShape(t *testing.T) {
 		}
 		return string(raw)
 	}
-	up, down := read("000103_admin_wallet_commands.up.sql"), read("000103_admin_wallet_commands.down.sql")
-	for _, step := range []struct{ name, sql string }{{"rerun", up}, {"down", down}, {"up", up}, {"up again", up}} {
-		if _, err := e.admin.Exec(ctx, step.sql); err != nil {
-			t.Fatalf("%s with rows present: %v", step.name, err)
-		}
-		if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE tenant_id = $1 AND ((trial AND wallet = 'minutes') OR (wallet = 'credit' AND amount_units = 5))`, e.tenant); n != 2 {
-			t.Fatalf("after %s the trial and the credit command keep their shape: %d", step.name, n)
+	up110, down110 := read("000110_unit_wallet_no_credit.up.sql"), read("000110_unit_wallet_no_credit.down.sql")
+	shape := func(step string) {
+		if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE tenant_id = $1 AND ((trial AND wallet = 'minutes') OR (wallet = 'photo' AND amount_units = 5))`, e.tenant); n != 2 {
+			t.Fatalf("after %s the trial and the unit command keep their shape: %d", step, n)
 		}
 	}
+	// The wallet command table was shaped by 000103 and reshaped by 000110: a rerun of 000110 with rows present keeps every row, and its
+	// rollback REFUSES while a unit command exists (the evidence is never destroyed); the trial row alone would not block it.
+	for _, step := range []string{"rerun", "rerun again"} {
+		if _, err := e.admin.Exec(ctx, up110); err != nil {
+			t.Fatalf("%s with rows present: %v", step, err)
+		}
+		shape(step)
+	}
+	if _, err := e.admin.Exec(ctx, down110); err == nil || !strings.Contains(err.Error(), "admin unit commands exist") {
+		t.Fatalf("a unit command must block the rollback: %v", err)
+	}
+	shape("the refused rollback")
 }
 
 // Review fixes: opening a plan needs the entitlement keys of sellable plans; a plan in use keeps its tier and price floor.
@@ -537,11 +550,29 @@ func TestMigration103TagsALegacyTrialDraftAndARerunTouchesNothing(t *testing.T) 
 	if _, err := pool.Exec(ctx, m103); err != nil {
 		t.Fatalf("migration 103 over a legacy draft trial: %v", err)
 	}
-	repo := &pgRepository{commands: pool}
 	var tagged bool
 	if err := pool.QueryRow(ctx, `SELECT trial FROM platform_admin_credit_commands WHERE id = $1::uuid`, id).Scan(&tagged); err != nil || !tagged {
 		t.Fatalf("the legacy DRAFT trial is tagged: %v %v", tagged, err)
 	}
+	// the rest of the chain up to the unit reshape (the repository below reads amount_units)
+	var m110 string
+	for _, f := range files {
+		base := filepath.Base(f)
+		if base <= "000103_" || strings.HasPrefix(base, "000111_") || base > "000110_z" {
+			continue
+		}
+		body, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(body)); err != nil {
+			t.Fatalf("%s: %v", base, err)
+		}
+		if strings.HasPrefix(base, "000110_") {
+			m110 = string(body)
+		}
+	}
+	repo := &pgRepository{commands: pool}
 	if _, err := repo.BeginDispatch(ctx, id, "op"); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +582,7 @@ func TestMigration103TagsALegacyTrialDraftAndARerunTouchesNothing(t *testing.T) 
 	if prior, err := repo.PriorTrialGrants(ctx, tenant, ""); err != nil || len(prior) != 1 {
 		t.Fatalf("detected as a trial after its dispatch: %v %v", prior, err)
 	}
-	if _, err := pool.Exec(ctx, m103); err != nil {
+	if _, err := pool.Exec(ctx, m110); err != nil {
 		t.Fatalf("a rerun must be a no-op, not a guard violation: %v", err)
 	}
 }

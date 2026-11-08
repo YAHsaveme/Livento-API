@@ -33,6 +33,11 @@ var latestOperationsSourceGrants = map[string][]string{
 	"payment_orders": {"credit_grant_status", "last_reconciled_at", "paid_after_expiry", "product_kind", "provider", "settled_at"},
 }
 
+// Exact extra source columns migration 111 gives the view owner: the units a paid order granted (platform_admin_unit_sales_v1).
+var unitReportSourceGrants = map[string][]string{
+	"payment_orders": {"photo_units_granted", "video_units_granted"},
+}
+
 // Exact extra source columns migration 104 gives the view owner: whole audit rows (platform_admin_audit_rows_v1).
 var group3bSourceGrants = map[string][]string{
 	"platform_admin_audit": {"id", "page_limit", "page_offset", "subject_id", "window_from", "window_to"},
@@ -310,6 +315,7 @@ func assertOwnerSourceGrants(t *testing.T, ctx context.Context, db a2RowQuerier,
 		allowed = append(allowed, latestOperationsSourceGrants[table]...)
 		allowed = append(allowed, sessionCostSourceGrants[table]...)
 		allowed = append(allowed, group3bSourceGrants[table]...)
+		allowed = append(allowed, unitReportSourceGrants[table]...)
 		var actual []string
 		if err := db.QueryRow(ctx, `SELECT array_agg(attname::text ORDER BY attname) FROM pg_attribute
 WHERE attrelid=$2::regclass AND attnum>0 AND NOT attisdropped AND has_column_privilege($1,attrelid,attname,'SELECT')`, owner, "public."+table).Scan(&actual); err != nil {

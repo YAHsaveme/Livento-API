@@ -293,3 +293,30 @@ func TestCreditWalletLedgerIsAppendOnlyAndTenantsAreIsolated(t *testing.T) {
 		t.Fatalf("ledger edit privilege: %v %v", canEdit, err)
 	}
 }
+
+func TestCreditWalletAdminViewListsLotsWithSourceAndNewestLedgerFirst(t *testing.T) {
+	e, w, _ := walletEnv(t)
+	ctx := context.Background()
+	grantLot(t, w, e.tenant, "order:v1", 110, day(30))
+	grantLot(t, w, e.tenant, "admin:v2", 20, nil)
+	if _, err := w.Consume(ctx, usecase.CreditWalletConsume{TenantID: e.tenant, Amount: 15, Key: "use:1", Actor: "t", Reason: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := w.AdminView(ctx, e.tenant, 2)
+	if err != nil || len(v.Lots) != 2 || len(v.Ledger) != 2 {
+		t.Fatalf("view: %+v %v", v, err)
+	}
+	src := map[string]int64{}
+	for _, l := range v.Lots {
+		src[l.SourceKey] = l.Remaining
+	}
+	if src["order:v1"] != 95 || src["admin:v2"] != 20 {
+		t.Fatalf("FEFO consumed the expiring lot first: %+v", src)
+	}
+	if v.Ledger[0].Kind != "consume" || v.Ledger[0].Key != "use:1" || v.Ledger[1].Kind != "grant" {
+		t.Fatalf("ledger newest first: %+v", v.Ledger)
+	}
+	if _, err := w.AdminView(ctx, "nope", 1); !errors.Is(err, usecase.ErrCreditWalletInvalid) {
+		t.Fatalf("invalid tenant: %v", err)
+	}
+}

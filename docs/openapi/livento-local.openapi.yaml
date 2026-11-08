@@ -3139,6 +3139,55 @@ paths:
           description: grant_key reused with different content
         "503":
           description: Internal authentication is not configured
+  /internal/v1/live-credits/deductions:
+    post:
+      tags: [Internal Live Credits]
+      summary: Deduct live minutes (platform administrator, Group 3A)
+      description: Takes minutes from the spendable lots, oldest expiry first, all or nothing, and records an `adjustment` debit with no session. `deduct_key` must start with `admin:`; idempotent (a replay must match amount, actor and reason).
+      security:
+        - internalSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, amount_ms, actor_id, reason, deduct_key]
+              properties:
+                tenant_id: {type: string, format: uuid}
+                amount_ms: {type: integer, format: int64, minimum: 1}
+                actor_id: {type: string}
+                reason: {type: string, maxLength: 64}
+                deduct_key: {type: string, maxLength: 200}
+      responses:
+        "200":
+          description: New balance_ms and whether the key was a replay
+        "400":
+          description: Invalid request
+        "401":
+          description: Invalid internal secret
+        "409":
+          description: LIVE_CREDIT_INSUFFICIENT, or the key was reused with different content (LIVE_CREDIT_KEY_CONFLICT)
+        "503":
+          description: Internal authentication is not configured
+  /internal/v1/live-credits/tenants/{tenantID}/admin-view:
+    get:
+      tags: [Internal Live Credits]
+      summary: Every lot with its source key plus the newest wallet movements (platform administrator)
+      security:
+        - internalSecret: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        "200":
+          description: "lots[] (newest 100: id, source_key, granted_ms, remaining_ms, available_at, expires_at) and ledger[] (kind, direction, amount_ms, reason_code, actor_id, key, created_at; usage entries are not listed)"
+        "400":
+          description: Invalid tenant
+        "401":
+          description: Invalid internal secret
+        "503":
+          description: Internal authentication is not configured
   /internal/v1/credit-wallet/grants:
     post:
       tags: [Internal Credit Wallet]
@@ -3246,6 +3295,24 @@ paths:
       responses:
         "200":
           description: balance, lots, nearest_expires_at
+        "401":
+          description: Invalid internal secret
+        "503":
+          description: Internal authentication is not configured
+  /internal/v1/credit-wallet/tenants/{tenantID}/admin-view:
+    get:
+      tags: [Internal Credit Wallet]
+      summary: Every credit lot with its source key plus the newest ledger entries (platform administrator)
+      security:
+        - internalSecret: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        "200":
+          description: "lots[] (newest 100: id, source_key, granted, remaining, available_at, expires_at) and ledger[] (kind, amount, key, ref_key, actor_id, reason, created_at)"
+        "400":
+          description: Invalid tenant
         "401":
           description: Invalid internal secret
         "503":

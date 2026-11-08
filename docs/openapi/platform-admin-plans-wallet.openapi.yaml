@@ -1,0 +1,266 @@
+openapi: 3.0.3
+info:
+  title: LIVENTO Platform Admin plans and tenant wallets
+  version: 1.0.0
+  description: >-
+    Group 3A. Plan management (list every plan, create, update, activate/deactivate, checkout on/off) and the read of one
+    tenant's two wallets (live minutes and credit). The manual grant, trial, deduct and refund commands are the extended
+    `credit-commands` (platform-admin.openapi.yaml). All routes need an allowlisted platform_admin operator, are audited before
+    anything is read or written (fail closed: 503 PLATFORM_ADMIN_AUDIT_UNAVAILABLE) and share the 30 requests per minute read
+    limit; writes also share the 10 per minute per operator write budget.
+    PLANS: default off (LIVENTO_PLATFORM_ADMIN_PLANS_ENABLED, own database role; 404 PLANS_UNAVAILABLE). A change to price,
+    minutes, credit, validity or name applies to FUTURE orders only: an order freezes those values at checkout, so
+    orders already created or paid are never changed. The plan `code` never changes after creation (it is not an updatable
+    field; an unknown field is a 400). Every create and update writes a before/after history row in the same transaction.
+security:
+  - operatorBearer: []
+paths:
+  /api/v1/platform-admin/plans:
+    get:
+      operationId: listPlatformAdminPlans
+      x-required-role: platform_admin
+      summary: List every plan, including inactive ones (audit route `plans`)
+      description: Ordered by sort_order then code, at most 500. No query parameters.
+      responses:
+        '200':
+          description: All plans
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlanList'}
+        '401': {description: Missing/invalid operator authorization}
+        '403': {description: Merchant token or non-allowlisted subject}
+        '404': {description: PLANS_UNAVAILABLE (feature off)}
+        '429': {description: Rate limited}
+        '503': {description: PLATFORM_ADMIN_AUDIT_UNAVAILABLE, PLATFORM_ADMIN_SESSION_UNAVAILABLE or PLANS_UNAVAILABLE}
+    post:
+      operationId: createPlatformAdminPlan
+      x-required-role: platform_admin
+      summary: Create a plan (audit route `plan-commands`)
+      description: >-
+        The plan is created INACTIVE with checkout OFF, product_kind `plan`, billing unit `day` and credit_validity_seconds =
+        validity_days x 86400 (the minutes and credit lots expire with the validity). Opening the sale is a separate update.
+        `code` must match ^[a-z][a-z0-9_-]{1,49}$. `copy_entitlements_from` copies the entitlements (and the eligibility rank, unless
+        one is given) of an existing plan; without it the entitlements are empty.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlanCreate'}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Plan'}
+        '400': {description: 'PLAN_INVALID: malformed body or unknown field'}
+        '404': {description: PLANS_UNAVAILABLE}
+        '409': {description: 'PLAN_CODE_EXISTS'}
+        '422': {description: 'PLAN_INVALID with `field`, or PLAN_COPY_SOURCE_NOT_FOUND', content: {application/json: {schema: {$ref: '#/components/schemas/PlanError'}}}}
+        '429': {description: Write rate limit (10 per minute per operator)}
+        '503': {description: Audit or plan store unavailable (nothing was done)}
+  /api/v1/platform-admin/plans/{code}:
+    patch:
+      operationId: updatePlatformAdminPlan
+      x-required-role: platform_admin
+      summary: Update a plan; activate/deactivate and checkout on/off are fields of this update (audit route `plan-commands`)
+      description: >-
+        Send only the fields to change plus `expected_updated_at` (the `updated_at` you read). If the plan changed meanwhile the
+        answer is 409 PLAN_VERSION_CONFLICT carrying the current plan. Rules: amount_vnd raises original_amount_vnd when the latter
+        is not sent and would fall below it; validity_days (1..36) is only accepted for plans whose billing unit is `day`
+        (it sets billing_period_count and credit_validity_seconds together); a plan that grants minutes or credit needs a validity;
+        checkout_enabled needs is_active, amount_vnd >= 1000 and minutes or credit above zero; setting is_active=false also turns
+        checkout off; the plan `free` (the entitlement fallback) can neither be deactivated nor sold.
+      parameters:
+        - {in: path, name: code, required: true, schema: {type: string, pattern: '^[a-z][a-z0-9_-]{1,49}$'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlanPatch'}
+      responses:
+        '200':
+          description: Updated plan (new updated_at)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Plan'}
+        '400': {description: 'PLAN_INVALID: malformed body, unknown field (including `code`) or missing expected_updated_at'}
+        '404': {description: PLAN_NOT_FOUND, or PLANS_UNAVAILABLE when the feature is off}
+        '409': {description: 'PLAN_VERSION_CONFLICT with `current`', content: {application/json: {schema: {$ref: '#/components/schemas/PlanConflict'}}}}
+        '422': {description: 'PLAN_INVALID with `field`', content: {application/json: {schema: {$ref: '#/components/schemas/PlanError'}}}}
+        '429': {description: Write rate limit}
+        '503': {description: Audit or plan store unavailable (nothing was done)}
+  /api/v1/platform-admin/tenants/{tenantId}/wallets:
+    get:
+      operationId: getPlatformAdminTenantWallets
+      x-required-role: platform_admin
+      summary: Read both wallets of one tenant, with lots, sources and recent movements (audit route `tenant-wallets`)
+      description: >-
+        Needs the credit feature (LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED; 404 CREDIT_GRANTS_UNAVAILABLE otherwise). Each side lists
+        the 100 newest lots (exhausted and expired ones included) and the `limit` newest movements. Per-session usage entries of the
+        minute wallet are not listed. `balance` is the sum of the active lots listed here; when lots_truncated is true it may be
+        partial.
+      parameters:
+        - {in: path, name: tenantId, required: true, schema: {type: string, format: uuid}}
+        - {in: query, name: limit, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Both wallets
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TenantWallets'}
+        '400': {description: CREDIT_TENANT_INVALID (bad tenant id, limit out of range or an unknown query key)}
+        '404': {description: CREDIT_GRANTS_UNAVAILABLE (feature off)}
+        '503': {description: 'WALLETS_UNAVAILABLE (usage-service unreachable) or audit unavailable'}
+components:
+  securitySchemes:
+    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT, description: Dedicated allowlisted platform_admin issuer/audience/role; merchant JWT is rejected}
+  schemas:
+    BenefitGroup:
+      type: object
+      required: [title, items]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 80}
+        items: {type: array, maxItems: 10, items: {type: string, minLength: 1, maxLength: 160}}
+    Plan:
+      type: object
+      required: [code, name, description, amount_vnd, original_amount_vnd, product_kind, billing_period_unit, billing_period_count, validity_days, live_credit_minutes, credit_granted, credit_validity_seconds, benefit_groups, badge, value_note, cta_label, is_active, is_featured, checkout_enabled, sort_order, eligibility_rank, created_at, updated_at]
+      properties:
+        code: {type: string}
+        name: {type: string, maxLength: 120}
+        description: {type: string, maxLength: 500}
+        amount_vnd: {type: integer, format: int64, minimum: 0, description: Charged price (VND)}
+        original_amount_vnd: {type: integer, format: int64, minimum: 0, description: Display (strike-through) price, never below amount_vnd}
+        product_kind: {type: string, enum: [plan, topup]}
+        billing_period_unit: {type: string, enum: [trial, day, month]}
+        billing_period_count: {type: integer}
+        validity_days: {type: integer, description: billing_period_count when the unit is day, else 0 (not editable)}
+        live_credit_minutes: {type: integer, minimum: 0, maximum: 525600, description: Live minutes granted per purchase (0 = none)}
+        credit_granted: {type: integer, minimum: 0, maximum: 1000000, description: Credit granted per purchase (1 credit = 1000 VND)}
+        credit_validity_seconds: {type: integer, format: int64, nullable: true, description: Expiry of the granted minutes and credit lots after payment}
+        benefit_groups: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/BenefitGroup'}}
+        badge: {type: string, maxLength: 80}
+        value_note: {type: string, maxLength: 240}
+        cta_label: {type: string, maxLength: 80}
+        is_active: {type: boolean}
+        is_featured: {type: boolean}
+        checkout_enabled: {type: boolean}
+        sort_order: {type: integer, minimum: 0, maximum: 100000}
+        eligibility_rank: {type: integer, nullable: true, minimum: 0, maximum: 100000, description: Avatar tier; null means sort_order is used}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time, description: Version token; send it back as expected_updated_at}
+    PlanList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, maxItems: 500, items: {$ref: '#/components/schemas/Plan'}}
+    PlanCreate:
+      type: object
+      required: [code, name, amount_vnd, validity_days]
+      additionalProperties: false
+      properties:
+        code: {type: string, pattern: '^[a-z][a-z0-9_-]{1,49}$'}
+        name: {type: string, minLength: 1, maxLength: 120}
+        description: {type: string, maxLength: 500}
+        amount_vnd: {type: integer, format: int64, minimum: 0}
+        original_amount_vnd: {type: integer, format: int64, minimum: 0, description: Defaults to amount_vnd}
+        validity_days: {type: integer, minimum: 1, maximum: 36}
+        live_credit_minutes: {type: integer, minimum: 0, maximum: 525600}
+        credit_granted: {type: integer, minimum: 0, maximum: 1000000}
+        benefit_groups: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/BenefitGroup'}}
+        badge: {type: string, maxLength: 80}
+        value_note: {type: string, maxLength: 240}
+        cta_label: {type: string, maxLength: 80, description: Defaults to "Mua gói"}
+        is_featured: {type: boolean}
+        sort_order: {type: integer, minimum: 0, maximum: 100000}
+        eligibility_rank: {type: integer, minimum: 0, maximum: 100000}
+        copy_entitlements_from: {type: string, description: Code of an existing plan whose entitlements are copied}
+    PlanPatch:
+      type: object
+      required: [expected_updated_at]
+      additionalProperties: false
+      properties:
+        expected_updated_at: {type: string, format: date-time}
+        name: {type: string, minLength: 1, maxLength: 120}
+        description: {type: string, maxLength: 500}
+        amount_vnd: {type: integer, format: int64, minimum: 0}
+        original_amount_vnd: {type: integer, format: int64, minimum: 0}
+        validity_days: {type: integer, minimum: 1, maximum: 36}
+        live_credit_minutes: {type: integer, minimum: 0, maximum: 525600}
+        credit_granted: {type: integer, minimum: 0, maximum: 1000000}
+        benefit_groups: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/BenefitGroup'}}
+        badge: {type: string, maxLength: 80}
+        value_note: {type: string, maxLength: 240}
+        cta_label: {type: string, maxLength: 80}
+        is_active: {type: boolean}
+        is_featured: {type: boolean}
+        checkout_enabled: {type: boolean}
+        sort_order: {type: integer, minimum: 0, maximum: 100000}
+        eligibility_rank: {type: integer, minimum: 0, maximum: 100000}
+    PlanError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string, enum: [PLAN_INVALID, PLAN_CODE_EXISTS, PLAN_COPY_SOURCE_NOT_FOUND]}
+            message: {type: string}
+            field: {type: string, description: The first offending field (or `constraint` for a database rule)}
+    PlanConflict:
+      type: object
+      required: [error, current]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string, enum: [PLAN_VERSION_CONFLICT]}
+            message: {type: string}
+        current: {$ref: '#/components/schemas/Plan'}
+    WalletSource:
+      type: object
+      required: [type, ref]
+      properties:
+        type: {type: string, enum: [admin, order, legacy, other], description: admin = a credit command (ref is the command id); order = a purchase (ref is the order id)}
+        ref: {type: string}
+    WalletLot:
+      type: object
+      required: [id, source, granted, remaining, available_at, expires_at, status]
+      properties:
+        id: {type: string, format: uuid}
+        source: {$ref: '#/components/schemas/WalletSource'}
+        granted: {type: integer, format: int64}
+        remaining: {type: integer, format: int64}
+        available_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time, nullable: true}
+        status: {type: string, enum: [active, scheduled, expired, exhausted]}
+    WalletEntry:
+      type: object
+      required: [kind, direction, amount, reason, actor_id, key, created_at]
+      properties:
+        kind: {type: string, description: 'Minutes: grant | adjustment. Credit: grant | consume | refund'}
+        direction: {type: string, enum: [credit, debit], description: credit adds to the wallet, debit takes from it}
+        amount: {type: integer, format: int64, description: Milliseconds for minutes, credit units for credit}
+        reason: {type: string}
+        actor_id: {type: string}
+        key: {type: string, description: Idempotency key of the entry (admin:<command id> for operator commands)}
+        created_at: {type: string, format: date-time}
+    WalletSide:
+      type: object
+      required: [unit, balance, nearest_expires_at, lots_truncated, lots, ledger]
+      properties:
+        unit: {type: string, enum: [ms, credit]}
+        balance: {type: integer, format: int64, description: Sum of the active lots listed}
+        nearest_expires_at: {type: string, format: date-time, nullable: true}
+        lots_truncated: {type: boolean}
+        lots: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/WalletLot'}}
+        ledger: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/WalletEntry'}}
+    TenantWallets:
+      type: object
+      required: [tenant_id, observed_at, minutes, credit]
+      properties:
+        tenant_id: {type: string, format: uuid}
+        observed_at: {type: string, format: date-time}
+        minutes: {$ref: '#/components/schemas/WalletSide'}
+        credit: {$ref: '#/components/schemas/WalletSide'}

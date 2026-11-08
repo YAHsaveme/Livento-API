@@ -117,3 +117,34 @@ func (r CreditWalletRefund) Validate() error {
 	}
 	return nil
 }
+
+// CreditWalletAdminLot / Entry / View: the platform administrator's read (newest 100 lots with their source key, exhausted and
+// expired ones included, and the newest `limit` ledger entries, 1..100, default 20).
+type CreditWalletAdminLot struct {
+	ID          string     `json:"id"`
+	SourceKey   string     `json:"source_key"`
+	Granted     int64      `json:"granted"`
+	Remaining   int64      `json:"remaining"`
+	AvailableAt time.Time  `json:"available_at"`
+	ExpiresAt   *time.Time `json:"expires_at"`
+}
+
+type CreditWalletAdminEntry struct {
+	Kind      string    `json:"kind"`
+	Amount    int64     `json:"amount"`
+	Key       string    `json:"key"`
+	RefKey    *string   `json:"ref_key"`
+	ActorID   string    `json:"actor_id"`
+	Reason    string    `json:"reason"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type CreditWalletAdminView struct {
+	Lots   []CreditWalletAdminLot   `json:"lots"`
+	Ledger []CreditWalletAdminEntry `json:"ledger"`
+}
+
+// CreditWalletAdminViewer is optional on a store (the Postgres one implements it).
+type CreditWalletAdminViewer interface {
+	AdminView(ctx context.Context, tenantID string, limit int) (CreditWalletAdminView, error)
+}

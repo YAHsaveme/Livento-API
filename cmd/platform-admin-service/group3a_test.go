@@ -1,0 +1,589 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// ---- wallet commands (fake store) -------------------------------------------------------------
+
+type memWalletRepo struct {
+	*memCreditRepo
+	specs []walletCommandSpec
+}
+
+func (m *memWalletRepo) CreateWalletCommand(_ context.Context, sp walletCommandSpec) (creditCommand, bool, error) {
+	m.cmu.Lock()
+	defer m.cmu.Unlock()
+	m.specs = append(m.specs, sp)
+	if c, ok := m.commands[sp.ID]; ok && sp.ID != "" {
+		if !sameWalletPayload(*c, sp) {
+			return creditCommand{}, false, errIdempotencyReused
+		}
+		return *c, false, nil
+	}
+	for _, c := range m.commands {
+		if c.TenantID == sp.TenantID && (c.Status == cmdDraft || c.Status == cmdDispatching || c.Status == cmdPendingReconc) {
+			return *c, false, nil
+		}
+	}
+	id := sp.ID
+	if id == "" {
+		id = uuid.NewString()
+	}
+	c := &creditCommand{ID: id, TenantID: sp.TenantID, AmountMS: sp.AmountMS, Minutes: sp.AmountMS / 60000, Reason: sp.Reason, Status: cmdDraft,
+		CreatedBy: sp.Operator, CreatedAt: time.Now(), UpdatedAt: time.Now(), GrantKey: "admin:" + id, Wallet: sp.Wallet, Action: sp.Action,
+		Trial: sp.Trial, DuplicateTrialConfirmed: sp.DupConfirmed, ExpiresAt: sp.ExpiresAt, ValiditySeconds: sp.ValiditySeconds}
+	if sp.Wallet == walletCredit {
+		c.AmountCredit = &sp.AmountCredit
+	}
+	if sp.ConsumeKey != "" {
+		c.ConsumeKey = &sp.ConsumeKey
+	}
+	m.commands[id] = c
+	return *c, true, nil
+}
+
+func (m *memWalletRepo) PriorTrialGrants(_ context.Context, tenantID, excludeID string) ([]creditCommand, error) {
+	m.cmu.Lock()
+	defer m.cmu.Unlock()
+	out := []creditCommand{}
+	for _, c := range m.commands {
+		if c.TenantID == tenantID && c.Trial && c.ID != excludeID && (c.Status == cmdGranted || c.Status == cmdReplayed || c.Status == cmdDispatching || c.Status == cmdPendingReconc) {
+			out = append(out, *c)
+		}
+	}
+	return out, nil
+}
+
+// walletUsage adds the new operations to fakeUsage.
+type walletUsage struct {
+	fakeUsage
+	applied []creditCommand
+	answer  usageAnswerCode
+	view    map[string]walletSide
+	viewErr error
+}
+
+type usageAnswerCode struct {
+	status int
+	code   string
+}
+
+func (u *walletUsage) Apply(_ context.Context, c creditCommand) (int, bool, string, error) {
+	u.applied = append(u.applied, c)
+	if u.answer.status == 0 {
+		return 200, false, "", nil
+	}
+	return u.answer.status, false, u.answer.code, nil
+}
+
+func (u *walletUsage) AdminWalletView(_ context.Context, wallet, _ string, _ int, _ time.Time) (walletSide, error) {
+	return u.view[wallet], u.viewErr
+}
+
+func walletHandler(t *testing.T) (*handler, *memWalletRepo, *walletUsage, adminConfig) {
+	t.Helper()
+	c := testConfig()
+	c.CreditEnabled, c.MaxGrantMinutes = true, 600
+	repo := &memWalletRepo{memCreditRepo: newMemCreditRepo()}
+	usage := &walletUsage{}
+	h := newHandler(c, repo, time.Now)
+	h.granter = usage
+	return h, repo, usage, c
+}
+
+func post(t *testing.T, h *handler, c adminConfig, body string, header ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("POST", creditPrefix, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+tokenFor(t, c, operatorSubject))
+	if len(header) == 2 {
+		r.Header.Set(header[0], header[1])
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestWalletCommandInputIsValidatedStrictly(t *testing.T) {
+	h, repo, _, c := walletHandler(t)
+	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	future := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	for name, body := range map[string]string{
+		"credit over the cap":        `{"tenant_id":"` + tenantA + `","wallet":"credit","credit":5001,"reason":"reason ok"}`,
+		"credit zero":                `{"tenant_id":"` + tenantA + `","wallet":"credit","credit":0,"reason":"reason ok"}`,
+		"credit with minutes":        `{"tenant_id":"` + tenantA + `","wallet":"credit","credit":5,"minutes":5,"reason":"reason ok"}`,
+		"minutes with credit":        `{"tenant_id":"` + tenantA + `","minutes":5,"credit":5,"reason":"reason ok"}`,
+		"refund of minutes":          `{"tenant_id":"` + tenantA + `","action":"refund","minutes":5,"reason":"reason ok"}`,
+		"unknown wallet":             `{"tenant_id":"` + tenantA + `","wallet":"gold","minutes":5,"reason":"reason ok"}`,
+		"unknown action":             `{"tenant_id":"` + tenantA + `","action":"burn","minutes":5,"reason":"reason ok"}`,
+		"deduct with expiry":         `{"tenant_id":"` + tenantA + `","action":"deduct","minutes":5,"expires_at":"` + future + `","reason":"reason ok"}`,
+		"consume key on a grant":     `{"tenant_id":"` + tenantA + `","wallet":"credit","credit":5,"consume_key":"k","reason":"reason ok"}`,
+		"refund with key and expiry": `{"tenant_id":"` + tenantA + `","wallet":"credit","action":"refund","credit":5,"consume_key":"k","expires_at":"` + future + `","reason":"reason ok"}`,
+		"expiry in the past":         `{"tenant_id":"` + tenantA + `","minutes":5,"expires_at":"` + past + `","reason":"reason ok"}`,
+		"trial without reason":       `{"tenant_id":"` + tenantA + `","trial":true}`,
+		"trial deduct":               `{"tenant_id":"` + tenantA + `","trial":true,"action":"deduct","reason":"reason ok"}`,
+		"trial on credit":            `{"tenant_id":"` + tenantA + `","trial":true,"wallet":"credit","credit":5,"reason":"reason ok"}`,
+		"confirm without trial":      `{"tenant_id":"` + tenantA + `","minutes":5,"confirm_duplicate_trial":true,"reason":"reason ok"}`,
+	} {
+		if w := post(t, h, c, body); w.Code != 400 {
+			t.Fatalf("%s must be 400, got %d %s", name, w.Code, w.Body)
+		}
+	}
+	if w := post(t, h, c, `{"tenant_id":"`+tenantA+`","minutes":5,"reason":"reason ok"}`, "Idempotency-Key", "nope"); w.Code != 400 {
+		t.Fatalf("a malformed Idempotency-Key is 400: %d", w.Code)
+	}
+	if len(repo.specs) != 0 {
+		t.Fatal("invalid input reaches no store")
+	}
+}
+
+func TestTrialIsExactlyTenMinutesForSevenDaysAndWarnsOnADuplicate(t *testing.T) {
+	h, repo, _, c := walletHandler(t)
+	w := post(t, h, c, `{"tenant_id":"`+tenantA+`","trial":true,"minutes":999,"reason":"first trial"}`)
+	cmd := decodeCommand(t, w)
+	if w.Code != 201 || cmd.AmountMS != 600_000 || cmd.ValiditySeconds == nil || *cmd.ValiditySeconds != 7*86400 || !cmd.Trial {
+		t.Fatalf("trial shape: %d %+v", w.Code, cmd)
+	}
+	repo.commands[cmd.ID].Status = cmdGranted
+	w = post(t, h, c, `{"tenant_id":"`+tenantA+`","trial":true,"reason":"second trial"}`)
+	var warn struct {
+		Error   struct{ Code string } `json:"error"`
+		Details struct {
+			Previous  []map[string]any `json:"previous"`
+			ConfirmBy string           `json:"confirm_with"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &warn); err != nil || w.Code != 409 || warn.Error.Code != "TRIAL_ALREADY_GRANTED" ||
+		len(warn.Details.Previous) != 1 || warn.Details.Previous[0]["command_id"] != cmd.ID || warn.Details.ConfirmBy != "confirm_duplicate_trial" {
+		t.Fatalf("duplicate warning: %d %s", w.Code, w.Body)
+	}
+	if len(repo.commands) != 1 {
+		t.Fatal("the warning creates nothing")
+	}
+	// The earlier command is resolved: confirming creates a new one and records the override on the command.
+	repo.commands[cmd.ID].Status = cmdRejected
+	repo.commands[cmd.ID].Status = cmdGranted
+	w = post(t, h, c, `{"tenant_id":"`+tenantA+`","trial":true,"confirm_duplicate_trial":true,"reason":"agreed duplicate"}`)
+	second := decodeCommand(t, w)
+	if w.Code != 201 || !second.DuplicateTrialConfirmed || second.ID == cmd.ID {
+		t.Fatalf("override: %d %+v", w.Code, second)
+	}
+	// A trial of another tenant is unaffected; a rejected earlier trial never warns.
+	other := "33333333-3333-4333-8333-333333333333"
+	if w := post(t, h, c, `{"tenant_id":"`+other+`","trial":true,"reason":"other tenant"}`); w.Code != 201 {
+		t.Fatalf("another tenant: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestIdempotencyKeyIsTheCommandIdAndAReuseWithAnotherPayloadIsRefused(t *testing.T) {
+	h, _, _, c := walletHandler(t)
+	key := uuid.NewString()
+	body := `{"tenant_id":"` + tenantA + `","wallet":"credit","credit":50,"reason":"goodwill credit"}`
+	first := post(t, h, c, body, "Idempotency-Key", key)
+	cmd := decodeCommand(t, first)
+	if first.Code != 201 || cmd.ID != key || cmd.GrantKey != "admin:"+key || cmd.Wallet != walletCredit || cmd.AmountCredit == nil || *cmd.AmountCredit != 50 {
+		t.Fatalf("%d %+v", first.Code, cmd)
+	}
+	if again := post(t, h, c, body, "Idempotency-Key", key); again.Code != 200 || decodeCommand(t, again).ID != key {
+		t.Fatalf("same key and payload replays: %d %s", again.Code, again.Body)
+	}
+	other := strings.Replace(body, `"credit":50`, `"credit":51`, 1)
+	if w := post(t, h, c, other, "Idempotency-Key", key); w.Code != 409 || !strings.Contains(w.Body.String(), "IDEMPOTENCY_KEY_REUSED") {
+		t.Fatalf("same key, other payload: %d %s", w.Code, w.Body)
+	}
+}
+
+func dispatchOf(t *testing.T, h *handler, c adminConfig, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	return send(h, "POST", creditPrefix+"/"+id+"/dispatch", tokenFor(t, c, operatorSubject), "")
+}
+
+func TestCreditOperationsDispatchThroughTheWalletApplierAndRefusalsAreRejected(t *testing.T) {
+	h, repo, usage, c := walletHandler(t)
+	cmd := decodeCommand(t, post(t, h, c, `{"tenant_id":"`+tenantA+`","wallet":"credit","action":"deduct","credit":20,"reason":"remove duplicate"}`))
+	if w := dispatchOf(t, h, c, cmd.ID); w.Code != 200 || len(usage.applied) != 1 || usage.applied[0].Action != actionDeduct || len(usage.requests) != 0 {
+		t.Fatalf("credit deduct goes to Apply, never to the minute grant: %d %s", w.Code, w.Body)
+	}
+	if repo.commands[cmd.ID].Status != cmdGranted {
+		t.Fatalf("status %s", repo.commands[cmd.ID].Status)
+	}
+	// Not enough credit: a definite refusal frees the tenant.
+	usage.answer = usageAnswerCode{409, "CREDIT_WALLET_INSUFFICIENT"}
+	refused := decodeCommand(t, post(t, h, c, `{"tenant_id":"`+tenantA+`","wallet":"credit","action":"deduct","credit":999,"reason":"too much"}`))
+	if w := dispatchOf(t, h, c, refused.ID); w.Code != 200 || repo.commands[refused.ID].Status != cmdRejected {
+		t.Fatalf("insufficient is rejected: %d %s %s", w.Code, w.Body, repo.commands[refused.ID].Status)
+	}
+	// A key conflict proves an entry exists: it stays ambiguous.
+	usage.answer = usageAnswerCode{409, "CREDIT_WALLET_KEY_CONFLICT"}
+	conflict := decodeCommand(t, post(t, h, c, `{"tenant_id":"`+tenantA+`","wallet":"credit","action":"refund","credit":5,"consume_key":"gen:1","reason":"refund generation"}`))
+	if w := dispatchOf(t, h, c, conflict.ID); w.Code != 202 || repo.commands[conflict.ID].Status != cmdPendingReconc {
+		t.Fatalf("key conflict is ambiguous: %d %s", w.Code, w.Body)
+	}
+	if got := usage.applied[len(usage.applied)-1]; got.ConsumeKey == nil || *got.ConsumeKey != "gen:1" {
+		t.Fatalf("the consume key travels with the command: %+v", got)
+	}
+}
+
+func TestClassifyOutcomeTreatsOnlyPreWriteRefusalsAsDefinite(t *testing.T) {
+	for code, want := range map[string]string{"CREDIT_WALLET_INSUFFICIENT": cmdRejected, "CREDIT_WALLET_NOT_REFUNDABLE": cmdRejected, "LIVE_CREDIT_INSUFFICIENT": cmdRejected,
+		"CREDIT_WALLET_KEY_CONFLICT": cmdPendingReconc, "LIVE_CREDIT_KEY_CONFLICT": cmdPendingReconc, "": cmdPendingReconc} {
+		if got, _ := classifyOutcome(409, code, false, nil, false); got != want {
+			t.Errorf("409 %q -> %s, want %s", code, got, want)
+		}
+	}
+	if got, ev := classifyOutcome(409, "CREDIT_WALLET_INSUFFICIENT", false, nil, true); got != cmdPendingReconc || ev != "failed" {
+		t.Errorf("a refusal during a reconcile proves nothing: %s %s", got, ev)
+	}
+	if got, _ := classifyOutcome(200, "", false, nil, false); got != cmdGranted {
+		t.Errorf("200 is granted: %s", got)
+	}
+}
+
+// ---- wallet view -----------------------------------------------------------------------------
+
+func TestTenantWalletsIsAnAuditedAdminReadOfBothWallets(t *testing.T) {
+	h, repo, usage, c := walletHandler(t)
+	usage.view = map[string]walletSide{walletMinutes: {Unit: "ms", Balance: 60_000, Lots: []walletLotView{}, Ledger: []walletEntryView{}}, walletCredit: {Unit: "credit", Balance: 7, Lots: []walletLotView{}, Ledger: []walletEntryView{}}}
+	path := adminPrefix + "tenants/" + tenantA + "/wallets"
+	w := send(h, "GET", path+"?limit=5", tokenFor(t, c, operatorSubject), "")
+	var out tenantWalletsView
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != 200 || out.Minutes.Balance != 60_000 || out.Credit.Balance != 7 || out.TenantID != tenantA {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if last := repo.audits[len(repo.audits)-1]; last.Route != tenantWalletsRoute || last.Outcome != "allowed" {
+		t.Fatalf("audited: %+v", repo.audits)
+	}
+	for name, p := range map[string]string{"limit 0": path + "?limit=0", "limit 101": path + "?limit=101", "extra": path + "?x=1", "bad tenant": adminPrefix + "tenants/nope/wallets"} {
+		if w := send(h, "GET", p, tokenFor(t, c, operatorSubject), ""); w.Code != 400 {
+			t.Fatalf("%s: %d", name, w.Code)
+		}
+	}
+	if w := send(h, "POST", path, tokenFor(t, c, operatorSubject), ""); w.Code != 404 {
+		t.Fatalf("write method: %d", w.Code)
+	}
+	usage.viewErr = errors.New("down")
+	if w := send(h, "GET", path, tokenFor(t, c, operatorSubject), ""); w.Code != 503 {
+		t.Fatalf("usage down: %d", w.Code)
+	}
+	repo.auditErr = errors.New("audit down")
+	usage.viewErr = nil
+	if w := send(h, "GET", path, tokenFor(t, c, operatorSubject), ""); w.Code != 503 {
+		t.Fatalf("fail closed on audit: %d", w.Code)
+	}
+}
+
+func TestSourceOfKeyAndLotStatus(t *testing.T) {
+	now := time.Now()
+	for key, want := range map[string]walletSource{"grant:admin:abc": {"admin", "abc"}, "admin:abc": {"admin", "abc"}, "grant:order:o1": {"order", "o1"}, "order:o1": {"order", "o1"}, "legacy": {"legacy", ""}, "x": {"other", "x"}} {
+		if got := sourceOfKey(key); got != want {
+			t.Errorf("%s -> %+v", key, got)
+		}
+	}
+	past, future := now.Add(-time.Hour), now.Add(time.Hour)
+	for want, got := range map[string]string{"expired": lotStatus(5, past, &past, now), "exhausted": lotStatus(0, past, nil, now), "scheduled": lotStatus(5, future, nil, now), "active": lotStatus(5, past, &future, now)} {
+		if want != got {
+			t.Errorf("status %s != %s", want, got)
+		}
+	}
+}
+
+// ---- usage client ----------------------------------------------------------------------------
+
+func TestUsageClientApplySendsTheRightRequestAndReadsTheRefusalCode(t *testing.T) {
+	var path string
+	var body map[string]any
+	answer, status := `{"success":true,"data":{"balance":3,"replayed":false}}`, 200
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		body = map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.Header.Get("X-Livento-Internal-Secret") != "secret-secret-1234" {
+			t.Error("the internal secret is sent")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	client := newUsageClient(srv.URL, "secret-secret-1234")
+	credit := int64(9)
+	consume := "gen:1"
+	for name, tc := range map[string]struct {
+		cmd  creditCommand
+		path string
+		key  string
+	}{
+		"minutes deduct": {creditCommand{Action: actionDeduct, AmountMS: 60000}, "/internal/v1/live-credits/deductions", "deduct_key"},
+		"credit deduct":  {creditCommand{Wallet: walletCredit, Action: actionDeduct, AmountCredit: &credit}, "/internal/v1/credit-wallet/consumptions", "request_key"},
+		"credit refund":  {creditCommand{Wallet: walletCredit, Action: actionRefund, AmountCredit: &credit, ConsumeKey: &consume}, "/internal/v1/credit-wallet/refunds", "refund_key"},
+		"credit restore": {creditCommand{Wallet: walletCredit, Action: actionRefund, AmountCredit: &credit}, "/internal/v1/credit-wallet/grants", "grant_key"},
+		"credit grant":   {creditCommand{Wallet: walletCredit, Action: actionGrant, AmountCredit: &credit}, "/internal/v1/credit-wallet/grants", "grant_key"},
+	} {
+		tc.cmd.GrantKey, tc.cmd.TenantID, tc.cmd.CreatedBy, tc.cmd.Reason = "admin:k1", tenantA, "op", "because"
+		st, replayed, code, err := client.Apply(context.Background(), tc.cmd)
+		if err != nil || st != 200 || replayed || code != "" || path != tc.path || body[tc.key] != "admin:k1" {
+			t.Fatalf("%s: %d %v %q %v path=%s body=%v", name, st, replayed, code, err, path, body)
+		}
+	}
+	status, answer = 409, `{"success":false,"error":{"code":"CREDIT_WALLET_INSUFFICIENT","message":"x"}}`
+	if st, _, code, err := client.Apply(context.Background(), creditCommand{Wallet: walletCredit, Action: actionDeduct, AmountCredit: &credit, GrantKey: "admin:k2"}); err != nil || st != 409 || code != "CREDIT_WALLET_INSUFFICIENT" {
+		t.Fatalf("refusal: %d %q %v", st, code, err)
+	}
+	status, answer = 200, `{"unrelated":true}`
+	if _, _, _, err := client.Apply(context.Background(), creditCommand{Wallet: walletCredit, Action: actionDeduct, AmountCredit: &credit, GrantKey: "admin:k3"}); err == nil {
+		t.Fatal("a 200 that is not a wallet answer proves nothing")
+	}
+}
+
+func TestUsageClientAdminWalletViewMergesBothWireShapes(t *testing.T) {
+	now := time.Now().UTC()
+	exp := now.Add(48 * time.Hour)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "live-credits") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+				"lots":   []map[string]any{{"id": "l1", "source_key": "grant:order:o9", "granted_ms": 120000, "remaining_ms": 60000, "available_at": now.Add(-time.Hour), "expires_at": exp}},
+				"ledger": []map[string]any{{"kind": "adjustment", "direction": "debit", "amount_ms": 60000, "reason_code": "fix", "actor_id": "op", "key": "deduct:admin:1", "created_at": now}}}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"lots":   []map[string]any{{"id": "c1", "source_key": "admin:cmd1", "granted": 50, "remaining": 0, "available_at": now.Add(-time.Hour), "expires_at": nil}},
+			"ledger": []map[string]any{{"kind": "consume", "amount": 50, "reason": "use", "actor_id": "svc", "key": "k", "created_at": now}}})
+	}))
+	defer srv.Close()
+	client := newUsageClient(srv.URL, "secret-secret-1234")
+	m, err := client.AdminWalletView(context.Background(), walletMinutes, tenantA, 20, now)
+	if err != nil || m.Unit != "ms" || m.Balance != 60000 || m.NearestExpiresAt == nil || m.Lots[0].Source != (walletSource{"order", "o9"}) || m.Ledger[0].Direction != "debit" || m.Ledger[0].Reason != "fix" {
+		t.Fatalf("minutes: %+v %v", m, err)
+	}
+	cr, err := client.AdminWalletView(context.Background(), walletCredit, tenantA, 20, now)
+	if err != nil || cr.Unit != "credit" || cr.Balance != 0 || cr.Lots[0].Status != "exhausted" || cr.Lots[0].Source.Type != "admin" || cr.Ledger[0].Direction != "debit" {
+		t.Fatalf("credit: %+v %v", cr, err)
+	}
+}
+
+// ---- plans (fake store) ----------------------------------------------------------------------
+
+type memPlans struct {
+	stubRepository
+	mu      sync.Mutex
+	plans   map[string]planView
+	history []string
+}
+
+func (m *memPlans) ListPlans(context.Context) ([]planView, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []planView{}
+	for _, p := range m.plans {
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (m *memPlans) CreatePlan(_ context.Context, p planView, copyFrom, operator string) (planView, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.plans[p.Code]; ok {
+		return p, errPlanExists
+	}
+	if copyFrom != "" {
+		if _, ok := m.plans[copyFrom]; !ok {
+			return p, errCopySource
+		}
+	}
+	p.CreatedAt, p.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond), time.Now().UTC().Truncate(time.Microsecond)
+	m.plans[p.Code] = p
+	m.history = append(m.history, "create:"+p.Code+":"+operator)
+	return p, nil
+}
+
+func (m *memPlans) UpdatePlan(_ context.Context, code string, expected time.Time, operator string, mutate func(planView) (planView, error)) (planView, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.plans[code]
+	if !ok {
+		return cur, errPlanNotFound
+	}
+	if !cur.UpdatedAt.Equal(expected) {
+		return cur, planConflict{cur}
+	}
+	next, err := mutate(cur)
+	if err != nil {
+		return cur, err
+	}
+	next.UpdatedAt = cur.UpdatedAt.Add(time.Second)
+	m.plans[code] = next
+	m.history = append(m.history, "update:"+code+":"+operator)
+	return next, nil
+}
+
+func plansHandler(t *testing.T) (*handler, *memPlans, adminConfig) {
+	t.Helper()
+	c := testConfig()
+	c.PlansEnabled = true
+	t0 := time.Now().UTC().Truncate(time.Microsecond)
+	secs := int64(30 * 86400)
+	repo := &memPlans{plans: map[string]planView{
+		"live30": {Code: "live30", Name: "Live Basic", AmountVND: 249000, OriginalAmountVND: 249000, ProductKind: "plan", BillingPeriodUnit: "day", BillingPeriodCount: 30,
+			ValidityDays: 30, LiveCreditMinutes: 30, CreditGranted: 50, CreditValiditySeconds: &secs, BenefitGroups: []benefitGroup{}, IsActive: true, CheckoutEnabled: true, SortOrder: 70, CreatedAt: t0, UpdatedAt: t0},
+		"free": {Code: "free", Name: "Free", ProductKind: "plan", BillingPeriodUnit: "month", BillingPeriodCount: 1, BenefitGroups: []benefitGroup{}, IsActive: true, CreatedAt: t0, UpdatedAt: t0},
+	}}
+	return newHandler(c, repo, time.Now), repo, c
+}
+
+func planCall(t *testing.T, h *handler, c adminConfig, method, path, body string) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	w := send(h, method, adminPrefix+path, tokenFor(t, c, operatorSubject), body)
+	out := map[string]any{}
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	return w, out
+}
+
+func errCode(out map[string]any) string {
+	e, _ := out["error"].(map[string]any)
+	s, _ := e["code"].(string)
+	return s
+}
+
+func TestPlanRoutesAreOffByDefaultAndAudited(t *testing.T) {
+	c := testConfig()
+	repo := &memPlans{plans: map[string]planView{}}
+	h := newHandler(c, repo, time.Now)
+	if w, out := planCall(t, h, c, "GET", "plans", ""); w.Code != 404 || errCode(out) != "PLANS_UNAVAILABLE" {
+		t.Fatalf("off: %d %v", w.Code, out)
+	}
+	h, repo, c = plansHandler(t)
+	if w, _ := planCall(t, h, c, "GET", "plans", ""); w.Code != 200 || repo.audits[len(repo.audits)-1].Route != plansRoute || repo.audits[len(repo.audits)-1].Outcome != "allowed" {
+		t.Fatalf("list: %d %+v", w.Code, repo.audits)
+	}
+	if w, _ := planCall(t, h, c, "PATCH", "plans/live30", `{"name":"x"}`); w.Code != 400 || repo.audits[len(repo.audits)-1].Route != planCommandsRoute {
+		t.Fatalf("a patch without the version is 400: %d", w.Code)
+	}
+	repo.auditErr = errors.New("down")
+	if w, _ := planCall(t, h, c, "GET", "plans", ""); w.Code != 503 {
+		t.Fatalf("fail closed: %d", w.Code)
+	}
+	repo.auditErr = nil
+	tok := merchantToken(t, c, "owner")
+	if w := send(h, "GET", adminPrefix+"plans", tok, ""); w.Code != 403 {
+		t.Fatalf("merchant: %d", w.Code)
+	}
+}
+
+func TestPatchPlanIsOptimisticValidatedAndNeverChangesTheCode(t *testing.T) {
+	h, repo, c := plansHandler(t)
+	v := repo.plans["live30"].UpdatedAt.Format(time.RFC3339Nano)
+	w, out := planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v+`","amount_vnd":259000,"credit_granted":60,"is_featured":true}`)
+	if w.Code != 200 || out["amount_vnd"].(float64) != 259000 || out["original_amount_vnd"].(float64) != 259000 || out["credit_granted"].(float64) != 60 {
+		t.Fatalf("patch: %d %v", w.Code, out)
+	}
+	// the old version is stale now
+	w, out = planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v+`","name":"Other"}`)
+	cur, _ := out["current"].(map[string]any)
+	if w.Code != 409 || errCode(out) != "PLAN_VERSION_CONFLICT" || cur["name"] != "Live Basic" {
+		t.Fatalf("conflict: %d %v", w.Code, out)
+	}
+	v = repo.plans["live30"].UpdatedAt.Format(time.RFC3339Nano)
+	pre := func(body string) string { return `{"expected_updated_at":"` + v + `",` + body + `}` }
+	for name, body := range map[string]string{
+		"code is immutable":    pre(`"code":"live31"`),
+		"negative minutes":     pre(`"live_credit_minutes":-1`),
+		"minutes too high":     pre(`"live_credit_minutes":525601`),
+		"negative credit":      pre(`"credit_granted":-5`),
+		"original below price": pre(`"original_amount_vnd":1000`),
+		"checkout under 1000":  pre(`"amount_vnd":500`),
+		"empty name":           pre(`"name":"  "`),
+		"validity 0":           pre(`"validity_days":0`),
+		"validity 37":          pre(`"validity_days":37`),
+		"benefit title":        pre(`"benefit_groups":[{"title":"","items":["a"]}]`),
+		"unknown field":        pre(`"entitlements":{}`),
+		"no benefit on sale":   pre(`"live_credit_minutes":0,"credit_granted":0`),
+		"too many groups":      pre(`"benefit_groups":[` + strings.Repeat(`{"title":"t","items":[]},`, 10) + `{"title":"t","items":[]}]`),
+		"sort order too high":  pre(`"sort_order":100001`),
+		"rank negative":        pre(`"eligibility_rank":-1`),
+		"description too long": pre(`"description":"` + strings.Repeat("x", 501) + `"`),
+	} {
+		h.writeStart = time.Time{} // the write budget is not what this loop proves
+		if w, _ := planCall(t, h, c, "PATCH", "plans/live30", body); w.Code != 400 && w.Code != 422 {
+			t.Fatalf("%s must be refused, got %d", name, w.Code)
+		}
+	}
+	// deactivating also closes the sale
+	w, out = planCall(t, h, c, "PATCH", "plans/live30", pre(`"is_active":false`))
+	if w.Code != 200 || out["is_active"] != false || out["checkout_enabled"] != false {
+		t.Fatalf("deactivate: %d %v", w.Code, out)
+	}
+	if w, out := planCall(t, h, c, "PATCH", "plans/nope", pre(`"name":"x"`)); w.Code != 404 || errCode(out) != "PLAN_NOT_FOUND" {
+		t.Fatalf("missing: %d %v", w.Code, out)
+	}
+	if len(repo.history) != 2 {
+		t.Fatalf("only the two successful changes are in the history: %v", repo.history)
+	}
+}
+
+func TestTheProtectedFreePlanCannotBeDeactivatedOrSold(t *testing.T) {
+	h, repo, c := plansHandler(t)
+	v := repo.plans["free"].UpdatedAt.Format(time.RFC3339Nano)
+	for _, body := range []string{`"is_active":false`, `"checkout_enabled":true,"amount_vnd":5000,"live_credit_minutes":5,"credit_granted":0`} {
+		if w, _ := planCall(t, h, c, "PATCH", "plans/free", `{"expected_updated_at":"`+v+`",`+body+`}`); w.Code != 422 {
+			t.Fatalf("%s: %d", body, w.Code)
+		}
+	}
+	// a month plan keeps its period
+	if w, _ := planCall(t, h, c, "PATCH", "plans/free", `{"expected_updated_at":"`+v+`","validity_days":10}`); w.Code != 422 {
+		t.Fatalf("validity of a month plan: %d", w.Code)
+	}
+}
+
+func TestCreatePlanStartsInactiveWithCheckoutOffAndValidatesTheCode(t *testing.T) {
+	h, repo, c := plansHandler(t)
+	good := `{"code":"promo-7","name":"Promo 7","amount_vnd":99000,"validity_days":7,"live_credit_minutes":20,"credit_granted":10,"copy_entitlements_from":"live30"}`
+	w, out := planCall(t, h, c, "POST", "plans", good)
+	if w.Code != 201 || out["is_active"] != false || out["checkout_enabled"] != false || out["credit_validity_seconds"].(float64) != 7*86400 || out["product_kind"] != "plan" {
+		t.Fatalf("create: %d %v", w.Code, out)
+	}
+	if w, out := planCall(t, h, c, "POST", "plans", good); w.Code != 409 || errCode(out) != "PLAN_CODE_EXISTS" {
+		t.Fatalf("duplicate: %d %v", w.Code, out)
+	}
+	for name, body := range map[string]string{
+		"uppercase code": `{"code":"Promo","name":"x","amount_vnd":1,"validity_days":7}`,
+		"digit first":    `{"code":"7promo","name":"x","amount_vnd":1,"validity_days":7}`,
+		"one letter":     `{"code":"p","name":"x","amount_vnd":1,"validity_days":7}`,
+		"no validity":    `{"code":"promo-8","name":"x","amount_vnd":1}`,
+		"negative price": `{"code":"promo-8","name":"x","amount_vnd":-1,"validity_days":7}`,
+		"bad copy code":  `{"code":"promo-8","name":"x","amount_vnd":1,"validity_days":7,"copy_entitlements_from":"BAD"}`,
+		"no copy source": `{"code":"promo-8","name":"x","amount_vnd":1,"validity_days":7,"copy_entitlements_from":"ghost"}`,
+		"cannot open":    `{"code":"promo-8","name":"x","amount_vnd":1,"validity_days":7,"checkout_enabled":true}`,
+	} {
+		if w, _ := planCall(t, h, c, "POST", "plans", body); w.Code < 400 || w.Code > 422 {
+			t.Fatalf("%s must be refused, got %d", name, w.Code)
+		}
+	}
+	if len(repo.history) != 1 {
+		t.Fatalf("history: %v", repo.history)
+	}
+}
+
+func TestPlanWritesShareTheOperatorWriteBudget(t *testing.T) {
+	h, repo, c := plansHandler(t)
+	v := repo.plans["live30"].UpdatedAt.Format(time.RFC3339Nano)
+	for i := 0; i < creditWritePerMinute; i++ {
+		v = repo.plans["live30"].UpdatedAt.Format(time.RFC3339Nano)
+		if w, _ := planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v+`","sort_order":`+strings.Repeat("1", 1)+`}`); w.Code != 200 {
+			t.Fatalf("%d: %d", i, w.Code)
+		}
+	}
+	v = repo.plans["live30"].UpdatedAt.Format(time.RFC3339Nano)
+	if w, _ := planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v+`","sort_order":2}`); w.Code != 429 {
+		t.Fatalf("rate limit: %d", w.Code)
+	}
+}

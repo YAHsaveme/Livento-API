@@ -423,9 +423,14 @@ refuses to start. Enable it only after a test Live proves both outcomes.
 1. Apply migrations 000100 and 000101. The ten new packs are seeded with checkout OFF; every legacy plan and top-up is
    switched off at once (their previous state is kept in `plan_catalog_v2_backup`, restored by the 000101 down migration).
 2. Deploy usage-service, then customer-service. An old customer-service must not be running when sale opens: it would
-   not freeze `credit_granted` and the credit would be lost.
+   not freeze `credit_granted` and the credit would be lost. Also deploy the avatar-eligibility consumers
+   (ai-host-service, stream-service, ai-connector-service) BEFORE activation: they read `service_plans.eligibility_rank`,
+   and an old build compares `sort_order`, which would let the new packs qualify for year-restricted avatars.
 3. Verify the wallet: `POST /internal/v1/credit-wallet/grants` for a test tenant (key `admin:verify-...`) and
    `GET /internal/v1/credit-wallet/tenants/{id}/summary` answer 200 (a 500 or permission error means the usage role lacks the grants above).
 4. Open sale: `psql -f scripts/activate-plan-catalog-v2.sql` (checks the ten plans, enables checkout for them only; trial stays closed).
-5. Rollback of the sale: `UPDATE service_plans SET checkout_enabled = FALSE` for the ten codes. 000100 down refuses to run
-   while any wallet lot or ledger row exists.
+5. The activation script verifies each pack against the price sheet (amount, minutes, credit, validity, period) in one
+   transaction; on any drift it raises and enables nothing.
+6. Rollback of the sale: `UPDATE service_plans SET checkout_enabled = FALSE` for the ten codes. 000100 down (run as a
+   superuser or BYPASSRLS role) refuses while any wallet lot or ledger row exists, or while an order with credit is
+   still unpaid (pending) or paid but not granted.

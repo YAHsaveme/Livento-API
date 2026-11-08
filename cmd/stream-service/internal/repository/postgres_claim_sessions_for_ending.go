@@ -280,7 +280,7 @@ func insertSessionCast(ctx context.Context, tx pgx.Tx, members []domain.StreamCa
 						WHERE subscription.tenant_id = $2
 						  AND subscription.status = 'active'
 						  AND (subscription.current_period_end IS NULL OR subscription.current_period_end > CURRENT_TIMESTAMP)
-						  AND owned.sort_order >= minimum.sort_order
+						  AND COALESCE(owned.eligibility_rank, owned.sort_order) >= COALESCE(minimum.eligibility_rank, minimum.sort_order)
 					  ))
 				))`,
 			member.ID,

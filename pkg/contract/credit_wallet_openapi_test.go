@@ -1,0 +1,53 @@
+package contract
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+func loadOpenAPI(t *testing.T, name string) map[string]any {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join("..", "..", "docs", "openapi", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := yaml.Unmarshal(content, &document); err != nil {
+		t.Fatal(err)
+	}
+	return document
+}
+
+// Group 1: the credit wallet's internal routes and the plan's credit_granted field are part of the documented contract.
+func TestCreditWalletOpenAPIDocumentsRoutesAndPlanCredit(t *testing.T) {
+	local := loadOpenAPI(t, "livento-local.openapi.yaml")
+	paths, _ := local["paths"].(map[string]any)
+	for path, method := range map[string]string{
+		"/internal/v1/credit-wallet/grants":                     "post",
+		"/internal/v1/credit-wallet/consumptions":               "post",
+		"/internal/v1/credit-wallet/refunds":                    "post",
+		"/internal/v1/credit-wallet/tenants/{tenantID}/summary": "get",
+	} {
+		item, ok := paths[path].(map[string]any)
+		if !ok {
+			t.Errorf("wallet route %s is not documented", path)
+			continue
+		}
+		op, _ := item[method].(map[string]any)
+		if op == nil || op["security"] == nil {
+			t.Errorf("%s %s must be documented with the internal secret security", method, path)
+		}
+	}
+	customer := loadOpenAPI(t, "customer.openapi.yaml")
+	plan, ok := resolveOpenAPIRef(customer, "#/components/schemas/ServicePlan")
+	if !ok {
+		t.Fatal("ServicePlan schema missing")
+	}
+	properties, _ := plan.(map[string]any)["properties"].(map[string]any)
+	if _, ok := properties["credit_granted"]; !ok {
+		t.Error("ServicePlan must expose credit_granted")
+	}
+}

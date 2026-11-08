@@ -232,8 +232,8 @@ func TestWalletCommandsOnPostgresAreKeyedImmutableAndTrialAware(t *testing.T) {
 	if err != nil || !created || !tc.Trial || tc.ValiditySeconds == nil || *tc.ValiditySeconds != 604800 {
 		t.Fatalf("trial: %+v %v %v", tc, created, err)
 	}
-	if prior, _ := e.repo.PriorTrialGrants(ctx, e.tenant, ""); len(prior) != 0 {
-		t.Fatalf("a draft trial has granted nothing: %v", prior)
+	if prior, _ := e.repo.PriorTrialGrants(ctx, e.tenant, ""); len(prior) != 1 {
+		t.Fatalf("a draft trial counts: it dispatches later without the tenant lock: %v", prior)
 	}
 	e.exec(`UPDATE platform_admin_credit_commands SET status = 'dispatching' WHERE id = $1::uuid`, tc.ID)
 	prior, err := e.repo.PriorTrialGrants(ctx, e.tenant, "")
@@ -434,5 +434,124 @@ func TestPlanEntitlementsAndInUseLocksOnPostgres(t *testing.T) {
 	name := "Renamed while in use"
 	if upd, err := e.repo.UpdatePlan(ctx, code, opened.UpdatedAt, "op", func(c planView) (planView, error) { return applyPatch(c, planPatchInput{Name: &name}) }); err != nil || upd.Name != name {
 		t.Fatalf("other fields stay editable: %+v %v", upd, err)
+	}
+}
+
+// Round 2: a trial in ANY live state (draft included) blocks another one, so A's later dispatch cannot race B's insert.
+func TestATrialDraftBlocksAnotherTrialThroughItsWholeLifecycle(t *testing.T) {
+	e := newG3AEnv(t)
+	ctx := context.Background()
+	days := int64(7 * 86400)
+	trial := func() walletCommandSpec {
+		return walletCommandSpec{TenantID: e.tenant, Wallet: walletMinutes, Action: actionGrant, AmountMS: 600000, Reason: "interleaved trial", Operator: "op", Trial: true, ValiditySeconds: &days}
+	}
+	a, created, err := e.repo.CreateWalletCommand(ctx, trial())
+	if err != nil || !created {
+		t.Fatalf("A: %+v %v %v", a, created, err)
+	}
+	var dup *trialDuplicateError
+	if _, _, err := e.repo.CreateWalletCommand(ctx, trial()); !errors.As(err, &dup) {
+		t.Fatalf("B while A is a draft must be refused: %v", err)
+	}
+	if _, err := e.repo.BeginDispatch(ctx, a.ID, "op"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.repo.CreateWalletCommand(ctx, trial()); !errors.As(err, &dup) {
+		t.Fatalf("B while A is dispatching must be refused: %v", err)
+	}
+	if err := e.repo.FinishCreditCommand(ctx, a.ID, "op", cmdGranted, "granted", 200, ""); err != nil {
+		t.Fatal(err)
+	}
+	// A left the open-command index (it is resolved): only the trial check stands between B and a second trial
+	if _, _, err := e.repo.CreateWalletCommand(ctx, trial()); !errors.As(err, &dup) || len(dup.prior) != 1 || dup.prior[0].ID != a.ID {
+		t.Fatalf("B after A granted must be refused without confirmation: %v", err)
+	}
+	if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE tenant_id = $1 AND trial`, e.tenant); n != 1 {
+		t.Fatalf("only A exists: %d", n)
+	}
+	// a rejected trial granted nothing and does not block
+	e2 := newG3AEnv(t)
+	r, _, err := e2.repo.CreateWalletCommand(ctx, walletCommandSpec{TenantID: e2.tenant, Wallet: walletMinutes, Action: actionGrant, AmountMS: 600000, Reason: "rejected trial", Operator: "op", Trial: true, ValiditySeconds: &days})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e2.repo.BeginDispatch(ctx, r.ID, "op"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e2.repo.FinishCreditCommand(ctx, r.ID, "op", cmdRejected, "rejected", 400, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := e2.repo.CreateWalletCommand(ctx, walletCommandSpec{TenantID: e2.tenant, Wallet: walletMinutes, Action: actionGrant, AmountMS: 600000, Reason: "after rejection", Operator: "op", Trial: true, ValiditySeconds: &days}); err != nil || !created {
+		t.Fatalf("after a rejected trial: %v %v", created, err)
+	}
+}
+
+// Round 2: a legacy trial DRAFT from before migration 000103 is tagged as a trial by the first run, counts once dispatched, and a
+// rerun of the migration is a no-op (the guard would refuse a second tagging).
+func TestMigration103TagsALegacyTrialDraftAndARerunTouchesNothing(t *testing.T) {
+	root := newG3AEnv(t)
+	ctx := context.Background()
+	raw := m4TestURL(t)
+	const dbName = "livento_g3a_pre103"
+	_, _ = root.admin.Exec(ctx, `DROP DATABASE IF EXISTS `+dbName+` WITH (FORCE)`)
+	root.exec(`CREATE DATABASE ` + dbName)
+	u, _ := url.Parse(raw)
+	u.Path = "/" + dbName
+	pool, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		pool.Close()
+		_, _ = root.admin.Exec(ctx, `DROP DATABASE IF EXISTS `+dbName+` WITH (FORCE)`)
+	})
+	files, _ := filepath.Glob("../../migrations/*.up.sql")
+	sort.Strings(files)
+	var m103 string
+	for _, f := range files {
+		body, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(filepath.Base(f), "000103_") {
+			m103 = string(body)
+			break
+		}
+		if strings.HasPrefix(filepath.Base(f), "000102_") {
+			continue // the plans migration is independent of the commands table
+		}
+		if _, err := pool.Exec(ctx, string(body)); err != nil {
+			t.Fatalf("%s: %v", filepath.Base(f), err)
+		}
+	}
+	user, tenant, id := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, sql := range []string{
+		`INSERT INTO users (id, email, password_hash) VALUES ('` + user + `', '` + user + `@example.test', 'x')`,
+		`INSERT INTO tenants (id, name, slug, created_by) VALUES ('` + tenant + `', 'T', 't-` + tenant + `', '` + user + `')`,
+		`INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by, validity_seconds) VALUES ('` + id + `', '` + tenant + `', 600000, 'legacy trial', 'admin:` + id + `', 'op', 1209600)`,
+	} {
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, m103); err != nil {
+		t.Fatalf("migration 103 over a legacy draft trial: %v", err)
+	}
+	repo := &pgRepository{commands: pool}
+	var tagged bool
+	if err := pool.QueryRow(ctx, `SELECT trial FROM platform_admin_credit_commands WHERE id = $1::uuid`, id).Scan(&tagged); err != nil || !tagged {
+		t.Fatalf("the legacy DRAFT trial is tagged: %v %v", tagged, err)
+	}
+	if _, err := repo.BeginDispatch(ctx, id, "op"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.FinishCreditCommand(ctx, id, "op", cmdGranted, "granted", 200, ""); err != nil {
+		t.Fatal(err)
+	}
+	if prior, err := repo.PriorTrialGrants(ctx, tenant, ""); err != nil || len(prior) != 1 {
+		t.Fatalf("detected as a trial after its dispatch: %v %v", prior, err)
+	}
+	if _, err := pool.Exec(ctx, m103); err != nil {
+		t.Fatalf("a rerun must be a no-op, not a guard violation: %v", err)
 	}
 }

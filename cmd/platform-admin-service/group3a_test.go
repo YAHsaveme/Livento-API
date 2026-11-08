@@ -34,7 +34,7 @@ func (m *memWalletRepo) CreateWalletCommand(_ context.Context, sp walletCommandS
 	if sp.Trial && !sp.DupConfirmed {
 		var prior []creditCommand
 		for _, c := range m.commands {
-			if c.TenantID == sp.TenantID && c.Trial && (c.Status == cmdGranted || c.Status == cmdReplayed || c.Status == cmdDispatching || c.Status == cmdPendingReconc) {
+			if c.TenantID == sp.TenantID && c.Trial && c.Status != cmdRejected {
 				prior = append(prior, *c)
 			}
 		}

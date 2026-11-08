@@ -83,6 +83,10 @@ func (t *liveCreditTx) AdminLots(ctx context.Context) ([]usecase.LiveCreditAdmin
 	return out, rows.Err()
 }
 
+// AdminPrepare: the tenant lock first (the one settlement and grants take), then the lots exist; what is read afterwards in this
+// transaction cannot be changed by a writer in between.
+func (t *liveCreditTx) AdminPrepare(ctx context.Context) error { return t.ensureLots(ctx) }
+
 // AdminTotals: the net spendable balance (negative lots included) and the nearest expiry of a lot that still has minutes, over ALL lots.
 func (t *liveCreditTx) AdminTotals(ctx context.Context) (int64, *time.Time, error) {
 	var balance int64

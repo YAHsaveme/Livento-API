@@ -4,6 +4,25 @@
 -- Also lets the live minute ledger record an operator DEDUCTION (an `adjustment` debit that belongs to no session).
 SET LOCAL lock_timeout = '5s';
 
+-- The first run adds the columns and tags the trials granted before them (every status, DRAFTS included: a pre-upgrade draft is
+-- dispatched later and must count as a trial). It runs while the 000056 guard is still in place, which does not know the new
+-- columns. A rerun finds the columns and never touches a row again (the new guard makes the payload immutable).
+DO $first$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'platform_admin_credit_commands' AND column_name = 'trial') THEN
+        ALTER TABLE platform_admin_credit_commands
+            ADD COLUMN IF NOT EXISTS wallet TEXT NOT NULL DEFAULT 'minutes',
+            ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'grant',
+            ADD COLUMN IF NOT EXISTS trial BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS duplicate_trial_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+            ADD COLUMN IF NOT EXISTS amount_credit BIGINT,
+            ADD COLUMN IF NOT EXISTS consume_key TEXT,
+            ADD COLUMN IF NOT EXISTS ref TEXT;
+        -- trials are recognisable by their exact shape: 10 minutes with a 14 day validity
+        UPDATE platform_admin_credit_commands SET trial = TRUE WHERE amount_ms = 600000 AND validity_seconds = 1209600;
+    END IF;
+END $first$;
+
 ALTER TABLE platform_admin_credit_commands
     ADD COLUMN IF NOT EXISTS wallet TEXT NOT NULL DEFAULT 'minutes',
     ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'grant',
@@ -12,10 +31,6 @@ ALTER TABLE platform_admin_credit_commands
     ADD COLUMN IF NOT EXISTS amount_credit BIGINT,
     ADD COLUMN IF NOT EXISTS consume_key TEXT,
     ADD COLUMN IF NOT EXISTS ref TEXT;
-
--- Trials granted before this column existed are recognisable by their exact shape (10 minutes, 14 day validity).
-UPDATE platform_admin_credit_commands SET trial = TRUE
- WHERE NOT trial AND amount_ms = 600000 AND validity_seconds = 1209600 AND status IN ('granted', 'replayed', 'dispatching', 'pending_reconciliation');
 
 ALTER TABLE platform_admin_credit_commands DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_amount_ms_check;
 -- Repeatable: a direct rerun, or an up after a down that kept its data, replaces every constraint it owns.

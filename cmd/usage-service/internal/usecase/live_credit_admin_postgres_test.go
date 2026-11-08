@@ -106,3 +106,20 @@ func TestAdminDeductChecksTheNetBalanceIncludingOverdrawnLots(t *testing.T) {
 		t.Fatalf("the net balance can be taken exactly: %d %v", bal, err)
 	}
 }
+
+// Round 2: a tenant whose balance exists only as legacy ledger entries has no lots yet. The first admin read must initialize them
+// (under the tenant lock) and report the real balance, not 0.
+func TestAdminViewInitializesLegacyLotsBeforeReadingTotals(t *testing.T) {
+	e := newLCEnv(t, nil)
+	s := e.seedSession()
+	ctx := context.Background()
+	e.exec(`INSERT INTO live_credit_ledger_entries (tenant_id, entry_kind, direction, amount_ms, reason_code, actor_id, idempotency_key)
+		VALUES ($1, 'grant', 'credit', 600000, 'legacy', 'ops', 'grant:legacy-balance')`, s.TenantID)
+	if e.count(`SELECT count(*) FROM live_credit_lots WHERE tenant_id = $1`, s.TenantID) != 0 {
+		t.Fatal("precondition: no lots yet")
+	}
+	view, err := e.leases.AdminView(ctx, s.TenantID, 5)
+	if err != nil || view.BalanceMS != 600_000 || len(view.Lots) != 1 || view.Lots[0].SourceKey != "legacy" || view.Lots[0].RemainingMS != 600_000 {
+		t.Fatalf("the first read reports the legacy balance and lists the legacy lot: %+v %v", view, err)
+	}
+}

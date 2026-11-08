@@ -43,7 +43,8 @@ func (*trialDuplicateError) Error() string { return "tenant already has a trial"
 
 var (
 	errIdempotencyReused = errors.New("idempotency key already used with another payload")
-	trialStatuses        = "'granted','replayed','dispatching','pending_reconciliation'"
+	// every live state counts, drafts included: a draft dispatches later without taking the tenant lock again
+	trialStatuses = "'draft','granted','replayed','dispatching','pending_reconciliation'"
 )
 
 func (c adminConfig) trialMinutes() int64 {

@@ -122,6 +122,8 @@ type adminViewer interface {
 	AdminLots(ctx context.Context) ([]LiveCreditAdminLot, error)
 	AdminLedger(ctx context.Context, limit int) ([]LiveCreditAdminEntry, error)
 	AdminTotals(ctx context.Context) (int64, *time.Time, error)
+	// AdminPrepare takes the tenant lock and initializes the lots (a tenant with a legacy ledger balance has none yet).
+	AdminPrepare(ctx context.Context) error
 }
 
 // AdminView is the platform administrator's read: the 100 newest lots (exhausted and expired ones included, so the
@@ -143,6 +145,9 @@ func (s *LiveCreditLeases) AdminView(ctx context.Context, tenantID string, limit
 		var err error
 		if timed, ok := tx.(interface{ SetCreditTime(time.Time) }); ok {
 			timed.SetCreditTime(s.clock())
+		}
+		if err = viewer.AdminPrepare(ctx); err != nil {
+			return err
 		}
 		if out.BalanceMS, out.NearestExpiresAt, err = viewer.AdminTotals(ctx); err != nil {
 			return err

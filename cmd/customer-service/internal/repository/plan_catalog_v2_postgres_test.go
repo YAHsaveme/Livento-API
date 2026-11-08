@@ -355,3 +355,41 @@ func TestCheckoutRefusesAPlanClosedAfterTheRead(t *testing.T) {
 		}
 	}
 }
+
+// Round 2: a closure that holds the plan row uncommitted must be waited for, not raced: the order sees the closed flags afterwards.
+func TestCheckoutWaitsForAnUncommittedPlanClosureAndThenRefuses(t *testing.T) {
+	e := newSettleEnv(t)
+	plan := e.plan("race-close", 100_000, nil)
+	ctx := context.Background()
+	closure, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closure.Rollback(ctx)
+	if _, err := closure.Exec(ctx, `UPDATE service_plans SET checkout_enabled = FALSE WHERE id = $1`, plan); err != nil {
+		t.Fatal(err)
+	}
+	o := &domain.PaymentOrder{
+		ID: uuid.NewString(), TenantID: e.tenant, UserID: e.user, PlanID: plan, Provider: "payos",
+		ProviderOrderID: "po-" + uuid.NewString()[:8], IdempotencyKey: "idem-" + uuid.NewString(), AmountVND: 100_000,
+		ExpiresAt: time.Now().Add(time.Minute), PlanCatalogVersion: 1, ProductKind: "plan", GrantKey: "order:" + uuid.NewString(), GrantReason: "plan purchase",
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.repo.CreatePaymentOrder(ctx, o) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the order must wait for the uncommitted closure, it returned: %v", err)
+	case <-time.After(700 * time.Millisecond):
+	}
+	if err := closure.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, domain.ErrPlanChanged) {
+			t.Fatalf("after the closure committed the order is refused: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the order never finished")
+	}
+}

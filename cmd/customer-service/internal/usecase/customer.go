@@ -51,7 +51,7 @@ type CustomerUsecase struct {
 	providers  map[string]domain.PaymentProvider
 	notifier   domain.InquiryNotifier
 	credits    domain.CreditGranter
-	wallet     domain.CreditWalletGranter
+	wallet     domain.UnitWalletGranter
 	config     Config
 }
 
@@ -90,9 +90,9 @@ func NewCustomerUsecase(repository domain.Repository, assistant domain.Assistant
 // WithCreditGranter installs the Live Credit delivery client (usage-service).
 func (u *CustomerUsecase) WithCreditGranter(granter domain.CreditGranter) *CustomerUsecase {
 	u.credits = granter
-	// The same usage-service client also delivers the photo/video credit wallet; a granter without it leaves
-	// orders that carry such credit pending (never partly granted and marked done).
-	u.wallet, _ = granter.(domain.CreditWalletGranter)
+	// The same usage-service client also delivers the photo and video unit lots; a granter without it leaves
+	// orders that carry units pending (never partly granted and marked done).
+	u.wallet, _ = granter.(domain.UnitWalletGranter)
 	return u
 }
 
@@ -107,7 +107,7 @@ func (u *CustomerUsecase) ListPlans(ctx context.Context) ([]domain.ServicePlan, 
 	return plans, nil
 }
 
-// ListTopups lists the credit-only packs.
+// ListTopups lists the minutes-only packs.
 func (u *CustomerUsecase) ListTopups(ctx context.Context) ([]domain.ServicePlan, error) {
 	topups, err := u.repository.ListActiveTopups(ctx)
 	if err != nil {
@@ -379,13 +379,13 @@ func (u *CustomerUsecase) createPaymentOrder(ctx context.Context, tenantID, user
 		AmountVND: plan.AmountVND, ExpiresAt: now.Add(u.config.CheckoutTTL),
 		PlanCatalogVersion: plan.CatalogVersion, ProductKind: plan.ProductKind, CreditValiditySeconds: plan.CreditValiditySeconds,
 	}
-	// The credit this purchase delivers is frozen on the order NOW (never re-read from the plan),
+	// What this purchase delivers (minutes and units) is frozen on the order NOW (never re-read from the plan),
 	// with a fixed grant key and reason, so every retry sends exactly the same grant.
 	if plan.LiveCreditMinutes != nil && *plan.LiveCreditMinutes > 0 {
 		order.CreditGrantMS = int64(*plan.LiveCreditMinutes) * 60_000
 	}
-	order.CreditGranted = plan.CreditGranted
-	if order.CreditGrantMS > 0 || order.CreditGranted > 0 {
+	order.PhotoUnits, order.VideoUnits = plan.PhotoUnits, plan.VideoUnits
+	if order.CreditGrantMS > 0 || order.PhotoUnits > 0 || order.VideoUnits > 0 {
 		// One key for both grants: they live in different wallets (tables), so the same key cannot collide.
 		order.GrantKey = "order:" + orderID
 		order.GrantReason = "plan purchase" // the ledger keeps 64 characters; the order id is the basis ref

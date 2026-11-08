@@ -83,7 +83,7 @@ type creditCommand struct {
 	Action                  string  `json:"action"`
 	Trial                   bool    `json:"trial"`
 	DuplicateTrialConfirmed bool    `json:"duplicate_trial_confirmed"`
-	AmountCredit            *int64  `json:"amount_credit,omitempty"`
+	AmountUnits             *int64  `json:"amount_units,omitempty"`
 	ConsumeKey              *string `json:"consume_key,omitempty"`
 	Ref                     *string `json:"ref,omitempty"`
 }
@@ -515,12 +515,12 @@ func (c *usageClient) TenantSummary(ctx context.Context, tenantID string) (credi
 
 // ---- Postgres --------------------------------------------------------------------------------
 
-const commandColumns = `id::text, tenant_id::text, amount_ms, reason, status, created_by, last_http_status, created_at, updated_at, grant_key, expires_at, grant_available_at, validity_seconds, wallet, action, trial, duplicate_trial_confirmed, amount_credit, consume_key, ref`
+const commandColumns = `id::text, tenant_id::text, amount_ms, reason, status, created_by, last_http_status, created_at, updated_at, grant_key, expires_at, grant_available_at, validity_seconds, wallet, action, trial, duplicate_trial_confirmed, amount_units, consume_key, ref`
 
 func scanCommand(row pgx.Row) (creditCommand, error) {
 	var c creditCommand
 	err := row.Scan(&c.ID, &c.TenantID, &c.AmountMS, &c.Reason, &c.Status, &c.CreatedBy, &c.LastHTTPStatus, &c.CreatedAt, &c.UpdatedAt, &c.GrantKey, &c.ExpiresAt, &c.GrantAvailableAt, &c.ValiditySeconds,
-		&c.Wallet, &c.Action, &c.Trial, &c.DuplicateTrialConfirmed, &c.AmountCredit, &c.ConsumeKey, &c.Ref)
+		&c.Wallet, &c.Action, &c.Trial, &c.DuplicateTrialConfirmed, &c.AmountUnits, &c.ConsumeKey, &c.Ref)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, errCommandNotFound
 	}

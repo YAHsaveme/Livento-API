@@ -4,12 +4,12 @@ info:
   version: 1.0.0
   description: >-
     Group 3A. Plan management (list every plan, create, update, activate/deactivate, checkout on/off) and the read of one
-    tenant's two wallets (live minutes and credit). The manual grant, trial, deduct and refund commands are the extended
+    tenant's wallets (live minutes, photo units and video units). The manual grant, trial, deduct and refund commands are the extended
     `credit-commands` (platform-admin.openapi.yaml). All routes need an allowlisted platform_admin operator, are audited before
     anything is read or written (fail closed: 503 PLATFORM_ADMIN_AUDIT_UNAVAILABLE) and share the 30 requests per minute read
     limit; writes also share the 10 per minute per operator write budget.
     PLANS: default off (LIVENTO_PLATFORM_ADMIN_PLANS_ENABLED, own database role; 404 PLANS_UNAVAILABLE). A change to price,
-    minutes, credit, validity or name applies to FUTURE orders only: an order freezes those values at checkout, so
+    live minutes, photo units, video units, validity or name applies to FUTURE orders only: an order freezes those values at checkout, so
     orders already created or paid are never changed. The plan `code` never changes after creation (it is not an updatable
     field; an unknown field is a 400). Every create and update writes a before/after history row in the same transaction.
 security:
@@ -37,8 +37,8 @@ paths:
       x-required-role: platform_admin
       summary: Create a plan (audit route `plan-commands`)
       description: >-
-        The plan is created INACTIVE with checkout OFF, product_kind `plan`, billing unit `day` and credit_validity_seconds =
-        validity_days x 86400 (the minutes and credit lots expire with the validity). Opening the sale is a separate update.
+        The plan is created INACTIVE with checkout OFF, product_kind `plan`, billing unit `day` and validity_seconds =
+        validity_days x 86400 (the minute, photo and video lots expire with the validity). Opening the sale is a separate update.
         `code` must match ^[a-z][a-z0-9_-]{1,49}$. `copy_entitlements_from` copies the entitlements (and the eligibility rank, unless
         one is given) of an existing plan; without it the entitlements are empty.
       requestBody:
@@ -67,8 +67,8 @@ paths:
         Send only the fields to change plus `expected_updated_at` (the `updated_at` you read). If the plan changed meanwhile the
         answer is 409 PLAN_VERSION_CONFLICT carrying the current plan. Rules: amount_vnd raises original_amount_vnd when the latter
         is not sent and would fall below it; validity_days (1..36) is only accepted for plans whose billing unit is `day`
-        (it sets billing_period_count and credit_validity_seconds together); a plan that grants minutes or credit needs a validity;
-        checkout_enabled needs is_active, amount_vnd >= 1000 and minutes or credit above zero; setting is_active=false also turns
+        (it sets billing_period_count and validity_seconds together); a plan that grants minutes or units needs a validity;
+        checkout_enabled needs is_active, amount_vnd >= 1000 and live minutes, photo units or video units above zero; setting is_active=false also turns
         checkout off; turning is_active or checkout_enabled ON needs the plan's entitlements to carry every key of the `month` plan
         (422 PLAN_ENTITLEMENTS_REQUIRED; create the plan with copy_entitlements_from); a plan referenced by any order or subscription
         keeps its eligibility tier and price floor: changing eligibility_rank (or sort_order while no rank is set) or setting
@@ -96,9 +96,9 @@ paths:
     get:
       operationId: getPlatformAdminTenantWallets
       x-required-role: platform_admin
-      summary: Read both wallets of one tenant, with lots, sources and recent movements (audit route `tenant-wallets`)
+      summary: Read the three balances of one tenant (live minutes, photo units, video units), with lots, sources and recent movements (audit route `tenant-wallets`)
       description: >-
-        Needs the credit feature (LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED; 404 CREDIT_GRANTS_UNAVAILABLE otherwise). Each side lists
+        Needs the wallet-commands feature (LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED, the legacy name of that switch; 404 CREDIT_GRANTS_UNAVAILABLE otherwise). Each side lists
         the 100 newest lots (exhausted and expired ones included) and the `limit` newest movements. Per-session usage entries of the
         minute wallet are not listed. `balance` and `nearest_expires_at` cover every lot, not only the 100 listed (lots_truncated says whether the list is cut).
       parameters:
@@ -106,7 +106,7 @@ paths:
         - {in: query, name: limit, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
         '200':
-          description: Both wallets
+          description: The three balances
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TenantWallets'}
@@ -125,7 +125,7 @@ components:
         items: {type: array, maxItems: 10, items: {type: string, minLength: 1, maxLength: 160}}
     Plan:
       type: object
-      required: [code, name, description, amount_vnd, original_amount_vnd, product_kind, billing_period_unit, billing_period_count, validity_days, live_credit_minutes, credit_granted, credit_validity_seconds, benefit_groups, badge, value_note, cta_label, is_active, is_featured, checkout_enabled, sort_order, eligibility_rank, created_at, updated_at]
+      required: [code, name, description, amount_vnd, original_amount_vnd, product_kind, billing_period_unit, billing_period_count, validity_days, live_minutes, photo_units, video_units, validity_seconds, benefit_groups, badge, value_note, cta_label, is_active, is_featured, checkout_enabled, sort_order, eligibility_rank, created_at, updated_at]
       properties:
         code: {type: string}
         name: {type: string, maxLength: 120}
@@ -136,9 +136,10 @@ components:
         billing_period_unit: {type: string, enum: [trial, day, month]}
         billing_period_count: {type: integer}
         validity_days: {type: integer, description: billing_period_count when the unit is day, else 0 (not editable)}
-        live_credit_minutes: {type: integer, minimum: 0, maximum: 525600, description: Live minutes granted per purchase (0 = none)}
-        credit_granted: {type: integer, minimum: 0, maximum: 1000000, description: Credit granted per purchase (1 credit = 1000 VND)}
-        credit_validity_seconds: {type: integer, format: int64, nullable: true, description: Expiry of the granted minutes and credit lots after payment}
+        live_minutes: {type: integer, minimum: 0, maximum: 525600, description: Live minutes granted per purchase (0 = none)}
+        photo_units: {type: integer, minimum: 0, maximum: 1000000, description: Photo units (lượt tạo ảnh) granted per purchase, 1 unit = 1 lượt (0 = none)}
+        video_units: {type: integer, minimum: 0, maximum: 1000000, description: Video units (lượt tạo video) granted per purchase, 1 unit = 1 lượt (0 = none). Never exchangeable with photo units}
+        validity_seconds: {type: integer, format: int64, nullable: true, description: Expiry of the granted minute, photo and video lots after payment}
         benefit_groups: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/BenefitGroup'}}
         badge: {type: string, maxLength: 80}
         value_note: {type: string, maxLength: 240}
@@ -166,8 +167,9 @@ components:
         amount_vnd: {type: integer, format: int64, minimum: 0}
         original_amount_vnd: {type: integer, format: int64, minimum: 0, description: Defaults to amount_vnd}
         validity_days: {type: integer, minimum: 1, maximum: 36}
-        live_credit_minutes: {type: integer, minimum: 0, maximum: 525600}
-        credit_granted: {type: integer, minimum: 0, maximum: 1000000}
+        live_minutes: {type: integer, minimum: 0, maximum: 525600}
+        photo_units: {type: integer, minimum: 0, maximum: 1000000}
+        video_units: {type: integer, minimum: 0, maximum: 1000000}
         benefit_groups: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/BenefitGroup'}}
         badge: {type: string, maxLength: 80}
         value_note: {type: string, maxLength: 240}
@@ -187,8 +189,9 @@ components:
         amount_vnd: {type: integer, format: int64, minimum: 0}
         original_amount_vnd: {type: integer, format: int64, minimum: 0}
         validity_days: {type: integer, minimum: 1, maximum: 36}
-        live_credit_minutes: {type: integer, minimum: 0, maximum: 525600}
-        credit_granted: {type: integer, minimum: 0, maximum: 1000000}
+        live_minutes: {type: integer, minimum: 0, maximum: 525600}
+        photo_units: {type: integer, minimum: 0, maximum: 1000000}
+        video_units: {type: integer, minimum: 0, maximum: 1000000}
         benefit_groups: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/BenefitGroup'}}
         badge: {type: string, maxLength: 80}
         value_note: {type: string, maxLength: 240}
@@ -224,7 +227,7 @@ components:
       type: object
       required: [type, ref]
       properties:
-        type: {type: string, enum: [admin, order, legacy, other], description: admin = a credit command (ref is the command id); order = a purchase (ref is the order id)}
+        type: {type: string, enum: [admin, order, legacy, other], description: admin = a wallet command (ref is the command id); order = a purchase (ref is the order id)}
         ref: {type: string}
     WalletLot:
       type: object
@@ -241,9 +244,9 @@ components:
       type: object
       required: [kind, direction, amount, reason, actor_id, key, created_at]
       properties:
-        kind: {type: string, description: 'Minutes: grant | adjustment. Credit: grant | consume | refund'}
-        direction: {type: string, enum: [credit, debit], description: credit adds to the wallet, debit takes from it}
-        amount: {type: integer, format: int64, description: Milliseconds for minutes, credit units for credit}
+        kind: {type: string, description: 'Minutes: grant | adjustment | clawback. Photo/video units: grant | consume | refund'}
+        direction: {type: string, enum: [in, out], description: in adds to the wallet, out takes from it}
+        amount: {type: integer, format: int64, description: Milliseconds for minutes, units (lượt) for photo and video}
         reason: {type: string}
         actor_id: {type: string}
         key: {type: string, description: Idempotency key of the entry (admin:<command id> for operator commands)}
@@ -252,7 +255,7 @@ components:
       type: object
       required: [unit, balance, nearest_expires_at, lots_truncated, lots, ledger]
       properties:
-        unit: {type: string, enum: [ms, credit]}
+        unit: {type: string, enum: [ms, units]}
         balance: {type: integer, format: int64, description: Net spendable balance over ALL lots (an overdrawn minute lot counts negative)}
         nearest_expires_at: {type: string, format: date-time, nullable: true, description: Nearest expiry of a lot that still has balance, over ALL lots}
         lots_truncated: {type: boolean}
@@ -260,9 +263,10 @@ components:
         ledger: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/WalletEntry'}}
     TenantWallets:
       type: object
-      required: [tenant_id, observed_at, minutes, credit]
+      required: [tenant_id, observed_at, minutes, photo_units, video_units]
       properties:
         tenant_id: {type: string, format: uuid}
         observed_at: {type: string, format: date-time}
         minutes: {$ref: '#/components/schemas/WalletSide'}
-        credit: {$ref: '#/components/schemas/WalletSide'}
+        photo_units: {$ref: '#/components/schemas/WalletSide'}
+        video_units: {$ref: '#/components/schemas/WalletSide'}

@@ -23,22 +23,22 @@ func (e *mediaEnv) openIntent(key string) (*domain.MediaOrder, domain.MediaInten
 	e.t.Helper()
 	ctx := context.Background()
 	o := &domain.MediaOrder{ID: orderIDFor(e.tenant, key), TenantID: e.tenant, CreatedBy: e.user, OrderType: "photo", Quantity: 1,
-		CreditAmount: 5, IdempotencyKey: key, RequestHash: "h", Form: []byte(`{}`)}
+		UnitsCharged: 1, IdempotencyKey: key, RequestHash: "h", Form: []byte(`{}`)}
 	attempt, err := e.repo.BeginMediaIntent(ctx, o, "customer:"+e.user)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	o.ConsumeKey = domain.MediaConsumeKey(o.ID, attempt)
-	if err = e.wallet.ConsumeWallet(ctx, e.tenant, 5, o.ConsumeKey, "customer:x", "r"); err != nil {
+	if err = e.wallet.ConsumeWallet(ctx, "photo", e.tenant, 1, o.ConsumeKey, "customer:x", "r"); err != nil {
 		e.t.Fatal(err)
 	}
 	_, _ = e.repo.SetMediaIntentState(ctx, e.tenant, o.ID, attempt, domain.IntentConsumed)
-	return o, domain.MediaIntent{OrderID: o.ID, Attempt: attempt, TenantID: e.tenant, ConsumeKey: o.ConsumeKey, Amount: 5}
+	return o, domain.MediaIntent{OrderID: o.ID, Attempt: attempt, TenantID: e.tenant, ConsumeKey: o.ConsumeKey, Amount: 1, Kind: "photo"}
 }
 
 func (e *mediaEnv) refundFn() func(context.Context) error {
 	return func(ctx context.Context) error {
-		return e.wallet.RefundWallet(ctx, e.tenant, "", 0, "", "", "")
+		return e.wallet.RefundWallet(ctx, "photo", e.tenant, "", 0, "", "", "")
 	}
 }
 
@@ -53,7 +53,7 @@ func TestMediaAttemptIsNonConsumableOnceItsRefundHasStarted(t *testing.T) {
 	outcome, serr := e.repo.SettleMediaIntent(ctx, intent, func(c context.Context) error {
 		stateInFlight = e.intentStates(o.ID)
 		insertErr = e.repo.InsertMediaOrder(ctx, o, intent.Attempt, map[string]domain.MediaFileProof{})
-		return e.wallet.RefundWallet(c, e.tenant, intent.ConsumeKey, 5, domain.MediaRefundKey(intent.ConsumeKey), "system", "x")
+		return e.wallet.RefundWallet(c, "photo", e.tenant, intent.ConsumeKey, 1, domain.MediaRefundKey(intent.ConsumeKey), "system", "x")
 	})
 	if serr != nil || outcome != repository.SettledRefunded || stateInFlight != "refunding" {
 		t.Fatalf("settle: %q %v inflight=%s", outcome, serr, stateInFlight)
@@ -90,8 +90,8 @@ func TestMediaSettlementWaitsForACommittingOrderAndRefundsNothing(t *testing.T) 
 		done <- res{out, err}
 	}()
 	e.waitForLockWaiter()
-	if _, err = tx.Exec(ctx, `INSERT INTO media_orders(id,tenant_id,created_by,order_type,quantity,credit_amount,form,idempotency_key,request_hash,consume_key)
-		VALUES($1,$2,$3,'photo',1,5,'{}','lock-key-9','h',$4)`, o.ID, e.tenant, e.user, o.ConsumeKey); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO media_orders(id,tenant_id,created_by,order_type,quantity,units_charged,form,idempotency_key,request_hash,consume_key)
+		VALUES($1,$2,$3,'photo',1,1,'{}','lock-key-9','h',$4)`, o.ID, e.tenant, e.user, o.ConsumeKey); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = tx.Exec(ctx, `UPDATE media_order_intents SET state='completed' WHERE order_id=$1`, o.ID); err != nil {
@@ -100,7 +100,7 @@ func TestMediaSettlementWaitsForACommittingOrderAndRefundsNothing(t *testing.T) 
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if r := <-done; r.err != nil || r.outcome != repository.SettledClosed || refunds.Load() != 0 || e.wallet.Balance() != 95 {
+	if r := <-done; r.err != nil || r.outcome != repository.SettledClosed || refunds.Load() != 0 || e.wallet.Balance() != 99 {
 		t.Fatalf("%+v refunds=%d balance=%d", r, refunds.Load(), e.wallet.Balance())
 	}
 }
@@ -116,7 +116,7 @@ func TestMediaSettlementNeverRefundsALiveOrder(t *testing.T) {
 	e.exec(`UPDATE media_order_intents SET state='consumed' WHERE order_id=$1`, o.ID)
 	called := false
 	outcome, err := e.repo.SettleMediaIntent(ctx, intent, func(context.Context) error { called = true; return nil })
-	if err != nil || outcome != repository.SettledCompleted || called || e.wallet.Balance() != 95 {
+	if err != nil || outcome != repository.SettledCompleted || called || e.wallet.Balance() != 99 {
 		t.Fatalf("outcome=%q err=%v refunded=%v balance=%d", outcome, err, called, e.wallet.Balance())
 	}
 	// A second settlement of the now closed attempt does nothing.
@@ -154,8 +154,8 @@ type walletHooks struct {
 	afterConsume func()
 }
 
-func (w *walletHooks) ConsumeWallet(ctx context.Context, tenant string, amount int64, key, actor, reason string) error {
-	err := w.mediaWallet.ConsumeWallet(ctx, tenant, amount, key, actor, reason)
+func (w *walletHooks) ConsumeWallet(ctx context.Context, kind, tenant string, amount int64, key, actor, reason string) error {
+	err := w.mediaWallet.ConsumeWallet(ctx, kind, tenant, amount, key, actor, reason)
 	if err == nil && w.afterConsume != nil {
 		f := w.afterConsume
 		w.afterConsume = nil
@@ -181,7 +181,7 @@ func TestMediaLateWorkerAfterSweeperClosureOpensANewAttemptAndChargesOnce(t *tes
 		if err != nil {
 			t.Fatalf("the submit must still end with an order: %v", err)
 		}
-		if !strings.HasSuffix(o.ConsumeKey, ":2") || e.wallet.Balance() != 95 || e.intentStates(id(key, e)) != wantIntents {
+		if !strings.HasSuffix(o.ConsumeKey, ":2") || e.wallet.Balance() != 99 || e.intentStates(id(key, e)) != wantIntents {
 			t.Fatalf("key=%s balance=%d intents=%s", o.ConsumeKey, e.wallet.Balance(), e.intentStates(id(key, e)))
 		}
 	}
@@ -277,7 +277,7 @@ func TestMediaConcurrentSealsNeverOverwriteTheAcceptedObject(t *testing.T) {
 			finals++
 		}
 	}
-	if finals != 1 || e.count(`SELECT count(*) FROM media_orders WHERE tenant_id=$1`, e.tenant) != 1 || e.wallet.Balance() != 95 {
+	if finals != 1 || e.count(`SELECT count(*) FROM media_orders WHERE tenant_id=$1`, e.tenant) != 1 || e.wallet.Balance() != 99 {
 		t.Fatalf("finals=%d balance=%d", finals, e.wallet.Balance())
 	}
 }
@@ -389,8 +389,8 @@ type seqWallet struct {
 	after func(n int)
 }
 
-func (w *seqWallet) ConsumeWallet(ctx context.Context, tenant string, amount int64, key, actor, reason string) error {
-	err := w.mediaWallet.ConsumeWallet(ctx, tenant, amount, key, actor, reason)
+func (w *seqWallet) ConsumeWallet(ctx context.Context, kind, tenant string, amount int64, key, actor, reason string) error {
+	err := w.mediaWallet.ConsumeWallet(ctx, kind, tenant, amount, key, actor, reason)
 	w.mu.Lock()
 	w.calls++
 	n := w.calls
@@ -438,7 +438,7 @@ func TestMediaTwinThatLosesTheRaceDoesNotRefundTheLiveOrder(t *testing.T) {
 	if a.err != nil || b.err != nil || a.replayed || !b.replayed || a.o.ID != b.o.ID {
 		t.Fatalf("A=%+v B=%+v", a, b)
 	}
-	if len(e.wallet.refunded) != 0 || e.wallet.Balance() != 95 || len(e.wallet.consumed) != 1 || e.intentStates(a.o.ID) != "completed" {
+	if len(e.wallet.refunded) != 0 || e.wallet.Balance() != 99 || len(e.wallet.consumed) != 1 || e.intentStates(a.o.ID) != "completed" {
 		t.Fatalf("the live order must keep its charge: refunds=%v balance=%d intents=%s", e.wallet.refunded, e.wallet.Balance(), e.intentStates(a.o.ID))
 	}
 }
@@ -449,8 +449,8 @@ type lossyRefundWallet struct {
 	lose atomic.Int32
 }
 
-func (w *lossyRefundWallet) RefundWallet(ctx context.Context, tenant, consumeKey string, amount int64, refundKey, actor, reason string) error {
-	err := w.mediaWallet.RefundWallet(ctx, tenant, consumeKey, amount, refundKey, actor, reason)
+func (w *lossyRefundWallet) RefundWallet(ctx context.Context, kind, tenant, consumeKey string, amount int64, refundKey, actor, reason string) error {
+	err := w.mediaWallet.RefundWallet(ctx, kind, tenant, consumeKey, amount, refundKey, actor, reason)
 	if err == nil && w.lose.Add(-1) >= 0 {
 		return errors.New("timeout waiting for the refund response")
 	}
@@ -496,7 +496,7 @@ func TestMediaAmbiguousRefundLeavesTheConsumptionUnusableAndTheSweeperFinishes(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			if o.ConsumeKey != "media-order:"+id+":2" || e.wallet.Balance() != 90 || len(e.wallet.consumed) != 2 {
+			if o.ConsumeKey != "media-order:"+id+":2" || e.wallet.Balance() != 98 || len(e.wallet.consumed) != 2 {
 				t.Fatalf("retry: key=%s balance=%d consumed=%v", o.ConsumeKey, e.wallet.Balance(), e.wallet.consumed)
 			}
 			e.m.store = e.repo // the database is back
@@ -504,7 +504,7 @@ func TestMediaAmbiguousRefundLeavesTheConsumptionUnusableAndTheSweeperFinishes(t
 			if refunds, _, err := e.m.Sweep(ctx); err != nil || refunds != 1 {
 				t.Fatalf("the sweeper must finish the refund: %d %v", refunds, err)
 			}
-			if e.intentStates(id) != "refunded,completed" || e.wallet.Balance() != 90 {
+			if e.intentStates(id) != "refunded,completed" || e.wallet.Balance() != 98 {
 				t.Fatalf("after the sweeper: intents=%s balance=%d (the refund is idempotent)", e.intentStates(id), e.wallet.Balance())
 			}
 		})
@@ -519,7 +519,7 @@ type oneShotWallet struct {
 	fired         bool
 }
 
-func (w *oneShotWallet) ConsumeWallet(ctx context.Context, tenant string, amount int64, key, actor, reason string) error {
+func (w *oneShotWallet) ConsumeWallet(ctx context.Context, kind, tenant string, amount int64, key, actor, reason string) error {
 	w.mu.Lock()
 	first := !w.fired
 	w.fired = true
@@ -527,7 +527,7 @@ func (w *oneShotWallet) ConsumeWallet(ctx context.Context, tenant string, amount
 	if first && w.before != nil {
 		w.before()
 	}
-	err := w.mediaWallet.ConsumeWallet(ctx, tenant, amount, key, actor, reason)
+	err := w.mediaWallet.ConsumeWallet(ctx, kind, tenant, amount, key, actor, reason)
 	if first && err == nil && w.after != nil {
 		w.after()
 	}
@@ -561,14 +561,14 @@ func TestMediaLateConsumeAfterTheSweeperClosedTheAttemptIsFenced(t *testing.T) {
 	if err != nil || !replayed || bOrder == nil || o.ID != bOrder.ID {
 		t.Fatalf("A must end as a replay of B's order: %v replayed=%v", err, replayed)
 	}
-	if !e.wallet.fenced[domain.MediaConsumeKey(o.ID, 1)] || keysOf(e.wallet.consumed) != ":2" || e.wallet.Balance() != 95 {
+	if !e.wallet.fenced[domain.MediaConsumeKey(o.ID, 1)] || keysOf(e.wallet.consumed) != ":2" || e.wallet.Balance() != 99 {
 		t.Fatalf("exactly one charge, by attempt 2: fenced=%v consumed=%s balance=%d", e.wallet.fenced, keysOf(e.wallet.consumed), e.wallet.Balance())
 	}
 	if e.intentStates(o.ID) != "refunded,completed" {
 		t.Fatalf("intents=%s", e.intentStates(o.ID))
 	}
 	// And the fence is durable: a consume of the closed key is rejected for everyone.
-	if err := e.wallet.ConsumeWallet(context.Background(), e.tenant, 5, domain.MediaConsumeKey(o.ID, 1), "x", "x"); !errors.Is(err, domain.ErrCreditFenced) {
+	if err := e.wallet.ConsumeWallet(context.Background(), "photo", e.tenant, 1, domain.MediaConsumeKey(o.ID, 1), "x", "x"); !errors.Is(err, domain.ErrUnitsFenced) {
 		t.Fatalf("consume after the fence: %v", err)
 	}
 }
@@ -589,7 +589,7 @@ func TestMediaConsumeBeforeTheSweeperIsReturnedAndNetChargeIsOne(t *testing.T) {
 	if err != nil || !replayed {
 		t.Fatalf("A must replay B's order: %v %v", err, replayed)
 	}
-	if e.wallet.Balance() != 95 || !strings.HasSuffix(o.ConsumeKey, ":2") || len(e.wallet.refunded) != 1 || e.intentStates(o.ID) != "refunded,completed" {
+	if e.wallet.Balance() != 99 || !strings.HasSuffix(o.ConsumeKey, ":2") || len(e.wallet.refunded) != 1 || e.intentStates(o.ID) != "refunded,completed" {
 		t.Fatalf("balance=%d key=%s refunds=%v intents=%s", e.wallet.Balance(), o.ConsumeKey, e.wallet.refunded, e.intentStates(o.ID))
 	}
 }
@@ -600,11 +600,11 @@ type refuseRefundWallet struct {
 	refuse atomic.Int32
 }
 
-func (w *refuseRefundWallet) RefundWallet(ctx context.Context, tenant, consumeKey string, amount int64, refundKey, actor, reason string) error {
+func (w *refuseRefundWallet) RefundWallet(ctx context.Context, kind, tenant, consumeKey string, amount int64, refundKey, actor, reason string) error {
 	if w.refuse.Add(-1) >= 0 {
-		return domain.ErrCreditUnavailable
+		return domain.ErrUnitsUnavailable
 	}
-	return w.mediaWallet.RefundWallet(ctx, tenant, consumeKey, amount, refundKey, actor, reason)
+	return w.mediaWallet.RefundWallet(ctx, kind, tenant, consumeKey, amount, refundKey, actor, reason)
 }
 
 // An order exists, paid by attempt 1; a worker of attempt 2 consumed too (an extra charge). It must be returned through
@@ -617,10 +617,10 @@ func TestMediaExtraChargeOfAnotherAttemptIsReturnedAndRetriedBySweeper(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	mine := &domain.MediaOrder{ID: paid.ID, TenantID: e.tenant, CreditAmount: 5, ConsumeKey: domain.MediaConsumeKey(paid.ID, 2)}
-	e.exec(`INSERT INTO media_order_intents(order_id,attempt,tenant_id,idempotency_key,request_hash,actor,amount,consume_key,state)
-		VALUES($1,2,$2,$3,$4,'x',5,$5,'consumed')`, paid.ID, e.tenant, key, paid.RequestHash, mine.ConsumeKey)
-	if err = e.wallet.ConsumeWallet(ctx, e.tenant, 5, mine.ConsumeKey, "x", "x"); err != nil || e.wallet.Balance() != 90 {
+	mine := &domain.MediaOrder{ID: paid.ID, TenantID: e.tenant, OrderType: "photo", UnitsCharged: 1, ConsumeKey: domain.MediaConsumeKey(paid.ID, 2)}
+	e.exec(`INSERT INTO media_order_intents(order_id,attempt,tenant_id,idempotency_key,request_hash,actor,amount,consume_key,state,unit_kind)
+		VALUES($1,2,$2,$3,$4,'x',1,$5,'consumed','photo')`, paid.ID, e.tenant, key, paid.RequestHash, mine.ConsumeKey)
+	if err = e.wallet.ConsumeWallet(ctx, "photo", e.tenant, 1, mine.ConsumeKey, "x", "x"); err != nil || e.wallet.Balance() != 98 {
 		t.Fatal(err)
 	}
 	flaky := &refuseRefundWallet{mediaWallet: e.wallet}
@@ -630,21 +630,21 @@ func TestMediaExtraChargeOfAnotherAttemptIsReturnedAndRetriedBySweeper(t *testin
 	if err != nil || !done || res.o.ID != paid.ID || !res.again {
 		t.Fatalf("the order is replayed: %+v done=%v err=%v", res, done, err)
 	}
-	if e.intentStates(paid.ID) != "completed,refunding" || e.wallet.Balance() != 90 {
+	if e.intentStates(paid.ID) != "completed,refunding" || e.wallet.Balance() != 98 {
 		t.Fatalf("a failed return stays refunding: intents=%s balance=%d", e.intentStates(paid.ID), e.wallet.Balance())
 	}
 	e.exec(`UPDATE media_order_intents SET updated_at = now() - interval '1 hour' WHERE order_id=$1 AND state='refunding'`, paid.ID)
 	if refunds, _, err := e.m.Sweep(ctx); err != nil || refunds != 1 {
 		t.Fatalf("sweeper: %d %v", refunds, err)
 	}
-	if e.intentStates(paid.ID) != "completed,refunded" || e.wallet.Balance() != 95 {
+	if e.intentStates(paid.ID) != "completed,refunded" || e.wallet.Balance() != 99 {
 		t.Fatalf("net one charge after the sweeper: intents=%s balance=%d", e.intentStates(paid.ID), e.wallet.Balance())
 	}
 	// The same charge (order key == my key) is never refunded.
-	same := &domain.MediaOrder{ID: paid.ID, TenantID: e.tenant, CreditAmount: 5, ConsumeKey: paid.ConsumeKey}
+	same := &domain.MediaOrder{ID: paid.ID, TenantID: e.tenant, OrderType: "photo", UnitsCharged: 1, ConsumeKey: paid.ConsumeKey}
 	e.m.wallet = e.wallet
 	before := len(e.wallet.refunded)
-	if _, done, err = e.m.afterClosedAttempt(ctx, same, 1, key, paid.RequestHash); err != nil || !done || len(e.wallet.refunded) != before || e.wallet.Balance() != 95 {
+	if _, done, err = e.m.afterClosedAttempt(ctx, same, 1, key, paid.RequestHash); err != nil || !done || len(e.wallet.refunded) != before || e.wallet.Balance() != 99 {
 		t.Fatalf("the paying attempt must keep its charge: %v %v", err, done)
 	}
 }
@@ -664,7 +664,7 @@ func TestMediaFencedConsumeClosesThePendingAttemptAndOpensTheNextOne(t *testing.
 	if err != nil || replayed {
 		t.Fatalf("the submit must succeed on the first retry iteration: %v replayed=%v", err, replayed)
 	}
-	if e.intentStates(id) != "refunded,completed" || !strings.HasSuffix(o.ConsumeKey, ":2") || keysOf(e.wallet.consumed) != ":2" || e.wallet.Balance() != 90 {
+	if e.intentStates(id) != "refunded,completed" || !strings.HasSuffix(o.ConsumeKey, ":2") || keysOf(e.wallet.consumed) != ":2" || e.wallet.Balance() != 98 {
 		t.Fatalf("intents=%s key=%s consumed=%s balance=%d", e.intentStates(id), o.ConsumeKey, keysOf(e.wallet.consumed), e.wallet.Balance())
 	}
 	if e.wallet.consumeHits != 2 {

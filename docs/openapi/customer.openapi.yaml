@@ -46,7 +46,7 @@ paths:
                 $ref: '#/components/schemas/PlanListEnvelope'
   /api/v1/customer/topups:
     get:
-      summary: List the credit-only top-up packs (never part of the plan catalog)
+      summary: List the live-minutes-only top-up packs (never part of the plan catalog)
       description: >-
         A top-up is a service_plans row with product_kind=topup. It is bought through the same checkout
         (plan_code = the pack code) and delivers live_credit_minutes, but settling it never creates, changes or extends
@@ -98,7 +98,7 @@ paths:
   /api/v1/workspaces/{tenantID}/billing/checkout:
     post:
       security: [{ bearerAuth: [] }]
-      summary: Create an idempotent checkout using the current promotional amount. The Live Credit a plan delivers is frozen on the order at this point.
+      summary: Create an idempotent checkout using the current promotional amount. The live minutes a plan delivers is frozen on the order at this point.
       parameters:
         - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
@@ -227,7 +227,7 @@ paths:
         '503': { description: Payment could not be confirmed with the provider yet (PayOS may retry) }
   /internal/v1/payments/orders/{orderID}/retry-credit:
     post:
-      summary: Resume a parked Live Credit grant of a settled order (same key, same payload)
+      summary: Resume a parked live-minutes grant of a settled order (same key, same payload)
       description: Private service-network endpoint. The public gateway does not expose it.
       parameters:
         - { in: header, name: X-Livento-Internal-Secret, required: true, schema: { type: string } }
@@ -373,9 +373,11 @@ components:
         value_note: { type: string }
         cta_label: { type: string }
         catalog_version: { type: integer, minimum: 1 }
-        live_credit_minutes: { type: integer, minimum: 1, description: Live Credit a purchase delivers; absent when the plan carries none }
-        credit_granted: { type: integer, minimum: 0, description: "Photo/video credit wallet amount a purchase delivers (1 credit = 1000 VND; photo 5, video 49); 0 when none. Separate from live minutes." }
-        product_kind: { type: string, enum: [plan, topup], description: "plan = a subscription period; topup = credit minutes only, no subscription change" }
+        live_credit_minutes: { type: integer, minimum: 1, deprecated: true, description: Legacy name of live_minutes (the deployed web still reads it); absent when the plan carries none }
+        live_minutes: { type: integer, minimum: 0, description: "Live minutes a purchase delivers (0 when none); same value as the legacy live_credit_minutes" }
+        photo_units: { type: integer, minimum: 0, description: "Photo units (lượt tạo ảnh) a purchase delivers, 1 unit = 1 lượt; 0 when none" }
+        video_units: { type: integer, minimum: 0, description: "Video units (lượt tạo video) a purchase delivers, 1 unit = 1 lượt; 0 when none. Never exchangeable with photo units" }
+        product_kind: { type: string, enum: [plan, topup], description: "plan = a subscription period; topup = live minutes only, no subscription change" }
         featured: { type: boolean }
         checkout_enabled: { type: boolean }
     BenefitGroup:

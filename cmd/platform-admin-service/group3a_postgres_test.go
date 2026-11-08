@@ -95,9 +95,9 @@ func TestPlansRoleIsRestrictedAndPlanLifecycleWorksOnPostgres(t *testing.T) {
 	code := "g3a-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
 	secs := int64(7 * 86400)
 	plan := planView{Code: code, Name: "G3A plan", AmountVND: 99000, OriginalAmountVND: 120000, ProductKind: "plan", BillingPeriodUnit: "day", BillingPeriodCount: 7, ValidityDays: 7,
-		LiveCreditMinutes: 20, CreditGranted: 10, CreditValiditySeconds: &secs, BenefitGroups: []benefitGroup{{Title: "Gồm", Items: []string{"20 phút"}}}, CTALabel: "Mua gói", SortOrder: 500}
+		LiveMinutes: 20, PhotoUnits: 10, ValiditySeconds: &secs, BenefitGroups: []benefitGroup{{Title: "Gồm", Items: []string{"20 phút"}}}, CTALabel: "Mua gói", SortOrder: 500}
 	created, err := e.repo.CreatePlan(ctx, plan, "live30", "operator-1")
-	if err != nil || created.IsActive || created.CheckoutEnabled || created.LiveCreditMinutes != 20 || created.EligibilityRank == nil {
+	if err != nil || created.IsActive || created.CheckoutEnabled || created.LiveMinutes != 20 || created.EligibilityRank == nil {
 		t.Fatalf("create: %+v %v", created, err)
 	}
 	var ent string
@@ -124,7 +124,7 @@ func TestPlansRoleIsRestrictedAndPlanLifecycleWorksOnPostgres(t *testing.T) {
 	updated, err = e.repo.UpdatePlan(ctx, code, updated.UpdatedAt, "operator-2", func(cur planView) (planView, error) {
 		return applyPatch(cur, planPatchInput{AmountVND: &price, ValidityDays: &days})
 	})
-	if err != nil || updated.AmountVND != 149000 || updated.OriginalAmountVND != 149000 || updated.ValidityDays != 14 || *updated.CreditValiditySeconds != 14*86400 {
+	if err != nil || updated.AmountVND != 149000 || updated.OriginalAmountVND != 149000 || updated.ValidityDays != 14 || *updated.ValiditySeconds != 14*86400 {
 		t.Fatalf("price and validity: %+v %v", updated, err)
 	}
 	// a database rule the application missed is a PLAN_INVALID, not a 500
@@ -183,16 +183,16 @@ func TestWalletCommandsOnPostgresAreKeyedImmutableAndTrialAware(t *testing.T) {
 	e := newG3AEnv(t)
 	ctx := context.Background()
 	key := uuid.NewString()
-	sp := walletCommandSpec{ID: key, TenantID: e.tenant, Wallet: walletCredit, Action: actionGrant, AmountCredit: 40, Reason: "goodwill", Operator: "op-1", Ref: "order-77"}
+	sp := walletCommandSpec{ID: key, TenantID: e.tenant, Wallet: walletPhoto, Action: actionGrant, AmountUnits: 40, Reason: "goodwill", Operator: "op-1", Ref: "order-77"}
 	cmd, created, err := e.repo.CreateWalletCommand(ctx, sp)
-	if err != nil || !created || cmd.ID != key || cmd.GrantKey != "admin:"+key || cmd.Wallet != walletCredit || cmd.AmountCredit == nil || *cmd.AmountCredit != 40 || cmd.AmountMS != 0 || cmd.Ref == nil || *cmd.Ref != "order-77" {
+	if err != nil || !created || cmd.ID != key || cmd.GrantKey != "admin:"+key || cmd.Wallet != walletPhoto || cmd.AmountUnits == nil || *cmd.AmountUnits != 40 || cmd.AmountMS != 0 || cmd.Ref == nil || *cmd.Ref != "order-77" {
 		t.Fatalf("create: %+v %v %v", cmd, created, err)
 	}
 	if again, created, err := e.repo.CreateWalletCommand(ctx, sp); err != nil || created || again.ID != key {
 		t.Fatalf("same key, same payload: %+v %v %v", again, created, err)
 	}
 	other := sp
-	other.AmountCredit = 41
+	other.AmountUnits = 41
 	if _, _, err := e.repo.CreateWalletCommand(ctx, other); !errors.Is(err, errIdempotencyReused) {
 		t.Fatalf("same key, other payload: %v", err)
 	}
@@ -205,16 +205,16 @@ func TestWalletCommandsOnPostgresAreKeyedImmutableAndTrialAware(t *testing.T) {
 		t.Fatalf("unknown tenant: %v", err)
 	}
 	// the payload is immutable, and the shape rules hold for any writer
-	for _, sql := range []string{`UPDATE platform_admin_credit_commands SET amount_credit = 1 WHERE id = $1::uuid`, `UPDATE platform_admin_credit_commands SET wallet = 'minutes' WHERE id = $1::uuid`,
+	for _, sql := range []string{`UPDATE platform_admin_credit_commands SET amount_units = 1 WHERE id = $1::uuid`, `UPDATE platform_admin_credit_commands SET wallet = 'minutes' WHERE id = $1::uuid`,
 		`UPDATE platform_admin_credit_commands SET ref = 'x' WHERE id = $1::uuid`, `UPDATE platform_admin_credit_commands SET trial = true WHERE id = $1::uuid`} {
 		if _, err := e.admin.Exec(ctx, sql, key); err == nil {
 			t.Fatalf("immutable payload: %s", sql)
 		}
 	}
 	for _, sql := range []string{
-		`INSERT INTO platform_admin_credit_commands (tenant_id, amount_ms, reason, grant_key, created_by, wallet, amount_credit) VALUES ($1::uuid, 60000, 'bad shape', 'admin:x', 'op', 'credit', 5)`,
+		`INSERT INTO platform_admin_credit_commands (tenant_id, amount_ms, reason, grant_key, created_by, wallet, amount_units) VALUES ($1::uuid, 60000, 'bad shape', 'admin:x', 'op', 'credit', 5)`,
 		`INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by, wallet, action) VALUES (gen_random_uuid(), $1::uuid, 60000, 'bad shape', 'admin:x', 'op', 'minutes', 'refund')`,
-		`INSERT INTO platform_admin_credit_commands (tenant_id, amount_ms, reason, grant_key, created_by, trial, wallet, action, amount_credit) VALUES ($1::uuid, 0, 'bad trial', 'admin:x', 'op', true, 'credit', 'grant', 5)`,
+		`INSERT INTO platform_admin_credit_commands (tenant_id, amount_ms, reason, grant_key, created_by, trial, wallet, action, amount_units) VALUES ($1::uuid, 0, 'bad trial', 'admin:x', 'op', true, 'credit', 'grant', 5)`,
 	} {
 		if _, err := e.admin.Exec(ctx, sql, e.tenant); err == nil {
 			t.Fatalf("shape rule: %s", sql)
@@ -262,7 +262,11 @@ func TestMigrationsKeepTheAuditRoutesAndAllowAnOperatorDeductionInTheLedger(t *t
 			t.Fatal(err)
 		}
 		if filepath.Base(f) >= "000092_" && strings.Contains(string(raw), "platform_admin_audit_route_check") {
-			e.exec(string(raw))
+			// 000110 reshaped what 000102 (plans role grants: credit_granted) and 000104 (credit_wallet_lots, the 'credit' receipt wallet)
+			// still name: replay them with the names of today.
+			replay := strings.NewReplacer("credit_granted, ", "photo_units, video_units, ", "credit_wallet_lots", "unit_wallet_lots",
+				"wallet IN ('minutes', 'credit')", "wallet IN ('minutes', 'photo', 'video')").Replace(string(raw))
+			e.exec(replay)
 		}
 	}
 	var def string
@@ -357,7 +361,7 @@ func TestMigration103RerunsAndDownUpKeepTheRowsWithTheirShape(t *testing.T) {
 	}
 	e.exec(`UPDATE platform_admin_credit_commands SET status = 'dispatching' WHERE tenant_id = $1`, e.tenant)
 	e.exec(`UPDATE platform_admin_credit_commands SET status = 'granted' WHERE tenant_id = $1`, e.tenant)
-	if _, _, err := e.repo.CreateWalletCommand(ctx, walletCommandSpec{TenantID: e.tenant, Wallet: walletCredit, Action: actionGrant, AmountCredit: 5, Reason: "credit row", Operator: "op"}); err != nil {
+	if _, _, err := e.repo.CreateWalletCommand(ctx, walletCommandSpec{TenantID: e.tenant, Wallet: walletPhoto, Action: actionGrant, AmountUnits: 5, Reason: "credit row", Operator: "op"}); err != nil {
 		t.Fatal(err)
 	}
 	read := func(name string) string {
@@ -367,15 +371,24 @@ func TestMigration103RerunsAndDownUpKeepTheRowsWithTheirShape(t *testing.T) {
 		}
 		return string(raw)
 	}
-	up, down := read("000103_admin_wallet_commands.up.sql"), read("000103_admin_wallet_commands.down.sql")
-	for _, step := range []struct{ name, sql string }{{"rerun", up}, {"down", down}, {"up", up}, {"up again", up}} {
-		if _, err := e.admin.Exec(ctx, step.sql); err != nil {
-			t.Fatalf("%s with rows present: %v", step.name, err)
-		}
-		if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE tenant_id = $1 AND ((trial AND wallet = 'minutes') OR (wallet = 'credit' AND amount_credit = 5))`, e.tenant); n != 2 {
-			t.Fatalf("after %s the trial and the credit command keep their shape: %d", step.name, n)
+	up110, down110 := read("000110_unit_wallet_no_credit.up.sql"), read("000110_unit_wallet_no_credit.down.sql")
+	shape := func(step string) {
+		if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE tenant_id = $1 AND ((trial AND wallet = 'minutes') OR (wallet = 'photo' AND amount_units = 5))`, e.tenant); n != 2 {
+			t.Fatalf("after %s the trial and the unit command keep their shape: %d", step, n)
 		}
 	}
+	// The wallet command table was shaped by 000103 and reshaped by 000110: a rerun of 000110 with rows present keeps every row, and its
+	// rollback REFUSES while a unit command exists (the evidence is never destroyed); the trial row alone would not block it.
+	for _, step := range []string{"rerun", "rerun again"} {
+		if _, err := e.admin.Exec(ctx, up110); err != nil {
+			t.Fatalf("%s with rows present: %v", step, err)
+		}
+		shape(step)
+	}
+	if _, err := e.admin.Exec(ctx, down110); err == nil || !strings.Contains(err.Error(), "admin unit commands exist") {
+		t.Fatalf("a unit command must block the rollback: %v", err)
+	}
+	shape("the refused rollback")
 }
 
 // Review fixes: opening a plan needs the entitlement keys of sellable plans; a plan in use keeps its tier and price floor.
@@ -385,7 +398,7 @@ func TestPlanEntitlementsAndInUseLocksOnPostgres(t *testing.T) {
 	code := "g3b-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
 	secs := int64(30 * 86400)
 	bare := planView{Code: code, Name: "Bare", AmountVND: 99000, OriginalAmountVND: 99000, ProductKind: "plan", BillingPeriodUnit: "day", BillingPeriodCount: 30, ValidityDays: 30,
-		LiveCreditMinutes: 10, CreditValiditySeconds: &secs, BenefitGroups: []benefitGroup{}, SortOrder: 600}
+		LiveMinutes: 10, ValiditySeconds: &secs, BenefitGroups: []benefitGroup{}, SortOrder: 600}
 	created, err := e.repo.CreatePlan(ctx, bare, "", "op")
 	if err != nil {
 		t.Fatal(err)
@@ -537,11 +550,29 @@ func TestMigration103TagsALegacyTrialDraftAndARerunTouchesNothing(t *testing.T) 
 	if _, err := pool.Exec(ctx, m103); err != nil {
 		t.Fatalf("migration 103 over a legacy draft trial: %v", err)
 	}
-	repo := &pgRepository{commands: pool}
 	var tagged bool
 	if err := pool.QueryRow(ctx, `SELECT trial FROM platform_admin_credit_commands WHERE id = $1::uuid`, id).Scan(&tagged); err != nil || !tagged {
 		t.Fatalf("the legacy DRAFT trial is tagged: %v %v", tagged, err)
 	}
+	// the rest of the chain up to the unit reshape (the repository below reads amount_units)
+	var m110 string
+	for _, f := range files {
+		base := filepath.Base(f)
+		if base <= "000103_" || strings.HasPrefix(base, "000111_") || base > "000110_z" {
+			continue
+		}
+		body, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, string(body)); err != nil {
+			t.Fatalf("%s: %v", base, err)
+		}
+		if strings.HasPrefix(base, "000110_") {
+			m110 = string(body)
+		}
+	}
+	repo := &pgRepository{commands: pool}
 	if _, err := repo.BeginDispatch(ctx, id, "op"); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +582,7 @@ func TestMigration103TagsALegacyTrialDraftAndARerunTouchesNothing(t *testing.T) 
 	if prior, err := repo.PriorTrialGrants(ctx, tenant, ""); err != nil || len(prior) != 1 {
 		t.Fatalf("detected as a trial after its dispatch: %v %v", prior, err)
 	}
-	if _, err := pool.Exec(ctx, m103); err != nil {
+	if _, err := pool.Exec(ctx, m110); err != nil {
 		t.Fatalf("a rerun must be a no-op, not a guard violation: %v", err)
 	}
 }

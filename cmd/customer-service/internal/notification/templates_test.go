@@ -106,7 +106,7 @@ func TestRenderUnknownValuesAreNotZero(t *testing.T) {
 	if !strings.Contains(body, domain.UnknownValue) {
 		t.Fatalf("a missing balance must render as %q:\n%s", domain.UnknownValue, body)
 	}
-	if strings.Contains(body, "0 credit") || strings.Contains(body, "0 ₫") {
+	if strings.Contains(body, "0 phút") || strings.Contains(body, "0 ₫") {
 		t.Fatalf("a missing value must never render as zero:\n%s", body)
 	}
 	if strings.TrimSpace(subject) == "" {
@@ -120,7 +120,7 @@ func TestRenderRealZeroIsStillShown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body, "0 credit") {
+	if !strings.Contains(body, "0 phút") {
 		t.Fatalf("a measured zero is a fact, not missing data:\n%s", body)
 	}
 }
@@ -144,7 +144,7 @@ func TestRenderFormatsMoneyAndDuration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body, "90 credit") {
+	if !strings.Contains(body, "90 phút") {
 		t.Fatalf("millisecond value must be divided by 60000 into minutes:\n%s", body)
 	}
 
@@ -153,8 +153,8 @@ func TestRenderFormatsMoneyAndDuration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body, "90 credit") {
-		t.Fatalf("minute value must be shown as 90 credit directly:\n%s", body)
+	if !strings.Contains(body, "90 phút") {
+		t.Fatalf("minute value must be shown as 90 phút directly:\n%s", body)
 	}
 }
 
@@ -172,9 +172,9 @@ func TestRenderMessageSubjectsAreBrandedSpecificAndOnOneLine(t *testing.T) {
 	}{
 		{domain.TemplatePaymentReceived, map[string]any{"plan_name": "Month"}, "[Livento] Đã nhận thanh toán gói Month"},
 		{domain.TemplatePaymentReceived, map[string]any{}, "[Livento] Đã nhận thanh toán"},
-		{domain.TemplateCreditGranted, map[string]any{"credit_minutes": int64(60)}, "[Livento] Đã cộng 60 credit vào tài khoản"},
-		{domain.TemplateBalanceLow, map[string]any{"balance_minutes": int64(5)}, "[Livento] Credit sắp hết: còn 5 credit"},
-		{domain.TemplateCreditExhausted, map[string]any{}, "[Livento] Credit đã hết, nạp thêm để tiếp tục live"},
+		{domain.TemplateCreditGranted, map[string]any{"credit_minutes": int64(60)}, "[Livento] Đã cộng 60 phút vào tài khoản"},
+		{domain.TemplateBalanceLow, map[string]any{"balance_minutes": int64(5)}, "[Livento] Phút live sắp hết: còn 5 phút"},
+		{domain.TemplateCreditExhausted, map[string]any{}, "[Livento] Đã hết phút live, mua thêm để tiếp tục live"},
 		{domain.TemplateSessionEnded, map[string]any{}, "[Livento] Trạng thái phiên đã cập nhật"},
 	}
 	for _, tc := range cases {

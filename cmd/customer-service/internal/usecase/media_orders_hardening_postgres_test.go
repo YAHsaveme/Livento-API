@@ -65,7 +65,7 @@ func TestMediaRetryAfterRefundedFailureChargesAgainExactlyOnce(t *testing.T) {
 	if err != nil || replayed {
 		t.Fatalf("retry: %v replayed=%v", err, replayed)
 	}
-	if e.wallet.Balance() != 90 || o.ConsumeKey != "media-order:"+id+":2" || e.intentStates(id) != "refunded,completed" {
+	if e.wallet.Balance() != 98 || o.ConsumeKey != "media-order:"+id+":2" || e.intentStates(id) != "refunded,completed" {
 		t.Fatalf("retry must charge once with a NEW key: balance=%d key=%s intents=%s", e.wallet.Balance(), o.ConsumeKey, e.intentStates(id))
 	}
 	if len(e.wallet.consumed) != 2 || len(e.wallet.refunded) != 1 {
@@ -80,19 +80,19 @@ func TestMediaRetryAfterRefundedFailureChargesAgainExactlyOnce(t *testing.T) {
 func TestMediaSweeperRefundsAChargeThatNeverGotAnOrder(t *testing.T) {
 	e := newMediaEnv(t, 100)
 	ctx := context.Background()
-	o := &domain.MediaOrder{ID: uuid.NewString(), TenantID: e.tenant, CreatedBy: e.user, OrderType: "photo", Quantity: 2, CreditAmount: 10,
+	o := &domain.MediaOrder{ID: uuid.NewString(), TenantID: e.tenant, CreatedBy: e.user, OrderType: "photo", Quantity: 2, UnitsCharged: 2,
 		IdempotencyKey: "crash-key-1", RequestHash: "h"}
 	attempt, err := e.repo.BeginMediaIntent(ctx, o, "customer:"+e.user)
 	if err != nil || attempt != 1 {
 		t.Fatal(err)
 	}
 	key := domain.MediaConsumeKey(o.ID, attempt)
-	if err = e.wallet.ConsumeWallet(ctx, e.tenant, 10, key, "customer:x", "r"); err != nil {
+	if err = e.wallet.ConsumeWallet(ctx, "photo", e.tenant, 2, key, "customer:x", "r"); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = e.repo.SetMediaIntentState(ctx, e.tenant, o.ID, attempt, domain.IntentConsumed)
 	// Fresh attempts are left alone: the request may still be running.
-	if refunds, _, _ := e.m.Sweep(ctx); refunds != 0 || e.wallet.Balance() != 90 {
+	if refunds, _, _ := e.m.Sweep(ctx); refunds != 0 || e.wallet.Balance() != 98 {
 		t.Fatalf("a fresh intent must not be touched: refunds=%d balance=%d", refunds, e.wallet.Balance())
 	}
 	e.exec(`UPDATE media_order_intents SET updated_at = now() - interval '1 hour' WHERE order_id=$1`, o.ID)
@@ -103,7 +103,7 @@ func TestMediaSweeperRefundsAChargeThatNeverGotAnOrder(t *testing.T) {
 		t.Fatalf("a second pass must not refund again: balance=%d refunds=%d", e.wallet.Balance(), len(e.wallet.refunded))
 	}
 	// An attempt that never reached the wallet is just closed.
-	p := &domain.MediaOrder{ID: uuid.NewString(), TenantID: e.tenant, CreatedBy: e.user, OrderType: "photo", Quantity: 1, CreditAmount: 5, IdempotencyKey: "crash-key-2", RequestHash: "h"}
+	p := &domain.MediaOrder{ID: uuid.NewString(), TenantID: e.tenant, CreatedBy: e.user, OrderType: "photo", Quantity: 1, UnitsCharged: 1, IdempotencyKey: "crash-key-2", RequestHash: "h"}
 	if _, err = e.repo.BeginMediaIntent(ctx, p, "customer:x"); err != nil {
 		t.Fatal(err)
 	}
@@ -131,30 +131,28 @@ func TestMediaAmbiguousCommitIsNotRefundedAndSweeperDoesNotDoubleRefund(t *testi
 	if err != nil || !replayed || o == nil {
 		t.Fatalf("an order that exists must be returned, not refunded: %v replayed=%v", err, replayed)
 	}
-	if e.wallet.Balance() != 90 || len(e.wallet.refunded) != 0 || e.intentStates(o.ID) != "completed" {
+	if e.wallet.Balance() != 98 || len(e.wallet.refunded) != 0 || e.intentStates(o.ID) != "completed" {
 		t.Fatalf("balance=%d refunds=%d intents=%s", e.wallet.Balance(), len(e.wallet.refunded), e.intentStates(o.ID))
 	}
 	// Even if the intent were left open, an existing order wins over a refund.
 	e.exec(`UPDATE media_order_intents SET state='consumed', updated_at = now() - interval '1 hour' WHERE order_id=$1`, o.ID)
-	if refunds, _, err := e.m.Sweep(ctx); err != nil || refunds != 0 || e.wallet.Balance() != 90 || e.intentStates(o.ID) != "completed" {
+	if refunds, _, err := e.m.Sweep(ctx); err != nil || refunds != 0 || e.wallet.Balance() != 98 || e.intentStates(o.ID) != "completed" {
 		t.Fatalf("sweep: refunds=%d err=%v balance=%d intents=%s", refunds, err, e.wallet.Balance(), e.intentStates(o.ID))
 	}
 }
 
 func TestMediaWalletRefusalClosesTheAttemptAndALaterRetryWorks(t *testing.T) {
-	e := newMediaEnv(t, 4)
+	e := newMediaEnv(t, 0)
 	f := e.upload(100, "image/jpeg")
-	if _, _, err := e.submit("poor-key-1", 1, f); !errors.Is(err, domain.ErrCreditInsufficient) {
+	if _, _, err := e.submit("poor-key-1", 1, f); !errors.Is(err, domain.ErrUnitsInsufficient) {
 		t.Fatal(err)
 	}
 	id := orderIDFor(e.tenant, "poor-key-1")
 	if e.intentStates(id) != "refunded" {
 		t.Fatalf("intents=%s", e.intentStates(id))
 	}
-	e.wallet.mu.Lock()
-	e.wallet.balance = 50
-	e.wallet.mu.Unlock()
-	if o, _, err := e.submit("poor-key-1", 1, f); err != nil || e.wallet.Balance() != 45 || !strings.HasSuffix(o.ConsumeKey, ":2") {
+	e.wallet.setBalance("photo", 50)
+	if o, _, err := e.submit("poor-key-1", 1, f); err != nil || e.wallet.Balance() != 49 || !strings.HasSuffix(o.ConsumeKey, ":2") {
 		t.Fatalf("retry after top-up: %v balance=%d", err, e.wallet.Balance())
 	}
 }

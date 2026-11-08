@@ -2,7 +2,7 @@ package main
 
 // Group 3A: plan management by a platform administrator (list, create, update, activate/deactivate, checkout on/off).
 // Default off (LIVENTO_PLATFORM_ADMIN_PLANS_ENABLED) with its own restricted database role. A plan change applies to FUTURE orders
-// only: an order freezes price, minutes, credit and validity at checkout. The code never changes after creation.
+// only: an order freezes price, minutes, photo units, video units and validity at checkout. The code never changes after creation.
 
 import (
 	"context"
@@ -29,8 +29,8 @@ const (
 var planCodeRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,49}$`)
 
 var (
-	planInsertColumns = []string{"code", "name", "description", "amount_vnd", "original_amount_vnd", "billing_period_months", "billing_period_unit", "billing_period_count", "is_active", "is_featured", "checkout_enabled", "sort_order", "product_kind", "live_credit_minutes", "credit_granted", "credit_validity_seconds", "badge", "value_note", "cta_label", "benefit_groups", "entitlements", "eligibility_rank"}
-	planUpdateColumns = []string{"name", "description", "amount_vnd", "original_amount_vnd", "billing_period_months", "billing_period_unit", "billing_period_count", "is_active", "is_featured", "checkout_enabled", "sort_order", "live_credit_minutes", "credit_granted", "credit_validity_seconds", "badge", "value_note", "cta_label", "benefit_groups", "eligibility_rank"}
+	planInsertColumns = []string{"code", "name", "description", "amount_vnd", "original_amount_vnd", "billing_period_months", "billing_period_unit", "billing_period_count", "is_active", "is_featured", "checkout_enabled", "sort_order", "product_kind", "live_credit_minutes", "photo_units", "video_units", "credit_validity_seconds", "badge", "value_note", "cta_label", "benefit_groups", "entitlements", "eligibility_rank"}
+	planUpdateColumns = []string{"name", "description", "amount_vnd", "original_amount_vnd", "billing_period_months", "billing_period_unit", "billing_period_count", "is_active", "is_featured", "checkout_enabled", "sort_order", "live_credit_minutes", "photo_units", "video_units", "credit_validity_seconds", "badge", "value_note", "cta_label", "benefit_groups", "eligibility_rank"}
 )
 
 var (
@@ -63,30 +63,31 @@ type benefitGroup struct {
 }
 
 type planView struct {
-	Code                  string         `json:"code"`
-	Name                  string         `json:"name"`
-	Description           string         `json:"description"`
-	AmountVND             int64          `json:"amount_vnd"`
-	OriginalAmountVND     int64          `json:"original_amount_vnd"`
-	ProductKind           string         `json:"product_kind"`
-	BillingPeriodUnit     string         `json:"billing_period_unit"`
-	BillingPeriodCount    int            `json:"billing_period_count"`
-	ValidityDays          int            `json:"validity_days"` // = billing_period_count when the unit is day, else 0 (not editable)
-	LiveCreditMinutes     int            `json:"live_credit_minutes"`
-	CreditGranted         int            `json:"credit_granted"`
-	CreditValiditySeconds *int64         `json:"credit_validity_seconds"`
-	BenefitGroups         []benefitGroup `json:"benefit_groups"`
-	Badge                 string         `json:"badge"`
-	ValueNote             string         `json:"value_note"`
-	CTALabel              string         `json:"cta_label"`
-	IsActive              bool           `json:"is_active"`
-	IsFeatured            bool           `json:"is_featured"`
-	CheckoutEnabled       bool           `json:"checkout_enabled"`
-	SortOrder             int            `json:"sort_order"`
-	EligibilityRank       *int           `json:"eligibility_rank"`
-	CreatedAt             time.Time      `json:"created_at"`
-	UpdatedAt             time.Time      `json:"updated_at"` // the version token: send it back as expected_updated_at
-	entitlementKeys       []string       // keys of the plan's entitlements object (never exposed)
+	Code               string         `json:"code"`
+	Name               string         `json:"name"`
+	Description        string         `json:"description"`
+	AmountVND          int64          `json:"amount_vnd"`
+	OriginalAmountVND  int64          `json:"original_amount_vnd"`
+	ProductKind        string         `json:"product_kind"`
+	BillingPeriodUnit  string         `json:"billing_period_unit"`
+	BillingPeriodCount int            `json:"billing_period_count"`
+	ValidityDays       int            `json:"validity_days"` // = billing_period_count when the unit is day, else 0 (not editable)
+	LiveMinutes        int            `json:"live_minutes"`
+	PhotoUnits         int            `json:"photo_units"`
+	VideoUnits         int            `json:"video_units"`
+	ValiditySeconds    *int64         `json:"validity_seconds"`
+	BenefitGroups      []benefitGroup `json:"benefit_groups"`
+	Badge              string         `json:"badge"`
+	ValueNote          string         `json:"value_note"`
+	CTALabel           string         `json:"cta_label"`
+	IsActive           bool           `json:"is_active"`
+	IsFeatured         bool           `json:"is_featured"`
+	CheckoutEnabled    bool           `json:"checkout_enabled"`
+	SortOrder          int            `json:"sort_order"`
+	EligibilityRank    *int           `json:"eligibility_rank"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"` // the version token: send it back as expected_updated_at
+	entitlementKeys    []string       // keys of the plan's entitlements object (never exposed)
 }
 
 // missingEntitlements reports whether have lacks any of the required keys.
@@ -135,8 +136,9 @@ type planCreateInput struct {
 	AmountVND            int64          `json:"amount_vnd"`
 	OriginalAmountVND    *int64         `json:"original_amount_vnd"`
 	ValidityDays         int            `json:"validity_days"`
-	LiveCreditMinutes    int            `json:"live_credit_minutes"`
-	CreditGranted        int            `json:"credit_granted"`
+	LiveMinutes          int            `json:"live_minutes"`
+	PhotoUnits           int            `json:"photo_units"`
+	VideoUnits           int            `json:"video_units"`
 	BenefitGroups        []benefitGroup `json:"benefit_groups"`
 	Badge                string         `json:"badge"`
 	ValueNote            string         `json:"value_note"`
@@ -154,8 +156,9 @@ type planPatchInput struct {
 	AmountVND         *int64          `json:"amount_vnd"`
 	OriginalAmountVND *int64          `json:"original_amount_vnd"`
 	ValidityDays      *int            `json:"validity_days"`
-	LiveCreditMinutes *int            `json:"live_credit_minutes"`
-	CreditGranted     *int            `json:"credit_granted"`
+	LiveMinutes       *int            `json:"live_minutes"`
+	PhotoUnits        *int            `json:"photo_units"`
+	VideoUnits        *int            `json:"video_units"`
 	BenefitGroups     *[]benefitGroup `json:"benefit_groups"`
 	Badge             *string         `json:"badge"`
 	ValueNote         *string         `json:"value_note"`
@@ -203,10 +206,12 @@ func validatePlan(p planView) error {
 		return planInvalid{"amount_vnd"}
 	case p.OriginalAmountVND < p.AmountVND || p.OriginalAmountVND > 1_000_000_000:
 		return planInvalid{"original_amount_vnd"}
-	case p.LiveCreditMinutes < 0 || p.LiveCreditMinutes > 525_600:
-		return planInvalid{"live_credit_minutes"}
-	case p.CreditGranted < 0 || p.CreditGranted > 1_000_000:
-		return planInvalid{"credit_granted"}
+	case p.LiveMinutes < 0 || p.LiveMinutes > 525_600:
+		return planInvalid{"live_minutes"}
+	case p.PhotoUnits < 0 || p.PhotoUnits > 1_000_000:
+		return planInvalid{"photo_units"}
+	case p.VideoUnits < 0 || p.VideoUnits > 1_000_000:
+		return planInvalid{"video_units"}
 	case p.SortOrder < 0 || p.SortOrder > 100_000:
 		return planInvalid{"sort_order"}
 	case p.EligibilityRank != nil && (*p.EligibilityRank < 0 || *p.EligibilityRank > 100_000):
@@ -227,8 +232,8 @@ func validatePlan(p planView) error {
 			}
 		}
 	}
-	// Credit and minutes are lots that expire with the plan's validity: a plan that grants anything needs one.
-	if (p.LiveCreditMinutes > 0 || p.CreditGranted > 0) && (p.CreditValiditySeconds == nil || *p.CreditValiditySeconds <= 0) {
+	// Minutes and units are lots that expire with the plan's validity: a plan that grants anything needs one.
+	if (p.LiveMinutes > 0 || p.PhotoUnits > 0 || p.VideoUnits > 0) && (p.ValiditySeconds == nil || *p.ValiditySeconds <= 0) {
 		return planInvalid{"validity_days"}
 	}
 	if p.CheckoutEnabled {
@@ -237,8 +242,8 @@ func validatePlan(p planView) error {
 			return planInvalid{"checkout_enabled"}
 		case p.AmountVND < 1000:
 			return planInvalid{"amount_vnd"}
-		case p.LiveCreditMinutes == 0 && p.CreditGranted == 0:
-			return planInvalid{"live_credit_minutes"}
+		case p.LiveMinutes == 0 && p.PhotoUnits == 0 && p.VideoUnits == 0:
+			return planInvalid{"live_minutes"}
 		}
 	}
 	if p.Code == protectedPlanCode && (!p.IsActive || p.CheckoutEnabled) {
@@ -250,7 +255,7 @@ func validatePlan(p planView) error {
 func setValidity(p *planView, days int) {
 	p.BillingPeriodUnit, p.BillingPeriodCount, p.ValidityDays = "day", days, days
 	seconds := int64(days) * 86400
-	p.CreditValiditySeconds = &seconds
+	p.ValiditySeconds = &seconds
 }
 
 func (p planView) withDefaults() planView {
@@ -283,11 +288,14 @@ func applyPatch(cur planView, in planPatchInput) (planView, error) {
 		}
 		setValidity(&p, *in.ValidityDays)
 	}
-	if in.LiveCreditMinutes != nil {
-		p.LiveCreditMinutes = *in.LiveCreditMinutes
+	if in.LiveMinutes != nil {
+		p.LiveMinutes = *in.LiveMinutes
 	}
-	if in.CreditGranted != nil {
-		p.CreditGranted = *in.CreditGranted
+	if in.PhotoUnits != nil {
+		p.PhotoUnits = *in.PhotoUnits
+	}
+	if in.VideoUnits != nil {
+		p.VideoUnits = *in.VideoUnits
 	}
 	if in.BenefitGroups != nil {
 		p.BenefitGroups = *in.BenefitGroups
@@ -387,7 +395,7 @@ func (h *handler) createPlan(w http.ResponseWriter, r *http.Request, repo planRe
 		return
 	}
 	p := planView{Code: in.Code, Name: strings.TrimSpace(in.Name), Description: in.Description, AmountVND: in.AmountVND,
-		OriginalAmountVND: in.AmountVND, ProductKind: "plan", LiveCreditMinutes: in.LiveCreditMinutes, CreditGranted: in.CreditGranted,
+		OriginalAmountVND: in.AmountVND, ProductKind: "plan", LiveMinutes: in.LiveMinutes, PhotoUnits: in.PhotoUnits, VideoUnits: in.VideoUnits,
 		BenefitGroups: in.BenefitGroups, Badge: in.Badge, ValueNote: in.ValueNote, CTALabel: in.CTALabel, IsFeatured: in.IsFeatured,
 		SortOrder: in.SortOrder, EligibilityRank: in.EligibilityRank}
 	if in.OriginalAmountVND != nil {
@@ -474,7 +482,7 @@ func (h *handler) patchPlan(w http.ResponseWriter, r *http.Request, repo planRep
 // ---- Postgres --------------------------------------------------------------------------------
 
 const planSelect = `code, name, description, amount_vnd, original_amount_vnd, product_kind, billing_period_unit, billing_period_count,
- COALESCE(live_credit_minutes, 0), credit_granted, credit_validity_seconds, benefit_groups, badge, value_note, cta_label,
+ COALESCE(live_credit_minutes, 0), photo_units, video_units, credit_validity_seconds, benefit_groups, badge, value_note, cta_label,
  is_active, is_featured, checkout_enabled, sort_order, eligibility_rank, created_at, updated_at,
  ARRAY(SELECT jsonb_object_keys(entitlements))`
 
@@ -482,7 +490,7 @@ func scanPlan(row pgx.Row) (planView, error) {
 	var p planView
 	var groups []byte
 	err := row.Scan(&p.Code, &p.Name, &p.Description, &p.AmountVND, &p.OriginalAmountVND, &p.ProductKind, &p.BillingPeriodUnit, &p.BillingPeriodCount,
-		&p.LiveCreditMinutes, &p.CreditGranted, &p.CreditValiditySeconds, &groups, &p.Badge, &p.ValueNote, &p.CTALabel,
+		&p.LiveMinutes, &p.PhotoUnits, &p.VideoUnits, &p.ValiditySeconds, &groups, &p.Badge, &p.ValueNote, &p.CTALabel,
 		&p.IsActive, &p.IsFeatured, &p.CheckoutEnabled, &p.SortOrder, &p.EligibilityRank, &p.CreatedAt, &p.UpdatedAt, &p.entitlementKeys)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, errPlanNotFound
@@ -562,13 +570,13 @@ func (p *pgRepository) CreatePlan(ctx context.Context, plan planView, copyFrom, 
 	defer tx.Rollback(ctx)
 	groups, _ := json.Marshal(plan.BenefitGroups)
 	var minutes any
-	if plan.LiveCreditMinutes > 0 {
-		minutes = plan.LiveCreditMinutes
+	if plan.LiveMinutes > 0 {
+		minutes = plan.LiveMinutes
 	}
 	rank := plan.EligibilityRank
 	entitlements := `'{}'::jsonb`
 	args := []any{plan.Code, plan.Name, plan.Description, plan.AmountVND, plan.OriginalAmountVND, plan.BillingPeriodCount, plan.IsFeatured, plan.SortOrder,
-		minutes, plan.CreditGranted, plan.CreditValiditySeconds, plan.Badge, plan.ValueNote, plan.CTALabel, string(groups), rank}
+		minutes, plan.PhotoUnits, plan.VideoUnits, plan.ValiditySeconds, plan.Badge, plan.ValueNote, plan.CTALabel, string(groups), rank}
 	if copyFrom != "" {
 		var src []byte
 		var srcRank *int
@@ -579,16 +587,16 @@ func (p *pgRepository) CreatePlan(ctx context.Context, plan planView, copyFrom, 
 			return plan, err
 		}
 		args = append(args, string(src))
-		entitlements = `$17::jsonb`
+		entitlements = `$18::jsonb`
 		if rank == nil {
-			args[15] = srcRank
+			args[16] = srcRank
 		}
 	}
 	created, err := scanPlan(tx.QueryRow(ctx, `
 		INSERT INTO service_plans (code, name, description, amount_vnd, original_amount_vnd, billing_period_months, billing_period_unit, billing_period_count,
-			is_active, is_featured, checkout_enabled, sort_order, product_kind, live_credit_minutes, credit_granted, credit_validity_seconds,
+			is_active, is_featured, checkout_enabled, sort_order, product_kind, live_credit_minutes, photo_units, video_units, credit_validity_seconds,
 			badge, value_note, cta_label, benefit_groups, entitlements, eligibility_rank)
-		VALUES ($1, $2, $3, $4, $5, 0, 'day', $6, FALSE, $7, FALSE, $8, 'plan', $9, $10, $11, $12, $13, $14, $15::jsonb, `+entitlements+`, $16)
+		VALUES ($1, $2, $3, $4, $5, 0, 'day', $6, FALSE, $7, FALSE, $8, 'plan', $9, $10, $11, $12, $13, $14, $15, $16::jsonb, `+entitlements+`, $17)
 		RETURNING `+planSelect, args...))
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -645,15 +653,15 @@ func (p *pgRepository) UpdatePlan(ctx context.Context, code string, expected tim
 	}
 	groups, _ := json.Marshal(next.BenefitGroups)
 	var minutes any
-	if next.LiveCreditMinutes > 0 {
-		minutes = next.LiveCreditMinutes
+	if next.LiveMinutes > 0 {
+		minutes = next.LiveMinutes
 	}
 	updated, err := scanPlan(tx.QueryRow(ctx, `
 		UPDATE service_plans SET name=$2, description=$3, amount_vnd=$4, original_amount_vnd=$5, billing_period_unit=$6, billing_period_count=$7,
-			is_active=$8, is_featured=$9, checkout_enabled=$10, sort_order=$11, live_credit_minutes=$12, credit_granted=$13, credit_validity_seconds=$14,
-			badge=$15, value_note=$16, cta_label=$17, benefit_groups=$18::jsonb, eligibility_rank=$19
+			is_active=$8, is_featured=$9, checkout_enabled=$10, sort_order=$11, live_credit_minutes=$12, photo_units=$13, video_units=$14, credit_validity_seconds=$15,
+			badge=$16, value_note=$17, cta_label=$18, benefit_groups=$19::jsonb, eligibility_rank=$20
 		WHERE code=$1 RETURNING `+planSelect, code, next.Name, next.Description, next.AmountVND, next.OriginalAmountVND, next.BillingPeriodUnit, next.BillingPeriodCount,
-		next.IsActive, next.IsFeatured, next.CheckoutEnabled, next.SortOrder, minutes, next.CreditGranted, next.CreditValiditySeconds,
+		next.IsActive, next.IsFeatured, next.CheckoutEnabled, next.SortOrder, minutes, next.PhotoUnits, next.VideoUnits, next.ValiditySeconds,
 		next.Badge, next.ValueNote, next.CTALabel, string(groups), next.EligibilityRank))
 	if err != nil {
 		return planView{}, mapPlanDBError(err)

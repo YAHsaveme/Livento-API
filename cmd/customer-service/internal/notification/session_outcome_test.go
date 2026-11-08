@@ -30,7 +30,7 @@ func TestSessionOutcomeClassificationAndPublicReasons(t *testing.T) {
 	if strings.Contains(publicFailure(&hostile), hostile) {
 		t.Fatal("provider detail leaked")
 	}
-	for ms, want := range map[int64]string{0: "0 credit", 1: "<0,1 credit", 5999: "<0,1 credit", 6000: "0,1 credit", 270000: "4,5 credit", 299999: "4,9 credit", 60000: "1 credit", 75000000: "1.250 credit"} {
+	for ms, want := range map[int64]string{0: "0 phút", 1: "<0,1 phút", 5999: "<0,1 phút", 6000: "0,1 phút", 270000: "4,5 phút", 299999: "4,9 phút", 60000: "1 phút", 75000000: "1.250 phút"} {
 		if got := formatCredit(ms); got != want {
 			t.Errorf("formatCredit(%d)=%q want %q", ms, got, want)
 		}
@@ -53,7 +53,7 @@ func TestSessionOutcomeGolden(t *testing.T) {
 			if !strings.Contains(body, "module=") || !strings.Contains(body, "session=11111111-") || strings.Contains(body, "Lý do kết thúc") {
 				t.Fatal("CTA or redundant reason")
 			}
-			if (outcome == "failed_to_start" || outcome == "canceled") && (strings.Contains(plain, "Không trừ credit") || strings.Contains(plain, "Credit tạm tính")) {
+			if (outcome == "failed_to_start" || outcome == "canceled") && (strings.Contains(plain, "Không trừ phút") || strings.Contains(plain, "Phút tạm tính")) {
 				t.Fatal("unknown prelive billing became fact")
 			}
 			// emailkit deliberately creates a random support reference per message.
@@ -82,21 +82,21 @@ func TestSessionOutcomeGolden(t *testing.T) {
 	p := map[string]any{"outcome": "failed_to_start", "credit_used_ms": int64(0), "credit_finalized": true}
 	_, m := renderSessionEnded(p, emailkit.NewBrand(""))
 	_, plain := m.Render(emailkit.NewBrand(""))
-	if !strings.Contains(plain, "Đang cập nhật") || !strings.Contains(plain, "Không trừ credit") {
+	if !strings.Contains(plain, "Đang cập nhật") || !strings.Contains(plain, "Không trừ phút") {
 		t.Fatal(plain)
 	}
 }
 
 func TestFormatCreditEdges(t *testing.T) {
-	for ms, want := range map[int64]string{-1: "0 credit", -600000: "0 credit"} {
+	for ms, want := range map[int64]string{-1: "0 phút", -600000: "0 phút"} {
 		if got := formatCredit(ms); got != want {
 			t.Errorf("formatCredit(%d)=%q want %q", ms, got, want)
 		}
 	}
-	if got := formatCredit(9223372036854775807); !strings.HasSuffix(got, " credit") || strings.ContainsAny(strings.TrimSuffix(got, " credit"), "-eE") {
+	if got := formatCredit(9223372036854775807); !strings.HasSuffix(got, " phút") || strings.ContainsAny(strings.TrimSuffix(got, " phút"), "-eE") {
 		t.Fatalf("huge value %q", got)
 	}
-	if got := formatCredit(60000000000); got != "1.000.000 credit" {
+	if got := formatCredit(60000000000); got != "1.000.000 phút" {
 		t.Fatalf("large %q", got)
 	}
 }

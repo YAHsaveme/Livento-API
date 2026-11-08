@@ -11,7 +11,7 @@ info:
     (LIVENTO_COST_RATES_FILE) and an unknown price is `unknown`/`partial`, never 0.
     REFUNDS: LIVENTO never calls PayOS or MoMo to return money. The operator returns the money outside the system and records it
     here (amount, reason, optional provider reference). The command then takes back what the order granted (live minutes and
-    credit lot) ONLY as far as it is still unspent, never below zero, and reports the unrecovered rest (`partial_clawback`). One
+    photo lot, video lot) ONLY as far as it is still unspent, never below zero, and reports the unrecovered rest (`partial_clawback`). One
     refund per order: repeating the command returns the stored record (`replayed: true`) and, while it is `pending`, resumes the
     clawback. A refunded order keeps status `paid`; the refund is separate (`refund_state` on revenue/orders). The customer
     subscription period is NOT revoked by a refund.
@@ -58,7 +58,7 @@ paths:
       description: >-
         `amount_vnd` must EQUAL the order amount (422 REFUND_AMOUNT_MUST_EQUAL_ORDER otherwise): only full refunds are recorded, partial money refunds happen outside the system.
         `provider_reference` is the operator's bank or provider transfer reference (optional, max 120).
-        Refused while the order's credit grant is still queued or parked (409 ORDER_GRANT_UNSETTLED): resolve that first.
+        Refused while the order's grant (minutes and units) is still queued or parked (409 ORDER_GRANT_UNSETTLED): resolve that first.
         State machine of the stored refund: `pending` (recorded, clawback not finished) -> `refunded`. When `refunded`, `partial_clawback`
         is true if some granted units were already spent or expired (`unrecovered` > 0 per wallet). The clawback is refused with 409
         TENANT_LIVE_SESSION_ACTIVE while the tenant has an open live session, unsettled usage or an active lease: the refund stays
@@ -100,7 +100,9 @@ paths:
       description: >-
         Same cohort as GET revenue: orders with paid evidence and `paid_at` in [from,to) (default last 24 h, at most 366 days, Asia/Ho_Chi_Minh
         reporting). One row per plan_code and product_kind: paid_count, total_vnd, refunded_count and refunded_vnd (manual refunds whose
-        clawback finished) and net_vnd = total - refunded. At most 500 rows, no paging.
+        clawback finished) and net_vnd = total - refunded, plus photo_units_sold and video_units_sold (the units those paid orders granted; money, minutes
+        and units are never converted into each other). `units_used` is the net consumption of the photo and video unit wallets over every tenant in the
+        same window (consumptions minus their refunds; clawbacks of refunded purchases are not usage). At most 500 rows, no paging.
       parameters:
         - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
         - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
@@ -222,7 +224,7 @@ components:
         unrecovered: {type: integer, format: int64, minimum: 0, nullable: true, description: granted - recovered; stays with the customer}
     OrderRefundResult:
       type: object
-      required: [order_id, state, amount_vnd, reason, operator, provider_reference, requested_at, completed_at, partial_clawback, minutes_ms, credit, replayed]
+      required: [order_id, state, amount_vnd, reason, operator, provider_reference, requested_at, completed_at, partial_clawback, minutes_ms, photo_units, video_units, replayed]
       properties:
         order_id: {type: string, format: uuid}
         state: {type: string, enum: [pending, refunded]}
@@ -234,11 +236,12 @@ components:
         completed_at: {type: string, format: date-time, nullable: true}
         partial_clawback: {type: boolean, description: True when state is refunded and some granted units could not be recovered}
         minutes_ms: {$ref: '#/components/schemas/OrderRefundPart'}
-        credit: {$ref: '#/components/schemas/OrderRefundPart'}
+        photo_units: {$ref: '#/components/schemas/OrderRefundPart'}
+        video_units: {$ref: '#/components/schemas/OrderRefundPart'}
         replayed: {type: boolean, description: True when the record already existed}
     RevenuePlanRow:
       type: object
-      required: [plan_code, product_kind, paid_count, total_vnd, refunded_count, refunded_vnd, net_vnd]
+      required: [plan_code, product_kind, paid_count, total_vnd, refunded_count, refunded_vnd, net_vnd, photo_units_sold, video_units_sold]
       properties:
         plan_code: {type: string, description: '"*" in totals'}
         product_kind: {type: string, description: '"*" in totals'}
@@ -247,9 +250,17 @@ components:
         refunded_count: {type: integer, format: int64}
         refunded_vnd: {type: integer, format: int64}
         net_vnd: {type: integer, format: int64}
+        photo_units_sold: {type: integer, format: int64, description: Photo units (lượt tạo ảnh) granted by the paid orders}
+        video_units_sold: {type: integer, format: int64, description: Video units (lượt tạo video) granted by the paid orders}
+    UnitsUsed:
+      type: object
+      required: [photo_units, video_units]
+      properties:
+        photo_units: {type: integer, format: int64, description: Net photo units consumed in the window (can be negative when refunds of earlier consumptions outweigh new ones)}
+        video_units: {type: integer, format: int64, description: Net video units consumed in the window}
     RevenuePlans:
       type: object
-      required: [window, time_zone, plan_code, product_kind, items, totals, observed_at]
+      required: [window, time_zone, plan_code, product_kind, items, totals, units_used, observed_at]
       properties:
         window: {$ref: '#/components/schemas/Window'}
         time_zone: {type: string}
@@ -257,6 +268,7 @@ components:
         product_kind: {type: string}
         items: {type: array, maxItems: 500, items: {$ref: '#/components/schemas/RevenuePlanRow'}}
         totals: {$ref: '#/components/schemas/RevenuePlanRow'}
+        units_used: {$ref: '#/components/schemas/UnitsUsed'}
         observed_at: {type: string, format: date-time}
     CostQuantities:
       type: object

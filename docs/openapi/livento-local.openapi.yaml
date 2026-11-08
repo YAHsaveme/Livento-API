@@ -3016,9 +3016,9 @@ paths:
   /api/v1/workspaces/{tenantID}/live-credits/summary:
     get:
       tags: [Live Credits]
-      summary: Get the tenant Live Credit balance and per-session meters (P0-FB-018)
+      summary: Get the tenant live-minutes balance and per-session meters (P0-FB-018)
       description: |
-        Exact milliseconds only (no credit conversion). Served only when usage-service runs with
+        Exact milliseconds only (no conversion). Served only when usage-service runs with
         LIVE_CREDIT_ENABLED=true; otherwise the route does not exist (404).
       security:
         - bearerAuth: []
@@ -3188,11 +3188,11 @@ paths:
           description: Invalid internal secret
         "503":
           description: Internal authentication is not configured
-  /internal/v1/credit-wallet/grants:
+  /internal/v1/unit-wallet/grants:
     post:
-      tags: [Internal Credit Wallet]
-      summary: Grant a credit lot (plan purchase or admin correction)
-      description: Photo/video credit wallet (1 credit = 1000 VND), separate from live minutes. Idempotent on the key; the same key with other content is a 409.
+      tags: [Internal Unit Wallet]
+      summary: Grant a photo or video unit lot (plan purchase or admin correction)
+      description: "Photo and video unit wallet (lượt tạo ảnh / lượt tạo video, 1 unit = 1 lượt): one balance per unit_kind, separate from live minutes; nothing ever converts between kinds. Idempotent on (tenant, unit_kind, key); the same key with other content is a 409."
       security:
         - internalSecret: []
       requestBody:
@@ -3201,8 +3201,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [tenant_id, amount, actor_id, reason, grant_key]
+              required: [unit_kind, tenant_id, amount, actor_id, reason, grant_key]
               properties:
+                unit_kind: {type: string, enum: [photo, video]}
                 tenant_id: {type: string, format: uuid}
                 amount: {type: integer, format: int64, minimum: 1}
                 actor_id: {type: string}
@@ -3218,14 +3219,14 @@ paths:
         "401":
           description: Invalid internal secret
         "409":
-          description: Key reused with different content, or insufficient credit, or refund above what the consumption can return
+          description: Key reused with different content, or not enough units of that kind, or refund above what the consumption can return
         "503":
           description: Internal authentication is not configured
-  /internal/v1/credit-wallet/consumptions:
+  /internal/v1/unit-wallet/consumptions:
     post:
-      tags: [Internal Credit Wallet]
-      summary: Consume credit, oldest-expiring lot first (all or nothing)
-      description: Photo/video credit wallet (1 credit = 1000 VND), separate from live minutes. Idempotent on the key; the same key with other content is a 409.
+      tags: [Internal Unit Wallet]
+      summary: Consume units of one kind, oldest-expiring lot of that kind first (all or nothing)
+      description: "Photo and video unit wallet (lượt tạo ảnh / lượt tạo video, 1 unit = 1 lượt): one balance per unit_kind, separate from live minutes; nothing ever converts between kinds. Idempotent on (tenant, unit_kind, key); the same key with other content is a 409."
       security:
         - internalSecret: []
       requestBody:
@@ -3234,8 +3235,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [tenant_id, amount, actor_id, reason, request_key]
+              required: [unit_kind, tenant_id, amount, actor_id, reason, request_key]
               properties:
+                unit_kind: {type: string, enum: [photo, video]}
                 tenant_id: {type: string, format: uuid}
                 amount: {type: integer, format: int64, minimum: 1}
                 actor_id: {type: string}
@@ -3249,14 +3251,14 @@ paths:
         "401":
           description: Invalid internal secret
         "409":
-          description: 'CREDIT_WALLET_KEY_CONFLICT (key reused with different content), CREDIT_WALLET_INSUFFICIENT, or CREDIT_CONSUMPTION_FENCED: a refund of this key arrived before any consumption, so the key is closed for good and nothing is charged (the caller opens a new key)'
+          description: 'UNIT_WALLET_KEY_CONFLICT (key reused with different content), UNIT_WALLET_INSUFFICIENT, or UNIT_CONSUMPTION_FENCED: a refund of this key arrived before any consumption, so the key is closed for good and nothing is charged (the caller opens a new key)'
         "503":
           description: Internal authentication is not configured
-  /internal/v1/credit-wallet/refunds:
+  /internal/v1/unit-wallet/refunds:
     post:
-      tags: [Internal Credit Wallet]
-      summary: Return credit of an earlier consumption to its original lots
-      description: Photo/video credit wallet (1 credit = 1000 VND), separate from live minutes. Idempotent on the key; the same key with other content is a 409.
+      tags: [Internal Unit Wallet]
+      summary: Return units of an earlier consumption to its original lots (same kind)
+      description: "Photo and video unit wallet (lượt tạo ảnh / lượt tạo video, 1 unit = 1 lượt): one balance per unit_kind, separate from live minutes; nothing ever converts between kinds. Idempotent on (tenant, unit_kind, key); the same key with other content is a 409."
       security:
         - internalSecret: []
       requestBody:
@@ -3265,8 +3267,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [tenant_id, amount, actor_id, reason, consume_key, refund_key]
+              required: [unit_kind, tenant_id, amount, actor_id, reason, consume_key, refund_key]
               properties:
+                unit_kind: {type: string, enum: [photo, video]}
                 tenant_id: {type: string, format: uuid}
                 amount: {type: integer, format: int64, minimum: 1}
                 actor_id: {type: string}
@@ -3276,7 +3279,7 @@ paths:
                 fence_if_missing:
                   type: boolean
                   default: false
-                  description: "Only the media-order compensation sets this. When the consumption does not exist, the refund still answers 404 but ALSO records a durable fence for consume_key (one per key, however many refund keys), so a later consume of that key answers 409 CREDIT_CONSUMPTION_FENCED. Without it (the default; admin refunds and every other caller) an unknown key is a plain 404 with no side effect. Fences are kept indefinitely: deleting them by age would reopen the late-consumption hole."
+                  description: "Only the media-order compensation sets this. When the consumption does not exist, the refund still answers 404 but ALSO records a durable fence for consume_key (one per key, however many refund keys), so a later consume of that key answers 409 UNIT_CONSUMPTION_FENCED. Without it (the default; admin refunds and every other caller) an unknown key is a plain 404 with no side effect. Fences are kept indefinitely: deleting them by age would reopen the late-consumption hole."
       responses:
         "200":
           description: New spendable balance and whether the key was a replay
@@ -3285,34 +3288,35 @@ paths:
         "401":
           description: Invalid internal secret
         "404":
-          description: "CREDIT_WALLET_CONSUMPTION_NOT_FOUND: no such consumption. Side effect only when fence_if_missing is true: the key is fenced."
+          description: "UNIT_WALLET_CONSUMPTION_NOT_FOUND: no such consumption. Side effect only when fence_if_missing is true: the key is fenced."
         "409":
-          description: Key reused with different content, or insufficient credit, or refund above what the consumption can return
+          description: Key reused with different content, or not enough units of that kind, or refund above what the consumption can return
         "503":
           description: Internal authentication is not configured
-  /internal/v1/credit-wallet/tenants/{tenantID}/summary:
+  /internal/v1/unit-wallet/tenants/{tenantID}/summary:
     get:
-      tags: [Internal Credit Wallet]
-      summary: Spendable credit balance with its lots (oldest expiry first)
+      tags: [Internal Unit Wallet]
+      summary: "Spendable balance of each kind with its lots (oldest expiry first): photo and video"
       security:
         - internalSecret: []
       parameters:
         - $ref: "#/components/parameters/TenantID"
       responses:
         "200":
-          description: balance, lots, nearest_expires_at
+          description: "photo and video, each with balance, lots, nearest_expires_at"
         "401":
           description: Invalid internal secret
         "503":
           description: Internal authentication is not configured
-  /internal/v1/credit-wallet/tenants/{tenantID}/admin-view:
+  /internal/v1/unit-wallet/tenants/{tenantID}/admin-view:
     get:
-      tags: [Internal Credit Wallet]
-      summary: Every credit lot with its source key plus the newest ledger entries (platform administrator)
+      tags: [Internal Unit Wallet]
+      summary: Every lot of one kind with its source key plus the newest ledger entries of that kind (platform administrator)
       security:
         - internalSecret: []
       parameters:
         - $ref: "#/components/parameters/TenantID"
+        - {name: kind, in: query, required: true, schema: {type: string, enum: [photo, video]}}
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
         "200":

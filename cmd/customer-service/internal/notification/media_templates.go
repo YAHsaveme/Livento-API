@@ -19,8 +19,8 @@ func renderMediaOrder(template string, payload map[string]any, brand emailkit.Br
 		return "[Livento] Đã nhận đơn " + kind + " #" + code, emailkit.Message{
 			Title: "Đã nhận đơn của bạn", Preheader: "Livento đã nhận đơn " + kind + " #" + code + ".",
 			Blocks: []emailkit.Block{
-				emailkit.Paragraph("Chúng tôi đã nhận đơn và đã trừ credit tương ứng. Đội ngũ sẽ thực hiện và gửi kết quả ngay trong Studio."),
-				facts, emailkit.Facts("Credit đã dùng", text(payload, "credit_amount")),
+				emailkit.Paragraph("Chúng tôi đã nhận đơn và đã trừ số lượt tương ứng trong gói của bạn. Đội ngũ sẽ thực hiện và gửi kết quả ngay trong Studio."),
+				facts, emailkit.Facts(unitLabel(payload), text(payload, "units_charged")),
 			}, Button: button}
 	case "media_order_needs_info":
 		return "[Livento] Đơn #" + code + " cần bạn bổ sung thông tin", emailkit.Message{
@@ -41,10 +41,18 @@ func renderMediaOrder(template string, payload map[string]any, brand emailkit.Br
 		if accepted {
 			return "[Livento] Đã nhận yêu cầu sửa đơn #" + code, emailkit.Message{
 				Title: "Chúng tôi sẽ làm lại cho bạn", Preheader: "Yêu cầu sửa đơn #" + code + " đã được chấp nhận.",
-				Blocks: []emailkit.Block{emailkit.Paragraph("Yêu cầu sửa lỗi của bạn đã được chấp nhận. Chúng tôi làm lại miễn phí, không trừ thêm credit."), facts}, Button: button}
+				Blocks: []emailkit.Block{emailkit.Paragraph("Yêu cầu sửa lỗi của bạn đã được chấp nhận. Chúng tôi làm lại miễn phí, không trừ thêm lượt."), facts}, Button: button}
 		}
 		return "[Livento] Phản hồi về yêu cầu sửa đơn #" + code, emailkit.Message{
 			Title: "Yêu cầu sửa chưa được chấp nhận", Preheader: "Phản hồi về yêu cầu sửa đơn #" + code + ".",
 			Blocks: []emailkit.Block{emailkit.Paragraph("Rất tiếc, yêu cầu sửa của bạn chưa được chấp nhận. Lý do:"), emailkit.Callout(text(payload, "reason")), facts}, Button: button}
 	}
+}
+
+// unitLabel names the units a media order used, in the customer's words.
+func unitLabel(payload map[string]any) string {
+	if text(payload, "order_type") == "video" {
+		return "Lượt tạo video đã dùng"
+	}
+	return "Lượt tạo ảnh đã dùng"
 }

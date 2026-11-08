@@ -3,8 +3,9 @@ info:
   title: LIVENTO Manual Photo and Video Orders (customer side)
   version: 1.0.0
   description: |
-    A customer files a photo or video order (form + product photos); the credit is charged from the shared credit wallet AT
-    ORDER TIME (1 credit = 1000 VND, photo 5, video 49 per unit). The team makes the result by hand and delivers it.
+    A customer files a photo or video order (form + product photos); the units are charged from the customer's wallet AT
+    ORDER TIME: an order of N photos takes N photo units (lượt tạo ảnh), an order of M videos takes M video units (lượt tạo video); the two
+    balances never convert into each other. The team makes the result by hand and delivers it.
     Disabled by default (MEDIA_ORDERS_ENABLED=false): every route except GET /config then answers 404 MEDIA_ORDERS_DISABLED.
     Every response is `{success, data, request_id}` or `{success:false, error:{code,message}}` and is `Cache-Control: no-store`.
 
@@ -46,10 +47,10 @@ paths:
   /api/v1/workspaces/{tenantID}/media-orders:
     post:
       operationId: createMediaOrder
-      summary: File an order and charge its credit
+      summary: File an order and charge its units (N photos = N photo units, M videos = M video units)
       description: |
         Idempotent by `Idempotency-Key`: the same key and body returns the same order with 200 and charges once; the same key
-        with a different body is 409 IDEMPOTENCY_CONFLICT. Not enough credit is 409 CREDIT_INSUFFICIENT and no order exists.
+        with a different body is 409 IDEMPOTENCY_CONFLICT. Not enough units of the ordered kind is 409 PHOTO_UNITS_INSUFFICIENT or 409 VIDEO_UNITS_INSUFFICIENT (the code and the message name the kind that was short) and no order exists.
         1 to 10 photos for a photo order, 1 to 5 for a video order; quantity 1..50.
       security: [{ bearerAuth: [] }]
       parameters:
@@ -120,7 +121,7 @@ paths:
   /api/v1/workspaces/{tenantID}/media-orders/{orderID}/cancel:
     post:
       operationId: cancelMediaOrder
-      summary: Cancel an order nobody picked up yet and get the credit back
+      summary: Cancel an order nobody picked up yet and get the units back (same kind)
       description: Only status `new`. Repeating it is safe. `refund_state` is `done`, or `pending` for a moment when the wallet was busy (it is retried automatically).
       security: [{ bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/tenantID' }, { $ref: '#/components/parameters/orderID' }]
@@ -153,7 +154,7 @@ paths:
     post:
       operationId: requestMediaOrderFix
       summary: Report an objective error in a delivered order (once per order, within 7 days of delivery)
-      description: The team accepts (one free redo, no extra credit; status redo_in_progress) or rejects with a written reason shown in `fix_request.decision_reason`.
+      description: The team accepts (one free redo, no extra units; status redo_in_progress) or rejects with a written reason shown in `fix_request.decision_reason`.
       security: [{ bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/tenantID' }, { $ref: '#/components/parameters/orderID' }]
       requestBody:
@@ -180,12 +181,12 @@ components:
     NotFound: { description: 'NOT_FOUND: no such order or file in this workspace', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     Disabled: { description: 'MEDIA_ORDERS_DISABLED: the feature is switched off', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     StateConflict: { description: 'ORDER_STATE_CONFLICT: the status does not allow this action', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-    ConflictCreate: { description: 'CREDIT_INSUFFICIENT (not enough credit, nothing charged) or IDEMPOTENCY_CONFLICT (key reused with a different body)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    ConflictCreate: { description: 'PHOTO_UNITS_INSUFFICIENT or VIDEO_UNITS_INSUFFICIENT (not enough units of that kind, nothing charged) or IDEMPOTENCY_CONFLICT (key reused with a different body)', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     FixConflict: { description: 'ORDER_STATE_CONFLICT (not delivered), FIX_WINDOW_CLOSED (over 7 days) or FIX_ALREADY_REQUESTED', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     FileInvalid: { description: 'FILE_INVALID: an upload is missing, not yours, wrong type or over the size limit', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     FileExpired: { description: 'FILE_EXPIRED: deleted 30 days after delivery', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     StorageUnavailable: { description: 'STORAGE_UNAVAILABLE: retry later', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-    Unavailable: { description: 'CREDIT_UNAVAILABLE or STORAGE_UNAVAILABLE: nothing was charged (or the charge was returned); retry with the same key', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Unavailable: { description: 'UNITS_UNAVAILABLE or STORAGE_UNAVAILABLE: nothing was charged (or the charge was returned); retry with the same key', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
   schemas:
     Error:
       type: object
@@ -199,7 +200,7 @@ components:
           properties:
             code:
               type: string
-              enum: [VALIDATION_ERROR, FORBIDDEN, NOT_FOUND, MEDIA_ORDERS_DISABLED, CREDIT_INSUFFICIENT, CREDIT_UNAVAILABLE, IDEMPOTENCY_CONFLICT, ORDER_ALREADY_CLAIMED, ORDER_STATE_CONFLICT, FIX_WINDOW_CLOSED, FIX_ALREADY_REQUESTED, FILE_INVALID, FILE_EXPIRED, STORAGE_UNAVAILABLE, INTERNAL_ERROR]
+              enum: [VALIDATION_ERROR, FORBIDDEN, NOT_FOUND, MEDIA_ORDERS_DISABLED, PHOTO_UNITS_INSUFFICIENT, VIDEO_UNITS_INSUFFICIENT, UNITS_UNAVAILABLE, IDEMPOTENCY_CONFLICT, ORDER_ALREADY_CLAIMED, ORDER_STATE_CONFLICT, FIX_WINDOW_CLOSED, FIX_ALREADY_REQUESTED, FILE_INVALID, FILE_EXPIRED, STORAGE_UNAVAILABLE, INTERNAL_ERROR]
             message: { type: string }
     Envelope:
       type: object
@@ -218,8 +219,6 @@ components:
       required: [enabled]
       properties:
         enabled: { type: boolean }
-        photo_credit: { type: integer, example: 5 }
-        video_credit: { type: integer, example: 49 }
         max_photo_quantity: { type: integer }
         max_video_quantity: { type: integer }
         max_photo_inputs: { type: integer, example: 10 }
@@ -257,7 +256,7 @@ components:
       required: [order_type, quantity, form, file_ids]
       properties:
         order_type: { type: string, enum: [photo, video] }
-        quantity: { type: integer, minimum: 1, maximum: 50, description: Photos or 15 s videos wanted; credit = quantity x 5 or x 49 }
+        quantity: { type: integer, minimum: 1, maximum: 50, description: Photos or videos wanted; units charged = quantity (photo units for a photo order, video units for a video order) }
         form:
           oneOf:
             - $ref: '#/components/schemas/PhotoForm'
@@ -325,13 +324,14 @@ components:
                 has_more: { type: boolean }
     Order:
       type: object
-      required: [id, code, order_type, quantity, credit_amount, status, form, created_at, updated_at]
+      required: [id, code, order_type, quantity, units_charged, unit_kind, status, form, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         code: { type: string, example: AB12CD34, description: Short reference shown to both sides and in emails }
         order_type: { type: string, enum: [photo, video] }
         quantity: { type: integer }
-        credit_amount: { type: integer, description: Credit charged (frozen at submit) }
+        units_charged: { type: integer, description: Units charged at submit (frozen; equals quantity) }
+        unit_kind: { type: string, enum: [photo, video], description: The balance that was charged }
         status: { type: string, enum: [new, in_progress, needs_info, delivered, redo_in_progress, refunded, cancelled] }
         form: { type: object, additionalProperties: true }
         info_request: { type: string, nullable: true, description: The team's question while needs_info }

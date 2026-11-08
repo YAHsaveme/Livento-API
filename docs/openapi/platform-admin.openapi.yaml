@@ -252,10 +252,10 @@ paths:
       summary: Record the intent of ONE manual wallet operation on a tenant (no balance moves yet)
       description: >-
         Default off (LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED). Group 3A: one command is one operation on one wallet. `wallet` is
-        `minutes` (default) or `credit`; `action` is `grant` (default), `deduct`, or `refund` (credit only). Minutes are sent in
-        `minutes` (1..LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES, default 600), credit in `credit`
-        (1..LIVENTO_PLATFORM_ADMIN_MAX_GRANT_CREDIT, default 5000); the other amount must be absent. To give both wallets, create
-        and dispatch one command, then the other (a tenant has one unresolved command at a time).
+        `minutes` (default), `photo` or `video`; `action` is `grant` (default), `deduct`, or `refund` (photo and video only). Minutes are sent in
+        `minutes` (1..LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES, default 600), photo and video units (lượt tạo ảnh / lượt tạo video, 1 unit = 1 lượt) in `units`
+        (1..LIVENTO_PLATFORM_ADMIN_MAX_GRANT_UNITS, default 5000); the other amount must be absent. Photo and video are separate wallets that never
+        convert into each other. To give several wallets, create and dispatch one command, then the next (a tenant has one unresolved command at a time).
         TRIAL: `trial=true` is a minute grant of exactly LIVENTO_PLATFORM_ADMIN_TRIAL_MINUTES (default 10, `minutes` is ignored) valid
         LIVENTO_PLATFORM_ADMIN_TRIAL_VALIDITY_DAYS (default 7) from dispatch; `expires_at` is refused (422 TRIAL_EXPIRY_NOT_ALLOWED); a reason is required.
         The duplicate check and the insert are serialized per tenant. If the
@@ -263,9 +263,9 @@ paths:
         `details.previous[]` and nothing is created; repeat with `confirm_duplicate_trial=true` to create it anyway (the override is
         stored on the command as duplicate_trial_confirmed).
         `deduct` takes the amount oldest-expiry-first and is refused (command `rejected`) when the balance is lower: never below zero.
-        `refund` with `consume_key` (the request key of an earlier credit consumption) returns credit to the lots that consumption
-        took from; without it the credit is restored as a new non-expiring (or `expires_at`) lot. `ref` is a free reference
-        (for example an order id), stored on the command. `expires_at` applies to grants and credit restores only.
+        `refund` with `consume_key` (the request key of an earlier unit consumption) returns units to the lots of the SAME kind that consumption
+        took from; without it the units are restored as a new non-expiring (or `expires_at`) lot of the named wallet. `ref` is a free reference
+        (for example an order id), stored on the command. `expires_at` applies to grants and unit restores only.
         Idempotency: an optional `Idempotency-Key` header (UUID) becomes the command id (and the key `admin:<id>`); the same key with
         the same full request (wallet, action, amount, reason, trial, confirm_duplicate_trial, ref, consume_key, explicit expires_at) returns the existing command (200, created=false), with another payload 409 IDEMPOTENCY_KEY_REUSED. Otherwise
         the tenant's single unresolved command is returned (200, created=false) if one exists, else one is created (201).
@@ -283,14 +283,14 @@ paths:
               additionalProperties: false
               properties:
                 tenant_id: {type: string, format: uuid}
-                wallet: {type: string, enum: [minutes, credit], default: minutes}
+                wallet: {type: string, enum: [minutes, photo, video], default: minutes}
                 action: {type: string, enum: [grant, deduct, refund], default: grant}
                 minutes: {type: integer, minimum: 1, description: Minutes wallet only}
-                credit: {type: integer, minimum: 1, description: Credit wallet only}
+                units: {type: integer, minimum: 1, description: Photo or video wallet only (units = lượt)}
                 trial: {type: boolean, description: Minute grant of the configured trial size and validity; reason required}
                 confirm_duplicate_trial: {type: boolean, description: Only with trial; accept that the tenant already had a trial}
-                expires_at: {type: string, format: date-time, description: Must be in the future; grants and credit restores only}
-                consume_key: {type: string, maxLength: 200, description: Credit refund only; the request key of the original consumption}
+                expires_at: {type: string, format: date-time, description: Must be in the future; grants and unit restores only}
+                consume_key: {type: string, maxLength: 200, description: Photo or video refund only; the request key of the original consumption}
                 ref: {type: string, minLength: 3, maxLength: 64}
                 reason: {type: string, minLength: 3, maxLength: 64}
       responses:

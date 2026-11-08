@@ -46,8 +46,10 @@ type OrderRefund struct {
 	ProviderReference  *string    `json:"provider_reference"`
 	MinutesGrantedMS   int64      `json:"-"`
 	MinutesRecoveredMS *int64     `json:"-"`
-	CreditGranted      int64      `json:"-"`
-	CreditRecovered    *int64     `json:"-"`
+	PhotoGranted       int64      `json:"-"`
+	PhotoRecovered     *int64     `json:"-"`
+	VideoGranted       int64      `json:"-"`
+	VideoRecovered     *int64     `json:"-"`
 	RequestedAt        time.Time  `json:"requested_at"`
 	CompletedAt        *time.Time `json:"completed_at"`
 }
@@ -59,12 +61,13 @@ type OrderAdminStore interface {
 	// AdminBeginRefund records the refund of a paid order exactly once; an existing refund is returned unchanged.
 	AdminBeginRefund(ctx context.Context, in OrderRefundInput) (refund OrderRefund, replayed bool, err error)
 	// AdminFinishRefund stores the clawback outcome of a pending refund (a finished refund is returned unchanged).
-	AdminFinishRefund(ctx context.Context, orderID string, minutesRecoveredMS, creditRecovered int64) (OrderRefund, error)
+	AdminFinishRefund(ctx context.Context, orderID string, minutesRecoveredMS, photoRecovered, videoRecovered int64) (OrderRefund, error)
 }
 
 // OrderClawbacker takes back the unspent part of one order's grants. Both calls are idempotent on requestKey and never
 // return more than was granted. granted==0 with no error means the wallet holds no such grant.
 type OrderClawbacker interface {
 	ClawbackMinutes(ctx context.Context, tenantID, grantKey, requestKey, actor string) (granted, recovered int64, err error)
-	ClawbackWallet(ctx context.Context, tenantID, grantKey, requestKey, actor string) (granted, recovered int64, err error)
+	// ClawbackWallet takes back one kind ("photo" or "video") of unit lot.
+	ClawbackWallet(ctx context.Context, kind, tenantID, grantKey, requestKey, actor string) (granted, recovered int64, err error)
 }

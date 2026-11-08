@@ -161,8 +161,8 @@ func TestM4SupportPostgresMigrationChainRoundTrip(t *testing.T) {
 	assertViews()
 	// Check every existing Admin projection after the dependent A2 replay too.
 	for _, view := range safeViews {
-		if view == "platform_admin_business_credit_lots_v1" {
-			continue // created by migration 000089; this chain stops at 74
+		if view == "platform_admin_business_credit_lots_v1" || view == "platform_admin_unit_sales_v1" || view == "platform_admin_unit_usage_v1" {
+			continue // created by migrations 000089 / 000111 (which skips itself without the unit schema); this chain stops at 74
 		}
 		rows, e := db.Query(ctx, "SELECT * FROM public."+view+" LIMIT 0")
 		if e != nil {

@@ -1,8 +1,8 @@
 package main
 
 // Group 3A: manual wallet operations of a platform administrator, as the same durable commands as the minute grants
-// (credit_commands.go). One command = one operation on ONE wallet: minutes (grant, deduct, trial) or credit (grant,
-// deduct, refund). The usage-service is reached over the internal secret exactly like the minute grant; the payload
+// (credit_commands.go). One command = one operation on ONE wallet: minutes (grant, deduct, trial) or one kind of unit, photo or
+// video (grant, deduct, refund). The usage-service is reached over the internal secret exactly like the minute grant; the payload
 // (including wallet, action, amounts, consume key, reference and the duplicate-trial confirmation) is immutable.
 
 import (
@@ -24,16 +24,17 @@ import (
 )
 
 const (
-	tenantWalletsRoute    = "tenant-wallets"
-	defaultMaxGrantCredit = 5000
-	defaultTrialMinutes   = 10
-	defaultTrialDays      = 7
-	walletMinutes         = "minutes"
-	walletCredit          = "credit"
-	actionGrant           = "grant"
-	actionDeduct          = "deduct"
-	actionRefund          = "refund"
-	openCommandIndex      = "uq_platform_admin_credit_commands_open"
+	tenantWalletsRoute   = "tenant-wallets"
+	defaultMaxGrantUnits = 5000
+	defaultTrialMinutes  = 10
+	defaultTrialDays     = 7
+	walletMinutes        = "minutes"
+	walletPhoto          = "photo"
+	walletVideo          = "video"
+	actionGrant          = "grant"
+	actionDeduct         = "deduct"
+	actionRefund         = "refund"
+	openCommandIndex     = "uq_platform_admin_credit_commands_open"
 )
 
 // trialDuplicateError carries the earlier trial commands for the 409 warning.
@@ -61,12 +62,15 @@ func (c adminConfig) trialValidity() time.Duration {
 	return defaultTrialDays * 24 * time.Hour
 }
 
-func (c adminConfig) maxGrantCredit() int64 {
-	if c.MaxGrantCredit > 0 {
-		return int64(c.MaxGrantCredit)
+func (c adminConfig) maxGrantUnits() int64 {
+	if c.MaxGrantUnits > 0 {
+		return int64(c.MaxGrantUnits)
 	}
-	return defaultMaxGrantCredit
+	return defaultMaxGrantUnits
 }
+
+// isUnitWallet: the photo and the video balance are the unit wallets; minutes are the live-minute wallet.
+func isUnitWallet(wallet string) bool { return wallet == walletPhoto || wallet == walletVideo }
 
 func (c adminConfig) maxGrantMinutes() int64 {
 	if c.MaxGrantMinutes > 0 {
@@ -95,7 +99,7 @@ type createCommandInput struct {
 	Wallet                string     `json:"wallet"`
 	Action                string     `json:"action"`
 	Minutes               int64      `json:"minutes"`
-	Credit                int64      `json:"credit"`
+	Units                 int64      `json:"units"`
 	ConsumeKey            string     `json:"consume_key"`
 	Ref                   string     `json:"ref"`
 	Reason                string     `json:"reason"`
@@ -109,7 +113,7 @@ type walletCommandSpec struct {
 	Wallet          string
 	Action          string
 	AmountMS        int64
-	AmountCredit    int64
+	AmountUnits     int64
 	ConsumeKey      string
 	Ref             string
 	Reason          string
@@ -161,7 +165,7 @@ func (h *handler) buildCommandSpec(in createCommandInput, subject, idemKey strin
 	}
 	switch sp.Wallet {
 	case walletMinutes:
-		if in.Credit != 0 || sp.ConsumeKey != "" || (sp.Action != actionGrant && sp.Action != actionDeduct) {
+		if in.Units != 0 || sp.ConsumeKey != "" || (sp.Action != actionGrant && sp.Action != actionDeduct) {
 			return sp, false
 		}
 		minutes := in.Minutes
@@ -179,8 +183,8 @@ func (h *handler) buildCommandSpec(in createCommandInput, subject, idemKey strin
 			return sp, false
 		}
 		sp.AmountMS = minutes * 60_000
-	case walletCredit:
-		if in.Trial || in.Minutes != 0 || in.Credit < 1 || in.Credit > h.cfg.maxGrantCredit() {
+	case walletPhoto, walletVideo:
+		if in.Trial || in.Minutes != 0 || in.Units < 1 || in.Units > h.cfg.maxGrantUnits() {
 			return sp, false
 		}
 		switch sp.Action {
@@ -189,7 +193,7 @@ func (h *handler) buildCommandSpec(in createCommandInput, subject, idemKey strin
 				return sp, false
 			}
 		case actionRefund:
-			// Refunding a consumption returns credit to its original lots (and expiry): no expiry of its own.
+			// Refunding a consumption returns units to its original lots (and expiry): no expiry of its own.
 			if sp.ConsumeKey != "" && in.ExpiresAt != nil {
 				return sp, false
 			}
@@ -199,7 +203,7 @@ func (h *handler) buildCommandSpec(in createCommandInput, subject, idemKey strin
 		if sp.Action == actionDeduct && in.ExpiresAt != nil {
 			return sp, false
 		}
-		sp.AmountCredit = in.Credit
+		sp.AmountUnits = in.Units
 	default:
 		return sp, false
 	}
@@ -319,7 +323,7 @@ func dispatchCommand(ctx context.Context, granter creditGranter, cmd creditComma
 
 // definiteRefusals are usage-service 409 answers that are given BEFORE anything is written (unlike a key conflict, which
 // proves an entry exists): the operation certainly did not happen.
-var definiteRefusals = map[string]bool{"CREDIT_CONSUMPTION_FENCED": true, "CREDIT_WALLET_INSUFFICIENT": true, "CREDIT_WALLET_NOT_REFUNDABLE": true, "LIVE_CREDIT_INSUFFICIENT": true}
+var definiteRefusals = map[string]bool{"UNIT_CONSUMPTION_FENCED": true, "UNIT_WALLET_INSUFFICIENT": true, "UNIT_WALLET_NOT_REFUNDABLE": true, "LIVE_CREDIT_INSUFFICIENT": true}
 
 func classifyOutcome(httpStatus int, code string, replayed bool, err error, reconcile bool) (status, event string) {
 	if err == nil && httpStatus == http.StatusConflict && definiteRefusals[code] {
@@ -334,8 +338,8 @@ func classifyOutcome(httpStatus int, code string, replayed bool, err error, reco
 func (c *usageClient) Apply(ctx context.Context, cmd creditCommand) (int, bool, string, error) {
 	wallet, action := cmd.walletKind()
 	amount := int64(0)
-	if cmd.AmountCredit != nil {
-		amount = *cmd.AmountCredit
+	if cmd.AmountUnits != nil {
+		amount = *cmd.AmountUnits
 	}
 	base := map[string]any{"tenant_id": cmd.TenantID, "actor_id": cmd.CreatedBy, "reason": cmd.Reason}
 	var path string
@@ -343,15 +347,15 @@ func (c *usageClient) Apply(ctx context.Context, cmd creditCommand) (int, bool, 
 	case wallet == walletMinutes && action == actionDeduct:
 		path = "/internal/v1/live-credits/deductions"
 		base["amount_ms"], base["deduct_key"] = cmd.AmountMS, cmd.GrantKey
-	case wallet == walletCredit && action == actionDeduct:
-		path = "/internal/v1/credit-wallet/consumptions"
-		base["amount"], base["request_key"] = amount, cmd.GrantKey
-	case wallet == walletCredit && action == actionRefund && cmd.ConsumeKey != nil:
-		path = "/internal/v1/credit-wallet/refunds"
-		base["amount"], base["consume_key"], base["refund_key"] = amount, *cmd.ConsumeKey, cmd.GrantKey
-	case wallet == walletCredit && (action == actionGrant || action == actionRefund):
-		path = "/internal/v1/credit-wallet/grants"
-		base["amount"], base["grant_key"] = amount, cmd.GrantKey
+	case isUnitWallet(wallet) && action == actionDeduct:
+		path = "/internal/v1/unit-wallet/consumptions"
+		base["unit_kind"], base["amount"], base["request_key"] = wallet, amount, cmd.GrantKey
+	case isUnitWallet(wallet) && action == actionRefund && cmd.ConsumeKey != nil:
+		path = "/internal/v1/unit-wallet/refunds"
+		base["unit_kind"], base["amount"], base["consume_key"], base["refund_key"] = wallet, amount, *cmd.ConsumeKey, cmd.GrantKey
+	case isUnitWallet(wallet) && (action == actionGrant || action == actionRefund):
+		path = "/internal/v1/unit-wallet/grants"
+		base["unit_kind"], base["amount"], base["grant_key"] = wallet, amount, cmd.GrantKey
 		base["expires_at"], base["available_at"] = cmd.ExpiresAt, commandAvailableAt(cmd)
 	default:
 		return 0, false, "", errors.New("unsupported wallet operation")
@@ -410,9 +414,9 @@ func (c *usageClient) Apply(ctx context.Context, cmd creditCommand) (int, bool, 
 
 func sameWalletPayload(c creditCommand, sp walletCommandSpec) bool {
 	wallet, action := c.walletKind()
-	var credit int64
-	if c.AmountCredit != nil {
-		credit = *c.AmountCredit
+	var units int64
+	if c.AmountUnits != nil {
+		units = *c.AmountUnits
 	}
 	consume := ""
 	if c.ConsumeKey != nil {
@@ -423,7 +427,7 @@ func sameWalletPayload(c creditCommand, sp walletCommandSpec) bool {
 		ref = *c.Ref
 	}
 	same := strings.EqualFold(c.TenantID, sp.TenantID) && wallet == sp.Wallet && action == sp.Action && c.AmountMS == sp.AmountMS &&
-		credit == sp.AmountCredit && c.Trial == sp.Trial && c.DuplicateTrialConfirmed == sp.DupConfirmed && consume == sp.ConsumeKey &&
+		units == sp.AmountUnits && c.Trial == sp.Trial && c.DuplicateTrialConfirmed == sp.DupConfirmed && consume == sp.ConsumeKey &&
 		ref == sp.Ref && c.Reason == sp.Reason
 	if !same || c.Trial {
 		return same // a trial's expiry is derived at dispatch, so it is not part of the comparison
@@ -488,16 +492,16 @@ func (p *pgRepository) createWalletOnce(ctx context.Context, sp walletCommandSpe
 			return creditCommand{}, false, &trialDuplicateError{prior}
 		}
 	}
-	var credit any
-	if sp.Wallet == walletCredit {
-		credit = sp.AmountCredit
+	var units any
+	if isUnitWallet(sp.Wallet) {
+		units = sp.AmountUnits
 	}
 	cmd, err := scanCommand(tx.QueryRow(ctx, `
 		INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by, expires_at, validity_seconds,
-			wallet, action, trial, duplicate_trial_confirmed, amount_credit, consume_key, ref)
+			wallet, action, trial, duplicate_trial_confirmed, amount_units, consume_key, ref)
 		VALUES ($1::uuid, $2::uuid, $3, $4, 'admin:' || $1::text, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING `+commandColumns, id, sp.TenantID, sp.AmountMS, sp.Reason, sp.Operator, sp.ExpiresAt, sp.ValiditySeconds,
-		sp.Wallet, sp.Action, sp.Trial, sp.DupConfirmed, credit, nilIfEmpty(sp.ConsumeKey), nilIfEmpty(sp.Ref)))
+		sp.Wallet, sp.Action, sp.Trial, sp.DupConfirmed, units, nilIfEmpty(sp.ConsumeKey), nilIfEmpty(sp.Ref)))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
@@ -557,7 +561,7 @@ func priorTrials(ctx context.Context, q commandQuerier, tenantID, excludeID stri
 // ---- wallet view -----------------------------------------------------------------------------
 
 type walletSource struct {
-	Type string `json:"type"` // admin (a credit command), order, legacy, other
+	Type string `json:"type"` // admin (a wallet command), order, legacy, other
 	Ref  string `json:"ref"`  // the command id, the order id, or the raw key
 }
 
@@ -573,7 +577,7 @@ type walletLotView struct {
 
 type walletEntryView struct {
 	Kind      string    `json:"kind"`
-	Direction string    `json:"direction"` // credit adds to the wallet, debit takes from it
+	Direction string    `json:"direction"` // "in" adds to the wallet, "out" takes from it
 	Amount    int64     `json:"amount"`
 	Reason    string    `json:"reason"`
 	ActorID   string    `json:"actor_id"`
@@ -582,7 +586,7 @@ type walletEntryView struct {
 }
 
 type walletSide struct {
-	Unit             string            `json:"unit"` // ms for minutes, credit for credit
+	Unit             string            `json:"unit"` // ms for minutes, units for photo/video
 	Balance          int64             `json:"balance"`
 	NearestExpiresAt *time.Time        `json:"nearest_expires_at"`
 	LotsTruncated    bool              `json:"lots_truncated"`
@@ -594,7 +598,8 @@ type tenantWalletsView struct {
 	TenantID   string     `json:"tenant_id"`
 	ObservedAt time.Time  `json:"observed_at"`
 	Minutes    walletSide `json:"minutes"`
-	Credit     walletSide `json:"credit"`
+	Photo      walletSide `json:"photo_units"`
+	Video      walletSide `json:"video_units"`
 }
 
 // walletViewer is implemented by the usage-service client.
@@ -629,11 +634,11 @@ func lotStatus(remaining int64, available time.Time, expires *time.Time, now tim
 
 func (c *usageClient) AdminWalletView(ctx context.Context, wallet, tenantID string, limit int, now time.Time) (walletSide, error) {
 	out := walletSide{Unit: "ms", Lots: []walletLotView{}, Ledger: []walletEntryView{}}
-	path := "/internal/v1/live-credits/tenants/"
-	if wallet == walletCredit {
-		out.Unit, path = "credit", "/internal/v1/credit-wallet/tenants/"
+	path, query := "/internal/v1/live-credits/tenants/", "?limit="+strconv.Itoa(limit)
+	if isUnitWallet(wallet) {
+		out.Unit, path, query = "units", "/internal/v1/unit-wallet/tenants/", "?kind="+wallet+"&limit="+strconv.Itoa(limit)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+url.PathEscape(tenantID)+"/admin-view?limit="+strconv.Itoa(limit), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path+url.PathEscape(tenantID)+"/admin-view"+query, nil)
 	if err != nil {
 		return out, err
 	}
@@ -708,11 +713,15 @@ func (c *usageClient) AdminWalletView(ctx context.Context, wallet, tenantID stri
 	}
 	for _, e := range w.Ledger {
 		dir := e.Direction
-		if dir == "" { // the credit ledger has kinds only
-			dir = "credit"
+		if dir == "" { // the unit ledger has kinds only
+			dir = "in"
 			if e.Kind == "consume" {
-				dir = "debit"
+				dir = "out"
 			}
+		} else if dir == "credit" { // the live-minute ledger keeps its internal words; the admin view speaks in/out
+			dir = "in"
+		} else if dir == "debit" {
+			dir = "out"
 		}
 		out.Ledger = append(out.Ledger, walletEntryView{Kind: e.Kind, Direction: dir, Amount: e.Amount + e.AmountMS,
 			Reason: e.Reason + e.ReasonCode, ActorID: e.ActorID, Key: e.Key, CreatedAt: e.CreatedAt})
@@ -752,10 +761,11 @@ func (h *handler) tenantWallets(w http.ResponseWriter, r *http.Request, granter 
 	defer cancel()
 	now := h.now().UTC()
 	minutes, merr := viewer.AdminWalletView(ctx, walletMinutes, tenant, limit, now)
-	credit, cerr := viewer.AdminWalletView(ctx, walletCredit, tenant, limit, now)
-	if merr != nil || cerr != nil {
+	photo, perr := viewer.AdminWalletView(ctx, walletPhoto, tenant, limit, now)
+	video, verr := viewer.AdminWalletView(ctx, walletVideo, tenant, limit, now)
+	if merr != nil || perr != nil || verr != nil {
 		writeError(w, 503, "WALLETS_UNAVAILABLE")
 		return
 	}
-	writeJSON(w, 200, tenantWalletsView{TenantID: tenant, ObservedAt: now, Minutes: minutes, Credit: credit})
+	writeJSON(w, 200, tenantWalletsView{TenantID: tenant, ObservedAt: now, Minutes: minutes, Photo: photo, Video: video})
 }

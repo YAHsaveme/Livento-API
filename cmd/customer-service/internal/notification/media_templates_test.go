@@ -6,17 +6,17 @@ import (
 )
 
 func TestMediaOrderEmailsRenderVietnameseAndEscapeOperatorText(t *testing.T) {
-	base := map[string]any{"order_code": "AB12CD34", "order_type": "photo", "quantity": 3, "credit_amount": 15}
+	base := map[string]any{"order_code": "AB12CD34", "order_type": "photo", "quantity": 3, "units_charged": 3}
 	cases := []struct {
 		template string
 		extra    map[string]any
 		subject  string
 		body     string
 	}{
-		{"media_order_received", nil, "Đã nhận đơn ảnh sản phẩm #AB12CD34", "đã trừ credit"},
+		{"media_order_received", nil, "Đã nhận đơn ảnh sản phẩm #AB12CD34", "đã trừ số lượt"},
 		{"media_order_needs_info", map[string]any{"message": "<script>alert(1)</script> Logo màu gì?"}, "cần bạn bổ sung thông tin", "Logo màu gì?"},
 		{"media_order_delivered", nil, "đã hoàn thành", "30 ngày"},
-		{"media_order_fix_decided", map[string]any{"decision": "accepted"}, "Đã nhận yêu cầu sửa", "không trừ thêm credit"},
+		{"media_order_fix_decided", map[string]any{"decision": "accepted"}, "Đã nhận yêu cầu sửa", "không trừ thêm lượt"},
 		{"media_order_fix_decided", map[string]any{"decision": "rejected", "reason": "Đúng theo form"}, "Phản hồi về yêu cầu sửa", "Đúng theo form"},
 	}
 	for _, c := range cases {

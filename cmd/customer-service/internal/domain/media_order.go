@@ -13,14 +13,12 @@ import (
 	"unicode"
 )
 
-// Manually produced photo/video orders (Group 2). The credit prices and the limits below are product decisions; the
-// order freezes the price it was charged, so changing a constant never alters an existing order.
+// Manually produced photo/video orders (Group 2). An order of N photos charges N photo units and an order of M videos
+// charges M video units of the customer's wallet (1 unit = 1 lượt); there is no price and no trading between the two
+// kinds. The limits below are product decisions.
 const (
 	MediaTypePhoto = "photo"
 	MediaTypeVideo = "video"
-
-	PhotoCredit = 5  // credit per photo (1 credit = 1000 VND)
-	VideoCredit = 49 // credit per 15 s video
 
 	MaxPhotoQuantity = 50
 	MaxVideoQuantity = 50
@@ -58,9 +56,9 @@ const (
 
 var (
 	ErrMediaDisabled       = errors.New("media orders are disabled")
-	ErrCreditInsufficient  = errors.New("not enough credit")
-	ErrCreditUnavailable   = errors.New("credit wallet unavailable")
-	ErrCreditFenced        = errors.New("consumption key was closed by a refund; nothing was charged")
+	ErrUnitsInsufficient   = errors.New("not enough units")
+	ErrUnitsUnavailable    = errors.New("unit wallet unavailable")
+	ErrUnitsFenced         = errors.New("consumption key was closed by a refund; nothing was charged")
 	ErrIdempotencyConflict = errors.New("idempotency key reused with different content")
 	ErrStateConflict       = errors.New("order is not in a state that allows this action")
 	ErrAlreadyClaimed      = errors.New("order already picked up")
@@ -71,6 +69,12 @@ var (
 	ErrStorageUnavailable  = errors.New("object storage unavailable")
 )
 
+// InsufficientUnitsError says WHICH kind of unit was short ("photo" or "video"); it unwraps to ErrUnitsInsufficient.
+type InsufficientUnitsError struct{ Kind string }
+
+func (e *InsufficientUnitsError) Error() string { return "not enough " + e.Kind + " units" }
+func (e *InsufficientUnitsError) Unwrap() error { return ErrUnitsInsufficient }
+
 // FieldError is a validation failure naming the offending field; it unwraps to ErrInvalidInput.
 type FieldError struct{ Field, Reason string }
 
@@ -79,15 +83,13 @@ func (e *FieldError) Unwrap() error { return ErrInvalidInput }
 
 func fieldErr(field, reason string) error { return &FieldError{Field: field, Reason: reason} }
 
-// MediaCreditPerUnit is the credit one unit of the type costs; 0 for an unknown type.
-func MediaCreditPerUnit(orderType string) int {
+// MediaUnitKind is the wallet balance an order of the type is charged to ("photo" or "video"); "" for an unknown type.
+func MediaUnitKind(orderType string) string {
 	switch orderType {
-	case MediaTypePhoto:
-		return PhotoCredit
-	case MediaTypeVideo:
-		return VideoCredit
+	case MediaTypePhoto, MediaTypeVideo:
+		return orderType
 	}
-	return 0
+	return ""
 }
 
 func MediaMaxQuantity(orderType string) int {
@@ -270,7 +272,7 @@ type MediaOrder struct {
 	CreatedBy      string
 	OrderType      string
 	Quantity       int
-	CreditAmount   int
+	UnitsCharged   int // frozen at submit: equals Quantity, charged to the wallet balance of the order type
 	Form           json.RawMessage
 	Status         string
 	IdempotencyKey string
@@ -368,7 +370,7 @@ type MediaFileProof struct {
 	FinalKey string
 }
 
-// MediaIntent is the durable record of one credit charge attempt for an order.
+// MediaIntent is the durable record of one unit charge attempt for an order.
 type MediaIntent struct {
 	OrderID        string
 	Attempt        int
@@ -376,6 +378,7 @@ type MediaIntent struct {
 	IdempotencyKey string
 	RequestHash    string
 	Actor          string
+	Kind           string // unit kind charged: photo or video
 	Amount         int
 	ConsumeKey     string
 	State          string

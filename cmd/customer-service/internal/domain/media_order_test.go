@@ -39,8 +39,13 @@ func TestParseMediaFormValidatesPerTypeAndRejectsUnknownFields(t *testing.T) {
 	}
 }
 
-func TestMediaPrices(t *testing.T) {
-	if MediaCreditPerUnit(MediaTypePhoto) != 5 || MediaCreditPerUnit(MediaTypeVideo) != 49 || MediaCreditPerUnit("x") != 0 {
-		t.Fatal("photo 5 credit, video 49 credit")
+// An order of N photos charges N photo units and M videos charge M video units: the kind is the order type, nothing else.
+func TestMediaUnitKindIsTheOrderType(t *testing.T) {
+	if MediaUnitKind(MediaTypePhoto) != "photo" || MediaUnitKind(MediaTypeVideo) != "video" || MediaUnitKind("x") != "" {
+		t.Fatal("photo orders charge photo units, video orders charge video units")
+	}
+	var short error = &InsufficientUnitsError{Kind: "video"}
+	if !errors.Is(short, ErrUnitsInsufficient) || short.Error() != "not enough video units" {
+		t.Fatalf("the error names the kind: %v", short)
 	}
 }

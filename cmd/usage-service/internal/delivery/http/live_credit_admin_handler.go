@@ -55,7 +55,7 @@ func (h *LiveCreditHandler) Deduct(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, map[string]any{"balance_ms": balance, "replayed": replayed})
 }
 
-// AdminView answers GET /internal/v1/live-credits/tenants/{tenantID}/admin-view?limit=.
+// AdminView answers GET /internal/v1/live-credits/tenants/{tenantID}/admin-view?kind=photo|video&limit=.
 func (h *LiveCreditHandler) AdminView(w http.ResponseWriter, r *http.Request) {
 	if !h.authorizeInternal(w, r) {
 		return
@@ -74,18 +74,18 @@ func (h *LiveCreditHandler) AdminView(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, view)
 }
 
-// AdminView answers GET /internal/v1/credit-wallet/tenants/{tenantID}/admin-view?limit=.
-func (h *CreditWalletHandler) AdminView(w http.ResponseWriter, r *http.Request) {
+// AdminView answers GET /internal/v1/unit-wallet/tenants/{tenantID}/admin-view?kind=photo|video&limit=.
+func (h *UnitWalletHandler) AdminView(w http.ResponseWriter, r *http.Request) {
 	if !h.auth.authorizeInternal(w, r) {
 		return
 	}
-	viewer, ok := h.store.(usecase.CreditWalletAdminViewer)
+	viewer, ok := h.store.(usecase.UnitWalletAdminViewer)
 	if !ok {
-		response.Error(w, r, http.StatusNotImplemented, "CREDIT_WALLET_UNSUPPORTED", "The admin view is not supported.")
+		response.Error(w, r, http.StatusNotImplemented, "UNIT_WALLET_UNSUPPORTED", "The admin view is not supported.")
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	view, err := viewer.AdminView(r.Context(), strings.TrimSpace(chi.URLParam(r, "tenantID")), limit)
+	view, err := viewer.AdminView(r.Context(), strings.TrimSpace(chi.URLParam(r, "tenantID")), usecase.UnitKind(r.URL.Query().Get("kind")), limit)
 	if err != nil {
 		h.writeError(w, r, err)
 		return

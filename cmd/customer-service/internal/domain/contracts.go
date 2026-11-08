@@ -19,7 +19,7 @@ var (
 	// ErrIgnoredCallback marks a verified callback that does not concern any order (for example the
 	// provider's webhook registration probe). The HTTP layer acknowledges it without effect.
 	ErrIgnoredCallback = errors.New("callback does not match an order")
-	// ErrPlanChanged means the plan row no longer matches what checkout read (price, credit, catalog
+	// ErrPlanChanged means the plan row no longer matches what checkout read (price, units, catalog
 	// version, kind or validity): no order was written; read the plan again and retry.
 	ErrPlanChanged = errors.New("plan changed during checkout")
 )
@@ -118,10 +118,11 @@ type CreditGranter interface {
 	Grant(ctx context.Context, request CreditGrantRequest) (replayed bool, err error)
 }
 
-// CreditWalletGrantRequest is the photo/video credit part of an order, frozen like CreditGrantRequest.
-type CreditWalletGrantRequest struct {
+// UnitWalletGrantRequest is one typed unit lot (photo or video) of an order, frozen like CreditGrantRequest.
+type UnitWalletGrantRequest struct {
 	AvailableAt *time.Time
 	ExpiresAt   *time.Time
+	Kind        string // "photo" or "video"
 	TenantID    string
 	Amount      int64
 	Actor       string
@@ -130,9 +131,9 @@ type CreditWalletGrantRequest struct {
 	OrderID     string
 }
 
-// CreditWalletGranter delivers the credit wallet grant. Granting the same key twice is a no-op (replayed).
-type CreditWalletGranter interface {
-	GrantWallet(ctx context.Context, request CreditWalletGrantRequest) (replayed bool, err error)
+// UnitWalletGranter delivers one unit lot. Granting the same key and kind twice is a no-op (replayed).
+type UnitWalletGranter interface {
+	GrantWallet(ctx context.Context, request UnitWalletGrantRequest) (replayed bool, err error)
 }
 
 type InquiryNotifier interface {

@@ -61,10 +61,10 @@ type MediaObjects interface {
 	DeleteObject(ctx context.Context, objectKey string) error
 }
 
-// MediaWallet is the credit wallet (usage-service) as seen by this flow.
+// MediaWallet is the photo/video unit wallet (usage-service) as seen by this flow; kind is the order type (photo or video).
 type MediaWallet interface {
-	ConsumeWallet(ctx context.Context, tenantID string, amount int64, key, actor, reason string) error
-	RefundWallet(ctx context.Context, tenantID, consumeKey string, amount int64, refundKey, actor, reason string) error
+	ConsumeWallet(ctx context.Context, kind, tenantID string, amount int64, key, actor, reason string) error
+	RefundWallet(ctx context.Context, kind, tenantID, consumeKey string, amount int64, refundKey, actor, reason string) error
 }
 
 type MediaOrdersConfig struct {
@@ -351,7 +351,7 @@ func requestHash(in SubmitInput, form json.RawMessage, ids []string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// SubmitOrder files an order and charges its credit. The wallet and the order table are two systems, so a durable intent
+// SubmitOrder files an order and charges its units (N photos = N photo units, M videos = M video units). The wallet and the order table are two systems, so a durable intent
 // row is written BEFORE the wallet is called: it records the attempt (wallet key media-order:<id>:<attempt>), and the order,
 // its files and the intent's completion commit in one transaction. If the order cannot be saved the charge is refunded,
 // unless the order turns out to exist (an ambiguous commit error is never refunded before looking). An attempt that is
@@ -361,8 +361,7 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 	if len(key) < 8 || len(key) > 128 {
 		return nil, false, &domain.FieldError{Field: "Idempotency-Key", Reason: "must be 8 to 128 characters"}
 	}
-	unit := domain.MediaCreditPerUnit(in.OrderType)
-	if unit == 0 {
+	if domain.MediaUnitKind(in.OrderType) == "" {
 		return nil, false, &domain.FieldError{Field: "order_type", Reason: "must be photo or video"}
 	}
 	if in.Quantity < 1 || in.Quantity > domain.MediaMaxQuantity(in.OrderType) {
@@ -386,7 +385,7 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 		return nil, false, err
 	}
 	o := &domain.MediaOrder{ID: uuid.NewSHA1(mediaIDNamespace, []byte(tenant+":"+key)).String(), TenantID: tenant, CreatedBy: user,
-		OrderType: in.OrderType, Quantity: in.Quantity, CreditAmount: unit * in.Quantity, Form: form, IdempotencyKey: key, RequestHash: hash}
+		OrderType: in.OrderType, Quantity: in.Quantity, UnitsCharged: in.Quantity, Form: form, IdempotencyKey: key, RequestHash: hash}
 	proofs, sources, err := m.sealInputs(ctx, tenant, o.ID, ids)
 	if err != nil {
 		return nil, false, err
@@ -414,17 +413,20 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 		} else if !open {
 			continue // fence before touching the wallet
 		}
-		if err = m.wallet.ConsumeWallet(ctx, tenant, int64(o.CreditAmount), o.ConsumeKey, actor, reason); err != nil {
-			if errors.Is(err, domain.ErrCreditFenced) {
+		if err = m.wallet.ConsumeWallet(ctx, o.OrderType, tenant, int64(o.UnitsCharged), o.ConsumeKey, actor, reason); err != nil {
+			if errors.Is(err, domain.ErrUnitsFenced) {
 				// A refund closed this key before we consumed: nothing was charged. Close MY attempt durably (an open one only;
 				// a completed attempt is never overwritten) so the next iteration opens attempt+1 instead of resuming this one.
 				m.closeIntent(tenant, o.ID, attempt, domain.IntentRefunded)
 				continue
 			}
-			if errors.Is(err, domain.ErrCreditInsufficient) || errors.Is(err, domain.ErrIdempotencyConflict) {
+			if errors.Is(err, domain.ErrUnitsInsufficient) || errors.Is(err, domain.ErrIdempotencyConflict) {
 				// A definitive refusal: nothing was charged, so the attempt is closed. (An unreachable wallet is ambiguous and
 				// leaves the intent open for the sweeper, which refunds idempotently if the charge did land.)
 				m.closeIntent(tenant, o.ID, attempt, domain.IntentRefunded)
+			}
+			if errors.Is(err, domain.ErrUnitsInsufficient) {
+				err = &domain.InsufficientUnitsError{Kind: o.OrderType} // the answer names the kind that was short
 			}
 			return nil, false, err
 		}
@@ -457,7 +459,7 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 		}
 		// The insert failed. Settle the attempt under the order lock: it is refunded only if no order exists by then (an
 		// ambiguous commit error is looked up, never assumed), and a late insert of this attempt can no longer commit.
-		intent := domain.MediaIntent{OrderID: o.ID, Attempt: attempt, TenantID: tenant, ConsumeKey: o.ConsumeKey, Amount: o.CreditAmount}
+		intent := domain.MediaIntent{OrderID: o.ID, Attempt: attempt, TenantID: tenant, ConsumeKey: o.ConsumeKey, Amount: o.UnitsCharged, Kind: o.OrderType}
 		outcome, serr := m.settle(ctx, intent, "order could not be saved")
 		switch {
 		case serr != nil:
@@ -507,7 +509,7 @@ func (m *MediaOrders) afterClosedAttempt(ctx context.Context, o *domain.MediaOrd
 func (m *MediaOrders) returnExtraCharge(ctx context.Context, o *domain.MediaOrder, attempt int, state string) {
 	switch state {
 	case domain.IntentPending, domain.IntentConsumed:
-		i := domain.MediaIntent{OrderID: o.ID, Attempt: attempt, TenantID: o.TenantID, ConsumeKey: o.ConsumeKey, Amount: o.CreditAmount}
+		i := domain.MediaIntent{OrderID: o.ID, Attempt: attempt, TenantID: o.TenantID, ConsumeKey: o.ConsumeKey, Amount: o.UnitsCharged, Kind: o.OrderType}
 		if _, err := m.settle(ctx, i, "extra media order charge"); err != nil {
 			m.log.Error("extra media order charge could not be returned; the sweeper retries", "order_id", o.ID, "attempt", attempt, "error", err)
 		}
@@ -521,7 +523,7 @@ func (m *MediaOrders) settle(ctx context.Context, i domain.MediaIntent, why stri
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	return m.store.SettleMediaIntent(rctx, i, func(c context.Context) error {
-		err := m.wallet.RefundWallet(c, i.TenantID, i.ConsumeKey, int64(i.Amount), domain.MediaRefundKey(i.ConsumeKey), "system:media-orders", why)
+		err := m.wallet.RefundWallet(c, i.Kind, i.TenantID, i.ConsumeKey, int64(i.Amount), domain.MediaRefundKey(i.ConsumeKey), "system:media-orders", why)
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil // never charged: nothing to return
 		}
@@ -533,7 +535,7 @@ func (m *MediaOrders) settle(ctx context.Context, i domain.MediaIntent, why stri
 func (m *MediaOrders) refundOwn(o *domain.MediaOrder) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := m.wallet.RefundWallet(ctx, o.TenantID, o.ConsumeKey, int64(o.CreditAmount), domain.MediaRefundKey(o.ConsumeKey), "system:media-orders", "attempt closed"); err != nil &&
+	if err := m.wallet.RefundWallet(ctx, o.OrderType, o.TenantID, o.ConsumeKey, int64(o.UnitsCharged), domain.MediaRefundKey(o.ConsumeKey), "system:media-orders", "attempt closed"); err != nil &&
 		!errors.Is(err, domain.ErrNotFound) {
 		m.log.Error("media order late charge could not be returned", "order_id", o.ID, "error", err)
 	}
@@ -562,11 +564,11 @@ func replay(existing *domain.MediaOrder, hash string) (*domain.MediaOrder, bool,
 	return existing, true, nil
 }
 
-// finishRefund returns the credit of a cancelled/refunded order. A failure leaves refund_state 'pending' for the sweeper.
+// finishRefund returns the units of a cancelled/refunded order. A failure leaves refund_state 'pending' for the sweeper.
 func (m *MediaOrders) finishRefund(o *domain.MediaOrder) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := m.wallet.RefundWallet(ctx, o.TenantID, o.ConsumeKey, int64(o.CreditAmount), domain.MediaRefundKey(o.ConsumeKey), "system:media-orders", "media order "+o.Status)
+	err := m.wallet.RefundWallet(ctx, o.OrderType, o.TenantID, o.ConsumeKey, int64(o.UnitsCharged), domain.MediaRefundKey(o.ConsumeKey), "system:media-orders", "media order "+o.Status)
 	if err == nil {
 		err = m.store.FinishMediaRefund(ctx, o.ID)
 	}
@@ -617,7 +619,7 @@ func (m *MediaOrders) Download(ctx context.Context, tenant, orderID, fileID stri
 	return &DownloadLink{URL: url, FileName: f.FileName, ExpiresAt: time.Now().Add(m.cfg.DownloadTTL).UTC()}, nil
 }
 
-// Cancel returns an order that nobody picked up yet and its credit. Repeating it is safe (it finishes a pending refund).
+// Cancel returns an order that nobody picked up yet and its units. Repeating it is safe (it finishes a pending refund).
 func (m *MediaOrders) Cancel(ctx context.Context, tenant, user, id string) (*domain.MediaOrder, error) {
 	o, err := m.store.BeginMediaRefund(ctx, tenant, id, []string{domain.MediaStatusNew}, domain.MediaStatusCancelled, "customer", user, "", m.cfg.RetentionDays)
 	if errors.Is(err, domain.ErrStateConflict) {
@@ -773,7 +775,7 @@ func (m *MediaOrders) DecideFix(ctx context.Context, id, op string, accept bool,
 	return m.store.DecideMediaFix(ctx, id, op, accept, reason)
 }
 
-// Refund returns the credit of an order (team decision, reason required). Repeating it is safe.
+// Refund returns the units of an order (team decision, reason required). Repeating it is safe.
 func (m *MediaOrders) Refund(ctx context.Context, id, op, reason string) (*domain.MediaOrder, error) {
 	reason, err := domain.ValidateMessage("reason", reason, 500, true)
 	if err != nil {

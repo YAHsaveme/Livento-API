@@ -178,12 +178,12 @@ GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_interva
 -- last liveness. Without this grant the bound is simply not applied (billing is then bounded by the
 -- lease limit only) and nothing fails; grant it before enabling LIVENTO_FAILURE_SUPERVISOR_ENABLED.
 GRANT SELECT ON ai_runtime_terminal_outcomes TO <usage_role>;
--- Group 1 credit wallet (migration 000100, photo/video credit; independent of LIVE_CREDIT_ENABLED). The ledger is append-only.
--- Migration 000100 already grants this to every non-owner role that can UPDATE live_credit_lots; run it by hand only if
+-- Group 1 unit wallet (migrations 000100 + 000110: photo units and video units, one balance per unit_kind; independent of LIVE_CREDIT_ENABLED). The ledger is append-only.
+-- Migration 000100 already grants this to every non-owner role that can UPDATE live_credit_lots (the grants follow the tables when 000110 renames them); run it by hand only if
 -- the usage role was granted live_credit_lots AFTER the migration ran, or the migration role owns the tables.
-GRANT SELECT, INSERT, UPDATE ON credit_wallet_lots, credit_wallet_allocations TO <usage_role>;
-GRANT SELECT, INSERT ON credit_wallet_ledger TO <usage_role>;
-GRANT USAGE ON SEQUENCE credit_wallet_ledger_id_seq TO <usage_role>;
+GRANT SELECT, INSERT, UPDATE ON unit_wallet_lots, unit_wallet_allocations TO <usage_role>;
+GRANT SELECT, INSERT ON unit_wallet_ledger, unit_wallet_fences, clawback_receipts TO <usage_role>;
+GRANT USAGE ON SEQUENCE unit_wallet_ledger_id_seq TO <usage_role>;
 -- M5 (low / exhausted credit email): settlement queues the notice in its own savepoint. Without these grants the
 -- notice is simply not queued (a warning is logged) and settlement is unaffected; grant them to receive the emails.
 -- NOT covered by the non-owner Postgres suite: that suite runs these notices as a superuser. A least-privilege
@@ -418,20 +418,19 @@ it; the lease issued at start still decides, exactly as before. Needs `LIVE_CRED
 environment (same value as usage-service; add it to the Kubernetes secret too); with the flag on and no secret the service
 refuses to start. Enable it only after a test Live proves both outcomes.
 
-## Plan catalog v2 and credit wallet rollout (Group 1)
+## Plan catalog v2 and unit wallet rollout (Group 1)
 
-1. Apply migrations 000100 and 000101. The ten new packs are seeded with checkout OFF; every legacy plan and top-up is
+1. Apply migrations 000100 to 000111 (000110 turns the never-released credit schema into the photo/video unit wallet; it refuses if any credit data exists). The ten new packs are seeded with checkout OFF and with their fixed allowances (live minutes, photo units, video units); every legacy plan and top-up is
    switched off at once (their previous state is kept in `plan_catalog_v2_backup`, restored by the 000101 down migration).
 2. Deploy usage-service, then customer-service. An old customer-service must not be running when sale opens: it would
-   not freeze `credit_granted` and the credit would be lost. Also deploy the avatar-eligibility consumers
+   not freeze `photo_units_granted` / `video_units_granted` and the units would be lost. Also deploy the avatar-eligibility consumers
    (ai-host-service, stream-service, ai-connector-service) BEFORE activation: they read `service_plans.eligibility_rank`,
    and an old build compares `sort_order`, which would let the new packs qualify for year-restricted avatars.
-3. Verify the wallet: `POST /internal/v1/credit-wallet/grants` for a test tenant (key `admin:verify-...`) and
-   `GET /internal/v1/credit-wallet/tenants/{id}/summary` answer 200 (a 500 or permission error means the usage role lacks the grants above).
+3. Verify the wallet: `POST /internal/v1/unit-wallet/grants` (body with `unit_kind` photo or video) for a test tenant (key `admin:verify-...`) and
+   `GET /internal/v1/unit-wallet/tenants/{id}/summary` answer 200 (a 500 or permission error means the usage role lacks the grants above).
 4. Open sale: `psql -f scripts/activate-plan-catalog-v2.sql` (checks the ten plans, enables checkout for them only; trial stays closed).
-5. The activation script verifies each pack against the price sheet (amount, minutes, credit, validity, period) in one
+5. The activation script verifies each pack against the price sheet (amount, minutes, photo units, video units, validity, period) in one
    transaction; on any drift it raises and enables nothing.
-6. Rollback of the sale: `UPDATE service_plans SET checkout_enabled = FALSE` for the ten codes. 000100 down (run as a
-   superuser or BYPASSRLS role) only drops the wallet tables and refuses while any wallet lot or ledger row exists. The
-   `credit_granted` / `eligibility_rank` columns and the relaxed order check intentionally survive a rollback: orders
-   that can still settle late keep their frozen credit.
+6. Rollback of the sale: `UPDATE service_plans SET checkout_enabled = FALSE` for the ten codes. 000111 down drops the two report views; 000110 down (run as a
+   superuser or BYPASSRLS role) turns the unit schema back into the credit schema and refuses while any unit wallet lot, ledger row or
+   fence exists, any order froze units, any unit command or unit clawback exists, or a plan outside the catalog grants units.

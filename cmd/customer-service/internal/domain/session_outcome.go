@@ -11,7 +11,7 @@ func SessionOutcomeTitle(outcome string) string {
 	case "canceled":
 		return "Đã hủy phiên"
 	case "credit_exhausted":
-		return "Phiên live đã dừng vì hết credit"
+		return "Phiên live đã dừng vì hết phút live"
 	case "interrupted":
 		return "Phiên live bị gián đoạn"
 	default:

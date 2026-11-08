@@ -83,9 +83,9 @@ type UnitWalletLot struct {
 
 // UnitWalletSummary lists only the spendable lots of ONE kind (available, not expired, remaining > 0), oldest expiry first.
 type UnitWalletSummary struct {
-	Balance          int64             `json:"balance"`
+	Balance          int64           `json:"balance"`
 	Lots             []UnitWalletLot `json:"lots"`
-	NearestExpiresAt *time.Time        `json:"nearest_expires_at"`
+	NearestExpiresAt *time.Time      `json:"nearest_expires_at"`
 }
 
 // UnitWalletStore is implemented by the Postgres repository; replayed is true when the key was already applied.
@@ -205,8 +205,8 @@ type UnitWalletAdminEntry struct {
 }
 
 type UnitWalletAdminView struct {
-	Balance          int64                    `json:"balance"` // spendable balance over ALL lots
-	NearestExpiresAt *time.Time               `json:"nearest_expires_at"`
+	Balance          int64                  `json:"balance"` // spendable balance over ALL lots
+	NearestExpiresAt *time.Time             `json:"nearest_expires_at"`
 	Lots             []UnitWalletAdminLot   `json:"lots"`
 	Ledger           []UnitWalletAdminEntry `json:"ledger"`
 }

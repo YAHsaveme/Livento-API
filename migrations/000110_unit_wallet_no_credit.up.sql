@@ -221,3 +221,18 @@ BEGIN
         ALTER TABLE media_orders ADD CONSTRAINT media_orders_units_charged_matches_quantity CHECK (units_charged = quantity);
     END IF;
 END $media$;
+
+-- The attempt record also names the kind, because the sweeper compensates an attempt that never became an order and must
+-- know which balance to give back to. No default: an attempt without a kind cannot exist, and a database that holds attempts
+-- of the credit era is refused.
+DO $intents$
+BEGIN
+    IF to_regclass('public.media_order_intents') IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM information_schema.columns WHERE table_name = 'media_order_intents' AND column_name = 'unit_kind') THEN
+        BEGIN
+            ALTER TABLE media_order_intents ADD COLUMN unit_kind TEXT NOT NULL CHECK (unit_kind IN ('photo', 'video'));
+        EXCEPTION WHEN not_null_violation THEN
+            RAISE EXCEPTION 'media order charge attempts of the credit era exist; keep this database on 000109 or clear them deliberately';
+        END;
+    END IF;
+END $intents$;

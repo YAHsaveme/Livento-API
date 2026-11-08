@@ -34,7 +34,8 @@ BEGIN
     END IF;
 END $guard$;
 
--- 6. media orders
+-- 6. media orders (and the kind of their charge attempts)
+ALTER TABLE IF EXISTS media_order_intents DROP COLUMN IF EXISTS unit_kind;
 DO $media$
 BEGIN
     IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'media_orders' AND column_name = 'units_charged') THEN

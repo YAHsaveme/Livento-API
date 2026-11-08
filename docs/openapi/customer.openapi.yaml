@@ -20,7 +20,7 @@ paths:
     $ref: './customer-business-profile.openapi.yaml#/paths/~1internal~1v1~1admin~1workspaces~1{tenantID}~1business-profile'
   /api/v1/customer/plans:
     get:
-      summary: List active commercial plans
+      summary: List the plans on sale (active and checkout-enabled; trial and legacy plans are not listed)
       responses:
         '200':
           description: Active plans from PostgreSQL
@@ -358,6 +358,7 @@ components:
         cta_label: { type: string }
         catalog_version: { type: integer, minimum: 1 }
         live_credit_minutes: { type: integer, minimum: 1, description: Live Credit a purchase delivers; absent when the plan carries none }
+        credit_granted: { type: integer, minimum: 0, description: "Photo/video credit wallet amount a purchase delivers (1 credit = 1000 VND; photo 5, video 49); 0 when none. Separate from live minutes." }
         product_kind: { type: string, enum: [plan, topup], description: "plan = a subscription period; topup = credit minutes only, no subscription change" }
         featured: { type: boolean }
         checkout_enabled: { type: boolean }

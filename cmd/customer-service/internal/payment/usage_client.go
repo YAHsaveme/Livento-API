@@ -56,7 +56,12 @@ func (c *UsageCreditClient) Grant(ctx context.Context, request domain.CreditGran
 	if err != nil {
 		return false, err
 	}
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/internal/v1/live-credits/grants", bytes.NewReader(body))
+	return c.postGrant(ctx, "/internal/v1/live-credits/grants", body)
+}
+
+// postGrant posts one grant body to a usage-service internal route.
+func (c *UsageCreditClient) postGrant(ctx context.Context, path string, body []byte) (bool, error) {
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return false, err
 	}
@@ -81,4 +86,30 @@ func (c *UsageCreditClient) Grant(ctx context.Context, request domain.CreditGran
 	}
 	_ = json.Unmarshal(data, &reply)
 	return reply.Replayed || reply.Data.Replayed, nil
+}
+
+type usageWalletGrantBody struct {
+	AvailableAt *time.Time `json:"available_at,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	TenantID    string     `json:"tenant_id"`
+	Amount      int64      `json:"amount"`
+	ActorID     string     `json:"actor_id"`
+	Reason      string     `json:"reason"`
+	GrantKey    string     `json:"grant_key"`
+}
+
+// GrantWallet delivers the photo/video credit of an order (POST /internal/v1/credit-wallet/grants). The key is the
+// frozen order key, so a retry is an idempotent replay.
+func (c *UsageCreditClient) GrantWallet(ctx context.Context, request domain.CreditWalletGrantRequest) (bool, error) {
+	if !c.Configured() {
+		return false, errors.New("usage credit client is not configured")
+	}
+	body, err := json.Marshal(usageWalletGrantBody{
+		TenantID: request.TenantID, Amount: request.Amount, ActorID: request.Actor, Reason: request.Reason,
+		AvailableAt: request.AvailableAt, ExpiresAt: request.ExpiresAt, GrantKey: request.Key,
+	})
+	if err != nil {
+		return false, err
+	}
+	return c.postGrant(ctx, "/internal/v1/credit-wallet/grants", body)
 }

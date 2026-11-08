@@ -35,8 +35,9 @@ func (r *postgresAIRuntimeControlRepository) GetAvatarCatalogForHostConfig(ctx c
 	return catalog, nil
 }
 
-// ListVisibleAvatarCatalog: eligibility is a minimum-plan rule over service_plans.sort_order (the catalogue order, cheaper
-// plans first): the tenant needs an active subscription whose plan sorts at or after the plan named by min_plan_code.
+// ListVisibleAvatarCatalog: eligibility is a minimum-plan rule over service_plans.eligibility_rank (migration 000100; NULL
+// falls back to sort_order, as for every legacy plan): the tenant needs an active subscription whose plan ranks at or after
+// the plan named by min_plan_code. The rank is separate from sort_order so catalogue display order never changes who qualifies.
 func (r *postgresAIRuntimeControlRepository) ListVisibleAvatarCatalog(ctx context.Context, tenantID string) ([]*domain.AvatarCatalog, error) {
 	rows, err := r.db.Query(ctx, `
 		SELECT `+avatarCatalogColumns+`,
@@ -48,7 +49,7 @@ func (r *postgresAIRuntimeControlRepository) ListVisibleAvatarCatalog(ctx contex
 			WHERE subscription.tenant_id = $1
 			  AND subscription.status = 'active'
 			  AND (subscription.current_period_end IS NULL OR subscription.current_period_end > CURRENT_TIMESTAMP)
-			  AND owned.sort_order >= minimum.sort_order
+			  AND COALESCE(owned.eligibility_rank, owned.sort_order) >= COALESCE(minimum.eligibility_rank, minimum.sort_order)
 		  )) AS eligible
 		FROM avatar_catalog catalog
 		WHERE catalog.status = 'active'

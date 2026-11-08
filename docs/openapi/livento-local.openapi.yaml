@@ -3139,6 +3139,117 @@ paths:
           description: grant_key reused with different content
         "503":
           description: Internal authentication is not configured
+  /internal/v1/credit-wallet/grants:
+    post:
+      tags: [Internal Credit Wallet]
+      summary: Grant a credit lot (plan purchase or admin correction)
+      description: Photo/video credit wallet (1 credit = 1000 VND), separate from live minutes. Idempotent on the key; the same key with other content is a 409.
+      security:
+        - internalSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, amount, actor_id, reason, grant_key]
+              properties:
+                tenant_id: {type: string, format: uuid}
+                amount: {type: integer, format: int64, minimum: 1}
+                actor_id: {type: string}
+                reason: {type: string}
+                grant_key: {type: string, maxLength: 200}
+                available_at: {type: string, format: date-time}
+                expires_at: {type: string, format: date-time}
+      responses:
+        "200":
+          description: New spendable balance and whether the key was a replay
+        "400":
+          description: Invalid request
+        "401":
+          description: Invalid internal secret
+        "409":
+          description: Key reused with different content, or insufficient credit, or refund above what the consumption can return
+        "503":
+          description: Internal authentication is not configured
+  /internal/v1/credit-wallet/consumptions:
+    post:
+      tags: [Internal Credit Wallet]
+      summary: Consume credit, oldest-expiring lot first (all or nothing)
+      description: Photo/video credit wallet (1 credit = 1000 VND), separate from live minutes. Idempotent on the key; the same key with other content is a 409.
+      security:
+        - internalSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, amount, actor_id, reason, request_key]
+              properties:
+                tenant_id: {type: string, format: uuid}
+                amount: {type: integer, format: int64, minimum: 1}
+                actor_id: {type: string}
+                reason: {type: string}
+                request_key: {type: string, maxLength: 200}
+      responses:
+        "200":
+          description: New spendable balance and whether the key was a replay
+        "400":
+          description: Invalid request
+        "401":
+          description: Invalid internal secret
+        "409":
+          description: Key reused with different content, or insufficient credit, or refund above what the consumption can return
+        "503":
+          description: Internal authentication is not configured
+  /internal/v1/credit-wallet/refunds:
+    post:
+      tags: [Internal Credit Wallet]
+      summary: Return credit of an earlier consumption to its original lots
+      description: Photo/video credit wallet (1 credit = 1000 VND), separate from live minutes. Idempotent on the key; the same key with other content is a 409.
+      security:
+        - internalSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, amount, actor_id, reason, consume_key, refund_key]
+              properties:
+                tenant_id: {type: string, format: uuid}
+                amount: {type: integer, format: int64, minimum: 1}
+                actor_id: {type: string}
+                reason: {type: string}
+                consume_key: {type: string, maxLength: 200}
+                refund_key: {type: string, maxLength: 200}
+      responses:
+        "200":
+          description: New spendable balance and whether the key was a replay
+        "400":
+          description: Invalid request
+        "401":
+          description: Invalid internal secret
+        "409":
+          description: Key reused with different content, or insufficient credit, or refund above what the consumption can return
+        "503":
+          description: Internal authentication is not configured
+  /internal/v1/credit-wallet/tenants/{tenantID}/summary:
+    get:
+      tags: [Internal Credit Wallet]
+      summary: Spendable credit balance with its lots (oldest expiry first)
+      security:
+        - internalSecret: []
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+      responses:
+        "200":
+          description: balance, lots, nearest_expires_at
+        "401":
+          description: Invalid internal secret
+        "503":
+          description: Internal authentication is not configured
   /api/v1/workspaces/{tenantID}/budget/summary:
     get:
       tags: [Budget Policy]

@@ -118,6 +118,23 @@ type CreditGranter interface {
 	Grant(ctx context.Context, request CreditGrantRequest) (replayed bool, err error)
 }
 
+// CreditWalletGrantRequest is the photo/video credit part of an order, frozen like CreditGrantRequest.
+type CreditWalletGrantRequest struct {
+	AvailableAt *time.Time
+	ExpiresAt   *time.Time
+	TenantID    string
+	Amount      int64
+	Actor       string
+	Reason      string
+	Key         string
+	OrderID     string
+}
+
+// CreditWalletGranter delivers the credit wallet grant. Granting the same key twice is a no-op (replayed).
+type CreditWalletGranter interface {
+	GrantWallet(ctx context.Context, request CreditWalletGrantRequest) (replayed bool, err error)
+}
+
 type InquiryNotifier interface {
 	Notify(ctx context.Context, inquiry Inquiry) error
 }

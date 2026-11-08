@@ -343,7 +343,7 @@ components:
         refund_reason: { type: string, nullable: true }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
-        files: { type: array, items: { $ref: '#/components/schemas/File' }, description: Only in the single-order read }
+        files: { type: array, items: { $ref: '#/components/schemas/File' }, description: 'Only in the single-order read. A result appears only once it was delivered; replacements attached during a redo stay hidden until the next delivery.' }
         fix_request: { $ref: '#/components/schemas/Fix' }
         history:
           type: array
@@ -363,7 +363,7 @@ components:
         file_name: { type: string }
         content_type: { type: string }
         size_bytes: { type: integer, format: int64 }
-        status: { type: string, enum: [ready, deleted] }
+        status: { type: string, enum: [ready, deleting, deleted], description: 'deleting/deleted: past retention, no longer downloadable' }
         created_at: { type: string, format: date-time }
         deleted_at: { type: string, format: date-time, nullable: true }
     Fix:

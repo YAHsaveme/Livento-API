@@ -43,9 +43,10 @@ const (
 	MediaRoleInput  = "input"
 	MediaRoleResult = "result"
 
-	FileStatusPending = "pending"
-	FileStatusReady   = "ready"
-	FileStatusDeleted = "deleted"
+	FileStatusPending  = "pending"
+	FileStatusReady    = "ready"
+	FileStatusDeleting = "deleting"
+	FileStatusDeleted  = "deleted"
 
 	FixRequested = "requested"
 	FixAccepted  = "accepted"
@@ -305,6 +306,8 @@ type MediaOrderFile struct {
 	CreatedAt   time.Time
 	ReadyAt     *time.Time
 	DeletedAt   *time.Time
+	// DeliveredAt marks a result the customer may see; a result attached during a redo stays NULL until the next delivery.
+	DeliveredAt *time.Time
 }
 
 type MediaFixRequest struct {
@@ -345,4 +348,43 @@ func OrderCode(id string) string {
 		id = id[:8]
 	}
 	return strings.ToUpper(id)
+}
+
+const (
+	IntentPending   = "pending"
+	IntentConsumed  = "consumed"
+	IntentCompleted = "completed"
+	IntentRefunded  = "refunded"
+)
+
+// MediaFileProof is what verifying an upload established. FinalKey is the immutable server-side copy that gets stored; the
+// browser-writable upload key is never used again.
+type MediaFileProof struct {
+	Size     int64
+	ETag     string
+	FinalKey string
+}
+
+// MediaIntent is the durable record of one credit charge attempt for an order.
+type MediaIntent struct {
+	OrderID        string
+	Attempt        int
+	TenantID       string
+	IdempotencyKey string
+	RequestHash    string
+	Actor          string
+	Amount         int
+	ConsumeKey     string
+	State          string
+	UpdatedAt      time.Time
+}
+
+// MediaConsumeKey is the wallet key of one attempt: a refunded attempt is never reused, so a retry really charges again.
+func MediaConsumeKey(orderID string, attempt int) string {
+	return fmt.Sprintf("media-order:%s:%d", orderID, attempt)
+}
+
+// MediaRefundKey is the wallet refund key paired with a consume key.
+func MediaRefundKey(consumeKey string) string {
+	return "media-order-refund:" + strings.TrimPrefix(consumeKey, "media-order:")
 }

@@ -21,7 +21,7 @@ per unit). The team makes the result by hand (ChatGPT / Google Flow), uploads it
 | `MEDIA_ORDERS_S3_BUCKET` | customer-service | falls back to `S3_BUCKET` | Required when enabled. |
 | `MEDIA_ORDERS_S3_PREFIX` | customer-service | `media-orders` | Key prefix: `<prefix>/<tenant>/<order or uploads>/<file>.<ext>`. |
 | `MEDIA_ORDERS_RETENTION_DAYS` | customer-service | `30` | Files are deleted this many days after delivery, cancel or refund. |
-| `MEDIA_ORDERS_SWEEP_INTERVAL` | customer-service | `1h` | Sweeper period. |
+| `MEDIA_ORDERS_SWEEP_INTERVAL` | customer-service | `1h` | Sweeper period (also the pace of refund retries and intent reconciliation). |
 | `S3_REGION`, `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | customer-service | same names as stream-service | Same style as studio media. Leave the keys empty to use the instance role. |
 | `USAGE_SERVICE_URL`, `LIVE_CREDIT_INTERNAL_SECRET` | customer-service | existing | Required when enabled (the wallet). Startup fails loudly if enabled without them or without a bucket. |
 | `LIVENTO_PLATFORM_ADMIN_MEDIA_ORDERS_SUBJECTS` | customer-service and platform-admin-service | empty | Operator uuids of the team (read and write). Each must also be in `LIVENTO_PLATFORM_ADMIN_SUBJECTS`. Empty: nobody can use the team routes. |
@@ -32,7 +32,7 @@ to 10 MB, at most 10 photos per photo order and 5 per video order, quantity 1..5
 ## Rollout order
 
 1. Create the bucket and apply the CORS, lifecycle and IAM policies below.
-2. Deploy migrations 000106 and 000107 (additive; old binaries ignore them).
+2. Deploy migrations 000106, 000107 and 000108 (additive; old binaries ignore them).
 3. Deploy customer-service, then platform-admin-service, with the feature still off.
 4. Set the team grant on both services, set the bucket variables on customer-service, then `MEDIA_ORDERS_ENABLED=true`.
 5. Smoke: file a 1-photo order, claim it, upload a result, deliver, download, cancel another new order and check the credit returned.
@@ -49,11 +49,16 @@ CORS (browser PUT and GET; replace the origin):
   "AllowedHeaders": ["Content-Type"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3000}]
 ```
 
-Block all public access. Lifecycle (a safety net behind the sweeper; the sweeper is the primary retention):
+Block all public access. Lifecycle: the application sweeper owns retention (files are deleted `MEDIA_ORDERS_RETENTION_DAYS` = 30 days
+after delivery, cancel or refund, and a fix acceptance during that window cancels the deletion). Do NOT put an age-based expiry
+rule on the active prefix that is shorter than the sweeper's, because it would delete files of orders the sweeper still protects (an
+order under redo, or one delivered long ago that was refunded late). Use only a multipart cleanup and a long safety expiry, far
+beyond any legitimate retention, that exists to catch objects the application lost track of (a failed cleanup after a rolled back
+order, an upload whose row was removed):
 
 ```json
 {"Rules": [
-  {"ID": "media-orders-retention", "Status": "Enabled", "Filter": {"Prefix": "media-orders/"}, "Expiration": {"Days": 45},
+  {"ID": "media-orders-safety-net", "Status": "Enabled", "Filter": {"Prefix": "media-orders/"}, "Expiration": {"Days": 120},
    "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 2}}
 ]}
 ```
@@ -70,14 +75,25 @@ Minimal IAM policy of the customer-service role (no secrets in the policy; use t
 
 ## Behaviour worth knowing
 
-- Credit is charged before the order row exists and returned if the insert fails. The wallet key is `media-order:<order id>` (the
-  order id derives from tenant + `Idempotency-Key`), so a retry with the same key never charges twice. If a refund after a failed
-  insert also fails, the log has `media order charge could not be refunded` with the order id; the customer's retry completes the order.
-- Cancel (only while `new`) and team refund mark the order first (`refund_state = pending`) and return the credit second. A pending
-  refund is retried by the sweeper (`refund_state` becomes `done`). Look for `media order refund pending` in the log.
-- Uploads that are never attached to an order are deleted after 24 hours. A presigned PUT cannot cap the size, so the server checks
-  size and type with HEAD when the order is filed or the result is attached, and an invalid object is refused.
+- Money: a durable intent row (`media_order_intents`) is written before the wallet is called. Wallet key
+  `media-order:<order id>:<attempt>`; the order id derives from tenant + `Idempotency-Key`. The order, its files and the intent's
+  completion commit in one transaction. If the order cannot be saved the charge is refunded (key `media-order-refund:<id>:<attempt>`)
+  and the attempt is closed; a retry with the same key opens attempt+1 with a new wallet key and charges again. An ambiguous commit
+  error is not refunded before the order is looked up. An unfinished attempt (a crash between the wallet and the order) older than
+  10 minutes is reconciled by the sweeper: order exists -> completed, otherwise refund (idempotent) -> refunded. Log lines to watch:
+  `media order refund pending`, `media order intent refund pending`, `media order state unknown`.
+- Cancel (only while `new`) and team refund mark the order first (`refund_state = pending`) and return the credit second; the
+  sweeper retries pending refunds.
+- Uploads are sealed: the browser's presigned PUT (10 minutes, Content-Type and Content-Length signed) is replayable until it expires,
+  so at submit / attach the server checks the object (HEAD), copies it server side to a final key under `<tenant>/<order>/in|out/`,
+  checks the copy again and stores only the copy's key and ETag. The upload object is deleted after the commit; if that fails, the
+  safety expiry above removes it.
+- Redo: a result attached while the order is `redo_in_progress` is hidden from the customer (and not downloadable by them) until the
+  next delivery. A needs-info reply during a redo returns the order to `redo_in_progress`.
+- Sweeper: it claims each file atomically (`status = deleting`) with the reason re-checked in the same statement, deletes the object,
+  then records it. Unattached uploads (customer photos and team result uploads alike) older than 24 hours are removed; a failing
+  delete releases the claim and the batch continues; a claim stuck in `deleting` for 10 minutes is retried.
 - Emails (outbox, Vietnamese): received, needs_info, delivered, fix decided. They respect `EMAIL_OUTBOX_ENABLED` like every system email.
-- History (`media_order_events`) is append-only and keeps the operator uuid of every team action. The platform-admin access log
-  records each team request before it is forwarded.
+- History (`media_order_events`) is append-only (UPDATE, DELETE and TRUNCATE are refused) and keeps the operator uuid of every team
+  action. The platform-admin access log records each team request before it is forwarded.
 - RLS: customer routes set `app.current_tenant`; the team routes and the sweeper set `app.media_orders_scope = 'team'`.

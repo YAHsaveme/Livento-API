@@ -5,12 +5,17 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/cmd/customer-service/internal/usecase"
+	"github.com/livento/livento/pkg/config"
+	"github.com/livento/livento/pkg/middleware"
 )
 
 func TestMediaErrorsMapToDocumentedStatusAndCode(t *testing.T) {
@@ -73,5 +78,48 @@ func TestMediaQueryParsingRejectsUnknownAndOutOfRange(t *testing.T) {
 	}
 	if _, ok := mediaStatusFilter("new,bogus"); ok {
 		t.Error("unknown status")
+	}
+}
+
+// Through the real router (auth + workspace middleware), with the feature off: every route but /config is a 404 with the
+// documented code, config says disabled, and an unauthenticated caller still gets 401 first.
+func TestMediaRoutesThroughTheRouterAre404WhenTheFeatureIsOff(t *testing.T) {
+	const secret = "0123456789abcdef0123456789abcdef"
+	tenant := "11111111-1111-4111-8111-111111111111"
+	now := time.Now()
+	claims := middleware.Claims{RegisteredClaims: jwt.RegisteredClaims{Subject: "u", IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(time.Minute))},
+		TokenType: "access", UserID: "u", TenantIDs: []string{tenant}, TenantRoles: map[string]string{tenant: "owner"}}
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(nil, config.JWTConfig{Secret: secret}).WithMediaOrders(usecase.NewMediaOrders(nil, nil, nil, usecase.MediaOrdersConfig{Enabled: false}, nil))
+	router := chi.NewRouter()
+	h.RegisterRoutes(router)
+	base := "/api/v1/workspaces/" + tenant + "/media-orders"
+	call := func(method, path string, authed bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		if authed {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	for _, c := range []struct{ method, path string }{
+		{"POST", base + "/uploads"}, {"POST", base}, {"GET", base}, {"GET", base + "/" + tenant},
+		{"GET", base + "/" + tenant + "/files/" + tenant + "/download"}, {"POST", base + "/" + tenant + "/cancel"},
+		{"POST", base + "/" + tenant + "/reply"}, {"POST", base + "/" + tenant + "/fix-request"},
+	} {
+		rec := call(c.method, c.path, true)
+		if rec.Code != 404 || !strings.Contains(rec.Body.String(), "MEDIA_ORDERS_DISABLED") {
+			t.Errorf("%s %s: %d %s", c.method, c.path, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := call("GET", base+"/config", true); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Errorf("config: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call("GET", base, false); rec.Code != 401 {
+		t.Errorf("unauthenticated: %d", rec.Code)
 	}
 }

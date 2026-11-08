@@ -16,6 +16,9 @@ import (
 // ErrMediaDuplicate: an order with the same (tenant, idempotency key) already exists.
 var ErrMediaDuplicate = errors.New("media order already exists")
 
+// StaleDeletingClaim is how long a file may sit in 'deleting' before another sweep retries its S3 delete.
+const StaleDeletingClaim = 10 * time.Minute
+
 // MediaOrderNotifier queues the customer email of an order event inside the caller's transaction (same contract as the
 // settlement notifier: a failure rolls the change back). dedupe must be unique per event.
 type MediaOrderNotifier interface {
@@ -41,7 +44,7 @@ const mediaOrderCols = `id::text, tenant_id::text, created_by::text, order_type,
 	purge_after, files_purged_at, refund_state, refund_reason, version, created_at, updated_at`
 
 const mediaFileCols = `id::text, tenant_id::text, order_id::text, role, object_key, file_name, content_type, size_bytes,
-	status, uploaded_by, created_at, ready_at, deleted_at`
+	status, uploaded_by, created_at, ready_at, deleted_at, delivered_at`
 
 func scanMediaOrder(row pgx.Row) (*domain.MediaOrder, error) {
 	var o domain.MediaOrder
@@ -57,7 +60,7 @@ func scanMediaOrder(row pgx.Row) (*domain.MediaOrder, error) {
 func scanMediaFile(row pgx.Row) (*domain.MediaOrderFile, error) {
 	var f domain.MediaOrderFile
 	err := row.Scan(&f.ID, &f.TenantID, &f.OrderID, &f.Role, &f.ObjectKey, &f.FileName, &f.ContentType, &f.SizeBytes,
-		&f.Status, &f.UploadedBy, &f.CreatedAt, &f.ReadyAt, &f.DeletedAt)
+		&f.Status, &f.UploadedBy, &f.CreatedAt, &f.ReadyAt, &f.DeletedAt, &f.DeliveredAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -100,6 +103,12 @@ func (r *PostgresRepository) mediaMail(ctx context.Context, tx pgx.Tx, o *domain
 		payload[k] = v
 	}
 	return r.mediaNotifier.MediaOrderEvent(ctx, tx, o.TenantID, template, payload, fmt.Sprintf("%s:%d", o.ID, o.Version))
+}
+
+// bumpMediaOrder raises the version of an order whose status did not change (results attached, fix filed or rejected), so
+// clients and email dedupe keys can tell the states apart.
+func bumpMediaOrder(ctx context.Context, tx pgx.Tx, o *domain.MediaOrder) error {
+	return tx.QueryRow(ctx, `UPDATE media_orders SET version=version+1, updated_at=now() WHERE id=$1 RETURNING version, updated_at`, o.ID).Scan(&o.Version, &o.UpdatedAt)
 }
 
 // moveMediaOrder is the one state transition: it updates the order only if its status is one of from (and, for customer
@@ -174,11 +183,14 @@ func (r *PostgresRepository) PendingMediaFiles(ctx context.Context, tenant, orde
 	return out, err
 }
 
-// attachMediaFiles marks verified uploads ready (and binds customer inputs to the order); every id must match one row.
-func attachMediaFiles(ctx context.Context, tx pgx.Tx, o *domain.MediaOrder, role string, sizes map[string]int64) error {
-	for id, size := range sizes {
-		tag, err := tx.Exec(ctx, `UPDATE media_order_files SET order_id=$2, status='ready', ready_at=now(), size_bytes=$3
-			WHERE id=$1 AND tenant_id=$4 AND role=$5 AND status='pending' AND (order_id IS NULL OR order_id=$2)`, id, o.ID, size, o.TenantID, role)
+// attachMediaFiles marks verified uploads ready, binds customer inputs to the order and swaps in the immutable copy's key.
+// Every id must match exactly one still-pending row: a file the sweeper already claimed no longer matches.
+func attachMediaFiles(ctx context.Context, tx pgx.Tx, o *domain.MediaOrder, role string, proofs map[string]domain.MediaFileProof) error {
+	for id, p := range proofs {
+		tag, err := tx.Exec(ctx, `UPDATE media_order_files SET order_id=$2, status='ready', ready_at=now(), size_bytes=$3,
+			object_key=COALESCE(NULLIF($6,''), object_key), etag=NULLIF($7,'')
+			WHERE id=$1 AND tenant_id=$4 AND role=$5 AND status='pending' AND (order_id IS NULL OR order_id=$2)`,
+			id, o.ID, p.Size, o.TenantID, role, p.FinalKey, p.ETag)
 		if err != nil {
 			return err
 		}
@@ -189,14 +201,90 @@ func attachMediaFiles(ctx context.Context, tx pgx.Tx, o *domain.MediaOrder, role
 	return nil
 }
 
-func (r *PostgresRepository) InsertMediaOrder(ctx context.Context, o *domain.MediaOrder, sizes map[string]int64) error {
+// ---- credit intents ----
+
+// BeginMediaIntent records (or resumes) the charge attempt of an order before the wallet is called. A completed attempt
+// means the order exists (ErrMediaDuplicate); a refunded one is closed for good, so a retry opens attempt+1 with a new
+// wallet key; an open one is resumed (a twin request, or a retry after a crash). The same order id with different content
+// is an idempotency conflict.
+func (r *PostgresRepository) BeginMediaIntent(ctx context.Context, o *domain.MediaOrder, actor string) (attempt int, err error) {
+	err = r.mediaTx(ctx, o.TenantID, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 108))`, o.ID); err != nil {
+			return err
+		}
+		var state, hash string
+		err := tx.QueryRow(ctx, `SELECT attempt, state, request_hash FROM media_order_intents WHERE order_id=$1 ORDER BY attempt DESC LIMIT 1`, o.ID).Scan(&attempt, &state, &hash)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			attempt = 1
+		case err != nil:
+			return err
+		case hash != o.RequestHash:
+			return domain.ErrIdempotencyConflict
+		case state == domain.IntentCompleted:
+			return ErrMediaDuplicate
+		case state == domain.IntentRefunded:
+			attempt++
+		default:
+			return nil // open: resume
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO media_order_intents(order_id,attempt,tenant_id,idempotency_key,request_hash,actor,amount,consume_key)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, o.ID, attempt, o.TenantID, o.IdempotencyKey, o.RequestHash, actor, o.CreditAmount, domain.MediaConsumeKey(o.ID, attempt))
+		return err
+	})
+	return attempt, err
+}
+
+// SetMediaIntentState moves an OPEN intent (pending or consumed) forward; it reports false when it was already closed.
+func (r *PostgresRepository) SetMediaIntentState(ctx context.Context, tenant, orderID string, attempt int, state string) (bool, error) {
+	changed := false
+	err := r.mediaTx(ctx, tenant, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE media_order_intents SET state=$3, updated_at=now() WHERE order_id=$1 AND attempt=$2 AND state IN ('pending','consumed')`, orderID, attempt, state)
+		changed = err == nil && tag.RowsAffected() == 1
+		return err
+	})
+	return changed, err
+}
+
+// StaleMediaIntents lists open attempts nobody finished for olderThan (a crash between the wallet and the order).
+func (r *PostgresRepository) StaleMediaIntents(ctx context.Context, olderThan time.Duration, limit int) ([]domain.MediaIntent, error) {
+	var out []domain.MediaIntent
+	err := r.mediaTx(ctx, "", func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT order_id::text, attempt, tenant_id::text, idempotency_key, request_hash, actor, amount, consume_key, state, updated_at
+			FROM media_order_intents WHERE state IN ('pending','consumed') AND updated_at < now() - make_interval(secs=>$1) ORDER BY updated_at LIMIT $2`, olderThan.Seconds(), limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var i domain.MediaIntent
+			if err := rows.Scan(&i.OrderID, &i.Attempt, &i.TenantID, &i.IdempotencyKey, &i.RequestHash, &i.Actor, &i.Amount, &i.ConsumeKey, &i.State, &i.UpdatedAt); err != nil {
+				return err
+			}
+			out = append(out, i)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// InsertMediaOrder creates the order, attaches the verified files and completes the intent in ONE transaction. If the
+// intent is no longer open (the sweeper refunded it) nothing is written.
+func (r *PostgresRepository) InsertMediaOrder(ctx context.Context, o *domain.MediaOrder, attempt int, proofs map[string]domain.MediaFileProof) error {
 	err := r.mediaTx(ctx, o.TenantID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO media_orders(id,tenant_id,created_by,order_type,quantity,credit_amount,form,idempotency_key,request_hash,consume_key)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, o.ID, o.TenantID, o.CreatedBy, o.OrderType, o.Quantity, o.CreditAmount, []byte(o.Form), o.IdempotencyKey, o.RequestHash, o.ConsumeKey)
 		if err != nil {
 			return err
 		}
-		if err = attachMediaFiles(ctx, tx, o, domain.MediaRoleInput, sizes); err != nil {
+		tag, err := tx.Exec(ctx, `UPDATE media_order_intents SET state='completed', updated_at=now() WHERE order_id=$1 AND attempt=$2 AND state IN ('pending','consumed')`, o.ID, attempt)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return domain.ErrStateConflict
+		}
+		if err = attachMediaFiles(ctx, tx, o, domain.MediaRoleInput, proofs); err != nil {
 			return err
 		}
 		if err = r.mediaEvent(ctx, tx, o, "created", "customer", o.CreatedBy, map[string]any{"credit": o.CreditAmount}); err != nil {
@@ -242,14 +330,16 @@ func (r *PostgresRepository) ListMediaOrders(ctx context.Context, tenant string,
 	return out, err
 }
 
-// GetMediaOrder reads one order with its files, fix request and history. tenant == "" is the team scope.
+// GetMediaOrder reads one order with its files, fix request and history. tenant == "" is the team scope; a customer never
+// sees a result that was not delivered yet (replacement results attached during a redo stay hidden until the next delivery).
 func (r *PostgresRepository) GetMediaOrder(ctx context.Context, tenant, id string) (*domain.MediaOrder, error) {
 	var o *domain.MediaOrder
 	err := r.mediaTx(ctx, tenant, func(tx pgx.Tx) (err error) {
 		if o, err = scanMediaOrder(tx.QueryRow(ctx, `SELECT `+mediaOrderCols+` FROM media_orders WHERE id=$1 AND ($2='' OR tenant_id::text=$2)`, id, tenant)); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT `+mediaFileCols+` FROM media_order_files WHERE order_id=$1 AND status<>'pending' ORDER BY created_at,id`, id)
+		rows, err := tx.Query(ctx, `SELECT `+mediaFileCols+` FROM media_order_files WHERE order_id=$1 AND status<>'pending'
+			AND ($2='' OR role<>'result' OR delivered_at IS NOT NULL) ORDER BY created_at,id`, id, tenant)
 		if err != nil {
 			return err
 		}
@@ -287,11 +377,13 @@ func (r *PostgresRepository) GetMediaOrder(ctx context.Context, tenant, id strin
 	return o, err
 }
 
-// GetMediaFile returns one file of the order (any status except pending: an unverified upload is not downloadable).
+// GetMediaFile returns one file of the order (never a pending upload). For a customer (tenant set) a result is returned only
+// once it was delivered.
 func (r *PostgresRepository) GetMediaFile(ctx context.Context, tenant, orderID, fileID string) (*domain.MediaOrderFile, error) {
 	var f *domain.MediaOrderFile
 	err := r.mediaTx(ctx, tenant, func(tx pgx.Tx) (err error) {
-		f, err = scanMediaFile(tx.QueryRow(ctx, `SELECT `+mediaFileCols+` FROM media_order_files WHERE id=$1 AND order_id=$2 AND status<>'pending' AND ($3='' OR tenant_id::text=$3)`, fileID, orderID, tenant))
+		f, err = scanMediaFile(tx.QueryRow(ctx, `SELECT `+mediaFileCols+` FROM media_order_files WHERE id=$1 AND order_id=$2 AND status<>'pending'
+			AND ($3='' OR (tenant_id::text=$3 AND (role<>'result' OR delivered_at IS NOT NULL)))`, fileID, orderID, tenant))
 		return err
 	})
 	return f, err
@@ -306,10 +398,7 @@ func (r *PostgresRepository) BeginMediaRefund(ctx context.Context, tenant, id st
 			`, refund_state='pending', refund_reason=NULLIF($5,''), purge_after=now()+make_interval(days=>$6)`, reason, purgeDays); err != nil {
 			return err
 		}
-		if err = r.mediaEvent(ctx, tx, o, to, kind, actor, map[string]any{"reason": reason}); err != nil {
-			return err
-		}
-		return nil
+		return r.mediaEvent(ctx, tx, o, to, kind, actor, map[string]any{"reason": reason})
 	})
 	return o, err
 }
@@ -327,16 +416,26 @@ func (r *PostgresRepository) FinishMediaRefund(ctx context.Context, id string) e
 	})
 }
 
-func (r *PostgresRepository) ReplyMediaInfo(ctx context.Context, tenant, id, user, message string, sizes map[string]int64) (*domain.MediaOrder, error) {
+// ReplyMediaInfo answers a needs_info request. The order goes back to where it was asked from: redo_in_progress when an
+// accepted fix is being redone, otherwise in_progress.
+func (r *PostgresRepository) ReplyMediaInfo(ctx context.Context, tenant, id, user, message string, proofs map[string]domain.MediaFileProof) (*domain.MediaOrder, error) {
 	var o *domain.MediaOrder
 	err := r.mediaTx(ctx, tenant, func(tx pgx.Tx) (err error) {
-		if o, err = r.moveMediaOrder(ctx, tx, tenant, id, []string{domain.MediaStatusNeedsInfo}, domain.MediaStatusInProgress, ``); err != nil {
+		var redo bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_order_fix_requests WHERE order_id=$1 AND status='accepted')`, id).Scan(&redo); err != nil {
 			return err
 		}
-		if err = attachMediaFiles(ctx, tx, o, domain.MediaRoleInput, sizes); err != nil {
+		to := domain.MediaStatusInProgress
+		if redo {
+			to = domain.MediaStatusRedoInProgress
+		}
+		if o, err = r.moveMediaOrder(ctx, tx, tenant, id, []string{domain.MediaStatusNeedsInfo}, to, ``); err != nil {
 			return err
 		}
-		return r.mediaEvent(ctx, tx, o, "info_replied", "customer", user, map[string]any{"message": message, "files": len(sizes)})
+		if err = attachMediaFiles(ctx, tx, o, domain.MediaRoleInput, proofs); err != nil {
+			return err
+		}
+		return r.mediaEvent(ctx, tx, o, "info_replied", "customer", user, map[string]any{"message": message, "files": len(proofs)})
 	})
 	return o, err
 }
@@ -349,7 +448,7 @@ func (r *PostgresRepository) CountMediaInputs(ctx context.Context, tenant, id st
 }
 
 // CreateMediaFix files the single fix request. The unique order_id rejects a second one; the window is measured on the
-// database clock from the last delivery.
+// database clock from the last delivery. Marked files must be results that were delivered.
 func (r *PostgresRepository) CreateMediaFix(ctx context.Context, tenant, id, user, reason, note string, fileIDs []string, window time.Duration) (*domain.MediaOrder, error) {
 	var o *domain.MediaOrder
 	err := r.mediaTx(ctx, tenant, func(tx pgx.Tx) (err error) {
@@ -368,7 +467,7 @@ func (r *PostgresRepository) CreateMediaFix(ctx context.Context, tenant, id, use
 			return domain.ErrFixWindowClosed
 		}
 		var have int
-		if err = tx.QueryRow(ctx, `SELECT count(*) FROM media_order_files WHERE order_id=$1 AND role='result' AND status='ready' AND id::text=ANY($2)`, id, fileIDs).Scan(&have); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT count(*) FROM media_order_files WHERE order_id=$1 AND role='result' AND status='ready' AND delivered_at IS NOT NULL AND id::text=ANY($2)`, id, fileIDs).Scan(&have); err != nil {
 			return err
 		}
 		if have != len(fileIDs) {
@@ -381,6 +480,9 @@ func (r *PostgresRepository) CreateMediaFix(ctx context.Context, tenant, id, use
 		}
 		if tag.RowsAffected() == 0 {
 			return domain.ErrFixAlreadyRequested
+		}
+		if err = bumpMediaOrder(ctx, tx, o); err != nil {
+			return err
 		}
 		return r.mediaEvent(ctx, tx, o, "fix_requested", "customer", user, map[string]any{"reason": reason})
 	})
@@ -424,7 +526,7 @@ func (r *PostgresRepository) MediaNeedsInfo(ctx context.Context, id, operator, m
 	return o, err
 }
 
-func (r *PostgresRepository) AttachMediaResults(ctx context.Context, id, operator string, sizes map[string]int64) (*domain.MediaOrder, error) {
+func (r *PostgresRepository) AttachMediaResults(ctx context.Context, id, operator string, proofs map[string]domain.MediaFileProof) (*domain.MediaOrder, error) {
 	var o *domain.MediaOrder
 	err := r.mediaTx(ctx, "", func(tx pgx.Tx) (err error) {
 		o, err = scanMediaOrder(tx.QueryRow(ctx, `SELECT `+mediaOrderCols+` FROM media_orders WHERE id=$1 FOR UPDATE`, id))
@@ -434,10 +536,13 @@ func (r *PostgresRepository) AttachMediaResults(ctx context.Context, id, operato
 		if o.Status != domain.MediaStatusInProgress && o.Status != domain.MediaStatusRedoInProgress {
 			return domain.ErrStateConflict
 		}
-		if err = attachMediaFiles(ctx, tx, o, domain.MediaRoleResult, sizes); err != nil {
+		if err = attachMediaFiles(ctx, tx, o, domain.MediaRoleResult, proofs); err != nil {
 			return err
 		}
-		return r.mediaEvent(ctx, tx, o, "results_attached", "operator", operator, map[string]any{"files": len(sizes)})
+		if err = bumpMediaOrder(ctx, tx, o); err != nil {
+			return err
+		}
+		return r.mediaEvent(ctx, tx, o, "results_attached", "operator", operator, map[string]any{"files": len(proofs)})
 	})
 	return o, err
 }
@@ -455,6 +560,10 @@ func (r *PostgresRepository) DeliverMediaOrder(ctx context.Context, id, operator
 		}
 		if results == 0 {
 			return domain.ErrFileInvalid // rolls the move back: nothing to deliver yet
+		}
+		// Every attached result becomes visible to the customer at this moment, never earlier.
+		if _, err = tx.Exec(ctx, `UPDATE media_order_files SET delivered_at=now() WHERE order_id=$1 AND role='result' AND status='ready' AND delivered_at IS NULL`, id); err != nil {
+			return err
 		}
 		if err = r.mediaEvent(ctx, tx, o, "delivered", "operator", operator, map[string]any{"results": results}); err != nil {
 			return err
@@ -483,9 +592,12 @@ func (r *PostgresRepository) DecideMediaFix(ctx context.Context, id, operator st
 			return domain.ErrStateConflict
 		}
 		if accept {
+			// Clearing purge_after is what makes a fix acceptance win against the retention sweeper.
 			if o, err = r.moveMediaOrder(ctx, tx, "", id, []string{domain.MediaStatusDelivered}, domain.MediaStatusRedoInProgress, `, purge_after=NULL`); err != nil {
 				return err
 			}
+		} else if err = bumpMediaOrder(ctx, tx, o); err != nil {
+			return err
 		}
 		if err = r.mediaEvent(ctx, tx, o, "fix_"+status, "operator", operator, map[string]any{"reason": reason}); err != nil {
 			return err
@@ -517,14 +629,17 @@ func (r *PostgresRepository) PendingMediaRefunds(ctx context.Context, limit int)
 	return out, err
 }
 
-// MediaFilesToPurge lists live files of orders whose retention ended, plus unattached uploads older than orphanAfter.
-func (r *PostgresRepository) MediaFilesToPurge(ctx context.Context, orphanAfter time.Duration, limit int) ([]domain.MediaOrderFile, error) {
+// MediaPurgeCandidates lists files that look deletable: unattached uploads (pending, with or without an order) older than
+// orphanAfter, ready files of orders whose retention ended, and stale 'deleting' claims. It only proposes; ClaimMediaFile
+// decides, because the world may change between the two.
+func (r *PostgresRepository) MediaPurgeCandidates(ctx context.Context, orphanAfter time.Duration, limit int) ([]domain.MediaOrderFile, error) {
 	var out []domain.MediaOrderFile
 	err := r.mediaTx(ctx, "", func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT `+mediaFileCols+` FROM media_order_files f WHERE f.status<>'deleted' AND (
-			(f.order_id IS NULL AND f.created_at < now() - make_interval(secs=>$1))
-			OR EXISTS (SELECT 1 FROM media_orders o WHERE o.id=f.order_id AND o.purge_after <= now()))
-			ORDER BY f.created_at LIMIT $2`, orphanAfter.Seconds(), limit)
+		rows, err := tx.Query(ctx, `SELECT `+mediaFileCols+` FROM media_order_files f WHERE
+			(f.status='pending' AND f.created_at < now() - make_interval(secs=>$1))
+			OR (f.status='ready' AND EXISTS (SELECT 1 FROM media_orders o WHERE o.id=f.order_id AND o.purge_after <= now()))
+			OR (f.status='deleting' AND f.deleting_since < now() - make_interval(secs=>$3))
+			ORDER BY f.created_at, f.id LIMIT $2`, orphanAfter.Seconds(), limit, StaleDeletingClaim.Seconds())
 		if err != nil {
 			return err
 		}
@@ -541,10 +656,50 @@ func (r *PostgresRepository) MediaFilesToPurge(ctx context.Context, orphanAfter 
 	return out, err
 }
 
+// ClaimMediaFile atomically takes a file for deletion, re-checking the predicate it was proposed under in the same
+// statement: an upload attached to an order meanwhile (no longer pending) or an order whose retention was cleared by a fix
+// acceptance (purge_after NULL) is not claimed. Only the claimer may delete the object.
+func (r *PostgresRepository) ClaimMediaFile(ctx context.Context, f domain.MediaOrderFile, orphanAfter time.Duration) (bool, error) {
+	var query string
+	var args []any
+	switch f.Status {
+	case domain.FileStatusPending:
+		query = `UPDATE media_order_files SET status='deleting', deleting_since=now() WHERE id=$1 AND status='pending' AND created_at < now() - make_interval(secs=>$2)`
+		args = []any{f.ID, orphanAfter.Seconds()}
+	case domain.FileStatusReady:
+		query = `UPDATE media_order_files f SET status='deleting', deleting_since=now() WHERE f.id=$1 AND f.status='ready'
+			AND EXISTS (SELECT 1 FROM media_orders o WHERE o.id=f.order_id AND o.purge_after <= now())`
+		args = []any{f.ID}
+	case domain.FileStatusDeleting:
+		query = `UPDATE media_order_files SET deleting_since=now() WHERE id=$1 AND status='deleting' AND deleting_since < now() - make_interval(secs=>$2)`
+		args = []any{f.ID, StaleDeletingClaim.Seconds()}
+	default:
+		return false, nil
+	}
+	claimed := false
+	err := r.mediaTx(ctx, "", func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, query, args...)
+		claimed = err == nil && tag.RowsAffected() == 1
+		return err
+	})
+	return claimed, err
+}
+
+// ReleaseMediaFile undoes a claim whose S3 delete failed, so the file is looked at again on the next pass.
+func (r *PostgresRepository) ReleaseMediaFile(ctx context.Context, f domain.MediaOrderFile) error {
+	if f.Status == domain.FileStatusDeleting {
+		return nil // already a stale claim: it stays 'deleting' and is retried after StaleDeletingClaim
+	}
+	return r.mediaTx(ctx, "", func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE media_order_files SET status=$2, deleting_since=NULL WHERE id=$1 AND status='deleting'`, f.ID, f.Status)
+		return err
+	})
+}
+
 // MarkMediaFileDeleted records the S3 deletion and stamps the order once none of its files is left.
 func (r *PostgresRepository) MarkMediaFileDeleted(ctx context.Context, f domain.MediaOrderFile) error {
 	return r.mediaTx(ctx, "", func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE media_order_files SET status='deleted', deleted_at=now() WHERE id=$1 AND status<>'deleted'`, f.ID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE media_order_files SET status='deleted', deleted_at=now() WHERE id=$1 AND status='deleting'`, f.ID); err != nil {
 			return err
 		}
 		if f.OrderID == nil {

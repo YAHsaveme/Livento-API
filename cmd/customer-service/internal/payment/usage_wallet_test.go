@@ -39,6 +39,7 @@ func TestWalletCallsMapUsageServiceAnswers(t *testing.T) {
 	for wantErr, answer := range map[error][2]any{
 		domain.ErrCreditInsufficient:  {409, "CREDIT_WALLET_INSUFFICIENT"},
 		domain.ErrIdempotencyConflict: {409, "CREDIT_WALLET_KEY_CONFLICT"},
+		domain.ErrNotFound:            {404, "CREDIT_WALLET_CONSUMPTION_NOT_FOUND"},
 		domain.ErrCreditUnavailable:   {500, "CREDIT_WALLET_INTERNAL_ERROR"},
 	} {
 		status, code = answer[0].(int), answer[1].(string)

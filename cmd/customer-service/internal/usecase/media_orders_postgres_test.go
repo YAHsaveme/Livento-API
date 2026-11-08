@@ -64,6 +64,9 @@ func (w *mediaWallet) RefundWallet(_ context.Context, _, consumeKey string, amou
 		w.failRefunds--
 		return domain.ErrCreditUnavailable
 	}
+	if _, ok := w.consumed[consumeKey]; !ok {
+		return domain.ErrNotFound
+	}
 	if w.consumed[consumeKey] != amount {
 		return errors.New("refund exceeds consumption")
 	}
@@ -75,13 +78,29 @@ func (w *mediaWallet) RefundWallet(_ context.Context, _, consumeKey string, amou
 func (w *mediaWallet) Balance() int64 { w.mu.Lock(); defer w.mu.Unlock(); return w.balance }
 
 type mediaObjects struct {
-	mu      sync.Mutex
-	objects map[string]storage.ObjectInfo
-	deleted []string
+	mu         sync.Mutex
+	objects    map[string]storage.ObjectInfo
+	deleted    []string
+	failDelete map[string]bool
+	onCopy     func(src string, objects map[string]storage.ObjectInfo)
 }
 
-func (o *mediaObjects) GeneratePresignedUploadURL(_ context.Context, key, ct string, _ time.Duration) (string, error) {
-	return "https://s3.test/put/" + key + "?ct=" + ct, nil
+func (o *mediaObjects) GeneratePresignedUploadURLWithSize(_ context.Context, key, ct string, size int64, _ time.Duration) (string, error) {
+	return fmt.Sprintf("https://s3.test/put/%s?ct=%s&len=%d", key, ct, size), nil
+}
+
+func (o *mediaObjects) CopyObject(_ context.Context, src, dst string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.onCopy != nil {
+		o.onCopy(src, o.objects)
+	}
+	info, ok := o.objects[src]
+	if !ok {
+		return fmt.Errorf("copy: %w", storage.ErrObjectNotFound)
+	}
+	o.objects[dst] = info
+	return nil
 }
 func (o *mediaObjects) GeneratePresignedDownloadURL(_ context.Context, key string, _ time.Duration) (string, error) {
 	return "https://s3.test/get/" + key, nil
@@ -97,6 +116,9 @@ func (o *mediaObjects) HeadObject(_ context.Context, key string) (storage.Object
 func (o *mediaObjects) DeleteObject(_ context.Context, key string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.failDelete[key] {
+		return errors.New("s3 unavailable")
+	}
 	delete(o.objects, key)
 	o.deleted = append(o.deleted, key)
 	return nil
@@ -278,7 +300,7 @@ func TestMediaSubmitRejectsBadUploadsBeforeCharging(t *testing.T) {
 
 type mediaFailingInsert struct{ MediaOrderStore }
 
-func (mediaFailingInsert) InsertMediaOrder(context.Context, *domain.MediaOrder, map[string]int64) error {
+func (mediaFailingInsert) InsertMediaOrder(context.Context, *domain.MediaOrder, int, map[string]domain.MediaFileProof) error {
 	return errors.New("database unavailable")
 }
 

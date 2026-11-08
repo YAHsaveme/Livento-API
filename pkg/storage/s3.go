@@ -186,6 +186,34 @@ func (s *S3Client) DeleteObject(ctx context.Context, objectKey string) error {
 	return nil
 }
 
+// GeneratePresignedUploadURLWithSize is GeneratePresignedUploadURL with the declared Content-Length signed too, so a PUT of
+// another size is refused by S3 (whatever the SDK signs is asserted in the tests; the server still re-validates with HEAD).
+func (s *S3Client) GeneratePresignedUploadURLWithSize(ctx context.Context, objectKey, contentType string, size int64, lifetime time.Duration) (string, error) {
+	request, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket:        aws.String(s.bucket),
+		Key:           aws.String(objectKey),
+		ContentType:   aws.String(strings.TrimSpace(contentType)),
+		ContentLength: aws.Int64(size),
+	}, func(opts *s3.PresignOptions) { opts.Expires = lifetime })
+	if err != nil {
+		return "", fmt.Errorf("failed to generate presigned URL: %w", err)
+	}
+	return request.URL, nil
+}
+
+// CopyObject copies srcKey to dstKey inside the bucket (server side). The destination is a new, separate object, so later
+// writes to the source key (a presigned PUT is replayable until it expires) cannot change it.
+func (s *S3Client) CopyObject(ctx context.Context, srcKey, dstKey string) error {
+	if _, err := s.client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:     aws.String(s.bucket),
+		Key:        aws.String(dstKey),
+		CopySource: aws.String(s.bucket + "/" + srcKey),
+	}); err != nil {
+		return fmt.Errorf("copy object: %w", err)
+	}
+	return nil
+}
+
 // ErrObjectNotFound lets other implementations (and test doubles) of a store signal a missing object.
 var ErrObjectNotFound = errors.New("object not found")
 

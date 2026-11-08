@@ -161,6 +161,8 @@ func (c *UsageCreditClient) walletCall(ctx context.Context, path string, payload
 		return domain.ErrCreditInsufficient
 	case "CREDIT_WALLET_KEY_CONFLICT":
 		return domain.ErrIdempotencyConflict
+	case "CREDIT_WALLET_CONSUMPTION_NOT_FOUND":
+		return domain.ErrNotFound // a refund of a key that was never charged
 	}
 	return fmt.Errorf("%w: usage-service answered HTTP %d", domain.ErrCreditUnavailable, resp.StatusCode)
 }

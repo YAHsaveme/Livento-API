@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ type ownerStub struct {
 	method, path, query, gotBody, secret string
 	auth                                 string
 	calls                                int
+	onCall                               func()
 }
 
 func newOwnerStub(t *testing.T, status int, body string) *ownerStub {
@@ -23,6 +25,9 @@ func newOwnerStub(t *testing.T, status int, body string) *ownerStub {
 	s := &ownerStub{status: status, body: body}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.calls++
+		if s.onCall != nil {
+			s.onCall()
+		}
 		raw, _ := io.ReadAll(r.Body)
 		s.method, s.path, s.query, s.gotBody = r.Method, r.URL.Path, r.URL.RawQuery, string(raw)
 		s.secret, s.auth = r.Header.Get("X-Livento-Internal-Secret"), r.Header.Get("Authorization")
@@ -141,5 +146,32 @@ func TestMediaOrdersDocumentedOperationsAreServed(t *testing.T) {
 	}
 	if n != 10 {
 		t.Fatalf("expected 10 documented operations, got %d", n)
+	}
+}
+
+// The access-log row must already exist when the owner sees the request (fail closed: no row, no forward).
+func TestMediaOrdersAuditRowIsWrittenBeforeForwarding(t *testing.T) {
+	stub := newOwnerStub(t, 200, `{"success":true}`)
+	h, store, tok := mediaHandler(t, stub, true)
+	var auditedAtForward string
+	stub.onCall = func() {
+		if n := len(store.audits); n > 0 {
+			auditedAtForward = store.audits[n-1].Route + "/" + store.audits[n-1].Outcome
+		}
+	}
+	if w := liveCall(h, "POST", mediaOrdersPrefix+"/"+mediaOrderID+"/claim", tok, ""); w.Code != 200 {
+		t.Fatalf("%d", w.Code)
+	}
+	if auditedAtForward != "media-order-commands/allowed" {
+		t.Fatalf("the owner was called before the audit row existed: %q", auditedAtForward)
+	}
+}
+
+func TestMediaOrdersAuditFailureStopsTheForward(t *testing.T) {
+	stub := newOwnerStub(t, 200, `{"success":true}`)
+	h, store, tok := mediaHandler(t, stub, true)
+	store.auditErr = errors.New("audit database down")
+	if w := liveCall(h, "POST", mediaOrdersPrefix+"/"+mediaOrderID+"/refund", tok, `{"reason":"x"}`); w.Code != 503 || stub.calls != 0 {
+		t.Fatalf("no audit row, no forward: %d calls=%d", w.Code, stub.calls)
 	}
 }

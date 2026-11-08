@@ -92,3 +92,23 @@ func TestMissingEgressGrantIsNamedAndRateLimited(t *testing.T) {
 		t.Fatalf("grant message logged %d times in 3 ticks, want exactly 1:\n%s", n, out)
 	}
 }
+
+// A sweep that burns its whole budget must not make the next sweep start with an expired context.
+type slowFirstUsecase struct {
+	fakeUsecase
+	stopCtxErr error
+}
+
+func (f *slowFirstUsecase) RequestOverdueStops(ctx context.Context, _ int) ([]*domain.StreamSession, error) {
+	f.stopCtxErr = ctx.Err()
+	return nil, nil
+}
+
+func TestSlowSweepDoesNotStarveNextSweep(t *testing.T) {
+	uc := &slowFirstUsecase{}
+	runner := NewRunner(uc, streamconfig.StreamConfig{SchedulerEnabled: true, PollInterval: 100 * time.Millisecond, BatchSize: 5}, nil)
+	runner.tick(context.Background()) // prepare hangs for the full 100ms budget
+	if uc.stopCtxErr != nil {
+		t.Fatalf("second sweep started with an expired context: %v", uc.stopCtxErr)
+	}
+}

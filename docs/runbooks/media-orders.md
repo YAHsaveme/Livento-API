@@ -19,7 +19,7 @@ per unit). The team makes the result by hand (ChatGPT / Google Flow), uploads it
 |---|---|---|---|
 | `MEDIA_ORDERS_ENABLED` | customer-service | `false` | Switch. Off: routes answer 404 `MEDIA_ORDERS_DISABLED`, `GET .../config` answers `{enabled:false}`, no sweeper. |
 | `MEDIA_ORDERS_S3_BUCKET` | customer-service | falls back to `S3_BUCKET` | Required when enabled. |
-| `MEDIA_ORDERS_S3_PREFIX` | customer-service | `media-orders` | Key prefix: `<prefix>/<tenant>/<order or uploads>/<file>.<ext>`. |
+| `MEDIA_ORDERS_S3_PREFIX` | customer-service | `media-orders` | Key prefix: `<prefix>/pending/<tenant>/...` for uploads and `<prefix>/final/<tenant>/<order>/...` for accepted objects. |
 | `MEDIA_ORDERS_RETENTION_DAYS` | customer-service | `30` | Files are deleted this many days after delivery, cancel or refund. |
 | `MEDIA_ORDERS_SWEEP_INTERVAL` | customer-service | `1h` | Sweeper period (also the pace of refund retries and intent reconciliation). |
 | `S3_REGION`, `S3_ENDPOINT`, `S3_PUBLIC_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | customer-service | same names as stream-service | Same style as studio media. Leave the keys empty to use the instance role. |
@@ -49,17 +49,20 @@ CORS (browser PUT and GET; replace the origin):
   "AllowedHeaders": ["Content-Type"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3000}]
 ```
 
-Block all public access. Lifecycle: the application sweeper owns retention (files are deleted `MEDIA_ORDERS_RETENTION_DAYS` = 30 days
-after delivery, cancel or refund, and a fix acceptance during that window cancels the deletion). Do NOT put an age-based expiry
-rule on the active prefix that is shorter than the sweeper's, because it would delete files of orders the sweeper still protects (an
-order under redo, or one delivered long ago that was refunded late). Use only a multipart cleanup and a long safety expiry, far
-beyond any legitimate retention, that exists to catch objects the application lost track of (a failed cleanup after a rolled back
-order, an upload whose row was removed):
+Block all public access. Two prefixes, two different rules:
+
+- `media-orders/pending/` holds uploads the browser wrote with a presigned PUT and that no order accepted yet. They are short
+  lived by nature, so the bucket may expire this prefix by age (2 to 7 days). The application also deletes unattached uploads
+  after 24 hours.
+- `media-orders/final/` holds accepted objects (the server-side sealed copies). Put NO age-based expiry on it: retention there is
+  the application sweeper's job (`MEDIA_ORDERS_RETENTION_DAYS` = 30 days after delivery, cancel or refund, and a fix acceptance
+  inside that window cancels the deletion). An age rule would delete files of orders the sweeper still protects (an order under
+  redo, or one delivered long ago that was refunded late).
 
 ```json
 {"Rules": [
-  {"ID": "media-orders-safety-net", "Status": "Enabled", "Filter": {"Prefix": "media-orders/"}, "Expiration": {"Days": 120},
-   "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 2}}
+  {"ID": "media-orders-pending-uploads", "Status": "Enabled", "Filter": {"Prefix": "media-orders/pending/"}, "Expiration": {"Days": 7}},
+  {"ID": "abort-incomplete-multipart", "Status": "Enabled", "Filter": {"Prefix": ""}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 2}}
 ]}
 ```
 
@@ -85,14 +88,19 @@ Minimal IAM policy of the customer-service role (no secrets in the policy; use t
 - Cancel (only while `new`) and team refund mark the order first (`refund_state = pending`) and return the credit second; the
   sweeper retries pending refunds.
 - Uploads are sealed: the browser's presigned PUT (10 minutes, Content-Type and Content-Length signed) is replayable until it expires,
-  so at submit / attach the server checks the object (HEAD), copies it server side to a final key under `<tenant>/<order>/in|out/`,
-  checks the copy again and stores only the copy's key and ETag. The upload object is deleted after the commit; if that fails, the
-  safety expiry above removes it.
+  so at submit / attach the server checks the object (HEAD), copies it server side to a destination only that operation knows
+  (`final/<tenant>/<order>/in|out/<file>-<random>.<ext>`), checks the copy again and stores only the copy's key and ETag, by a
+  conditional update that exactly one operation wins. A losing or failed operation deletes only the copy it created (never one a
+  file row references). The upload object is deleted after the commit; if that fails, the `pending/` expiry above removes it.
+  Every delete is guarded: the key must sit under `<prefix>/pending|final/<tenant>/` and, for a file of an order, contain the order id.
 - Redo: a result attached while the order is `redo_in_progress` is hidden from the customer (and not downloadable by them) until the
   next delivery. A needs-info reply during a redo returns the order to `redo_in_progress`.
-- Sweeper: it claims each file atomically (`status = deleting`) with the reason re-checked in the same statement, deletes the object,
-  then records it. Unattached uploads (customer photos and team result uploads alike) older than 24 hours are removed; a failing
-  delete releases the claim and the batch continues; a claim stuck in `deleting` for 10 minutes is retried.
+- Sweeper: for each file, one transaction takes the order's row lock (the lock a fix acceptance takes), re-checks why the file was
+  proposed, deletes the object and records it; a failing delete rolls the transaction back and the batch continues. Unattached
+  uploads (customer photos and team result uploads alike) older than 24 hours are removed.
+- Locks: one advisory lock per order (hash of tenant + idempotency key) is taken by the order insert, by the compensation of a
+  failed submit and by the sweeper's intent reconciliation. A refund therefore re-reads the attempt and looks the order up again
+  under the lock, a closed attempt can no longer consume or commit, and a slow worker simply opens attempt+1.
 - Emails (outbox, Vietnamese): received, needs_info, delivered, fix decided. They respect `EMAIL_OUTBOX_ENABLED` like every system email.
 - History (`media_order_events`) is append-only (UPDATE, DELETE and TRUNCATE are refused) and keeps the operator uuid of every team
   action. The platform-admin access log records each team request before it is forwarded.

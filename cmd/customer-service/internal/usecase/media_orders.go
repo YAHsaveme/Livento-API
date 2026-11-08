@@ -28,6 +28,9 @@ type MediaOrderStore interface {
 	PendingMediaFiles(ctx context.Context, tenant, orderID, role string, ids []string) ([]domain.MediaOrderFile, error)
 	BeginMediaIntent(ctx context.Context, o *domain.MediaOrder, actor string) (int, error)
 	SetMediaIntentState(ctx context.Context, tenant, orderID string, attempt int, state string) (bool, error)
+	MediaIntentOpen(ctx context.Context, tenant, orderID string, attempt int) (bool, error)
+	SettleMediaIntent(ctx context.Context, i domain.MediaIntent, refund func(context.Context) error) (string, error)
+	ReferencedMediaKeys(ctx context.Context, keys []string) (map[string]bool, error)
 	StaleMediaIntents(ctx context.Context, olderThan time.Duration, limit int) ([]domain.MediaIntent, error)
 	InsertMediaOrder(ctx context.Context, o *domain.MediaOrder, attempt int, proofs map[string]domain.MediaFileProof) error
 	ListMediaOrders(ctx context.Context, tenant string, f domain.MediaOrderFilter) ([]domain.MediaOrder, error)
@@ -45,9 +48,7 @@ type MediaOrderStore interface {
 	DecideMediaFix(ctx context.Context, id, operator string, accept bool, reason string) (*domain.MediaOrder, error)
 	PendingMediaRefunds(ctx context.Context, limit int) ([]domain.MediaOrder, error)
 	MediaPurgeCandidates(ctx context.Context, orphanAfter time.Duration, limit int) ([]domain.MediaOrderFile, error)
-	ClaimMediaFile(ctx context.Context, f domain.MediaOrderFile, orphanAfter time.Duration) (bool, error)
-	ReleaseMediaFile(ctx context.Context, f domain.MediaOrderFile) error
-	MarkMediaFileDeleted(ctx context.Context, f domain.MediaOrderFile) error
+	PurgeMediaFile(ctx context.Context, f domain.MediaOrderFile, orphanAfter time.Duration, del func(context.Context) error) (bool, error)
 }
 
 // MediaObjects is the object storage (pkg/storage S3Client satisfies it).
@@ -161,7 +162,7 @@ func (m *MediaOrders) presign(ctx context.Context, tenant string, orderID *strin
 	if orderID != nil {
 		scope = *orderID + "/upload"
 	}
-	key := fmt.Sprintf("%s/%s/%s/%s.%s", m.cfg.Prefix, tenant, scope, id, ext)
+	key := m.pendingKey(tenant, scope, id, ext)
 	f := domain.MediaOrderFile{ID: id, TenantID: tenant, OrderID: orderID, Role: role, ObjectKey: key, FileName: cleanFileName(name, ext), ContentType: contentType, SizeBytes: size, UploadedBy: uploader}
 	if err := m.store.CreateMediaUploadFile(ctx, f); err != nil {
 		return nil, err
@@ -178,13 +179,49 @@ func (m *MediaOrders) PresignInput(ctx context.Context, tenant, user, name, cont
 	return m.presign(ctx, tenant, nil, domain.MediaRoleInput, "customer:"+user, name, contentType, size, domain.InputContentTypes, domain.MaxInputBytes)
 }
 
+// Keys. Pending uploads (browser-writable until the presigned URL expires) live under <prefix>/pending/, so a bucket lifecycle
+// rule can expire that prefix by age; accepted objects live under <prefix>/final/, which must never have an age expiry
+// (retention there is the application sweeper's job). Each seal writes to a destination of its own (random suffix), so two
+// concurrent seals of one upload never overwrite each other and a failed seal deletes only what it created.
+func (m *MediaOrders) pendingKey(tenant, scope, id, ext string) string {
+	return fmt.Sprintf("%s/pending/%s/%s/%s.%s", m.cfg.Prefix, tenant, scope, id, ext)
+}
+
+func (m *MediaOrders) finalKey(tenant, orderID, dir, fileID, ext string) string {
+	return fmt.Sprintf("%s/final/%s/%s/%s/%s-%s%s", m.cfg.Prefix, tenant, orderID, dir, fileID, uuid.NewString(), ext)
+}
+
+// ownsKey is the guard in front of every delete: the key must sit under this feature's prefix and the tenant's own path.
+func (m *MediaOrders) ownsKey(tenant, key string) bool {
+	if tenant == "" || strings.Contains(key, "..") {
+		return false
+	}
+	return strings.HasPrefix(key, m.cfg.Prefix+"/pending/"+tenant+"/") || strings.HasPrefix(key, m.cfg.Prefix+"/final/"+tenant+"/")
+}
+
+// ownsFileKey also requires, for a file that belongs to an order and lives under final/, that the order is in the path.
+func (m *MediaOrders) ownsFileKey(f domain.MediaOrderFile) bool {
+	if !m.ownsKey(f.TenantID, f.ObjectKey) {
+		return false
+	}
+	if f.OrderID != nil && strings.HasPrefix(f.ObjectKey, m.cfg.Prefix+"/final/") {
+		return strings.Contains(f.ObjectKey, "/"+*f.OrderID+"/")
+	}
+	return true
+}
+
 // seal turns each upload into an immutable object. The browser still holds a presigned PUT for the upload key until it
 // expires and could overwrite the object after it was checked, so every file is validated (HEAD), copied server side to a
-// final key nobody can write to, and validated again on the copy. Only the copy's key is stored. It returns the proofs to
-// attach and the original upload keys (deleted once the order is committed).
+// destination key only this operation knows, and validated again on the copy. Only the copy's key and ETag are stored, and
+// only by the operation whose conditional UPDATE wins. It returns the proofs to attach and the original upload keys (deleted
+// once the order is committed).
 func (m *MediaOrders) seal(ctx context.Context, tenant, orderID, dir string, files []domain.MediaOrderFile, types map[string]string, max int64) (map[string]domain.MediaFileProof, []string, error) {
 	proofs := make(map[string]domain.MediaFileProof, len(files))
 	sources := make([]string, 0, len(files))
+	fail := func(err error) (map[string]domain.MediaFileProof, []string, error) {
+		m.cleanupFinals(tenant, proofs) // only what THIS operation created
+		return nil, nil, err
+	}
 	check := func(key, contentType string) (storage.ObjectInfo, error) {
 		info, err := m.objects.HeadObject(ctx, key)
 		switch {
@@ -199,18 +236,22 @@ func (m *MediaOrders) seal(ctx context.Context, tenant, orderID, dir string, fil
 	}
 	for _, f := range files {
 		if _, ok := types[f.ContentType]; !ok {
-			return nil, nil, domain.ErrFileInvalid
+			return fail(domain.ErrFileInvalid)
+		}
+		if !m.ownsFileKey(f) {
+			return fail(domain.ErrFileInvalid)
 		}
 		if _, err := check(f.ObjectKey, f.ContentType); err != nil {
-			return nil, nil, err
+			return fail(err)
 		}
-		final := fmt.Sprintf("%s/%s/%s/%s/%s%s", m.cfg.Prefix, tenant, orderID, dir, f.ID, path.Ext(f.ObjectKey))
+		final := m.finalKey(tenant, orderID, dir, f.ID, path.Ext(f.ObjectKey))
 		if err := m.objects.CopyObject(ctx, f.ObjectKey, final); err != nil {
-			return nil, nil, fmt.Errorf("%w: %v", domain.ErrStorageUnavailable, err)
+			return fail(fmt.Errorf("%w: %v", domain.ErrStorageUnavailable, err))
 		}
+		proofs[f.ID] = domain.MediaFileProof{FinalKey: final}
 		info, err := check(final, f.ContentType)
 		if err != nil {
-			return nil, nil, err
+			return fail(err)
 		}
 		proofs[f.ID] = domain.MediaFileProof{Size: info.Size, ETag: info.ETag, FinalKey: final}
 		sources = append(sources, f.ObjectKey)
@@ -218,12 +259,44 @@ func (m *MediaOrders) seal(ctx context.Context, tenant, orderID, dir string, fil
 	return proofs, sources, nil
 }
 
-func (m *MediaOrders) deleteQuietly(keys []string) {
+// cleanupFinals deletes the copies one operation created, except any that a file row references (an ambiguous commit may
+// have attached them). Keys are unique per operation, so this never touches another operation's object.
+func (m *MediaOrders) cleanupFinals(tenant string, proofs map[string]domain.MediaFileProof) {
+	keys := make([]string, 0, len(proofs))
+	for _, p := range proofs {
+		if p.FinalKey != "" {
+			keys = append(keys, p.FinalKey)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	referenced, err := m.store.ReferencedMediaKeys(ctx, keys)
+	if err != nil {
+		m.log.Warn("media order cleanup skipped: cannot tell which copies are in use", "error", err)
+		return
+	}
+	var free []string
+	for _, k := range keys {
+		if !referenced[k] {
+			free = append(free, k)
+		}
+	}
+	m.deleteQuietly(tenant, free)
+}
+
+func (m *MediaOrders) deleteQuietly(tenant string, keys []string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for _, k := range keys {
+		if !m.ownsKey(tenant, k) {
+			m.log.Error("media order delete refused: key outside this feature's prefix and tenant", "key", k)
+			continue
+		}
 		if err := m.objects.DeleteObject(ctx, k); err != nil {
-			m.log.Warn("media order object cleanup failed; the bucket's safety expiry will remove it", "key", k, "error", err)
+			m.log.Warn("media order object cleanup failed", "key", k, "error", err)
 		}
 	}
 }
@@ -317,59 +390,97 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 	if err != nil {
 		return nil, false, err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			m.cleanupFinals(tenant, proofs) // never deletes a copy a file row references
+		}
+	}()
 	actor := "customer:" + user
-	attempt, err := m.store.BeginMediaIntent(ctx, o, actor)
-	if errors.Is(err, repository.ErrMediaDuplicate) {
-		return m.replayByKey(ctx, tenant, key, hash)
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	o.ConsumeKey = domain.MediaConsumeKey(o.ID, attempt)
 	reason := fmt.Sprintf("media order %s x%d", o.OrderType, o.Quantity)
-	if err = m.wallet.ConsumeWallet(ctx, tenant, int64(o.CreditAmount), o.ConsumeKey, actor, reason); err != nil {
-		if errors.Is(err, domain.ErrCreditInsufficient) || errors.Is(err, domain.ErrIdempotencyConflict) {
-			// A definitive refusal: nothing was charged, so the attempt is closed. (An unreachable wallet is ambiguous and
-			// leaves the intent open for the sweeper, which refunds idempotently if the charge did land.)
-			m.closeIntent(tenant, o.ID, attempt, domain.IntentRefunded)
+	// A closed attempt (the sweeper refunded it while this request was slow) is never reused: the loop opens attempt+1.
+	for try := 0; try < 3; try++ {
+		attempt, err := m.store.BeginMediaIntent(ctx, o, actor)
+		if errors.Is(err, repository.ErrMediaDuplicate) {
+			return m.replayByKey(ctx, tenant, key, hash)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		o.ConsumeKey = domain.MediaConsumeKey(o.ID, attempt)
+		if open, err := m.store.MediaIntentOpen(ctx, tenant, o.ID, attempt); err != nil {
+			return nil, false, err
+		} else if !open {
+			continue // fence before touching the wallet
+		}
+		if err = m.wallet.ConsumeWallet(ctx, tenant, int64(o.CreditAmount), o.ConsumeKey, actor, reason); err != nil {
+			if errors.Is(err, domain.ErrCreditInsufficient) || errors.Is(err, domain.ErrIdempotencyConflict) {
+				// A definitive refusal: nothing was charged, so the attempt is closed. (An unreachable wallet is ambiguous and
+				// leaves the intent open for the sweeper, which refunds idempotently if the charge did land.)
+				m.closeIntent(tenant, o.ID, attempt, domain.IntentRefunded)
+			}
+			return nil, false, err
+		}
+		if marked, err := m.store.SetMediaIntentState(ctx, tenant, o.ID, attempt, domain.IntentConsumed); err != nil {
+			m.log.Warn("media order intent could not be marked consumed", "order_id", o.ID, "error", err)
+		} else if !marked {
+			// The attempt was closed while the wallet call ran: this charge must go back, then a new attempt is opened.
+			m.refundOwn(o)
+			continue
+		}
+		err = m.store.InsertMediaOrder(ctx, o, attempt, proofs)
+		if err == nil {
+			committed = true
+			m.deleteQuietly(tenant, sources)
+			saved, gerr := m.store.FindMediaOrderByKey(ctx, tenant, key)
+			return saved, false, gerr
+		}
+		if errors.Is(err, repository.ErrMediaDuplicate) {
+			return m.replayByKey(ctx, tenant, key, hash) // a twin request won and owns the charge
+		}
+		if errors.Is(err, domain.ErrStateConflict) {
+			m.refundOwn(o) // the attempt was closed under us: return our charge and open a new attempt
+			continue
+		}
+		// The insert failed. Settle the attempt under the order lock: it is refunded only if no order exists by then (an
+		// ambiguous commit error is looked up, never assumed), and a late insert of this attempt can no longer commit.
+		intent := domain.MediaIntent{OrderID: o.ID, Attempt: attempt, TenantID: tenant, ConsumeKey: o.ConsumeKey, Amount: o.CreditAmount}
+		outcome, serr := m.settle(ctx, intent, "order could not be saved")
+		switch {
+		case serr != nil:
+			m.log.Error("media order charge could not be settled; the sweeper retries", "order_id", o.ID, "tenant_id", tenant, "error", serr)
+		case outcome != repository.SettledRefunded:
+			// Completed or already closed: if the order is there (an ambiguous commit error), it is the answer.
+			if existing, replayed, rerr := m.replayByKey(ctx, tenant, key, hash); rerr == nil {
+				return existing, replayed, nil
+			}
 		}
 		return nil, false, err
 	}
-	if _, err = m.store.SetMediaIntentState(ctx, tenant, o.ID, attempt, domain.IntentConsumed); err != nil {
-		m.log.Warn("media order intent could not be marked consumed", "order_id", o.ID, "error", err)
-	}
-	err = m.store.InsertMediaOrder(ctx, o, attempt, proofs)
-	if err == nil {
-		m.deleteQuietly(sources)
-		saved, gerr := m.store.FindMediaOrderByKey(ctx, tenant, key)
-		return saved, false, gerr
-	}
-	if errors.Is(err, repository.ErrMediaDuplicate) {
-		return m.replayByKey(ctx, tenant, key, hash) // a twin request won and owns the charge
-	}
-	// The insert failed. Before refunding, find out whether the order is there after all (an ambiguous commit error).
-	existing, gerr := m.store.FindMediaOrderByKey(ctx, tenant, key)
-	switch {
-	case gerr == nil:
-		m.closeIntent(tenant, o.ID, attempt, domain.IntentCompleted)
-		return replay(existing, hash)
-	case !errors.Is(gerr, domain.ErrNotFound):
-		m.log.Error("media order state unknown; the sweeper reconciles the charge", "order_id", o.ID, "error", gerr)
-		return nil, false, err
-	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	return nil, false, domain.ErrStateConflict
+}
+
+// settle compensates one attempt through the repository's locked settlement (see SettleMediaIntent).
+func (m *MediaOrders) settle(ctx context.Context, i domain.MediaIntent, why string) (string, error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
-	if rerr := m.wallet.RefundWallet(rctx, tenant, o.ConsumeKey, int64(o.CreditAmount), domain.MediaRefundKey(o.ConsumeKey), "system:media-orders", "order could not be saved"); rerr != nil {
-		m.log.Error("media order charge could not be refunded; the sweeper retries", "order_id", o.ID, "tenant_id", tenant, "error", rerr)
-	} else {
-		m.closeIntent(tenant, o.ID, attempt, domain.IntentRefunded)
-		finals := make([]string, 0, len(proofs))
-		for _, p := range proofs {
-			finals = append(finals, p.FinalKey)
+	return m.store.SettleMediaIntent(rctx, i, func(c context.Context) error {
+		err := m.wallet.RefundWallet(c, i.TenantID, i.ConsumeKey, int64(i.Amount), domain.MediaRefundKey(i.ConsumeKey), "system:media-orders", why)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil // never charged: nothing to return
 		}
-		m.deleteQuietly(finals)
+		return err
+	})
+}
+
+// refundOwn returns the charge of an attempt this worker made after the attempt had been closed (idempotent by key).
+func (m *MediaOrders) refundOwn(o *domain.MediaOrder) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := m.wallet.RefundWallet(ctx, o.TenantID, o.ConsumeKey, int64(o.CreditAmount), domain.MediaRefundKey(o.ConsumeKey), "system:media-orders", "attempt closed"); err != nil &&
+		!errors.Is(err, domain.ErrNotFound) {
+		m.log.Error("media order late charge could not be returned", "order_id", o.ID, "error", err)
 	}
-	return nil, false, err
 }
 
 func (m *MediaOrders) closeIntent(tenant, orderID string, attempt int, state string) {
@@ -496,7 +607,9 @@ func (m *MediaOrders) Reply(ctx context.Context, tenant, user, id, message strin
 	}
 	o, err = m.store.ReplyMediaInfo(ctx, tenant, id, user, message, proofs)
 	if err == nil {
-		m.deleteQuietly(sources)
+		m.deleteQuietly(tenant, sources)
+	} else {
+		m.cleanupFinals(tenant, proofs)
 	}
 	return o, err
 }
@@ -578,9 +691,12 @@ func (m *MediaOrders) AttachResults(ctx context.Context, id, op string, fileIDs 
 	if err != nil {
 		return nil, err
 	}
+	tenant := o.TenantID
 	o, err = m.store.AttachMediaResults(ctx, id, op, proofs)
 	if err == nil {
-		m.deleteQuietly(sources)
+		m.deleteQuietly(tenant, sources)
+	} else {
+		m.cleanupFinals(tenant, proofs)
 	}
 	return o, err
 }
@@ -661,48 +777,31 @@ func (m *MediaOrders) Sweep(ctx context.Context) (refunds, files int, err error)
 	return refunds, files, nil
 }
 
-// reconcileIntent settles an attempt that nobody finished: if its order exists the attempt completed, otherwise the charge
-// (if it landed at all) is refunded and the attempt closed. It reports whether a refund was settled.
+// reconcileIntent settles an attempt that nobody finished, under the same order lock a submit takes: order exists -> the
+// attempt completed, otherwise the charge (if it landed at all) is refunded and the attempt closed. It reports whether a
+// refund was settled.
 func (m *MediaOrders) reconcileIntent(ctx context.Context, i domain.MediaIntent) bool {
-	o, err := m.store.GetMediaOrder(ctx, "", i.OrderID)
-	if err == nil && o.ConsumeKey == i.ConsumeKey {
-		_, _ = m.store.SetMediaIntentState(ctx, i.TenantID, i.OrderID, i.Attempt, domain.IntentCompleted)
+	outcome, err := m.settle(ctx, i, "unfinished media order")
+	if err != nil {
+		m.log.Error("media order intent refund pending", "order_id", i.OrderID, "error", err)
 		return false
 	}
-	if err != nil && !errors.Is(err, domain.ErrNotFound) {
-		m.log.Error("media order intent could not be checked", "order_id", i.OrderID, "error", err)
-		return false
-	}
-	rerr := m.wallet.RefundWallet(ctx, i.TenantID, i.ConsumeKey, int64(i.Amount), domain.MediaRefundKey(i.ConsumeKey), "system:media-orders", "unfinished media order")
-	// "No such consumption" means the wallet was never charged: nothing to return, the attempt is simply closed.
-	if rerr != nil && !errors.Is(rerr, domain.ErrNotFound) {
-		m.log.Error("media order intent refund pending", "order_id", i.OrderID, "error", rerr)
-		return false
-	}
-	m.closeIntent(i.TenantID, i.OrderID, i.Attempt, domain.IntentRefunded)
-	return rerr == nil
+	return outcome == repository.SettledRefunded
 }
 
-// purgeFile claims one file atomically, deletes its object and records it. The claim re-checks the reason the file was
-// proposed for, so an upload attached to an order meanwhile, or an order whose retention a fix acceptance cleared, is left alone.
+// purgeFile deletes one file inside the repository's transaction (order row lock, predicate re-checked, S3 delete, record),
+// so an upload attached meanwhile, or an order whose retention a fix acceptance cleared, is left alone, and a failed delete
+// leaves the file untouched for the next pass. The guard refuses any key outside the feature's prefix and the row's tenant.
 func (m *MediaOrders) purgeFile(ctx context.Context, f domain.MediaOrderFile) bool {
-	claimed, err := m.store.ClaimMediaFile(ctx, f, m.cfg.OrphanAfter)
-	if err != nil || !claimed {
-		if err != nil {
-			m.log.Error("media file claim failed", "file_id", f.ID, "error", err)
-		}
+	if !m.ownsFileKey(f) {
+		m.log.Error("media file purge refused: key outside this feature's prefix and tenant", "file_id", f.ID)
 		return false
 	}
-	if err := m.objects.DeleteObject(ctx, f.ObjectKey); err != nil {
-		m.log.Error("media file delete failed; released for the next pass", "file_id", f.ID, "error", err)
-		if rerr := m.store.ReleaseMediaFile(ctx, f); rerr != nil {
-			m.log.Error("media file claim could not be released", "file_id", f.ID, "error", rerr)
-		}
-		return false
+	purged, err := m.store.PurgeMediaFile(ctx, f, m.cfg.OrphanAfter, func(c context.Context) error {
+		return m.objects.DeleteObject(c, f.ObjectKey)
+	})
+	if err != nil {
+		m.log.Error("media file purge failed; left for the next pass", "file_id", f.ID, "error", err)
 	}
-	if err := m.store.MarkMediaFileDeleted(ctx, f); err != nil {
-		m.log.Error("media file deletion could not be recorded", "file_id", f.ID, "error", err)
-		return false
-	}
-	return true
+	return purged
 }

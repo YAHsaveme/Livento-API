@@ -83,6 +83,7 @@ type mediaObjects struct {
 	deleted    []string
 	failDelete map[string]bool
 	onCopy     func(src string, objects map[string]storage.ObjectInfo)
+	afterCopy  func(src, dst string)
 }
 
 func (o *mediaObjects) GeneratePresignedUploadURLWithSize(_ context.Context, key, ct string, size int64, _ time.Duration) (string, error) {
@@ -91,15 +92,19 @@ func (o *mediaObjects) GeneratePresignedUploadURLWithSize(_ context.Context, key
 
 func (o *mediaObjects) CopyObject(_ context.Context, src, dst string) error {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if o.onCopy != nil {
 		o.onCopy(src, o.objects)
 	}
 	info, ok := o.objects[src]
 	if !ok {
+		o.mu.Unlock()
 		return fmt.Errorf("copy: %w", storage.ErrObjectNotFound)
 	}
 	o.objects[dst] = info
+	o.mu.Unlock()
+	if o.afterCopy != nil { // runs without the lock: a test can park a worker here
+		o.afterCopy(src, dst)
+	}
 	return nil
 }
 func (o *mediaObjects) GeneratePresignedDownloadURL(_ context.Context, key string, _ time.Duration) (string, error) {

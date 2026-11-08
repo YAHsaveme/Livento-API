@@ -29,10 +29,12 @@ ALTER TABLE media_order_files ADD COLUMN IF NOT EXISTS deleting_since TIMESTAMPT
 ALTER TABLE media_order_files DROP CONSTRAINT IF EXISTS media_order_files_status_check;
 ALTER TABLE media_order_files ADD CONSTRAINT media_order_files_status_check
     CHECK (status IN ('pending', 'ready', 'deleting', 'deleted'));
--- Results that were already delivered before this migration keep working: they count as delivered.
-UPDATE media_order_files f SET delivered_at = COALESCE(o.delivered_at, f.ready_at, f.created_at)
+-- Results delivered before this migration keep working: a result counts as delivered only when it was demonstrably attached
+-- at or before the order's recorded delivery (ready_at <= delivered_at). A replacement attached AFTER that delivery (a redo
+-- in progress) stays hidden until the next delivery, and a rerun never touches a file that already has a marker.
+UPDATE media_order_files f SET delivered_at = o.delivered_at
   FROM media_orders o WHERE o.id = f.order_id AND f.role = 'result' AND f.status IN ('ready', 'deleted')
-   AND f.delivered_at IS NULL AND o.delivered_at IS NOT NULL;
+   AND f.delivered_at IS NULL AND o.delivered_at IS NOT NULL AND f.ready_at IS NOT NULL AND f.ready_at <= o.delivered_at;
 DROP INDEX IF EXISTS idx_media_order_files_orphans;
 CREATE INDEX idx_media_order_files_orphans ON media_order_files (created_at) WHERE status = 'pending';
 

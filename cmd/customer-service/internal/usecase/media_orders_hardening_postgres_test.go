@@ -302,45 +302,62 @@ func (e *mediaEnv) agedPending(contentType string) domain.MediaOrderFile {
 	return files[0]
 }
 
-// The sweeper claims an old upload just before the submit attaches it: the attach must fail, the charge be refunded.
-type claimBeforeIntent struct {
+// The sweeper purges an old upload just before the submit attaches it: the attach must fail, the charge be refunded.
+type purgeBeforeIntent struct {
 	MediaOrderStore
-	claim func()
+	purge func()
 }
 
-func (c claimBeforeIntent) BeginMediaIntent(ctx context.Context, o *domain.MediaOrder, actor string) (int, error) {
-	c.claim()
+func (c purgeBeforeIntent) BeginMediaIntent(ctx context.Context, o *domain.MediaOrder, actor string) (int, error) {
+	c.purge()
 	return c.MediaOrderStore.BeginMediaIntent(ctx, o, actor)
 }
 
+func noDelete(context.Context) error { return nil }
+
 func TestMediaSubmitVersusSweeperRaceIsDeterministic(t *testing.T) {
 	ctx := context.Background()
-	// A: the sweeper claims first -> the later attach fails and nothing stays charged.
+	// A: the sweeper purges first -> the later attach fails and nothing stays charged.
 	e := newMediaEnv(t, 100)
 	f := e.agedPending("image/png")
-	e.m.store = claimBeforeIntent{e.repo, func() {
-		if ok, err := e.repo.ClaimMediaFile(ctx, f, 24*time.Hour); err != nil || !ok {
-			t.Fatalf("claim: %v %v", ok, err)
+	e.m.store = purgeBeforeIntent{e.repo, func() {
+		if ok, err := e.repo.PurgeMediaFile(ctx, f, 24*time.Hour, noDelete); err != nil || !ok {
+			t.Fatalf("purge: %v %v", ok, err)
 		}
 	}}
 	if _, _, err := e.submit("race-key-1", 1, f.ID); !errors.Is(err, domain.ErrFileInvalid) {
-		t.Fatalf("attach after the claim must fail: %v", err)
+		t.Fatalf("attach after the purge must fail: %v", err)
 	}
 	if e.wallet.Balance() != 100 || e.count(`SELECT count(*) FROM media_orders WHERE tenant_id=$1`, e.tenant) != 0 {
 		t.Fatalf("no order and no charge expected: balance=%d", e.wallet.Balance())
 	}
-	// B: the submit attaches first -> the sweeper's stale view of the file no longer claims it.
+	// B: the submit attaches first -> the sweeper's stale view of the file no longer purges it.
 	e2 := newMediaEnv(t, 100)
 	g := e2.agedPending("image/png")
 	if _, _, err := e2.submit("race-key-2", 1, g.ID); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := e2.repo.ClaimMediaFile(ctx, g, 24*time.Hour); err != nil || ok {
-		t.Fatalf("an attached file must not be claimed: %v %v", ok, err)
+	if ok, err := e2.repo.PurgeMediaFile(ctx, g, 24*time.Hour, noDelete); err != nil || ok {
+		t.Fatalf("an attached file must not be purged: %v %v", ok, err)
 	}
 }
 
-func TestMediaRetentionLosesToAFixAcceptance(t *testing.T) {
+// waitForLockWaiter blocks until some backend waits for a lock (a condition, not a sleep for correctness).
+func (e *mediaEnv) waitForLockWaiter() {
+	e.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if e.count(`SELECT count(*) FROM pg_locks WHERE NOT granted`) > 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	e.t.Fatal("nobody is waiting for the lock")
+}
+
+// Retention versus acceptance: the acceptance holds the order row lock (uncommitted) and has cleared purge_after; the sweeper's
+// purge must wait for it and, once it commits, find nothing to delete.
+func TestMediaRetentionWaitsForAFixAcceptanceHoldingTheOrderLock(t *testing.T) {
 	e := newMediaEnv(t, 100)
 	ctx := context.Background()
 	op := uuid.NewString()
@@ -352,21 +369,37 @@ func TestMediaRetentionLosesToAFixAcceptance(t *testing.T) {
 	if err != nil || len(cands) < 2 {
 		t.Fatalf("candidates: %d %v", len(cands), err)
 	}
-	// Between the listing and the claim the customer's fix is accepted, which clears purge_after.
-	if _, err = e.m.RequestFix(ctx, e.tenant, e.user, o.ID, "image_defect", "", nil); err != nil {
+	acceptance, err := e.pool.Begin(ctx) // what DecideMediaFix does: lock the order, clear the retention
+	if err != nil {
 		t.Fatal(err)
 	}
-	e.exec(`UPDATE media_orders SET purge_after = now() - interval '1 minute' WHERE id=$1`, o.ID) // still "due" when decided
-	if _, err = e.m.DecideFix(ctx, o.ID, op, true, ""); err != nil {
+	defer acceptance.Rollback(ctx)
+	if _, err = acceptance.Exec(ctx, `SELECT 1 FROM media_orders WHERE id=$1 FOR UPDATE`, o.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = acceptance.Exec(ctx, `UPDATE media_orders SET status='redo_in_progress', purge_after=NULL WHERE id=$1`, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	var deletes atomic.Int32
+	done := make(chan bool, 1)
+	go func() {
+		ok, _ := e.repo.PurgeMediaFile(ctx, cands[0], 24*time.Hour, func(context.Context) error { deletes.Add(1); return nil })
+		done <- ok
+	}()
+	e.waitForLockWaiter()
+	if err = acceptance.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok := <-done; ok || deletes.Load() != 0 {
+		t.Fatalf("a purge that waited for the acceptance must not delete: ok=%v deletes=%d", ok, deletes.Load())
 	}
 	for _, f := range cands {
-		if ok, err := e.repo.ClaimMediaFile(ctx, f, 24*time.Hour); err != nil || ok {
-			t.Fatalf("a file of an order under redo must not be claimed: %v %v", ok, err)
+		if ok, _ := e.repo.PurgeMediaFile(ctx, f, 24*time.Hour, func(context.Context) error { deletes.Add(1); return nil }); ok {
+			t.Fatal("no file of the order may be purged after the acceptance")
 		}
 	}
-	if _, files, _ := e.m.Sweep(ctx); files != 0 || len(e.objects.deleted) > 2 {
-		t.Fatalf("sweep deleted files of an order under redo: %d", files)
+	if deletes.Load() != 0 || e.count(`SELECT count(*) FROM media_order_files WHERE order_id=$1 AND status='ready'`, o.ID) < 2 {
+		t.Fatal("the files of the order must still be ready")
 	}
 }
 
@@ -399,22 +432,6 @@ func TestMediaSweeperCoversUnattachedResultUploadsAndSurvivesOneFailingKey(t *te
 	e.objects.failDelete = nil
 	if _, files, _ = e.m.Sweep(ctx); files != 1 || status(bad.ID) != "deleted" {
 		t.Fatalf("the released file is retried: files=%d status=%s", files, status(bad.ID))
-	}
-}
-
-func TestMediaStaleDeletingClaimIsRetried(t *testing.T) {
-	e := newMediaEnv(t, 100)
-	ctx := context.Background()
-	f := e.agedPending("image/png")
-	if ok, _ := e.repo.ClaimMediaFile(ctx, f, 24*time.Hour); !ok {
-		t.Fatal("claim")
-	}
-	if _, files, _ := e.m.Sweep(ctx); files != 0 {
-		t.Fatal("a fresh claim belongs to a worker that may still be deleting")
-	}
-	e.exec(`UPDATE media_order_files SET deleting_since = now() - interval '1 hour' WHERE id=$1`, f.ID)
-	if _, files, _ := e.m.Sweep(ctx); files != 1 {
-		t.Fatalf("a stale claim must be finished: %d", files)
 	}
 }
 

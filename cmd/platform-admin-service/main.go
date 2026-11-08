@@ -36,30 +36,33 @@ type adminConfig struct {
 	MerchantJWT                                        config.JWTConfig
 	// Manual credit grants (M4), default off. They need their own restricted DB role (commands and an
 	// append-only event log) and the usage-service internal URL/secret (server side only).
-	CreditEnabled                              bool
-	AvatarEnabled                              bool // avatar administration, default off; own DSN, own restricted role
-	AvatarDSN                                  string
-	AvatarAssetHosts                           []string // exact lower-case hostnames allowed in thumbnail and image URLs
-	LemonSliceAPIKey, LemonSliceAPIBase        string   // optional: lets the avatar admin read an agent's name and image by agent id
-	CommandsDSN                                string
-	CredentialDSN                              string // optional: own restricted role; lets the operator change the login password (stored hash overrides the env hash)
-	StreamBaseURL, StreamSecret                string // optional: lets the admin list and force-end unfinished live sessions through stream-service
-	RuntimeBaseURL, TTSAdminSecret             string // optional: lets the admin change the self-host TTS (GPU) address held by the Runtime
-	MaxGrantMinutes                            int
-	UsageURL, UsageSecret                      string
-	LoginEmail, LoginHash, LoginSubject        string                  // optional single operator login; empty LoginEmail = login route off
-	ContactSubjects                            map[string]bool         // operators granted contacts:read; empty = deny contact routes
-	ContactRevealSubjects                      map[string]bool         // operators granted admin.contacts.reveal; empty = no raw reveal
-	Profiles                                   map[string]adminProfile // optional configured display identity; absent = role fallback
-	ProfilesError                              error
-	ProfileManageSubjects, UserManageSubjects  map[string]bool
-	SupportReadSubjects, SupportManageSubjects map[string]bool
-	MediaOrderSubjects                         map[string]bool // team that handles the manual photo/video orders (read and write)
-	CustomerBaseURL, AuthBaseURL               string
-	InternalServiceSecret                      string
-	FXProviderURL                              string    // Frankfurter v2 compatible base URL; empty = FX unknown
-	CostRates                                  *rateCard // operator rate card for session costs; nil = every price unknown
-	CostRatesError                             error
+	CreditEnabled                                   bool
+	AvatarEnabled                                   bool // avatar administration, default off; own DSN, own restricted role
+	AvatarDSN                                       string
+	AvatarAssetHosts                                []string // exact lower-case hostnames allowed in thumbnail and image URLs
+	LemonSliceAPIKey, LemonSliceAPIBase             string   // optional: lets the avatar admin read an agent's name and image by agent id
+	CommandsDSN                                     string
+	CredentialDSN                                   string // optional: own restricted role; lets the operator change the login password (stored hash overrides the env hash)
+	StreamBaseURL, StreamSecret                     string // optional: lets the admin list and force-end unfinished live sessions through stream-service
+	RuntimeBaseURL, TTSAdminSecret                  string // optional: lets the admin change the self-host TTS (GPU) address held by the Runtime
+	MaxGrantMinutes                                 int
+	MaxGrantCredit, TrialMinutes, TrialValidityDays int  // Group 3A: caps and trial defaults (0 = built-in default 5000 / 10 / 7)
+	PlansEnabled                                    bool // plan management, default off; own DSN, own restricted role
+	PlansDSN                                        string
+	UsageURL, UsageSecret                           string
+	LoginEmail, LoginHash, LoginSubject             string                  // optional single operator login; empty LoginEmail = login route off
+	ContactSubjects                                 map[string]bool         // operators granted contacts:read; empty = deny contact routes
+	ContactRevealSubjects                           map[string]bool         // operators granted admin.contacts.reveal; empty = no raw reveal
+	Profiles                                        map[string]adminProfile // optional configured display identity; absent = role fallback
+	ProfilesError                                   error
+	ProfileManageSubjects, UserManageSubjects       map[string]bool
+	SupportReadSubjects, SupportManageSubjects      map[string]bool
+	MediaOrderSubjects                              map[string]bool // team that handles the manual photo/video orders (read and write)
+	CustomerBaseURL, AuthBaseURL                    string
+	InternalServiceSecret                           string
+	FXProviderURL                                   string    // Frankfurter v2 compatible base URL; empty = FX unknown
+	CostRates                                       *rateCard // operator rate card for session costs; nil = every price unknown
+	CostRatesError                                  error
 }
 
 func loadConfig() adminConfig {
@@ -99,6 +102,11 @@ func loadConfig() adminConfig {
 	c.RuntimeBaseURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_RUNTIME_BASE_URL"))
 	c.TTSAdminSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_TTS_ADMIN_SECRET"))
 	c.MaxGrantMinutes = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_MAX_GRANT_MINUTES", defaultMaxGrantMin)
+	c.MaxGrantCredit = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_MAX_GRANT_CREDIT", defaultMaxGrantCredit)
+	c.TrialMinutes = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_TRIAL_MINUTES", defaultTrialMinutes)
+	c.TrialValidityDays = config.GetEnvInt("LIVENTO_PLATFORM_ADMIN_TRIAL_VALIDITY_DAYS", defaultTrialDays)
+	c.PlansEnabled = config.GetEnvBool("LIVENTO_PLATFORM_ADMIN_PLANS_ENABLED", false)
+	c.PlansDSN = os.Getenv("LIVENTO_PLATFORM_ADMIN_PLANS_DATABASE_URL")
 	c.UsageURL = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_URL"))
 	c.UsageSecret = strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_USAGE_SECRET"))
 	c.LoginEmail = strings.ToLower(strings.TrimSpace(os.Getenv("LIVENTO_PLATFORM_ADMIN_LOGIN_EMAIL")))
@@ -233,9 +241,19 @@ func (c adminConfig) validate() error {
 			len(c.UsageSecret) < 16 || c.MaxGrantMinutes < 1 || c.MaxGrantMinutes > 10080 {
 			return errors.New("credit grants need their own commands DSN, a usage-service URL, a secret of at least 16 characters and a per-grant cap of 1..10080 minutes")
 		}
+		if c.MaxGrantCredit < 0 || c.MaxGrantCredit > 1_000_000 || c.TrialMinutes < 0 || c.trialMinutes() > c.maxGrantMinutes() || c.TrialValidityDays < 0 || c.TrialValidityDays > 365 {
+			return errors.New("the credit cap needs 1..1000000, the trial 1..max grant minutes and 1..365 days")
+		}
+	}
+	if c.PlansEnabled {
+		for _, other := range []string{c.ReadDSN, c.AuditDSN, c.SettingsDSN, c.CommandsDSN, c.AvatarDSN, c.CredentialDSN} {
+			if c.PlansDSN == "" || c.PlansDSN == other {
+				return errors.New("plan management needs its own DSN")
+			}
+		}
 	}
 	if c.CredentialDSN != "" {
-		for _, other := range []string{c.ReadDSN, c.AuditDSN, c.SettingsDSN, c.CommandsDSN, c.AvatarDSN} {
+		for _, other := range []string{c.ReadDSN, c.AuditDSN, c.SettingsDSN, c.CommandsDSN, c.AvatarDSN, c.PlansDSN} {
 			if c.CredentialDSN == other {
 				return errors.New("the operator credential role needs its own DSN")
 			}
@@ -360,6 +378,21 @@ func initialize(ctx context.Context, c adminConfig) (*pgRepository, func(), erro
 		repo.avatars = avatars
 		prev := closePools
 		closePools = func() { avatars.Close(); prev() }
+	}
+	if c.PlansEnabled {
+		plans, err := openPool(ctx, c.PlansDSN)
+		if err != nil {
+			closePools()
+			return nil, nil, err
+		}
+		if err := validatePlansRole(ctx, plans); err != nil {
+			plans.Close()
+			closePools()
+			return nil, nil, err
+		}
+		repo.plans = plans
+		prev := closePools
+		closePools = func() { plans.Close(); prev() }
 	}
 	if c.CredentialEnabled() {
 		credentials, err := openPool(ctx, c.CredentialDSN)

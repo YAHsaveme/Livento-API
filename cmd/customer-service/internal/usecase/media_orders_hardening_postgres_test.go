@@ -442,3 +442,57 @@ func TestMediaEventsCannotBeTruncatedAndMigration108IsRerunnable(t *testing.T) {
 		t.Fatal("the guard must exist after the up/down/up cycle")
 	}
 }
+
+func TestMediaRefundedOrderHidesDeliveredResultsFromTheCustomer(t *testing.T) {
+	e := newMediaEnv(t, 100)
+	ctx := context.Background()
+	op := uuid.NewString()
+	o := e.newOrder(1)
+	_, _ = e.m.Claim(ctx, o.ID, op)
+	e.deliver(o, op)
+	d, _ := e.m.GetMine(ctx, e.tenant, o.ID)
+	var input, result string
+	for _, f := range d.Files {
+		if f.Role == "result" {
+			result = f.ID
+		} else {
+			input = f.ID
+		}
+	}
+	if _, err := e.m.Download(ctx, e.tenant, o.ID, result); err != nil {
+		t.Fatalf("before the refund: %v", err)
+	}
+	if _, err := e.m.Refund(ctx, o.ID, op, "Hoàn tiền theo yêu cầu"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.Download(ctx, e.tenant, o.ID, result); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("a refunded order must not give out its results: %v", err)
+	}
+	after, _ := e.m.GetMine(ctx, e.tenant, o.ID)
+	for _, f := range after.Files {
+		if f.Role == "result" {
+			t.Fatal("results must not be listed for a refunded order")
+		}
+	}
+	if _, err := e.m.Download(ctx, e.tenant, o.ID, input); err != nil {
+		t.Fatalf("the customer's own photos stay downloadable: %v", err)
+	}
+	if _, err := e.m.Download(ctx, "", o.ID, result); err != nil {
+		t.Fatalf("the team can still see what it delivered: %v", err)
+	}
+}
+
+// After EVERY migration the audit route CHECK holds the routes of the other groups and ours (000107 reads the live
+// constraint instead of replacing it with a fixed list).
+func TestMediaAuditRouteCheckComposesWithOtherGroupsAfterAllMigrations(t *testing.T) {
+	e := newMediaEnv(t, 1)
+	var def string
+	if err := e.pool.QueryRow(context.Background(), `SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='platform_admin_audit_route_check'`).Scan(&def); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"dashboard", "unknown", "credit-commands", "tts-endpoint", "tts-commands", "plans", "plan-commands", "tenant-wallets", "media-orders", "media-order-commands"} {
+		if !strings.Contains(def, "'"+route+"'") {
+			t.Errorf("route %s is missing from the audit CHECK after all migrations", route)
+		}
+	}
+}

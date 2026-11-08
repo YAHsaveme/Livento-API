@@ -331,7 +331,7 @@ func (r *PostgresRepository) ListMediaOrders(ctx context.Context, tenant string,
 }
 
 // GetMediaOrder reads one order with its files, fix request and history. tenant == "" is the team scope; a customer never
-// sees a result that was not delivered yet (replacement results attached during a redo stay hidden until the next delivery).
+// sees a result that was not delivered yet, nor any result once the order is refunded or cancelled (replacement results attached during a redo stay hidden until the next delivery).
 func (r *PostgresRepository) GetMediaOrder(ctx context.Context, tenant, id string) (*domain.MediaOrder, error) {
 	var o *domain.MediaOrder
 	err := r.mediaTx(ctx, tenant, func(tx pgx.Tx) (err error) {
@@ -339,7 +339,7 @@ func (r *PostgresRepository) GetMediaOrder(ctx context.Context, tenant, id strin
 			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT `+mediaFileCols+` FROM media_order_files WHERE order_id=$1 AND status<>'pending'
-			AND ($2='' OR role<>'result' OR delivered_at IS NOT NULL) ORDER BY created_at,id`, id, tenant)
+			AND ($2='' OR role<>'result' OR (delivered_at IS NOT NULL AND $3 NOT IN ('refunded','cancelled'))) ORDER BY created_at,id`, id, tenant, o.Status)
 		if err != nil {
 			return err
 		}
@@ -383,7 +383,8 @@ func (r *PostgresRepository) GetMediaFile(ctx context.Context, tenant, orderID, 
 	var f *domain.MediaOrderFile
 	err := r.mediaTx(ctx, tenant, func(tx pgx.Tx) (err error) {
 		f, err = scanMediaFile(tx.QueryRow(ctx, `SELECT `+mediaFileCols+` FROM media_order_files WHERE id=$1 AND order_id=$2 AND status<>'pending'
-			AND ($3='' OR (tenant_id::text=$3 AND (role<>'result' OR delivered_at IS NOT NULL)))`, fileID, orderID, tenant))
+			AND ($3='' OR (tenant_id::text=$3 AND (role<>'result' OR (delivered_at IS NOT NULL
+				AND EXISTS (SELECT 1 FROM media_orders o WHERE o.id=order_id AND o.status NOT IN ('refunded','cancelled'))))))`, fileID, orderID, tenant))
 		return err
 	})
 	return f, err

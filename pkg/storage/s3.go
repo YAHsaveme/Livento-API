@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
 type Config struct {
@@ -173,4 +175,20 @@ func (s *S3Client) GetFileURL(objectKey string) string {
 	}
 	// Fallback generic format
 	return fmt.Sprintf("https://%s.s3.amazonaws.com/%s", s.bucket, objectKey)
+}
+
+// DeleteObject removes one object. S3 answers success for a key that is already gone, so a retry is safe.
+// It is deliberately not part of Client: only the media-order retention sweeper deletes.
+func (s *S3Client) DeleteObject(ctx context.Context, objectKey string) error {
+	if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(objectKey)}); err != nil {
+		return fmt.Errorf("delete object: %w", err)
+	}
+	return nil
+}
+
+// IsNotFound reports whether a HeadObject error means the object does not exist (as opposed to storage being down).
+func IsNotFound(err error) bool {
+	var notFound *types.NotFound
+	var noSuchKey *types.NoSuchKey
+	return errors.As(err, &notFound) || errors.As(err, &noSuchKey)
 }

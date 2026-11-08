@@ -2,6 +2,9 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"strings"
 	"testing"
 )
@@ -60,5 +63,14 @@ func TestNewS3ClientRejectsIncompleteConfiguration(t *testing.T) {
 				t.Fatalf("NewS3Client() error = %v, want containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestIsNotFoundMatchesMissingObjectsOnly(t *testing.T) {
+	if !IsNotFound(fmt.Errorf("head object: %w", &types.NotFound{})) {
+		t.Fatal("a NotFound head error must be reported as missing")
+	}
+	if IsNotFound(errors.New("connection refused")) {
+		t.Fatal("a transport error is not a missing object")
 	}
 }

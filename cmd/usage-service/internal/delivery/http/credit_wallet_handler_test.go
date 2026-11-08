@@ -81,7 +81,7 @@ func TestCreditWalletHandlerMapsDomainErrors(t *testing.T) {
 		code int
 	}{
 		{usecase.ErrCreditWalletInvalid, 400}, {usecase.ErrCreditWalletInsufficient, 409}, {usecase.ErrCreditWalletConflict, 409},
-		{usecase.ErrCreditWalletNotRefundable, 409}, {usecase.ErrCreditWalletNotFound, 404}, {context.DeadlineExceeded, 500},
+		{usecase.ErrCreditWalletNotRefundable, 409}, {usecase.ErrCreditWalletFenced, 409}, {usecase.ErrCreditWalletNotFound, 404}, {context.DeadlineExceeded, 500},
 	} {
 		rec := walletCall(walletRouter(&fakeWalletStore{err: tc.err}, "k"), "POST", "/c", "k", `{"tenant_id":"t","amount":5,"request_key":"x"}`)
 		if rec.Code != tc.code {

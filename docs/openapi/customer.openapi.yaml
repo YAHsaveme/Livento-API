@@ -18,6 +18,22 @@ paths:
     $ref: './customer-support.openapi.yaml#/paths/~1internal~1v1~1admin~1support-cases~1{caseID}~1commands'
   /internal/v1/admin/workspaces/{tenantID}/business-profile:
     $ref: './customer-business-profile.openapi.yaml#/paths/~1internal~1v1~1admin~1workspaces~1{tenantID}~1business-profile'
+  /api/v1/workspaces/{tenantID}/media-orders/config:
+    $ref: './customer-media-orders.openapi.yaml#/paths/~1api~1v1~1workspaces~1{tenantID}~1media-orders~1config'
+  /api/v1/workspaces/{tenantID}/media-orders/uploads:
+    $ref: './customer-media-orders.openapi.yaml#/paths/~1api~1v1~1workspaces~1{tenantID}~1media-orders~1uploads'
+  /api/v1/workspaces/{tenantID}/media-orders:
+    $ref: './customer-media-orders.openapi.yaml#/paths/~1api~1v1~1workspaces~1{tenantID}~1media-orders'
+  /api/v1/workspaces/{tenantID}/media-orders/{orderID}:
+    $ref: './customer-media-orders.openapi.yaml#/paths/~1api~1v1~1workspaces~1{tenantID}~1media-orders~1{orderID}'
+  /api/v1/workspaces/{tenantID}/media-orders/{orderID}/files/{fileID}/download:
+    $ref: './customer-media-orders.openapi.yaml#/paths/~1api~1v1~1workspaces~1{tenantID}~1media-orders~1{orderID}~1files~1{fileID}~1download'
+  /api/v1/workspaces/{tenantID}/media-orders/{orderID}/cancel:
+    $ref: './customer-media-orders.openapi.yaml#/paths/~1api~1v1~1workspaces~1{tenantID}~1media-orders~1{orderID}~1cancel'
+  /api/v1/workspaces/{tenantID}/media-orders/{orderID}/reply:
+    $ref: './customer-media-orders.openapi.yaml#/paths/~1api~1v1~1workspaces~1{tenantID}~1media-orders~1{orderID}~1reply'
+  /api/v1/workspaces/{tenantID}/media-orders/{orderID}/fix-request:
+    $ref: './customer-media-orders.openapi.yaml#/paths/~1api~1v1~1workspaces~1{tenantID}~1media-orders~1{orderID}~1fix-request'
   /api/v1/customer/plans:
     get:
       summary: List the plans on sale (active and checkout-enabled; trial and legacy plans are not listed)

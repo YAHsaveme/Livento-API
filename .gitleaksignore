@@ -45,3 +45,6 @@
 # p0-fb/010-api-media-egress branch adds a placeholder stream URL in a test file (facebook_live_lifecycle_test.go);
 # the matched path segment is a dummy word, not a credential. Full-history scans (fetch-depth 0) see it from every PR.
 6eba9bad3a78b0894023ff28ded77d577f2c91fa:cmd/platform-connector-service/internal/usecase/facebook_live_lifecycle_test.go:generic-api-key:455
+
+# PR 152 (media orders): test-only HS256 signing constant in a router test (a made-up string used to mint a test JWT; not a credential). Reviewed false positive of the generic-api-key rule.
+88a2df6ababd50b38afb7657c993dfd833db9c6d:cmd/customer-service/internal/delivery/http/media_orders_test.go:generic-api-key:87

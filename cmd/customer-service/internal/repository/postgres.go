@@ -23,6 +23,8 @@ type DBExecutor interface {
 type PostgresRepository struct {
 	db       DBExecutor
 	notifier SettlementNotifier
+	// mediaNotifier queues the manual photo/video order emails (default: none).
+	mediaNotifier MediaOrderNotifier
 	// afterLatestCheck is a test seam: it runs between the "is this the newest order" decision and the
 	// subscription write, so a test can interleave a second settlement exactly there.
 	afterLatestCheck func(orderID string)
@@ -42,7 +44,7 @@ func (noopNotifier) PaymentSettled(context.Context, pgx.Tx, domain.PaymentOrder)
 func (noopNotifier) CreditGranted(context.Context, pgx.Tx, domain.PaymentOrder) error  { return nil }
 
 func NewPostgresRepository(db DBExecutor) *PostgresRepository {
-	return &PostgresRepository{db: db, notifier: noopNotifier{}}
+	return &PostgresRepository{db: db, notifier: noopNotifier{}, mediaNotifier: noopMediaNotifier{}}
 }
 
 // WithNotifier installs the transactional notification port.

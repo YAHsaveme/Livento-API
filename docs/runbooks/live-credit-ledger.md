@@ -432,5 +432,6 @@ refuses to start. Enable it only after a test Live proves both outcomes.
 5. The activation script verifies each pack against the price sheet (amount, minutes, credit, validity, period) in one
    transaction; on any drift it raises and enables nothing.
 6. Rollback of the sale: `UPDATE service_plans SET checkout_enabled = FALSE` for the ten codes. 000100 down (run as a
-   superuser or BYPASSRLS role) refuses while any wallet lot or ledger row exists, or while an order with credit is
-   still unpaid (pending) or paid but not granted.
+   superuser or BYPASSRLS role) only drops the wallet tables and refuses while any wallet lot or ledger row exists. The
+   `credit_granted` / `eligibility_rank` columns and the relaxed order check intentionally survive a rollback: orders
+   that can still settle late keep their frozen credit.

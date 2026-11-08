@@ -197,53 +197,70 @@ func TestActivationRefusesADriftedCatalogAndEnablesNothing(t *testing.T) {
 	}
 }
 
-// The 000100 rollback must not erase credit that is still owed: an unpaid order that can still settle, or a paid order
-// whose credit grant is not delivered, blocks it. Everything runs in a transaction that is rolled back.
-func TestWalletDownMigrationRefusesWhileCreditIsStillOwed(t *testing.T) {
+// The 000100 rollback drops only the (empty) wallet tables: the credit columns and the frozen credit of any order, even
+// an expired/failed/cancelled one that can still settle late, survive; wallet rows block it; down then up works again.
+// Each step runs in a transaction that is rolled back, so the shared test database is left untouched.
+func TestWalletDownMigrationKeepsOrderCreditAndRefusesWithWalletRows(t *testing.T) {
 	e := newSettleEnv(t)
 	ctx := context.Background()
-	b, err := os.ReadFile("../../../../migrations/000100_credit_wallet.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan := e.plan("owed", 100_000, nil)
-	e.exec(`UPDATE service_plans SET credit_granted = 110, credit_validity_seconds = 2592000 WHERE id = $1`, plan)
-	o := e.walletOrder(plan, 0, 110)
-	runDown := func() error {
-		tx, err := e.pool.Begin(ctx)
+	read := func(name string) string {
+		b, err := os.ReadFile("../../../../" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer tx.Rollback(ctx)
-		// leftover wallet rows of other suites are not what is tested here
-		if _, err := tx.Exec(ctx, `TRUNCATE credit_wallet_allocations, credit_wallet_lots, credit_wallet_ledger`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE payment_orders SET credit_grant_status = 'granted' WHERE credit_granted > 0 AND id <> $1`, o.ID); err != nil {
-			t.Fatal(err)
-		}
-		_, err = tx.Exec(ctx, string(b))
-		return err
+		return string(b)
 	}
-	if err := runDown(); err == nil || !strings.Contains(err.Error(), "unpaid") {
-		t.Fatalf("an unpaid order with credit blocks the rollback: %v", err)
+	down, up := read("migrations/000100_credit_wallet.down.sql"), read("migrations/000100_credit_wallet.up.sql")
+	plan := e.plan("owed", 100_000, nil)
+	e.exec(`UPDATE service_plans SET credit_granted = 110, credit_validity_seconds = 2592000 WHERE id = $1`, plan)
+	var owed []string
+	for _, status := range []string{"expired", "failed", "cancelled", "pending"} {
+		o := e.walletOrder(plan, 0, 110)
+		e.exec(`UPDATE payment_orders SET status = $2 WHERE id = $1`, o.ID, status)
+		owed = append(owed, o.ID)
 	}
-	e.apply(cb(o, "paid-owed", 0)) // paid, grant pending (not delivered)
-	if err := runDown(); err == nil || !strings.Contains(err.Error(), "not yet granted") {
-		t.Fatalf("a paid order with an undelivered grant blocks the rollback: %v", err)
-	}
-	if _, err := e.repo.ClaimCreditGrant(ctx, o.ID, time.Minute); err != nil {
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.repo.MarkCreditGranted(ctx, o.ID); err != nil {
+	defer tx.Rollback(ctx)
+	run := func(sql string) error { _, err := tx.Exec(ctx, sql); return err }
+	// 1. wallet rows block the rollback (the failed statement aborts the transaction, so use a savepoint)
+	if err := run(`SAVEPOINT s1`); err != nil {
 		t.Fatal(err)
 	}
-	if err := runDown(); err != nil {
-		t.Fatalf("with every grant delivered and an empty wallet the rollback may proceed: %v", err)
+	if err := run(`INSERT INTO credit_wallet_lots (tenant_id, grant_key, granted, remaining) VALUES ('` + e.tenant + `', 'blocker', 5, 5)`); err != nil {
+		t.Fatal(err)
 	}
-	var column int
-	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_name = 'payment_orders' AND column_name = 'credit_granted'`).Scan(&column); err != nil || column != 1 {
-		t.Fatalf("the test transaction was rolled back, the column stays: %d %v", column, err)
+	if err := run(down); err == nil || !strings.Contains(err.Error(), "balances or ledger rows") {
+		t.Fatalf("wallet rows must block the rollback: %v", err)
+	}
+	if err := run(`ROLLBACK TO SAVEPOINT s1`); err != nil {
+		t.Fatal(err)
+	}
+	// 2. with an empty wallet it drops the tables only
+	if err := run(`TRUNCATE credit_wallet_allocations, credit_wallet_lots, credit_wallet_ledger`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(down); err != nil {
+		t.Fatalf("an empty wallet may be rolled back: %v", err)
+	}
+	var tables, planCredit, orderCredit, kept int
+	_ = tx.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE tablename LIKE 'credit_wallet_%'`).Scan(&tables)
+	_ = tx.QueryRow(ctx, `SELECT credit_granted FROM service_plans WHERE id = $1`, plan).Scan(&planCredit)
+	_ = tx.QueryRow(ctx, `SELECT count(*) FROM payment_orders WHERE id = ANY($1) AND credit_granted = 110`, owed).Scan(&orderCredit)
+	_ = tx.QueryRow(ctx, `SELECT count(*) FROM pg_constraint WHERE conname = 'payment_orders_credit_grant_frozen_check'`).Scan(&kept)
+	if tables != 0 || planCredit != 110 || orderCredit != len(owed) || kept != 1 {
+		t.Fatalf("wallet tables=%d (want 0), plan credit=%d, orders keeping credit=%d/%d, relaxed check kept=%d", tables, planCredit, orderCredit, len(owed), kept)
+	}
+	// 3. down then up again works and the data is still there
+	if err := run(up); err != nil {
+		t.Fatalf("up after down: %v", err)
+	}
+	_ = tx.QueryRow(ctx, `SELECT count(*) FROM payment_orders WHERE id = ANY($1) AND credit_granted = 110`, owed).Scan(&orderCredit)
+	_ = tx.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE tablename LIKE 'credit_wallet_%'`).Scan(&tables)
+	if orderCredit != len(owed) || tables != 3 {
+		t.Fatalf("after down+up: orders keeping credit=%d, wallet tables=%d", orderCredit, tables)
 	}
 }
 

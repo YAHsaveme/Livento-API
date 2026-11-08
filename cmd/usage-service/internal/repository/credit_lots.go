@@ -233,6 +233,28 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 		return err
 	}
 	used := make([]int64, len(lots))
+	// A refund REVOKES a purchased lot: new consumption and restoration are blocked (readLots hides it), but the history of what a
+	// session already took from it must stay resolvable, or every later settlement of that session would fail forever.
+	revoked := map[string]bool{}
+	historical := map[string]int64{}
+	if len(retained) > 0 {
+		rrows, err := t.tx.Query(ctx, `SELECT id::text FROM live_credit_lots WHERE tenant_id=$1 AND revoked_at IS NOT NULL`, t.tenantID)
+		if err != nil {
+			return err
+		}
+		for rrows.Next() {
+			var lotID string
+			if err := rrows.Scan(&lotID); err != nil {
+				rrows.Close()
+				return err
+			}
+			revoked[lotID] = true
+		}
+		rrows.Close()
+		if err := rrows.Err(); err != nil {
+			return err
+		}
+	}
 	// Restore retained allocations to the same lots, including expired ones.
 	// The refund/reapply is transaction-local under the tenant lock; only the
 	// removed ranges increase the committed remaining balance of each lot.
@@ -245,6 +267,11 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 				found = true
 				break
 			}
+		}
+		if !found && revoked[lotID] {
+			// Kept as history only: the lot stays emptied (nothing is subtracted from or restored to it).
+			historical[lotID] += n
+			found = true
 		}
 		if !found {
 			return errors.New("credit segment lot missing")
@@ -343,6 +370,15 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 		}
 		if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_allocations(tenant_id,business_session_id,runtime_session_id,generation,lot_id,amount_ms)
  VALUES($1,$2,$3,$4,$5,$6)`, append(identityArgs(id), l.ID, used[i])...); err != nil {
+			return err
+		}
+	}
+	for lotID, n := range historical {
+		if n <= 0 {
+			continue
+		}
+		if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_allocations(tenant_id,business_session_id,runtime_session_id,generation,lot_id,amount_ms)
+ VALUES($1,$2,$3,$4,$5::uuid,$6)`, append(identityArgs(id), lotID, n)...); err != nil {
 			return err
 		}
 	}

@@ -140,6 +140,11 @@ func (r *PostgresLiveCreditRepository) recordIntake(ctx context.Context, rec use
 		p := rec.Parsed
 		if p != nil {
 			id := p.Identity
+			// Global lock order: tenant lock (seed 19) THEN identity lock (seed 18); nothing takes them the other way round. Intake takes
+			// the tenant lock so that dirtying a meter (needs_settle) is serialized with the refund clawback's exposure check.
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 19))`, rec.TenantID); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 18))`, identityLockKey(id)); err != nil {
 				return err
 			}

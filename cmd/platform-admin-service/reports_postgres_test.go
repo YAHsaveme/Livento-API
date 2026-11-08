@@ -340,13 +340,16 @@ func TestGroup3BMigrationShapesCompose(t *testing.T) {
 	routes := []string{"plans", "plan-commands", "tenant-wallets", "credit-commands", "credit-summary", "avatars", "avatar-commands", "live-sessions", "session-commands",
 		"tts-endpoint", "tts-commands", "password-commands", "authoring-settings", "revenue-orders", "costs-sessions", "customer-detail", "support-command",
 		"media-orders", "media-order-commands", "revenue-plans", "costs-tenants", "costs-rates", "audit-rows", "order-commands", "dashboard", "unknown"}
+	// The media-order routes come with Group 2 migration 000107: exempt only while that migration is not part of the chain.
+	media, _ := filepath.Glob("../../migrations/000107_*.up.sql")
+	mediaMigration := len(media) > 0
 	for _, route := range routes {
 		exec(`SAVEPOINT r`)
 		_, err := tx.Exec(ctx, `INSERT INTO platform_admin_audit(route,outcome) VALUES($1,'allowed')`, route)
 		if err != nil {
 			exec(`ROLLBACK TO SAVEPOINT r`)
 			// media-order routes belong to a later group; they are only required once its migration is part of the chain.
-			if strings.HasPrefix(route, "media-order") {
+			if strings.HasPrefix(route, "media-order") && !mediaMigration {
 				continue
 			}
 			t.Errorf("audit route %q refused: %v", route, err)

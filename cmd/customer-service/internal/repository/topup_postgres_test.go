@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,10 +66,11 @@ func TestCatalogAndTopupListsAreSeparate(t *testing.T) {
 			t.Fatalf("a top-up leaked into the plan catalog: %s", p.Code)
 		}
 	}
-	if len(topups) < 4 {
-		t.Fatalf("the four seeded top-up packs are listed, got %d", len(topups))
-	}
 	for _, p := range topups {
+		// Group 1 (migration 000101): the seeded top-up packs are retired and never offered.
+		if strings.Contains(" topup_30 topup_60 topup_150 topup_300 day-30m day-60m week-420m month-1800m ", " "+p.Code+" ") {
+			t.Fatalf("a retired top-up pack is still offered: %s", p.Code)
+		}
 		if p.ProductKind != "topup" || p.LiveCreditMinutes == nil || *p.LiveCreditMinutes < 1 {
 			t.Fatalf("a top-up delivers credit: %+v", p)
 		}

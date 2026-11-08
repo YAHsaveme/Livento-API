@@ -46,6 +46,9 @@ func (n *OutboxNotifier) PaymentSettled(ctx context.Context, tx pgx.Tx, order do
 
 // CreditGranted queues the credit_granted message with the frozen grant amount.
 func (n *OutboxNotifier) CreditGranted(ctx context.Context, tx pgx.Tx, order domain.PaymentOrder) error {
+	if order.CreditGrantMS == 0 {
+		return nil // credit-wallet-only pack: payment_received already covers it; this template speaks of live minutes
+	}
 	payload := map[string]any{
 		"credit_grant_ms": order.CreditGrantMS,
 		"credit_minutes":  order.CreditGrantMS / 60000,

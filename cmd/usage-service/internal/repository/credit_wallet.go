@@ -1,0 +1,255 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/livento/livento/cmd/usage-service/internal/usecase"
+)
+
+// PostgresCreditWallet stores the photo/video credit wallet (migration 000100). Every operation runs in one
+// tenant-scoped transaction (RLS via app.current_tenant) that first takes a per-tenant advisory lock, so the
+// idempotency check, the FEFO walk and the writes of one tenant are serialized and atomic.
+type PostgresCreditWallet struct {
+	db  *pgxpool.Pool
+	now func() time.Time
+}
+
+func NewPostgresCreditWallet(db *pgxpool.Pool) *PostgresCreditWallet {
+	return &PostgresCreditWallet{db: db, now: time.Now}
+}
+
+var _ usecase.CreditWalletStore = (*PostgresCreditWallet)(nil)
+
+func (w *PostgresCreditWallet) tx(ctx context.Context, tenantID string, fn func(pgx.Tx, time.Time) error) error {
+	tx, err := w.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenantID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('credit_wallet:' || $1::text, 0))`, tenantID); err != nil {
+		return err
+	}
+	if err := fn(tx, w.now().UTC()); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// priorEntry reports an earlier ledger entry with the same key, if any.
+func priorEntry(ctx context.Context, tx pgx.Tx, tenantID, key string) (kind string, amount int64, refKey string, found bool, err error) {
+	var ref *string
+	err = tx.QueryRow(ctx, `SELECT entry_kind, amount, ref_key FROM credit_wallet_ledger WHERE tenant_id = $1 AND idempotency_key = $2`,
+		tenantID, key).Scan(&kind, &amount, &ref)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, "", false, nil
+	}
+	if ref != nil {
+		refKey = *ref
+	}
+	return kind, amount, refKey, err == nil, err
+}
+
+func addLedger(ctx context.Context, tx pgx.Tx, tenantID, kind string, amount int64, key, ref, actor, reason string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO credit_wallet_ledger (tenant_id, entry_kind, amount, idempotency_key, ref_key, actor_id, reason)
+		VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7)`, tenantID, kind, amount, key, ref, actor, reason)
+	return err
+}
+
+func (w *PostgresCreditWallet) Grant(ctx context.Context, in usecase.CreditWalletGrant) (bool, error) {
+	if err := in.Validate(); err != nil {
+		return false, err
+	}
+	replayed := false
+	err := w.tx(ctx, in.TenantID, func(tx pgx.Tx, now time.Time) error {
+		kind, amount, _, found, err := priorEntry(ctx, tx, in.TenantID, in.Key)
+		if err != nil {
+			return err
+		}
+		if found {
+			var sameExpiry bool
+			if kind == "grant" && amount == in.Amount {
+				err = tx.QueryRow(ctx, `SELECT expires_at IS NOT DISTINCT FROM $3::timestamptz FROM credit_wallet_lots
+					WHERE tenant_id = $1 AND grant_key = $2`, in.TenantID, in.Key, in.ExpiresAt).Scan(&sameExpiry)
+				if err != nil {
+					return err
+				}
+			}
+			if !sameExpiry {
+				return usecase.ErrCreditWalletConflict
+			}
+			replayed = true
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO credit_wallet_lots (tenant_id, grant_key, granted, remaining, available_at, expires_at)
+			VALUES ($1, $2, $3, $3, COALESCE($4::timestamptz, $5::timestamptz), $6::timestamptz)`,
+			in.TenantID, in.Key, in.Amount, in.AvailableAt, now, in.ExpiresAt); err != nil {
+			return err
+		}
+		return addLedger(ctx, tx, in.TenantID, "grant", in.Amount, in.Key, "", in.Actor, in.Reason)
+	})
+	return replayed, err
+}
+
+type walletLotRow struct {
+	id     string
+	amount int64
+}
+
+func (w *PostgresCreditWallet) Consume(ctx context.Context, in usecase.CreditWalletConsume) (bool, error) {
+	if err := in.Validate(); err != nil {
+		return false, err
+	}
+	replayed := false
+	err := w.tx(ctx, in.TenantID, func(tx pgx.Tx, now time.Time) error {
+		kind, amount, _, found, err := priorEntry(ctx, tx, in.TenantID, in.Key)
+		if err != nil {
+			return err
+		}
+		if found {
+			if kind != "consume" || amount != in.Amount {
+				return usecase.ErrCreditWalletConflict
+			}
+			replayed = true
+			return nil
+		}
+		rows, err := tx.Query(ctx, `SELECT id::text, remaining FROM credit_wallet_lots
+			WHERE tenant_id = $1 AND remaining > 0 AND available_at <= $2 AND (expires_at IS NULL OR expires_at > $2)
+			ORDER BY expires_at ASC NULLS LAST, available_at, id FOR UPDATE`, in.TenantID, now)
+		if err != nil {
+			return err
+		}
+		var takes []walletLotRow
+		need := in.Amount
+		for rows.Next() && need > 0 {
+			var lot walletLotRow
+			if err := rows.Scan(&lot.id, &lot.amount); err != nil {
+				rows.Close()
+				return err
+			}
+			lot.amount = min(lot.amount, need)
+			need -= lot.amount
+			takes = append(takes, lot)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if need > 0 {
+			return usecase.ErrCreditWalletInsufficient
+		}
+		for _, t := range takes {
+			if _, err := tx.Exec(ctx, `UPDATE credit_wallet_lots SET remaining = remaining - $2 WHERE id = $1::uuid`, t.id, t.amount); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO credit_wallet_allocations (tenant_id, consume_key, lot_id, amount) VALUES ($1, $2, $3::uuid, $4)`,
+				in.TenantID, in.Key, t.id, t.amount); err != nil {
+				return err
+			}
+		}
+		return addLedger(ctx, tx, in.TenantID, "consume", in.Amount, in.Key, "", in.Actor, in.Reason)
+	})
+	return replayed, err
+}
+
+func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWalletRefund) (bool, error) {
+	if err := in.Validate(); err != nil {
+		return false, err
+	}
+	replayed := false
+	err := w.tx(ctx, in.TenantID, func(tx pgx.Tx, now time.Time) error {
+		kind, amount, ref, found, err := priorEntry(ctx, tx, in.TenantID, in.Key)
+		if err != nil {
+			return err
+		}
+		if found {
+			if kind != "refund" || amount != in.Amount || ref != in.ConsumeKey {
+				return usecase.ErrCreditWalletConflict
+			}
+			replayed = true
+			return nil
+		}
+		kind, _, _, found, err = priorEntry(ctx, tx, in.TenantID, in.ConsumeKey)
+		if err != nil {
+			return err
+		}
+		if !found || kind != "consume" {
+			return usecase.ErrCreditWalletNotFound
+		}
+		// Return to the original lots, oldest expiry first; a refund into an expired lot stays unspendable.
+		rows, err := tx.Query(ctx, `SELECT a.lot_id::text, a.amount - a.refunded FROM credit_wallet_allocations a
+			JOIN credit_wallet_lots l ON l.id = a.lot_id
+			WHERE a.tenant_id = $1 AND a.consume_key = $2 AND a.refunded < a.amount
+			ORDER BY l.expires_at ASC NULLS LAST, l.available_at, l.id FOR UPDATE OF a, l`, in.TenantID, in.ConsumeKey)
+		if err != nil {
+			return err
+		}
+		var gives []walletLotRow
+		need := in.Amount
+		for rows.Next() && need > 0 {
+			var lot walletLotRow
+			if err := rows.Scan(&lot.id, &lot.amount); err != nil {
+				rows.Close()
+				return err
+			}
+			lot.amount = min(lot.amount, need)
+			need -= lot.amount
+			gives = append(gives, lot)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if need > 0 {
+			return usecase.ErrCreditWalletNotRefundable
+		}
+		for _, g := range gives {
+			if _, err := tx.Exec(ctx, `UPDATE credit_wallet_lots SET remaining = remaining + $2 WHERE id = $1::uuid`, g.id, g.amount); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE credit_wallet_allocations SET refunded = refunded + $4
+				WHERE tenant_id = $1 AND consume_key = $2 AND lot_id = $3::uuid`, in.TenantID, in.ConsumeKey, g.id, g.amount); err != nil {
+				return err
+			}
+		}
+		return addLedger(ctx, tx, in.TenantID, "refund", in.Amount, in.Key, in.ConsumeKey, in.Actor, in.Reason)
+	})
+	return replayed, err
+}
+
+func (w *PostgresCreditWallet) Summary(ctx context.Context, tenantID string) (usecase.CreditWalletSummary, error) {
+	out := usecase.CreditWalletSummary{Lots: []usecase.CreditWalletLot{}}
+	if _, err := uuid.Parse(tenantID); err != nil {
+		return out, usecase.ErrCreditWalletInvalid
+	}
+	err := w.tx(ctx, tenantID, func(tx pgx.Tx, now time.Time) error {
+		rows, err := tx.Query(ctx, `SELECT id::text, granted, remaining, available_at, expires_at FROM credit_wallet_lots
+			WHERE tenant_id = $1 AND remaining > 0 AND available_at <= $2 AND (expires_at IS NULL OR expires_at > $2)
+			ORDER BY expires_at ASC NULLS LAST, available_at, id`, tenantID, now)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var l usecase.CreditWalletLot
+			if err := rows.Scan(&l.ID, &l.Granted, &l.Remaining, &l.AvailableAt, &l.ExpiresAt); err != nil {
+				return err
+			}
+			out.Balance += l.Remaining
+			if out.NearestExpiresAt == nil && l.ExpiresAt != nil {
+				out.NearestExpiresAt = l.ExpiresAt
+			}
+			out.Lots = append(out.Lots, l)
+		}
+		return rows.Err()
+	})
+	return out, err
+}

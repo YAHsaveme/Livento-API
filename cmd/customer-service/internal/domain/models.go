@@ -67,8 +67,10 @@ type ServicePlan struct {
 	ProductKind string `json:"product_kind"`
 	// LiveCreditMinutes is the Live Credit a purchase delivers; nil = the plan carries none.
 	LiveCreditMinutes *int `json:"live_credit_minutes,omitempty"`
-	Featured          bool `json:"featured"`
-	CheckoutEnabled   bool `json:"checkout_enabled"`
+	// CreditGranted is the shared photo/video credit wallet amount a purchase delivers (1 credit = 1000 VND).
+	CreditGranted   int  `json:"credit_granted"`
+	Featured        bool `json:"featured"`
+	CheckoutEnabled bool `json:"checkout_enabled"`
 }
 
 type BenefitGroup struct {
@@ -168,6 +170,7 @@ type PaymentOrder struct {
 
 	// Frozen at checkout: the credit an order delivers never follows later plan edits.
 	CreditGrantMS      int64      `json:"credit_grant_ms"`
+	CreditGranted      int        `json:"credit_granted"`
 	PlanCatalogVersion int        `json:"plan_catalog_version,omitempty"`
 	GrantKey           string     `json:"-"`
 	GrantReason        string     `json:"-"`

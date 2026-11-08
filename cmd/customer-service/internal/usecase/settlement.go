@@ -22,7 +22,7 @@ func (u *CustomerUsecase) deliverCreditBestEffort(ctx context.Context, order *do
 	u.deliverCredit(ctx, *claimed)
 }
 
-// deliverCredit sends the frozen grant payload to the Live Credit ledger. The grant key is fixed
+// deliverCredit sends the frozen grant payloads to the Live Credit (minutes) and credit wallet ledgers. The grant key is fixed
 // per order, so a retry after a timeout that actually committed on the other side is a replay.
 func (u *CustomerUsecase) deliverCredit(ctx context.Context, order domain.PaymentOrder) {
 	if u.credits == nil {
@@ -35,10 +35,25 @@ func (u *CustomerUsecase) deliverCredit(ctx context.Context, order domain.Paymen
 		expiresAt = &t
 		availableAt = order.PaidAt
 	}
-	_, err := u.credits.Grant(ctx, domain.CreditGrantRequest{
-		TenantID: order.TenantID, AmountMS: order.CreditGrantMS, Actor: "system:payment",
-		Reason: order.GrantReason, Key: order.GrantKey, OrderID: order.ID, AvailableAt: availableAt, ExpiresAt: expiresAt,
-	})
+	if order.CreditGranted > 0 && u.wallet == nil {
+		slog.Warn("credit grant skipped: no credit wallet client configured", "order_id", order.ID)
+		return
+	}
+	// Both grants are idempotent on the same frozen key, so a retry after only one of them committed replays that
+	// one and delivers the other; the order is marked granted only after both succeeded.
+	var err error
+	if order.CreditGrantMS > 0 || order.CreditGranted == 0 { // a credit-only pack has no minute lot
+		_, err = u.credits.Grant(ctx, domain.CreditGrantRequest{
+			TenantID: order.TenantID, AmountMS: order.CreditGrantMS, Actor: "system:payment",
+			Reason: order.GrantReason, Key: order.GrantKey, OrderID: order.ID, AvailableAt: availableAt, ExpiresAt: expiresAt,
+		})
+	}
+	if err == nil && order.CreditGranted > 0 {
+		_, err = u.wallet.GrantWallet(ctx, domain.CreditWalletGrantRequest{
+			TenantID: order.TenantID, Amount: int64(order.CreditGranted), Actor: "system:payment",
+			Reason: order.GrantReason, Key: order.GrantKey, OrderID: order.ID, AvailableAt: availableAt, ExpiresAt: expiresAt,
+		})
+	}
 	if err == nil {
 		if markErr := u.repository.MarkCreditGranted(ctx, order.ID); markErr != nil {
 			// The credit exists; the next retry replays the grant and records it.

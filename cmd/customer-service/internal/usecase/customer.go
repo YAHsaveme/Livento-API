@@ -51,6 +51,7 @@ type CustomerUsecase struct {
 	providers  map[string]domain.PaymentProvider
 	notifier   domain.InquiryNotifier
 	credits    domain.CreditGranter
+	wallet     domain.CreditWalletGranter
 	config     Config
 }
 
@@ -89,6 +90,9 @@ func NewCustomerUsecase(repository domain.Repository, assistant domain.Assistant
 // WithCreditGranter installs the Live Credit delivery client (usage-service).
 func (u *CustomerUsecase) WithCreditGranter(granter domain.CreditGranter) *CustomerUsecase {
 	u.credits = granter
+	// The same usage-service client also delivers the photo/video credit wallet; a granter without it leaves
+	// orders that carry such credit pending (never partly granted and marked done).
+	u.wallet, _ = granter.(domain.CreditWalletGranter)
 	return u
 }
 
@@ -379,6 +383,10 @@ func (u *CustomerUsecase) createPaymentOrder(ctx context.Context, tenantID, user
 	// with a fixed grant key and reason, so every retry sends exactly the same grant.
 	if plan.LiveCreditMinutes != nil && *plan.LiveCreditMinutes > 0 {
 		order.CreditGrantMS = int64(*plan.LiveCreditMinutes) * 60_000
+	}
+	order.CreditGranted = plan.CreditGranted
+	if order.CreditGrantMS > 0 || order.CreditGranted > 0 {
+		// One key for both grants: they live in different wallets (tables), so the same key cannot collide.
 		order.GrantKey = "order:" + orderID
 		order.GrantReason = "plan purchase" // the ledger keeps 64 characters; the order id is the basis ref
 	}

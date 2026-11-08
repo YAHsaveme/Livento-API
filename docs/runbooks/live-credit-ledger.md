@@ -178,6 +178,10 @@ GRANT SELECT ON p0_media_evidence_v1, p0_media_sessions, p0_media_health_interva
 -- last liveness. Without this grant the bound is simply not applied (billing is then bounded by the
 -- lease limit only) and nothing fails; grant it before enabling LIVENTO_FAILURE_SUPERVISOR_ENABLED.
 GRANT SELECT ON ai_runtime_terminal_outcomes TO <usage_role>;
+-- Group 1 credit wallet (migration 000100, photo/video credit; independent of LIVE_CREDIT_ENABLED). The ledger is append-only.
+GRANT SELECT, INSERT, UPDATE ON credit_wallet_lots, credit_wallet_allocations TO <usage_role>;
+GRANT SELECT, INSERT ON credit_wallet_ledger TO <usage_role>;
+GRANT USAGE ON SEQUENCE credit_wallet_ledger_id_seq TO <usage_role>;
 -- M5 (low / exhausted credit email): settlement queues the notice in its own savepoint. Without these grants the
 -- notice is simply not queued (a warning is logged) and settlement is unaffected; grant them to receive the emails.
 -- NOT covered by the non-owner Postgres suite: that suite runs these notices as a superuser. A least-privilege

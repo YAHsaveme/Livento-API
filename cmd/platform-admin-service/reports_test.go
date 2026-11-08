@@ -59,6 +59,12 @@ func (s *reportsStub) AdminAuditRows(_ context.Context, q auditRowsQuery) (Audit
 }
 
 func postBody(h http.Handler, path, token, body string) *httptest.ResponseRecorder {
+	// Each call is a fresh minute for the 10-writes-per-minute budget (that budget has its own test).
+	if hh, ok := h.(*handler); ok {
+		hh.mu.Lock()
+		hh.writeStart = time.Time{}
+		hh.mu.Unlock()
+	}
 	r := httptest.NewRequest("POST", path, strings.NewReader(body))
 	r.Header.Set("Authorization", "Bearer "+token)
 	r.Header.Set("Content-Type", "application/json")

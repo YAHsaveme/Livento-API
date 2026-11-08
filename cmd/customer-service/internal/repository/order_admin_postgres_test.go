@@ -157,7 +157,7 @@ func TestAdminRefundWorksForANonOwnerCustomerServiceRole(t *testing.T) {
 	e.exec(`GRANT SELECT, INSERT, UPDATE ON payment_orders TO ` + role)
 	e.exec(`GRANT SELECT, INSERT ON payment_order_events TO ` + role)
 	e.exec(`GRANT USAGE ON SEQUENCE payment_order_events_id_seq TO ` + role)
-	up, err := os.ReadFile("../../../../migrations/000104_admin_order_refunds_and_audit_rows.up.sql")
+	up, err := os.ReadFile("../../../../migrations/000105_admin_refunds_and_views.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

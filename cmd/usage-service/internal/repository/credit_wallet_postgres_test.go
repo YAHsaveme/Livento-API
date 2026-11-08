@@ -38,7 +38,7 @@ func walletEnv(t *testing.T) (*noticeEnv, *PostgresCreditWallet, *time.Time) {
 		t.Fatal(err)
 	}
 	e.exec(string(up)) // idempotent; mirrors the live_credit_lots ACL onto the wallet tables
-	up104, err := os.ReadFile("../../../../migrations/000104_admin_order_refunds_and_audit_rows.up.sql")
+	up104, err := os.ReadFile("../../../../migrations/000104_admin_entitlement_revocation.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

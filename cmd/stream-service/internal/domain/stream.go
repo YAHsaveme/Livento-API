@@ -68,8 +68,8 @@ var (
 	ErrPlatformBindingDenied   = errors.New("platform connection or Page binding is not permitted")
 	// ErrLiveCreditInsufficient / ErrLiveCreditUnavailable come from the go-live credit gate (before anything is
 	// published to the platform): not enough usable Live Credit, or the balance could not be read (fail closed).
-	ErrLiveCreditInsufficient = errors.New("not enough Live Credit to go live")
-	ErrLiveCreditUnavailable  = errors.New("Live Credit balance could not be read")
+	ErrLiveCreditInsufficient = errors.New("not enough live minutes to go live")
+	ErrLiveCreditUnavailable  = errors.New("live minutes balance could not be read")
 )
 
 // LiveCreditGate is asked once, right before a Live is published, whether the tenant has enough usable credit.

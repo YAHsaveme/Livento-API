@@ -180,7 +180,7 @@ func TestLiveCreditsDisabledSummaryIsExplicitAndTenantScoped(t *testing.T) {
 		t.Fatalf("a foreign tenant is refused before the disabled answer: %d", rec.Code)
 	}
 	rec := call([]string{"11111111-1111-4111-8111-111111111111"})
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "LIVE_CREDITS_DISABLED") || rec.Header().Get("Cache-Control") != "private, no-store" {
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "LIVE_CREDITS_DISABLED") || rec.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(rec.Body.String(), "Live minutes are not enabled.") || strings.Contains(strings.ToLower(strings.ReplaceAll(rec.Body.String(), "LIVE_CREDITS_DISABLED", "")), "credit") {
 		t.Fatalf("%d %v %s", rec.Code, rec.Header(), rec.Body)
 	}
 	fixture, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "testdata", "merchant_outcomes_v1", "error_live_credits_disabled.json"))

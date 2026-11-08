@@ -193,6 +193,11 @@ BEGIN
             ADD COLUMN video_units_granted BIGINT NOT NULL DEFAULT 0 CHECK (video_units_granted >= 0),
             ADD COLUMN photo_units_recovered BIGINT CHECK (photo_units_recovered >= 0 AND photo_units_recovered <= photo_units_granted),
             ADD COLUMN video_units_recovered BIGINT CHECK (video_units_recovered >= 0 AND video_units_recovered <= video_units_granted);
+        -- A refund finished before this migration granted and recovered no units: backfill zero recovery (the immutability guard is
+        -- bypassed for exactly this statement) so the completed-row rule below holds; pending rows keep NULL.
+        ALTER TABLE payment_order_refunds DISABLE TRIGGER payment_order_refunds_guard;
+        UPDATE payment_order_refunds SET photo_units_recovered = 0, video_units_recovered = 0 WHERE state = 'refunded';
+        ALTER TABLE payment_order_refunds ENABLE TRIGGER payment_order_refunds_guard;
         ALTER TABLE payment_order_refunds ADD CONSTRAINT payment_order_refunds_final_check CHECK (
             (state = 'pending' AND completed_at IS NULL AND minutes_recovered_ms IS NULL AND photo_units_recovered IS NULL AND video_units_recovered IS NULL)
             OR (state = 'refunded' AND completed_at IS NOT NULL AND minutes_recovered_ms IS NOT NULL

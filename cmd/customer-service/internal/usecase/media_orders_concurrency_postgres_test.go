@@ -42,42 +42,66 @@ func (e *mediaEnv) refundFn() func(context.Context) error {
 	}
 }
 
-// The sweeper found no order and is about to refund; a submit tries to commit the same attempt. The insert must wait for
-// the lock, find the attempt closed and fail: no live order is ever refunded, no refunded attempt ever commits.
-func TestMediaSettlementAndOrderInsertAreSerializedOnTheSameLock(t *testing.T) {
+// While the sweeper's refund is in flight the attempt is already 'refunding' (committed, lock released): a late insert of that
+// attempt fails at once and can never commit, and the refund itself holds no database lock.
+func TestMediaAttemptIsNonConsumableOnceItsRefundHasStarted(t *testing.T) {
 	e := newMediaEnv(t, 100)
 	ctx := context.Background()
 	o, intent := e.openIntent("lock-key-1")
-	inRefund, release := make(chan struct{}), make(chan struct{})
-	var outcome string
-	var serr error
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		outcome, serr = e.repo.SettleMediaIntent(ctx, intent, func(c context.Context) error {
-			close(inRefund) // the order lookup already found nothing
-			<-release
-			return e.wallet.RefundWallet(c, e.tenant, intent.ConsumeKey, 5, domain.MediaRefundKey(intent.ConsumeKey), "system", "x")
-		})
-	}()
-	<-inRefund
 	var insertErr error
-	go func() {
-		defer wg.Done()
+	var stateInFlight string
+	outcome, serr := e.repo.SettleMediaIntent(ctx, intent, func(c context.Context) error {
+		stateInFlight = e.intentStates(o.ID)
 		insertErr = e.repo.InsertMediaOrder(ctx, o, intent.Attempt, map[string]domain.MediaFileProof{})
-	}()
-	e.waitForLockWaiter() // the insert is parked behind the sweeper
-	close(release)
-	wg.Wait()
-	if serr != nil || outcome != repository.SettledRefunded {
-		t.Fatalf("settle: %q %v", outcome, serr)
+		return e.wallet.RefundWallet(c, e.tenant, intent.ConsumeKey, 5, domain.MediaRefundKey(intent.ConsumeKey), "system", "x")
+	})
+	if serr != nil || outcome != repository.SettledRefunded || stateInFlight != "refunding" {
+		t.Fatalf("settle: %q %v inflight=%s", outcome, serr, stateInFlight)
 	}
 	if !errors.Is(insertErr, domain.ErrStateConflict) || e.count(`SELECT count(*) FROM media_orders WHERE id=$1`, o.ID) != 0 {
-		t.Fatalf("a late insert of a closed attempt must not commit: %v", insertErr)
+		t.Fatalf("a late insert of a refunding attempt must not commit: %v", insertErr)
 	}
 	if e.wallet.Balance() != 100 || e.intentStates(o.ID) != "refunded" {
 		t.Fatalf("balance=%d intents=%s", e.wallet.Balance(), e.intentStates(o.ID))
+	}
+}
+
+// The order commit holds the lock (uncommitted); a settlement that started meanwhile waits for it and then finds the order.
+func TestMediaSettlementWaitsForACommittingOrderAndRefundsNothing(t *testing.T) {
+	e := newMediaEnv(t, 100)
+	ctx := context.Background()
+	o, intent := e.openIntent("lock-key-9")
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 108))`, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	var refunds atomic.Int32
+	type res struct {
+		outcome string
+		err     error
+	}
+	done := make(chan res, 1)
+	go func() {
+		out, err := e.repo.SettleMediaIntent(ctx, intent, func(context.Context) error { refunds.Add(1); return nil })
+		done <- res{out, err}
+	}()
+	e.waitForLockWaiter()
+	if _, err = tx.Exec(ctx, `INSERT INTO media_orders(id,tenant_id,created_by,order_type,quantity,credit_amount,form,idempotency_key,request_hash,consume_key)
+		VALUES($1,$2,$3,'photo',1,5,'{}','lock-key-9','h',$4)`, o.ID, e.tenant, e.user, o.ConsumeKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE media_order_intents SET state='completed' WHERE order_id=$1`, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; r.err != nil || r.outcome != repository.SettledClosed || refunds.Load() != 0 || e.wallet.Balance() != 95 {
+		t.Fatalf("%+v refunds=%d balance=%d", r, refunds.Load(), e.wallet.Balance())
 	}
 }
 
@@ -355,4 +379,134 @@ func TestMediaMigration108BackfillNeverMarksARedoReplacementAsDelivered(t *testi
 		}
 	}
 	_ = time.Second
+}
+
+// seqWallet runs a hook after the n-th successful consume.
+type seqWallet struct {
+	*mediaWallet
+	mu    sync.Mutex
+	calls int
+	after func(n int)
+}
+
+func (w *seqWallet) ConsumeWallet(ctx context.Context, tenant string, amount int64, key, actor, reason string) error {
+	err := w.mediaWallet.ConsumeWallet(ctx, tenant, amount, key, actor, reason)
+	w.mu.Lock()
+	w.calls++
+	n := w.calls
+	w.mu.Unlock()
+	if err == nil && w.after != nil {
+		w.after(n)
+	}
+	return err
+}
+
+// Twin requests with one key both consume (same wallet key). A commits the order before B marks its attempt: B must replay
+// A's order and must NOT return the charge that now belongs to a live order.
+func TestMediaTwinThatLosesTheRaceDoesNotRefundTheLiveOrder(t *testing.T) {
+	e := newMediaEnv(t, 100)
+	f := e.upload(100, "image/png")
+	aConsumed, bConsumed, aCommitted := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	e.m.wallet = &seqWallet{mediaWallet: e.wallet, after: func(n int) {
+		switch n {
+		case 1: // twin A: wait until B has consumed too, then go on and commit
+			close(aConsumed)
+			<-bConsumed
+		case 2: // twin B: parked until A's order is committed
+			close(bConsumed)
+			<-aCommitted
+		}
+	}}
+	type result struct {
+		o        *domain.MediaOrder
+		replayed bool
+		err      error
+	}
+	aDone, bDone := make(chan result, 1), make(chan result, 1)
+	go func() {
+		o, r, err := e.submit("twin-key-2", 1, f)
+		aDone <- result{o, r, err}
+	}()
+	<-aConsumed
+	go func() {
+		o, r, err := e.submit("twin-key-2", 1, f)
+		bDone <- result{o, r, err}
+	}()
+	a := <-aDone
+	close(aCommitted)
+	b := <-bDone
+	if a.err != nil || b.err != nil || a.replayed || !b.replayed || a.o.ID != b.o.ID {
+		t.Fatalf("A=%+v B=%+v", a, b)
+	}
+	if len(e.wallet.refunded) != 0 || e.wallet.Balance() != 95 || len(e.wallet.consumed) != 1 || e.intentStates(a.o.ID) != "completed" {
+		t.Fatalf("the live order must keep its charge: refunds=%v balance=%d intents=%s", e.wallet.refunded, e.wallet.Balance(), e.intentStates(a.o.ID))
+	}
+}
+
+// lossyRefundWallet performs the refund remotely and then reports a failure, like a lost response or a timeout.
+type lossyRefundWallet struct {
+	*mediaWallet
+	lose atomic.Int32
+}
+
+func (w *lossyRefundWallet) RefundWallet(ctx context.Context, tenant, consumeKey string, amount int64, refundKey, actor, reason string) error {
+	err := w.mediaWallet.RefundWallet(ctx, tenant, consumeKey, amount, refundKey, actor, reason)
+	if err == nil && w.lose.Add(-1) >= 0 {
+		return errors.New("timeout waiting for the refund response")
+	}
+	return err
+}
+
+// cancelAfterRefund makes the settlement's final transaction fail: the refund succeeded remotely, then the database "dies".
+type cancelAfterRefund struct{ MediaOrderStore }
+
+func (c cancelAfterRefund) SettleMediaIntent(ctx context.Context, i domain.MediaIntent, refund func(context.Context) error) (string, error) {
+	ctx2, cancel := context.WithCancel(ctx)
+	defer cancel()
+	return c.MediaOrderStore.SettleMediaIntent(ctx2, i, func(c context.Context) error {
+		err := refund(c)
+		cancel()
+		return err
+	})
+}
+
+func TestMediaAmbiguousRefundLeavesTheConsumptionUnusableAndTheSweeperFinishes(t *testing.T) {
+	for _, mode := range []string{"lost response", "database failure after the refund"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newMediaEnv(t, 100)
+			ctx := context.Background()
+			lossy := &lossyRefundWallet{mediaWallet: e.wallet}
+			var store MediaOrderStore = &failOnce{MediaOrderStore: e.repo}
+			if mode == "lost response" {
+				lossy.lose.Store(1)
+			} else {
+				store = cancelAfterRefund{store}
+			}
+			e.m.wallet, e.m.store = lossy, store
+			f := e.upload(100, "image/png")
+			id := orderIDFor(e.tenant, "amb-key-1")
+			if _, _, err := e.submit("amb-key-1", 2, f); err == nil {
+				t.Fatal("the first attempt must fail")
+			}
+			if e.intentStates(id) != "refunding" || e.wallet.Balance() != 100 {
+				t.Fatalf("the attempt must stay non-consumable: intents=%s balance=%d", e.intentStates(id), e.wallet.Balance())
+			}
+			// An immediate retry must NOT resume the refunded consumption: a new attempt charges again, once.
+			o, _, err := e.submit("amb-key-1", 2, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o.ConsumeKey != "media-order:"+id+":2" || e.wallet.Balance() != 90 || len(e.wallet.consumed) != 2 {
+				t.Fatalf("retry: key=%s balance=%d consumed=%v", o.ConsumeKey, e.wallet.Balance(), e.wallet.consumed)
+			}
+			e.m.store = e.repo // the database is back
+			e.exec(`UPDATE media_order_intents SET updated_at = now() - interval '1 hour' WHERE order_id=$1 AND state='refunding'`, id)
+			if refunds, _, err := e.m.Sweep(ctx); err != nil || refunds != 1 {
+				t.Fatalf("the sweeper must finish the refund: %d %v", refunds, err)
+			}
+			if e.intentStates(id) != "refunded,completed" || e.wallet.Balance() != 90 {
+				t.Fatalf("after the sweeper: intents=%s balance=%d (the refund is idempotent)", e.intentStates(id), e.wallet.Balance())
+			}
+		})
+	}
 }

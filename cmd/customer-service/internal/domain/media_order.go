@@ -354,6 +354,8 @@ const (
 	IntentPending   = "pending"
 	IntentConsumed  = "consumed"
 	IntentCompleted = "completed"
+	// IntentRefunding is persisted BEFORE the external refund: from then on the attempt (and its wallet key) is never reused.
+	IntentRefunding = "refunding"
 	IntentRefunded  = "refunded"
 )
 

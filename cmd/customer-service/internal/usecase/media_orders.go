@@ -29,6 +29,7 @@ type MediaOrderStore interface {
 	BeginMediaIntent(ctx context.Context, o *domain.MediaOrder, actor string) (int, error)
 	SetMediaIntentState(ctx context.Context, tenant, orderID string, attempt int, state string) (bool, error)
 	MediaIntentOpen(ctx context.Context, tenant, orderID string, attempt int) (bool, error)
+	AttemptFate(ctx context.Context, tenant, orderID string, attempt int) (string, bool, error)
 	SettleMediaIntent(ctx context.Context, i domain.MediaIntent, refund func(context.Context) error) (string, error)
 	ReferencedMediaKeys(ctx context.Context, keys []string) (map[string]bool, error)
 	StaleMediaIntents(ctx context.Context, olderThan time.Duration, limit int) ([]domain.MediaIntent, error)
@@ -245,10 +246,10 @@ func (m *MediaOrders) seal(ctx context.Context, tenant, orderID, dir string, fil
 			return fail(err)
 		}
 		final := m.finalKey(tenant, orderID, dir, f.ID, path.Ext(f.ObjectKey))
+		proofs[f.ID] = domain.MediaFileProof{FinalKey: final} // tracked before the copy: one that failed after succeeding remotely is cleaned too
 		if err := m.objects.CopyObject(ctx, f.ObjectKey, final); err != nil {
 			return fail(fmt.Errorf("%w: %v", domain.ErrStorageUnavailable, err))
 		}
-		proofs[f.ID] = domain.MediaFileProof{FinalKey: final}
 		info, err := check(final, f.ContentType)
 		if err != nil {
 			return fail(err)
@@ -424,8 +425,12 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 		if marked, err := m.store.SetMediaIntentState(ctx, tenant, o.ID, attempt, domain.IntentConsumed); err != nil {
 			m.log.Warn("media order intent could not be marked consumed", "order_id", o.ID, "error", err)
 		} else if !marked {
-			// The attempt was closed while the wallet call ran: this charge must go back, then a new attempt is opened.
-			m.refundOwn(o)
+			// The attempt is no longer open. If it COMPLETED (a twin committed the order) or the order exists, the charge
+			// belongs to that live order and stays: this request replays it. Only a closed attempt without an order returns
+			// the charge, and then a new attempt is opened.
+			if replayed, done, rerr := m.afterClosedAttempt(ctx, o, attempt, key, hash); done {
+				return replayed.o, replayed.again, rerr
+			}
 			continue
 		}
 		err = m.store.InsertMediaOrder(ctx, o, attempt, proofs)
@@ -439,7 +444,9 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 			return m.replayByKey(ctx, tenant, key, hash) // a twin request won and owns the charge
 		}
 		if errors.Is(err, domain.ErrStateConflict) {
-			m.refundOwn(o) // the attempt was closed under us: return our charge and open a new attempt
+			if replayed, done, rerr := m.afterClosedAttempt(ctx, o, attempt, key, hash); done {
+				return replayed.o, replayed.again, rerr
+			}
 			continue
 		}
 		// The insert failed. Settle the attempt under the order lock: it is refunded only if no order exists by then (an
@@ -458,6 +465,27 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 		return nil, false, err
 	}
 	return nil, false, domain.ErrStateConflict
+}
+
+type replayResult struct {
+	o     *domain.MediaOrder
+	again bool
+}
+
+// afterClosedAttempt decides what a worker does when its attempt was closed under it, looking at the attempt and the order
+// under the shared lock: completed attempt or an existing order -> replay it (done=true, nothing refunded); otherwise the
+// worker returns its own late charge (idempotent by key) and the caller opens the next attempt (done=false).
+func (m *MediaOrders) afterClosedAttempt(ctx context.Context, o *domain.MediaOrder, attempt int, key, hash string) (replayResult, bool, error) {
+	state, exists, err := m.store.AttemptFate(ctx, o.TenantID, o.ID, attempt)
+	if err != nil {
+		return replayResult{}, true, err // unknown: refund nothing, the sweeper settles
+	}
+	if state == domain.IntentCompleted || exists {
+		existing, replayed, rerr := m.replayByKey(ctx, o.TenantID, key, hash)
+		return replayResult{existing, replayed}, true, rerr
+	}
+	m.refundOwn(o)
+	return replayResult{}, false, nil
 }
 
 // settle compensates one attempt through the repository's locked settlement (see SettleMediaIntent).
@@ -798,6 +826,8 @@ func (m *MediaOrders) purgeFile(ctx context.Context, f domain.MediaOrderFile) bo
 		return false
 	}
 	purged, err := m.store.PurgeMediaFile(ctx, f, m.cfg.OrphanAfter, func(c context.Context) error {
+		c, cancel := context.WithTimeout(c, 20*time.Second) // a stalled S3 delete must not hold the order lock
+		defer cancel()
 		return m.objects.DeleteObject(c, f.ObjectKey)
 	})
 	if err != nil {

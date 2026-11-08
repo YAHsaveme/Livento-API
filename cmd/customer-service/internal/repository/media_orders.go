@@ -228,8 +228,8 @@ func (r *PostgresRepository) BeginMediaIntent(ctx context.Context, o *domain.Med
 			return domain.ErrIdempotencyConflict
 		case state == domain.IntentCompleted:
 			return ErrMediaDuplicate
-		case state == domain.IntentRefunded:
-			attempt++
+		case state == domain.IntentRefunded || state == domain.IntentRefunding:
+			attempt++ // a refund was started or done: that wallet key is never reused
 		default:
 			return nil // open: resume
 		}
@@ -266,6 +266,22 @@ func (r *PostgresRepository) MediaIntentOpen(ctx context.Context, tenant, orderI
 	return open, err
 }
 
+// AttemptFate reports, under the order lock, what became of an attempt: its state and whether the order exists. A worker
+// whose own attempt was closed under it asks this before returning any charge: if the attempt completed or the order exists,
+// the charge belongs to a live order and must stay.
+func (r *PostgresRepository) AttemptFate(ctx context.Context, tenant, orderID string, attempt int) (state string, orderExists bool, err error) {
+	err = r.mediaTx(ctx, tenant, func(tx pgx.Tx) error {
+		if err := lockMediaOrder(ctx, tx, orderID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT state FROM media_order_intents WHERE order_id=$1 AND attempt=$2`, orderID, attempt).Scan(&state); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_orders WHERE id=$1)`, orderID).Scan(&orderExists)
+	})
+	return state, orderExists, err
+}
+
 // Outcomes of SettleMediaIntent.
 const (
 	SettledCompleted = "completed" // the order exists: nothing is refunded
@@ -273,21 +289,33 @@ const (
 	SettledClosed    = "closed"    // somebody closed the attempt already: nothing to do
 )
 
-// SettleMediaIntent is the one place a charge is compensated, for the failed submit and the sweeper alike. Under the order
-// lock it re-reads the attempt (a closed one is left alone) and looks the order up again; only when the attempt is open
-// AND there is no order does it call refund and close the attempt, in the same transaction. A concurrent order insert waits
-// for the lock and then finds the attempt closed, so a live order is never refunded and a refunded attempt never commits.
+// SettleMediaIntent is the one place a charge is compensated, for the failed submit and the sweeper alike, in three steps:
+//  1. under the order lock: re-read the attempt (a closed one is left alone), look the order up again (it exists -> the attempt
+//     is completed, nothing is refunded), otherwise persist 'refunding' and commit. From here the attempt is non-consumable: a
+//     late insert finds it closed, and a retry opens attempt+1 with a new wallet key.
+//  2. call refund (idempotent by key) with no database transaction open. If it fails or its answer is lost, the intent stays
+//     'refunding' and the sweeper retries it, so a consumption that was refunded remotely is never reusable.
+//  3. under the lock: mark the attempt refunded.
 func (r *PostgresRepository) SettleMediaIntent(ctx context.Context, i domain.MediaIntent, refund func(context.Context) error) (outcome string, err error) {
+	proceed := false
 	err = r.mediaTx(ctx, "", func(tx pgx.Tx) error {
 		if err := lockMediaOrder(ctx, tx, i.OrderID); err != nil {
 			return err
 		}
-		var open bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_order_intents WHERE order_id=$1 AND attempt=$2 AND state IN ('pending','consumed'))`, i.OrderID, i.Attempt).Scan(&open); err != nil {
+		var state string
+		switch err := tx.QueryRow(ctx, `SELECT state FROM media_order_intents WHERE order_id=$1 AND attempt=$2`, i.OrderID, i.Attempt).Scan(&state); {
+		case errors.Is(err, pgx.ErrNoRows):
+			outcome = SettledClosed
+			return nil
+		case err != nil:
 			return err
 		}
-		if !open {
+		switch state {
+		case domain.IntentCompleted, domain.IntentRefunded:
 			outcome = SettledClosed
+			return nil
+		case domain.IntentRefunding:
+			proceed = true // a previous refund did not finish: retry it
 			return nil
 		}
 		var consumeKey string
@@ -299,17 +327,27 @@ func (r *PostgresRepository) SettleMediaIntent(ctx context.Context, i domain.Med
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
-		if err := refund(ctx); err != nil {
+		proceed = true
+		_, err := tx.Exec(ctx, `UPDATE media_order_intents SET state='refunding', updated_at=now() WHERE order_id=$1 AND attempt=$2`, i.OrderID, i.Attempt)
+		return err
+	})
+	if err != nil || !proceed {
+		return outcome, err
+	}
+	if err = refund(ctx); err != nil {
+		return "", err
+	}
+	err = r.mediaTx(ctx, "", func(tx pgx.Tx) error {
+		if err := lockMediaOrder(ctx, tx, i.OrderID); err != nil {
 			return err
 		}
-		outcome = SettledRefunded
-		_, err := tx.Exec(ctx, `UPDATE media_order_intents SET state='refunded', updated_at=now() WHERE order_id=$1 AND attempt=$2`, i.OrderID, i.Attempt)
+		_, err := tx.Exec(ctx, `UPDATE media_order_intents SET state='refunded', updated_at=now() WHERE order_id=$1 AND attempt=$2 AND state='refunding'`, i.OrderID, i.Attempt)
 		return err
 	})
 	if err != nil {
-		outcome = ""
+		return "", err
 	}
-	return outcome, err
+	return SettledRefunded, nil
 }
 
 // ReferencedMediaKeys returns which of the keys some file row points at (a key that is referenced must never be deleted).
@@ -338,7 +376,7 @@ func (r *PostgresRepository) StaleMediaIntents(ctx context.Context, olderThan ti
 	var out []domain.MediaIntent
 	err := r.mediaTx(ctx, "", func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT order_id::text, attempt, tenant_id::text, idempotency_key, request_hash, actor, amount, consume_key, state, updated_at
-			FROM media_order_intents WHERE state IN ('pending','consumed') AND updated_at < now() - make_interval(secs=>$1) ORDER BY updated_at LIMIT $2`, olderThan.Seconds(), limit)
+			FROM media_order_intents WHERE state IN ('pending','consumed','refunding') AND updated_at < now() - make_interval(secs=>$1) ORDER BY updated_at LIMIT $2`, olderThan.Seconds(), limit)
 		if err != nil {
 			return err
 		}
@@ -753,6 +791,10 @@ func (r *PostgresRepository) MediaPurgeCandidates(ctx context.Context, orphanAft
 func (r *PostgresRepository) PurgeMediaFile(ctx context.Context, f domain.MediaOrderFile, orphanAfter time.Duration, del func(context.Context) error) (bool, error) {
 	purged := false
 	err := r.mediaTx(ctx, "", func(tx pgx.Tx) error {
+		// An S3 stall must not hold the order lock for long: both waits are bounded and a timeout just ends this pass.
+		if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout','5s',true), set_config('statement_timeout','60s',true)`); err != nil {
+			return err
+		}
 		if f.OrderID != nil {
 			if _, err := tx.Exec(ctx, `SELECT 1 FROM media_orders WHERE id=$1 FOR UPDATE`, *f.OrderID); err != nil {
 				return err

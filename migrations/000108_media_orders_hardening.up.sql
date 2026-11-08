@@ -16,12 +16,16 @@ CREATE TABLE IF NOT EXISTS media_order_intents (
     actor TEXT NOT NULL,
     amount INTEGER NOT NULL CHECK (amount > 0),
     consume_key TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'consumed', 'completed', 'refunded')),
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'consumed', 'completed', 'refunding', 'refunded')),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (order_id, attempt)
 );
-CREATE INDEX IF NOT EXISTS idx_media_order_intents_open ON media_order_intents (updated_at) WHERE state IN ('pending', 'consumed');
+ALTER TABLE media_order_intents DROP CONSTRAINT IF EXISTS media_order_intents_state_check;
+ALTER TABLE media_order_intents ADD CONSTRAINT media_order_intents_state_check
+    CHECK (state IN ('pending', 'consumed', 'completed', 'refunding', 'refunded'));
+DROP INDEX IF EXISTS idx_media_order_intents_open;
+CREATE INDEX idx_media_order_intents_open ON media_order_intents (updated_at) WHERE state IN ('pending', 'consumed', 'refunding');
 
 ALTER TABLE media_order_files ADD COLUMN IF NOT EXISTS etag TEXT;
 ALTER TABLE media_order_files ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMPTZ;

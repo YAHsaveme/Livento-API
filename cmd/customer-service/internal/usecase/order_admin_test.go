@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
@@ -87,7 +88,7 @@ func TestOrderCommandsRefuseBadInput(t *testing.T) {
 	for _, in := range []domain.OrderRefundInput{
 		{OrderID: "x", Operator: "op", Reason: "r", AmountVND: 1}, {OrderID: orderID, Operator: "", Reason: "r", AmountVND: 1},
 		{OrderID: orderID, Operator: "op", Reason: "", AmountVND: 1}, {OrderID: orderID, Operator: "op", Reason: "r", AmountVND: 0},
-		{OrderID: orderID, Operator: "op", Reason: "bad\x00", AmountVND: 1}, {OrderID: orderID, Operator: "op", Reason: "r", AmountVND: 1, ProviderReference: string(make([]byte, 121))},
+		{OrderID: orderID, Operator: "op", Reason: strings.Repeat("x", 201), AmountVND: 1}, {OrderID: orderID, Operator: "op", Reason: "r", AmountVND: 1, ProviderReference: strings.Repeat("x", 121)},
 	} {
 		if _, err := admin.Refund(context.Background(), in); !errors.Is(err, domain.ErrInvalidInput) {
 			t.Fatalf("%+v must be refused: %v", in, err)

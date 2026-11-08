@@ -10,6 +10,7 @@ import (
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 	"github.com/livento/livento/cmd/customer-service/internal/usecase"
+	"github.com/livento/livento/pkg/admincommand"
 	"github.com/livento/livento/pkg/response"
 )
 
@@ -20,10 +21,10 @@ func (h *Handler) WithOrderAdmin(a *usecase.OrderAdmin) *Handler {
 }
 
 // Internal-secret routes called by platform-admin-service, which already authenticated the operator and names it in
-// X-Livento-Operator (same scheme as retry-credit).
+// X-Livento-Operator; guarded by LIVENTO_INTERNAL_SERVICE_SECRET like the other admin commands.
 func (h *Handler) registerOrderAdmin(router chi.Router) {
-	router.With(h.requireInternal).Post("/internal/v1/admin/orders/{orderID}/cancel", h.adminCancelOrder)
-	router.With(h.requireInternal).Post("/internal/v1/admin/orders/{orderID}/refund", h.adminRefundOrder)
+	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/orders/{orderID}/cancel", h.adminCancelOrder)
+	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/orders/{orderID}/refund", h.adminRefundOrder)
 }
 
 func strictBody(w http.ResponseWriter, r *http.Request, into any) bool {

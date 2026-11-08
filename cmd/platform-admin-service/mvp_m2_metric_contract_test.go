@@ -123,7 +123,7 @@ func TestMVPM2RevenueTruthAndHCMBuckets(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Postgres date_trunc('week') is ISO, so HCM weeks start on Monday.
-	if !strings.Contains(string(raw), `date_trunc($4,r.paid_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'`) ||
+	if !strings.Contains(string(raw), `date_trunc($5,r.paid_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh'`) ||
 		!strings.Contains(string(raw), `WHERE `+"`+paidEvidence+`"+` AND r.paid_at >= $1`) {
 		t.Fatal("revenue series no longer buckets canonical paid evidence in HCM")
 	}

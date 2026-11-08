@@ -161,8 +161,8 @@ func TestA3PostgresRepository(t *testing.T) {
 	if rev.PaidRevenue.Availability != "available" || rev.PaidRevenue.Value == nil || *rev.PaidRevenue.Value != 0 || rev.PaidCount != 0 || rev.AOV.Value != nil || rev.AOV.Availability != "unknown" {
 		t.Fatalf("measured zero: %+v", rev)
 	}
-	if rev.MRR.Availability != "unknown" || rev.ARR.Availability != "unknown" || rev.Refunds.Availability != "unknown" {
-		t.Fatal("unverified recurring/refund metric")
+	if rev.MRR.Availability != "unknown" || rev.ARR.Availability != "unknown" || rev.Refunds.Availability != "available" || rev.Refunds.Value == nil || *rev.Refunds.Value != 0 {
+		t.Fatal("recurring metrics stay unverified; refunds are measured (zero here)")
 	}
 	q.From = paidAt.Add(-12 * time.Hour)
 	q.To = q.From.Add(24 * time.Hour)

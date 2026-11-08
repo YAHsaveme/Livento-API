@@ -97,7 +97,7 @@ BEGIN
     COMMENT ON VIEW public.platform_admin_revenue_v1 IS
         'Transaction/order facts in all statuses, not a paid-revenue aggregate. Revenue requires paid status, non-null finite paid_at >= created_at, amount >= 1000 and VND currency; use the paid revenue aggregate views. Provider and settlement columns are safe operational facts. refund_* describe the manual refund record of the order (NULL when none); an order stays paid after a refund.';
 
-    CREATE VIEW public.platform_admin_audit_rows_v1 (id, subject_id, route, outcome, event_count, window_from, window_to, page_limit, page_offset, recorded_at) WITH (security_barrier = true) AS
+    CREATE OR REPLACE VIEW public.platform_admin_audit_rows_v1 (id, subject_id, route, outcome, event_count, window_from, window_to, page_limit, page_offset, recorded_at) WITH (security_barrier = true) AS
     SELECT id, subject_id, route, outcome, event_count, window_from, window_to, page_limit, page_offset, recorded_at FROM public.platform_admin_audit;
     COMMENT ON VIEW public.platform_admin_audit_rows_v1 IS 'Row-level administrator access log: opaque subject id, route and outcome enums and normalized scope only.';
 
@@ -133,6 +133,10 @@ BEGIN
         WHERE c.conrelid = 'public.platform_admin_audit'::regclass AND c.conname = 'platform_admin_audit_check';
     IF def NOT LIKE '%revenue-plans%' THEN
         def := regexp_replace(def, '(''revenue-orders''(::[a-z ]+)?)', '\1, ''revenue-plans''');
+        -- Replayed on top of an older window check (an A2 round trip unwinds 000078 first): anchor on 'revenue' instead.
+        IF def NOT LIKE '%revenue-plans%' THEN
+            def := regexp_replace(def, '(''revenue''(::[a-z ]+)?)', '\1, ''revenue-plans''');
+        END IF;
         IF def NOT LIKE '%revenue-plans%' THEN RAISE EXCEPTION 'audit window check has an unexpected shape'; END IF;
         EXECUTE format('ALTER TABLE public.platform_admin_audit DROP CONSTRAINT platform_admin_audit_check, ADD CONSTRAINT platform_admin_audit_check %s', def);
     END IF;

@@ -1,0 +1,371 @@
+openapi: 3.0.3
+info:
+  title: LIVENTO Platform Admin reports and order commands
+  version: 1.0.0
+  description: >-
+    Group 3B. Paid revenue by plan, estimated live cost per tenant and plan, rate-card coverage, row-level audit log and the
+    operator commands on payment orders (cancel an unpaid order, record a manual refund). All routes need an allowlisted
+    platform_admin operator, are audited BEFORE anything is read or written (fail closed: 503 PLATFORM_ADMIN_AUDIT_UNAVAILABLE) and
+    share the 30 requests per minute read limit; the two order commands also share the 10 per minute per operator write budget.
+    Every read is `Cache-Control: no-store`. Amounts: VND are integers; USD costs are estimates from the operator rate card
+    (LIVENTO_COST_RATES_FILE) and an unknown price is `unknown`/`partial`, never 0.
+    REFUNDS: LIVENTO never calls PayOS or MoMo to return money. The operator returns the money outside the system and records it
+    here (amount, reason, optional provider reference). The command then takes back what the order granted (live minutes and
+    credit lot) ONLY as far as it is still unspent, never below zero, and reports the unrecovered rest (`partial_clawback`). One
+    refund per order: repeating the command returns the stored record (`replayed: true`) and, while it is `pending`, resumes the
+    clawback. A refunded order keeps status `paid`; the refund is separate (`refund_state` on revenue/orders). The customer
+    subscription period is NOT revoked by a refund.
+security:
+  - operatorBearer: []
+paths:
+  /api/v1/platform-admin/orders/{orderId}/cancel:
+    post:
+      operationId: cancelPlatformAdminOrder
+      x-required-role: platform_admin
+      summary: Cancel an UNPAID pending order (audit route `order-commands`)
+      description: >-
+        pending -> cancelled with a `cancelled_by_operator` event in the order trail. A paid, failed or expired order is refused
+        (409 ORDER_NOT_PENDING). A repeat on an order an operator already cancelled answers 200 with `replayed: true`. If the
+        customer still pays the payment link later, the order settles normally (flagged paid_after_expiry).
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              additionalProperties: false
+              properties:
+                reason: {type: string, minLength: 1, maxLength: 200}
+      responses:
+        '200':
+          description: Cancelled (or already cancelled by an operator)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrderCancelResult'}
+        '400': {description: ORDER_COMMAND_INVALID (bad id, body or unknown field)}
+        '404': {description: ORDER_NOT_FOUND, or ORDER_COMMANDS_UNAVAILABLE when the feature is not configured}
+        '409': {description: 'ORDER_NOT_PENDING'}
+        '429': {description: Write rate limit}
+        '503': {description: PLATFORM_ADMIN_AUDIT_UNAVAILABLE or ORDER_COMMANDS_UNAVAILABLE (nothing was done)}
+  /api/v1/platform-admin/orders/{orderId}/refund:
+    post:
+      operationId: refundPlatformAdminOrder
+      x-required-role: platform_admin
+      summary: Record a manual refund of a PAID order and claw back its unspent entitlement (audit route `order-commands`)
+      description: >-
+        `amount_vnd` is what the operator returned (1..order amount; the entitlement clawback is always whole, never proportional).
+        `provider_reference` is the operator's bank or provider transfer reference (optional, max 120).
+        Refused while the order's credit grant is still queued or parked (409 ORDER_GRANT_UNSETTLED): resolve that first.
+        State machine of the stored refund: `pending` (recorded, clawback not finished) -> `refunded` (everything granted was
+        recovered) or `refunded_partial` (some granted units were already spent or expired). If the wallet service cannot be reached
+        the answer is 503 REFUND_CLAWBACK_UNAVAILABLE and the refund stays `pending`: send the SAME command again to resume.
+        The first command wins: a repeat with other values returns the first record unchanged.
+      parameters:
+        - {name: orderId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_vnd, reason]
+              additionalProperties: false
+              properties:
+                amount_vnd: {type: integer, format: int64, minimum: 1}
+                reason: {type: string, minLength: 1, maxLength: 200}
+                provider_reference: {type: string, minLength: 1, maxLength: 120}
+      responses:
+        '200':
+          description: Refund recorded (state refunded, refunded_partial, or the stored record of an earlier command)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrderRefundResult'}
+        '400': {description: 'ORDER_COMMAND_INVALID (bad id/body, amount above the order amount is refused by the owner as 400 too)'}
+        '404': {description: ORDER_NOT_FOUND, or ORDER_COMMANDS_UNAVAILABLE when the feature is not configured}
+        '409': {description: 'ORDER_NOT_PAID or ORDER_GRANT_UNSETTLED'}
+        '429': {description: Write rate limit}
+        '503': {description: 'PLATFORM_ADMIN_AUDIT_UNAVAILABLE, ORDER_COMMANDS_UNAVAILABLE, or REFUND_CLAWBACK_UNAVAILABLE (refund recorded and pending)'}
+  /api/v1/platform-admin/revenue/plans:
+    get:
+      operationId: getPlatformAdminRevenueByPlan
+      x-required-role: platform_admin
+      summary: Paid revenue grouped by plan code for a period (audit route `revenue-plans`)
+      description: >-
+        Same cohort as GET revenue: orders with paid evidence and `paid_at` in [from,to) (default last 24 h, at most 366 days, Asia/Ho_Chi_Minh
+        reporting). One row per plan_code and product_kind: paid_count, total_vnd, refunded_count and refunded_vnd (manual refunds whose
+        clawback finished) and net_vnd = total - refunded. At most 500 rows, no paging.
+      parameters:
+        - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: plan_code, in: query, required: false, schema: {type: string, maxLength: 120}}
+        - {name: product_kind, in: query, required: false, schema: {type: string, enum: [plan, topup]}}
+      responses:
+        '200':
+          description: Audited read
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RevenuePlans'}
+        '400': {description: PLATFORM_ADMIN_INVALID_QUERY}
+        '429': {description: Rate limited}
+        '503': {description: Audit or read model unavailable}
+  /api/v1/platform-admin/costs/tenants:
+    get:
+      operationId: getPlatformAdminCostsByTenant
+      x-required-role: platform_admin
+      summary: Estimated live cost per tenant and per plan (audit route `costs-tenants`)
+      description: >-
+        Sessions STARTED in [from,to) (default last 24 h, at most 31 days), costed with the same rules as costs/sessions: a missing rate,
+        quantity or live duration makes the value `unknown` or `partial` (with `known_usd` the priced part), never 0. LIVEKIT is always
+        unknown. `plan_code` of a tenant is its latest paid plan order (not top-up) before the window ends (`plan_source`); null =
+        none found, grouped as `none` in by_plan. by_plan and summary cover ALL tenants of the window (at most 5000, `truncated`
+        otherwise); only `tenants` is paged (largest known spend first). Money is USD.
+      parameters:
+        - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+        - {name: offset, in: query, required: false, schema: {type: integer, minimum: 0, maximum: 10000, default: 0}}
+      responses:
+        '200':
+          description: Audited read
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TenantCosts'}
+        '400': {description: PLATFORM_ADMIN_INVALID_QUERY (also a window above 31 days)}
+        '429': {description: Rate limited}
+        '503': {description: Audit or read model unavailable}
+  /api/v1/platform-admin/costs/rates:
+    get:
+      operationId: getPlatformAdminCostRates
+      x-required-role: platform_admin
+      summary: Which cost kinds seen in the window have no price in the rate card (audit route `costs-rates`)
+      description: >-
+        Lists every (kind, provider, model) with cost evidence in [from,to) (default last 24 h, at most 31 days) and whether
+        LIVENTO_COST_RATES_FILE prices it. For a missing one `needs` names the fields to supply and `template` is the entry to paste
+        into the matching list of the file (replace the nulls by USD prices; the file is read at startup, so restart the service).
+        No prices, secrets or file paths are returned.
+      parameters:
+        - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
+      responses:
+        '200':
+          description: Audited read
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CostRates'}
+        '400': {description: PLATFORM_ADMIN_INVALID_QUERY}
+        '429': {description: Rate limited}
+        '503': {description: Audit or read model unavailable}
+  /api/v1/platform-admin/audit/rows:
+    get:
+      operationId: getPlatformAdminAuditRows
+      x-required-role: platform_admin
+      summary: Row-level administrator access log, newest first (audit route `audit-rows`)
+      description: >-
+        Rows of the append-only access log: opaque operator subject id, route and outcome enums and the normalized scope. It never holds
+        customer data, query strings, tokens or contact details. Default window last 24 h, at most 366 days; one extra row is read to
+        set `has_more` (no total). `subject_id` is an alias of `operator`; naming both with different values is a 400. Reading the log is itself audited.
+      parameters:
+        - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: operator, in: query, required: false, schema: {type: string, format: uuid}}
+        - {name: subject_id, in: query, required: false, schema: {type: string, format: uuid}}
+        - {name: route, in: query, required: false, schema: {type: string, pattern: '^[a-z][a-z0-9-]{0,63}$'}}
+        - {name: outcome, in: query, required: false, schema: {type: string, enum: [allowed, denied, invalid_request, rate_limited, unavailable, denied_summary]}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+        - {name: offset, in: query, required: false, schema: {type: integer, minimum: 0, maximum: 10000, default: 0}}
+      responses:
+        '200':
+          description: Audited read
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditRows'}
+        '400': {description: PLATFORM_ADMIN_INVALID_QUERY}
+        '429': {description: Rate limited}
+        '503': {description: Audit or read model unavailable}
+components:
+  securitySchemes:
+    operatorBearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Window:
+      type: object
+      required: [from, to]
+      properties:
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+    Measured:
+      type: object
+      required: [availability, reason, value]
+      properties:
+        availability: {type: string, enum: [available, partial, unknown]}
+        reason: {type: string}
+        value: {type: number, nullable: true}
+    OrderCancelResult:
+      type: object
+      required: [order_id, status, replayed]
+      properties:
+        order_id: {type: string, format: uuid}
+        status: {type: string, enum: [cancelled]}
+        replayed: {type: boolean}
+    OrderRefundPart:
+      type: object
+      required: [granted, recovered, unrecovered]
+      properties:
+        granted: {type: integer, format: int64, minimum: 0}
+        recovered: {type: integer, format: int64, minimum: 0, nullable: true, description: null while the refund is pending}
+        unrecovered: {type: integer, format: int64, minimum: 0, nullable: true, description: granted - recovered; stays with the customer}
+    OrderRefundResult:
+      type: object
+      required: [order_id, state, amount_vnd, reason, operator, provider_reference, requested_at, completed_at, partial_clawback, minutes_ms, credit, replayed]
+      properties:
+        order_id: {type: string, format: uuid}
+        state: {type: string, enum: [pending, refunded, refunded_partial]}
+        amount_vnd: {type: integer, format: int64}
+        reason: {type: string}
+        operator: {type: string, description: The operator subject that recorded the refund}
+        provider_reference: {type: string, nullable: true}
+        requested_at: {type: string, format: date-time}
+        completed_at: {type: string, format: date-time, nullable: true}
+        partial_clawback: {type: boolean, description: True when state is refunded_partial}
+        minutes_ms: {$ref: '#/components/schemas/OrderRefundPart'}
+        credit: {$ref: '#/components/schemas/OrderRefundPart'}
+        replayed: {type: boolean, description: True when the record already existed}
+    RevenuePlanRow:
+      type: object
+      required: [plan_code, product_kind, paid_count, total_vnd, refunded_count, refunded_vnd, net_vnd]
+      properties:
+        plan_code: {type: string, description: '"*" in totals'}
+        product_kind: {type: string, description: '"*" in totals'}
+        paid_count: {type: integer, format: int64}
+        total_vnd: {type: integer, format: int64}
+        refunded_count: {type: integer, format: int64}
+        refunded_vnd: {type: integer, format: int64}
+        net_vnd: {type: integer, format: int64}
+    RevenuePlans:
+      type: object
+      required: [window, time_zone, plan_code, product_kind, items, totals, observed_at]
+      properties:
+        window: {$ref: '#/components/schemas/Window'}
+        time_zone: {type: string}
+        plan_code: {type: string}
+        product_kind: {type: string}
+        items: {type: array, maxItems: 500, items: {$ref: '#/components/schemas/RevenuePlanRow'}}
+        totals: {$ref: '#/components/schemas/RevenuePlanRow'}
+        observed_at: {type: string, format: date-time}
+    CostQuantities:
+      type: object
+      required: [events, input_tokens, output_tokens, characters, audio_ms, seconds]
+      properties:
+        events: {type: integer, format: int64}
+        input_tokens: {type: integer, format: int64, nullable: true}
+        output_tokens: {type: integer, format: int64, nullable: true}
+        characters: {type: integer, format: int64, nullable: true}
+        audio_ms: {type: integer, format: int64, nullable: true}
+        seconds: {type: number, nullable: true}
+    CostKind:
+      type: object
+      required: [availability, reason, value, quantities, usage_source]
+      properties:
+        availability: {type: string, enum: [available, partial, unknown]}
+        reason: {type: string}
+        value: {type: number, nullable: true}
+        quantities: {$ref: '#/components/schemas/CostQuantities'}
+        usage_source: {type: string, nullable: true}
+    TenantCost:
+      type: object
+      required: [tenant_id, plan_code, sessions, live_seconds, kinds, total_usd, known_usd, per_live_minute_usd, missing_kinds]
+      properties:
+        tenant_id: {type: string, format: uuid}
+        plan_code: {type: string, nullable: true}
+        sessions: {type: integer, format: int64}
+        live_seconds: {$ref: '#/components/schemas/Measured'}
+        kinds: {type: object, description: 'Keys LLM, TTS, AVATAR, LIVEKIT', additionalProperties: {$ref: '#/components/schemas/CostKind'}}
+        total_usd: {$ref: '#/components/schemas/Measured'}
+        known_usd: {type: number, nullable: true, description: The priced part when total_usd is partial}
+        per_live_minute_usd: {$ref: '#/components/schemas/Measured'}
+        missing_kinds: {type: array, items: {type: string}}
+    PlanCost:
+      type: object
+      required: [plan_code, tenants, sessions, total_usd, known_usd]
+      properties:
+        plan_code: {type: string, description: '"none" = no paid plan order found'}
+        tenants: {type: integer}
+        sessions: {type: integer, format: int64}
+        total_usd: {$ref: '#/components/schemas/Measured'}
+        known_usd: {type: number, nullable: true}
+    CostSummary:
+      type: object
+      required: [sessions, total_usd, known_usd, per_live_minute_usd, by_kind, margin]
+      properties:
+        sessions: {type: integer}
+        total_usd: {$ref: '#/components/schemas/Measured'}
+        known_usd: {type: number, nullable: true}
+        per_live_minute_usd: {$ref: '#/components/schemas/Measured'}
+        by_kind: {type: object, additionalProperties: {$ref: '#/components/schemas/Measured'}}
+        margin: {$ref: '#/components/schemas/Measured'}
+    TenantCosts:
+      type: object
+      required: [window, rates_version, currency, plan_source, summary, by_plan, tenants, total, truncated, limit, offset, next_offset, observed_at]
+      properties:
+        window: {$ref: '#/components/schemas/Window'}
+        rates_version: {type: string, nullable: true}
+        currency: {type: string, enum: [USD]}
+        plan_source: {type: string}
+        summary: {$ref: '#/components/schemas/CostSummary'}
+        by_plan: {type: array, items: {$ref: '#/components/schemas/PlanCost'}}
+        tenants: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/TenantCost'}}
+        total: {type: integer}
+        truncated: {type: boolean}
+        limit: {type: integer}
+        offset: {type: integer}
+        next_offset: {type: integer, nullable: true}
+        observed_at: {type: string, format: date-time}
+    RateCoverageEntry:
+      type: object
+      required: [kind, provider, model, events, priced, needs, template]
+      properties:
+        kind: {type: string, enum: [LLM, TTS, AVATAR, LIVEKIT]}
+        provider: {type: string}
+        model: {type: string}
+        events: {type: integer, format: int64}
+        priced: {type: boolean}
+        needs: {type: array, items: {type: string}}
+        template: {type: object, additionalProperties: true}
+    CostRates:
+      type: object
+      required: [window, rates_version, configured, entries, missing, notes, observed_at]
+      properties:
+        window: {$ref: '#/components/schemas/Window'}
+        rates_version: {type: string, nullable: true}
+        configured: {type: boolean, description: False when no rate card file is configured (every price unknown)}
+        entries: {type: array, items: {$ref: '#/components/schemas/RateCoverageEntry'}}
+        missing: {type: integer}
+        notes: {type: array, items: {type: string}}
+        observed_at: {type: string, format: date-time}
+    AuditRow:
+      type: object
+      required: [id, recorded_at, subject_id, route, outcome, event_count, window_from, window_to, page_limit, page_offset]
+      properties:
+        id: {type: string, format: uuid}
+        recorded_at: {type: string, format: date-time}
+        subject_id: {type: string, nullable: true, description: Operator subject; null for unauthenticated traffic}
+        route: {type: string}
+        outcome: {type: string, enum: [allowed, denied, invalid_request, rate_limited, unavailable, denied_summary]}
+        event_count: {type: integer, description: Above 1 only on denied_summary rows}
+        window_from: {type: string, format: date-time, nullable: true}
+        window_to: {type: string, format: date-time, nullable: true}
+        page_limit: {type: integer, nullable: true}
+        page_offset: {type: integer, nullable: true}
+    AuditRows:
+      type: object
+      required: [window, items, limit, offset, has_more, next_offset, observed_at]
+      properties:
+        window: {$ref: '#/components/schemas/Window'}
+        items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/AuditRow'}}
+        limit: {type: integer}
+        offset: {type: integer}
+        has_more: {type: boolean}
+        next_offset: {type: integer, nullable: true}
+        observed_at: {type: string, format: date-time}

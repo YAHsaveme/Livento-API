@@ -128,11 +128,20 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 					for template, route := range map[string]string{
 						"credit-commands": creditCommandsRoute, "credit-commands/{id}": creditCommandsRoute,
 						"credit-commands/{id}/dispatch": creditCommandsRoute, "credit-commands/{id}/reconcile": creditCommandsRoute,
-						"tenants/{tenantId}/credit-summary": creditSummaryRoute,
+						"tenants/{tenantId}/credit-summary": creditSummaryRoute, "tenants/{tenantId}/wallets": tenantWalletsRoute,
 					} {
 						path := strings.ReplaceAll(strings.ReplaceAll(template, "{id}", revealCase), "{tenantId}", tenantA)
 						if creditRouteOf(adminPrefix+path) != route {
 							t.Fatalf("runtime credit route mismatch: %s", template)
+						}
+						live[adminPrefix+template] = true
+					}
+				}
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "plansRouteOf" {
+					for template, want := range map[string][2]string{"plans": {plansRoute, planCommandsRoute}, "plans/{code}": {plansRoute, planCommandsRoute}} {
+						path := strings.ReplaceAll(template, "{code}", "live30")
+						if plansRouteOf(adminPrefix+path, "GET") != want[0] || plansRouteOf(adminPrefix+path, "POST") != want[1] || plansRouteOf(adminPrefix+path, "PATCH") != want[1] {
+							t.Fatalf("runtime plan route mismatch: %s", template)
 						}
 						live[adminPrefix+template] = true
 					}
@@ -188,7 +197,8 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 	methods := map[string][]string{
 		"authoring-settings": {"get", "put"}, "credit-commands": {"get", "post"},
 		"credit-commands/{id}": {"get"}, "credit-commands/{id}/dispatch": {"post"},
-		"credit-commands/{id}/reconcile": {"post"}, "tenants/{tenantId}/credit-summary": {"get"},
+		"credit-commands/{id}/reconcile": {"post"}, "tenants/{tenantId}/credit-summary": {"get"}, "tenants/{tenantId}/wallets": {"get"},
+		"plans": {"get", "post"}, "plans/{code}": {"patch"},
 		"avatars": {"get", "post"}, "avatars/{id}": {"get", "put"}, "avatars/{id}/status": {"post"},
 	}
 	operations := 0
@@ -264,7 +274,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 39 || operations != 43 {
+	if len(live) != 42 || operations != 47 {
 		t.Fatalf("review changed route inventory: %d paths, %d operations", len(live), operations)
 	}
 }
@@ -281,6 +291,7 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 		"feedback": FeedbackPageResult{}, "survey-contacts": SurveyContactPage{}, "me": meResponse{}, "fx": fxResponse{},
 		"customers/{id}/contacts/reveal": contactRevealResponse{},
 		"customers/{id}":                 AdminCustomerDetail{}, "customers/{id}/state": stateCommandResult{}, "workspaces/{id}/business-profile": businessProfile{},
+		"plans": planList{}, "tenants/{tenantId}/wallets": tenantWalletsView{},
 		"support-cases": supportPage{}, "support-cases/{id}": supportCase{}, "support-cases/{id}/history": supportHistory{}, "support-cases/summary": supportSummary{}, "support-cases/{id}/commands": supportCommandResult{},
 	}
 	var check func(*testing.T, adminAPINode, reflect.Type, string)

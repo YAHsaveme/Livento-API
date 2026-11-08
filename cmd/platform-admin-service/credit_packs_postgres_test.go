@@ -70,15 +70,15 @@ func TestPricingTrialStartsAtDispatchAndFreezesExpiry(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create: %+v %v", draft, err)
 	}
-	if draft.AmountMS != 600000 || draft.ExpiresAt != nil || draft.GrantAvailableAt != nil || draft.ValiditySeconds == nil || *draft.ValiditySeconds != 1209600 {
+	if draft.AmountMS != 600000 || draft.ExpiresAt != nil || draft.GrantAvailableAt != nil || draft.ValiditySeconds == nil || *draft.ValiditySeconds != 604800 {
 		t.Fatalf("draft: %+v", draft)
 	}
-	// A draft may wait before dispatch without losing any of its 14 days.
+	// A draft may wait before dispatch without losing any of its 7 days.
 	dispatched, err := repo.BeginDispatch(ctx, draft.ID, "admin:test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dispatched.ExpiresAt == nil || dispatched.GrantAvailableAt == nil || dispatched.ExpiresAt.Sub(*dispatched.GrantAvailableAt) != 14*24*time.Hour {
+	if dispatched.ExpiresAt == nil || dispatched.GrantAvailableAt == nil || dispatched.ExpiresAt.Sub(*dispatched.GrantAvailableAt) != 7*24*time.Hour {
 		t.Fatalf("dispatch clock: %+v", dispatched)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE platform_admin_credit_commands SET expires_at=expires_at+interval '1 day' WHERE id=$1`, draft.ID); err == nil {

@@ -333,6 +333,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if cr := creditRouteOf(r.URL.Path); cr != "" {
 		route = cr
 	}
+	if pr := plansRouteOf(r.URL.Path, r.Method); pr != "" {
+		route = pr
+	}
 	if ar := avatarRouteOf(r.URL.Path, r.Method); ar != "" {
 		route = ar
 	}
@@ -393,7 +396,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.authoringSettings(w, r, subject)
 		return
 	}
-	if route == creditCommandsRoute || route == creditSummaryRoute {
+	if route == plansRoute || route == planCommandsRoute {
+		h.plansAPI(w, r, subject, route)
+		return
+	}
+	if route == creditCommandsRoute || route == creditSummaryRoute || route == tenantWalletsRoute {
 		h.creditAPI(w, r, subject, route)
 		return
 	}

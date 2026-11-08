@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: d09e322bbb35d6f71b11ca4dcabaf35aef1add32
+  CANDIDATE_SHA: 182d095b2181bf905315b3a91f3bcab03411453a
 
 jobs:
 
@@ -162,7 +162,7 @@ jobs:
           docker run --rm --network none
           --volume "$PWD:/repo:ro"
           zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
-          git --redact --no-banner --report-format json --report-path /dev/stdout /repo
+          git --redact --no-banner /repo
 
 
   ai-host-service-test:

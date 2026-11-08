@@ -3016,9 +3016,9 @@ paths:
   /api/v1/workspaces/{tenantID}/live-credits/summary:
     get:
       tags: [Live Credits]
-      summary: Get the tenant Live Credit balance and per-session meters (P0-FB-018)
+      summary: Get the tenant live-minutes balance and per-session meters (P0-FB-018)
       description: |
-        Exact milliseconds only (no credit conversion). Served only when usage-service runs with
+        Exact milliseconds only (no conversion). Served only when usage-service runs with
         LIVE_CREDIT_ENABLED=true; otherwise the route does not exist (404).
       security:
         - bearerAuth: []

@@ -316,3 +316,54 @@ func TestUnitMigrationFromTheCreditSchemaRefusesCreditData(t *testing.T) {
 		t.Fatal("an unknown kind must be refused")
 	}
 }
+
+// A refund finished under the credit schema (minutes only, zero credit) and a pending one survive 000110 up and back down: the
+// completed row gets zero recovery of both unit kinds, the pending row keeps NULL, and the rollback maps zero units back to
+// credit_recovered = 0 before the old completed-row rule is validated.
+func TestUnitMigrationKeepsCompletedAndPendingRefundsAcrossUpAndDown(t *testing.T) {
+	pool := scratchDatabase(t, 109)
+	ctx := context.Background()
+	up := readRepoFile(t, "migrations/000110_unit_wallet_no_credit.up.sql")
+	down := readRepoFile(t, "migrations/000110_unit_wallet_no_credit.down.sql")
+	tenant, user := seedTenant(t, pool)
+	var plan string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM service_plans WHERE code = 'live30'`).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	order := func(n string) string {
+		id := uuid.NewString()
+		mustExec(t, pool, `INSERT INTO payment_orders (id, tenant_id, user_id, plan_id, provider, provider_order_id, idempotency_key, amount_vnd, currency, status, expires_at, credit_grant_ms, grant_key, grant_reason)
+			VALUES ($1::uuid, $2, $3, $4, 'payos', $5, $5, 249000, 'VND', 'paid', now() + interval '1 hour', 1800000, 'order:'||$1::text, 'plan purchase')`, id, tenant, user, plan, "po-"+n)
+		return id
+	}
+	done, pending := order("done"), order("pending")
+	mustExec(t, pool, `INSERT INTO payment_order_refunds (order_id, tenant_id, amount_vnd, reason, operator, state, minutes_granted_ms, minutes_recovered_ms, credit_granted, credit_recovered, completed_at)
+		VALUES ($1, $2, 249000, 'r', 'op', 'refunded', 1800000, 600000, 0, 0, now())`, done, tenant)
+	mustExec(t, pool, `INSERT INTO payment_order_refunds (order_id, tenant_id, amount_vnd, reason, operator, state, minutes_granted_ms, credit_granted)
+		VALUES ($1, $2, 249000, 'r', 'op', 'pending', 1800000, 0)`, pending, tenant)
+	check := func(step, doneCols, pendCols string) {
+		t.Helper()
+		var d, p string
+		if err := pool.QueryRow(ctx, `SELECT `+doneCols+` FROM payment_order_refunds WHERE order_id = $1`, done).Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `SELECT `+pendCols+` FROM payment_order_refunds WHERE order_id = $1`, pending).Scan(&p); err != nil {
+			t.Fatal(err)
+		}
+		if (d != "0|0" && d != "0") || p != "null" {
+			t.Fatalf("%s: completed=%q pending=%q", step, d, p)
+		}
+	}
+	unitCols := `photo_units_recovered || '|' || video_units_recovered`
+	unitPending := `coalesce(photo_units_recovered::text, 'null')`
+	mustExec(t, pool, up)
+	check("up", unitCols, unitPending)
+	mustExec(t, pool, down)
+	check("down", `credit_recovered::text`, `coalesce(credit_recovered::text, 'null')`)
+	mustExec(t, pool, up)
+	check("up again", unitCols, unitPending)
+	// the immutability guard is back in force: a finished refund cannot change
+	if _, err := pool.Exec(ctx, `UPDATE payment_order_refunds SET photo_units_recovered = 0 WHERE order_id = $1`, done); err == nil {
+		t.Fatal("a finished refund must stay immutable after the migration")
+	}
+}

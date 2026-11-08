@@ -46,7 +46,7 @@ paths:
                 $ref: '#/components/schemas/PlanListEnvelope'
   /api/v1/customer/topups:
     get:
-      summary: List the credit-only top-up packs (never part of the plan catalog)
+      summary: List the live-minutes-only top-up packs (never part of the plan catalog)
       description: >-
         A top-up is a service_plans row with product_kind=topup. It is bought through the same checkout
         (plan_code = the pack code) and delivers live_credit_minutes, but settling it never creates, changes or extends
@@ -98,7 +98,7 @@ paths:
   /api/v1/workspaces/{tenantID}/billing/checkout:
     post:
       security: [{ bearerAuth: [] }]
-      summary: Create an idempotent checkout using the current promotional amount. The Live Credit a plan delivers is frozen on the order at this point.
+      summary: Create an idempotent checkout using the current promotional amount. The live minutes a plan delivers is frozen on the order at this point.
       parameters:
         - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
         - { in: header, name: Idempotency-Key, required: true, schema: { type: string, minLength: 8, maxLength: 128 } }
@@ -249,7 +249,7 @@ paths:
         '503': { description: Payment could not be confirmed with the provider yet (PayOS may retry) }
   /internal/v1/payments/orders/{orderID}/retry-credit:
     post:
-      summary: Resume a parked Live Credit grant of a settled order (same key, same payload)
+      summary: Resume a parked live-minutes grant of a settled order (same key, same payload)
       description: Private service-network endpoint. The public gateway does not expose it.
       parameters:
         - { in: header, name: X-Livento-Internal-Secret, required: true, schema: { type: string } }

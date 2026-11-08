@@ -261,7 +261,7 @@ func (h *LiveCreditHandler) authorizeInternal(w http.ResponseWriter, r *http.Req
 func (h *LiveCreditHandler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, usecase.ErrLiveCreditInvalid):
-		response.Error(w, r, http.StatusBadRequest, "LIVE_CREDIT_INVALID", "Invalid Live Credit request.")
+		response.Error(w, r, http.StatusBadRequest, "LIVE_CREDIT_INVALID", "Invalid live minutes request.")
 	case errors.Is(err, usecase.ErrLiveCreditStale):
 		response.Error(w, r, http.StatusConflict, "stale_generation", "The identity is not the one the API currently binds.")
 	case errors.Is(err, usecase.ErrLiveCreditInsufficient):
@@ -271,6 +271,6 @@ func (h *LiveCreditHandler) writeError(w http.ResponseWriter, r *http.Request, e
 	case errors.Is(err, usecase.ErrLiveCreditConflict):
 		response.Error(w, r, http.StatusConflict, "LIVE_CREDIT_KEY_CONFLICT", "The key was already used with different content.")
 	default:
-		response.Error(w, r, http.StatusInternalServerError, "LIVE_CREDIT_INTERNAL_ERROR", "Live Credit request could not be processed.")
+		response.Error(w, r, http.StatusInternalServerError, "LIVE_CREDIT_INTERNAL_ERROR", "Live minutes request could not be processed.")
 	}
 }

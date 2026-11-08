@@ -48,3 +48,6 @@
 
 # PR 152 (media orders): test-only HS256 signing constant in a router test (a made-up string used to mint a test JWT; not a credential). Reviewed false positive of the generic-api-key rule.
 88a2df6ababd50b38afb7657c993dfd833db9c6d:cmd/customer-service/internal/delivery/http/media_orders_test.go:generic-api-key:87
+
+# PR 156 (customer wallet view): test-only HS256 signing constant in a router test (made-up string used to mint a test JWT; not a credential). Reviewed false positive of the generic-api-key rule.
+0466c545a8de8fce76b9b98fa6a556be6e9d46b3:cmd/customer-service/internal/delivery/http/wallet_view_test.go:generic-api-key:33

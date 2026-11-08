@@ -535,3 +535,32 @@ func TestUnitWalletClawbackIsPerKind(t *testing.T) {
 		t.Fatal("both balances are gone")
 	}
 }
+
+// One consume key may be used in both kinds (a combo job): a refund of one kind only ever touches that kind's lots and cannot
+// return more than that kind consumed.
+func TestUnitWalletSharedConsumeKeyRefundsOnlyItsOwnKind(t *testing.T) {
+	e, w, _ := walletEnv(t)
+	ctx := context.Background()
+	grantKind(t, w, usecase.UnitPhoto, e.tenant, "p-soon", 10, day(2))
+	grantKind(t, w, usecase.UnitVideo, e.tenant, "v-late", 10, day(30))
+	for _, k := range []usecase.UnitKind{usecase.UnitPhoto, usecase.UnitVideo} {
+		if _, err := w.Consume(ctx, usecase.UnitWalletConsume{Kind: k, TenantID: e.tenant, Amount: 4, Key: "job", Actor: "a", Reason: "combo"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Refund(ctx, usecase.UnitWalletRefund{Kind: usecase.UnitVideo, TenantID: e.tenant, ConsumeKey: "job", Amount: 4, Key: "r-video", Actor: "a", Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if lotRemaining(t, e, e.tenant, "p-soon") != 6 || lotRemaining(t, e, e.tenant, "v-late") != 10 {
+		t.Fatalf("a video refund restores the video lot only: photo=%d video=%d", lotRemaining(t, e, e.tenant, "p-soon"), lotRemaining(t, e, e.tenant, "v-late"))
+	}
+	if _, err := w.Refund(ctx, usecase.UnitWalletRefund{Kind: usecase.UnitVideo, TenantID: e.tenant, ConsumeKey: "job", Amount: 1, Key: "r-video-2", Actor: "a", Reason: "x"}); !errors.Is(err, usecase.ErrUnitWalletNotRefundable) {
+		t.Fatalf("video cannot be refunded beyond its own 4 (the photo allocation is not available to it): %v", err)
+	}
+	if _, err := w.Refund(ctx, usecase.UnitWalletRefund{Kind: usecase.UnitPhoto, TenantID: e.tenant, ConsumeKey: "job", Amount: 4, Key: "r-photo", Actor: "a", Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if lotRemaining(t, e, e.tenant, "p-soon") != 10 || lotRemaining(t, e, e.tenant, "v-late") != 10 {
+		t.Fatal("each kind is back to its own balance")
+	}
+}

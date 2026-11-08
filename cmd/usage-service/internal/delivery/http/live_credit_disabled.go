@@ -20,5 +20,5 @@ func LiveCreditsDisabledSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	response.Error(w, r, http.StatusServiceUnavailable, "LIVE_CREDITS_DISABLED", "Live Credit is not enabled.")
+	response.Error(w, r, http.StatusServiceUnavailable, "LIVE_CREDITS_DISABLED", "Live minutes are not enabled.")
 }

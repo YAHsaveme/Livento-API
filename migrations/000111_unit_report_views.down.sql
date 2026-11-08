@@ -1,9 +1,22 @@
 SET LOCAL lock_timeout = '5s';
-DROP VIEW IF EXISTS public.platform_admin_unit_usage_v1;
-DROP VIEW IF EXISTS public.platform_admin_unit_sales_v1;
+-- The views belong to the view owner role: a migrator that is not a superuser holds it only temporarily (same pattern as 000105 / up).
 DO $mig$
-DECLARE owner_role text := 'platform_admin_view_' || left(encode(sha256(convert_to(current_database(), 'UTF8')), 'hex'), 16);
+DECLARE
+    owner_role text := 'platform_admin_view_' || left(encode(sha256(convert_to(current_database(), 'UTF8')), 'hex'), 16);
+    migrator text := current_user;
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = owner_role)
+       AND (to_regclass('public.platform_admin_unit_usage_v1') IS NOT NULL OR to_regclass('public.platform_admin_unit_sales_v1') IS NOT NULL) THEN
+        EXECUTE format('GRANT %I TO %I WITH SET TRUE', owner_role, migrator);
+        EXECUTE format('SET ROLE %I', owner_role);
+        DROP VIEW IF EXISTS public.platform_admin_unit_usage_v1;
+        DROP VIEW IF EXISTS public.platform_admin_unit_sales_v1;
+        EXECUTE format('SET ROLE %I', migrator);
+        EXECUTE format('REVOKE %I FROM %I', owner_role, migrator);
+    ELSE
+        DROP VIEW IF EXISTS public.platform_admin_unit_usage_v1;
+        DROP VIEW IF EXISTS public.platform_admin_unit_sales_v1;
+    END IF;
     IF to_regclass('public.unit_wallet_ledger') IS NOT NULL THEN
         DROP POLICY IF EXISTS platform_admin_units_select ON public.unit_wallet_ledger;
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = owner_role) THEN

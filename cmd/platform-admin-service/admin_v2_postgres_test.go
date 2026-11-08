@@ -747,3 +747,62 @@ FROM pg_roles WHERE rolname=current_user`, migrator, owner).Scan(&restricted); e
 		t.Fatalf("fixture rollback failed to restore platform-admin roles: %v", err)
 	}
 }
+
+// Migration 000111 as a restricted (non-superuser, no CREATEROLE) schema owner, the same role shape as the 000062 proof above: the
+// view owner is held only temporarily through the administrative broker and the views are created by it.
+func TestUnitReportViewsMigrateUnderANonSuperuserOwner(t *testing.T) {
+	repo, admin := testPGRepo(t)
+	ctx := context.Background()
+	tx, err := admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatalf("non-superuser migration fixture: %v", err)
+		}
+	}
+	var owner, reader string
+	if err := tx.QueryRow(ctx, `SELECT 'platform_admin_view_'||left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16),
+'platform_admin_read_'||left(encode(sha256(convert_to(current_database(),'UTF8')),'hex'),16)`).Scan(&owner, &reader); err != nil {
+		t.Fatal(err)
+	}
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")
+	migrator, manager := "u111_migrate_"+suffix, "u111_manager_"+suffix
+	for _, role := range []string{migrator, manager} {
+		exec("CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS")
+	}
+	exec("GRANT " + owner + " TO " + manager + " WITH ADMIN TRUE, INHERIT FALSE, SET FALSE")
+	exec("GRANT " + manager + " TO " + migrator + " WITH INHERIT TRUE, SET TRUE")
+	exec("GRANT USAGE, CREATE ON SCHEMA public TO " + migrator + " WITH GRANT OPTION")
+	for _, table := range []string{"payment_orders", "unit_wallet_ledger"} {
+		exec("ALTER TABLE public." + table + " OWNER TO " + migrator)
+	}
+	exec(a2MigrationSQL(t, "000111_unit_report_views.down.sql"))
+	exec("SET LOCAL SESSION AUTHORIZATION " + migrator)
+	var restricted bool
+	if err := tx.QueryRow(ctx, `SELECT NOT rolsuper AND NOT pg_has_role(current_user,$1,'USAGE') AND NOT pg_has_role(current_user,$1,'SET') FROM pg_roles WHERE rolname=current_user`, owner).Scan(&restricted); err != nil || !restricted {
+		t.Fatalf("the migrator must hold no owner privileges before the migration: %v", err)
+	}
+	exec(a2MigrationSQL(t, "000111_unit_report_views.up.sql"))
+	if err := tx.QueryRow(ctx, `SELECT NOT pg_has_role(current_user,$1,'USAGE') AND NOT pg_has_role(current_user,$1,'SET')
+AND NOT has_schema_privilege($1,'public','CREATE') FROM pg_roles WHERE rolname=current_user`, owner).Scan(&restricted); err != nil || !restricted {
+		t.Fatalf("the temporary membership and schema CREATE must be revoked afterwards: %v", err)
+	}
+	for _, view := range []string{"platform_admin_unit_sales_v1", "platform_admin_unit_usage_v1"} {
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT c.relowner::regrole::text=$2 AND has_table_privilege($3,c.oid,'SELECT') AND NOT has_table_privilege('public',c.oid,'SELECT')
+FROM pg_class c WHERE c.oid=('public.'||$1)::regclass`, view, owner, reader).Scan(&ok); err != nil || !ok {
+			t.Fatalf("%s must be owned by the view owner, readable by the reader and not public: %v", view, err)
+		}
+	}
+	exec(a2MigrationSQL(t, "000111_unit_report_views.down.sql"))
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.validateRoles(ctx); err != nil {
+		t.Fatalf("fixture rollback failed to restore platform-admin roles: %v", err)
+	}
+}

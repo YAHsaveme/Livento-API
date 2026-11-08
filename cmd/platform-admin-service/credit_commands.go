@@ -35,7 +35,7 @@ const (
 	creditCommandsRoute  = "credit-commands"
 	creditWritePerMinute = 10
 	defaultMaxGrantMin   = 600
-	defaultTrialValidity = 14 * 24 * time.Hour
+	defaultTrialValidity = 7 * 24 * time.Hour
 	// usage-service stores the reason in live_credit_ledger_entries.reason_code VARCHAR(64): a longer
 	// reason would be accepted here and then fail forever at the ledger (a stranded command).
 	maxReasonRunes = 64
@@ -78,6 +78,14 @@ type creditCommand struct {
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 	GrantKey         string     `json:"grant_key"`
+	// Group 3A: one command is one operation on ONE wallet. Empty Wallet/Action (rows from before) mean a minute grant.
+	Wallet                  string  `json:"wallet"`
+	Action                  string  `json:"action"`
+	Trial                   bool    `json:"trial"`
+	DuplicateTrialConfirmed bool    `json:"duplicate_trial_confirmed"`
+	AmountCredit            *int64  `json:"amount_credit,omitempty"`
+	ConsumeKey              *string `json:"consume_key,omitempty"`
+	Ref                     *string `json:"ref,omitempty"`
 }
 
 type creditRepository interface {
@@ -152,6 +160,8 @@ func validReason(reason string) bool {
 
 func creditRouteOf(path string) string {
 	switch {
+	case strings.HasPrefix(path, adminPrefix+"tenants/") && strings.HasSuffix(path, "/wallets"):
+		return tenantWalletsRoute
 	case path == creditPrefix || strings.HasPrefix(path, creditPrefix+"/"):
 		return creditCommandsRoute
 	case strings.HasPrefix(path, adminPrefix+"tenants/") && strings.HasSuffix(path, "/credit-summary"):
@@ -194,6 +204,10 @@ func (h *handler) creditAPI(w http.ResponseWriter, r *http.Request, subject, rou
 		h.creditSummaryRoute(w, r, granter)
 		return
 	}
+	if route == tenantWalletsRoute {
+		h.tenantWallets(w, r, granter)
+		return
+	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, creditPrefix), "/")
 	switch {
 	case rest == "" && r.Method == http.MethodPost:
@@ -231,14 +245,6 @@ func (h *handler) creditSummaryRoute(w http.ResponseWriter, r *http.Request, gra
 	writeJSON(w, 200, summary)
 }
 
-type createCommandInput struct {
-	Trial     bool       `json:"trial"`
-	ExpiresAt *time.Time `json:"expires_at"`
-	TenantID  string     `json:"tenant_id"`
-	Minutes   int64      `json:"minutes"`
-	Reason    string     `json:"reason"`
-}
-
 func decodeStrict(w http.ResponseWriter, r *http.Request, into any) bool {
 	return decodeStrictLimit(w, r, into, 2048)
 }
@@ -251,79 +257,6 @@ func decodeStrictLimit(w http.ResponseWriter, r *http.Request, into any, limit i
 	}
 	var extra any
 	return dec.Decode(&extra) == io.EOF
-}
-
-func (h *handler) createCommand(w http.ResponseWriter, r *http.Request, repo creditRepository, subject string) {
-	var in createCommandInput
-	if !decodeStrict(w, r, &in) {
-		writeError(w, 400, "CREDIT_COMMAND_INVALID")
-		return
-	}
-	if in.Trial {
-		in.Minutes = 10
-		if in.Reason == "" {
-			in.Reason = "trial"
-		}
-
-	}
-	if in.ExpiresAt != nil && !in.ExpiresAt.After(h.now()) {
-		writeError(w, 400, "CREDIT_COMMAND_INVALID")
-		return
-	}
-	maxMinutes := int64(h.cfg.MaxGrantMinutes)
-	if maxMinutes <= 0 {
-		maxMinutes = defaultMaxGrantMin
-	}
-	reason := strings.TrimSpace(in.Reason)
-	tenantID, tenantOK := canonicalUUID(in.TenantID)
-	if !tenantOK || in.Minutes < 1 || in.Minutes > maxMinutes || !validReason(reason) {
-		writeError(w, 400, "CREDIT_COMMAND_INVALID")
-		return
-	}
-	if !h.allowedCreditWrite(subject, h.now().UTC()) {
-		w.Header().Set("Retry-After", "60")
-		writeError(w, 429, "PLATFORM_ADMIN_RATE_LIMITED")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	var cmd creditCommand
-	var created bool
-	var err error
-	if in.Trial && in.ExpiresAt == nil {
-		extended, ok := repo.(interface {
-			CreateTrialCreditCommand(context.Context, string, string, string) (creditCommand, bool, error)
-		})
-		if !ok {
-			writeError(w, 503, "CREDIT_COMMANDS_UNAVAILABLE")
-			return
-		}
-		cmd, created, err = extended.CreateTrialCreditCommand(ctx, strings.ToLower(tenantID), reason, subject)
-	} else if in.ExpiresAt != nil {
-		extended, ok := repo.(interface {
-			CreateCreditCommandWithExpiry(context.Context, string, int64, string, string, *time.Time) (creditCommand, bool, error)
-		})
-		if !ok {
-			writeError(w, 503, "CREDIT_COMMANDS_UNAVAILABLE")
-			return
-		}
-		cmd, created, err = extended.CreateCreditCommandWithExpiry(ctx, strings.ToLower(tenantID), in.Minutes*60_000, reason, subject, in.ExpiresAt)
-	} else {
-		cmd, created, err = repo.CreateCreditCommand(ctx, strings.ToLower(tenantID), in.Minutes*60_000, reason, subject)
-	}
-	if errors.Is(err, errTenantNotFound) {
-		writeError(w, 404, "CREDIT_TENANT_NOT_FOUND")
-		return
-	}
-	if err != nil {
-		writeError(w, 503, "CREDIT_COMMANDS_UNAVAILABLE")
-		return
-	}
-	status := 200
-	if created {
-		status = 201
-	}
-	writeJSON(w, status, map[string]any{"command": cmd, "created": created})
 }
 
 func (h *handler) listCommands(w http.ResponseWriter, r *http.Request, repo creditRepository) {
@@ -411,10 +344,9 @@ func (h *handler) runCommand(w http.ResponseWriter, r *http.Request, repo credit
 	// The call and its outcome record are detached from the request: a closed browser tab must not
 	// leave a granted-but-unrecorded command behind.
 	callCtx, cancelCall := context.WithTimeout(context.WithoutCancel(r.Context()), 8*time.Second)
-	httpStatus, replayed, grantErr := granter.Grant(callCtx, grantRequest{TenantID: cmd.TenantID, AmountMS: cmd.AmountMS,
-		Actor: cmd.CreatedBy, Reason: cmd.Reason, Key: cmd.GrantKey, Ref: cmd.ID, ExpiresAt: cmd.ExpiresAt, AvailableAt: commandAvailableAt(cmd)})
+	httpStatus, replayed, code, grantErr := dispatchCommand(callCtx, granter, cmd)
 	cancelCall()
-	status, event := classifyGrant(httpStatus, replayed, grantErr, reconcile)
+	status, event := classifyOutcome(httpStatus, code, replayed, grantErr, reconcile)
 
 	finishCtx, cancelFinish := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancelFinish()
@@ -583,11 +515,12 @@ func (c *usageClient) TenantSummary(ctx context.Context, tenantID string) (credi
 
 // ---- Postgres --------------------------------------------------------------------------------
 
-const commandColumns = `id::text, tenant_id::text, amount_ms, reason, status, created_by, last_http_status, created_at, updated_at, grant_key, expires_at, grant_available_at, validity_seconds`
+const commandColumns = `id::text, tenant_id::text, amount_ms, reason, status, created_by, last_http_status, created_at, updated_at, grant_key, expires_at, grant_available_at, validity_seconds, wallet, action, trial, duplicate_trial_confirmed, amount_credit, consume_key, ref`
 
 func scanCommand(row pgx.Row) (creditCommand, error) {
 	var c creditCommand
-	err := row.Scan(&c.ID, &c.TenantID, &c.AmountMS, &c.Reason, &c.Status, &c.CreatedBy, &c.LastHTTPStatus, &c.CreatedAt, &c.UpdatedAt, &c.GrantKey, &c.ExpiresAt, &c.GrantAvailableAt, &c.ValiditySeconds)
+	err := row.Scan(&c.ID, &c.TenantID, &c.AmountMS, &c.Reason, &c.Status, &c.CreatedBy, &c.LastHTTPStatus, &c.CreatedAt, &c.UpdatedAt, &c.GrantKey, &c.ExpiresAt, &c.GrantAvailableAt, &c.ValiditySeconds,
+		&c.Wallet, &c.Action, &c.Trial, &c.DuplicateTrialConfirmed, &c.AmountCredit, &c.ConsumeKey, &c.Ref)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, errCommandNotFound
 	}
@@ -641,8 +574,8 @@ func (p *pgRepository) createCreditCommandOnce(ctx context.Context, tenantID str
 	}
 	defer tx.Rollback(ctx)
 	cmd, err := scanCommand(tx.QueryRow(ctx, `
-		INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by, expires_at, validity_seconds)
-		VALUES ($1::uuid, $2::uuid, $3, $4, 'admin:' || $1::text, $5, $6, $7)
+		INSERT INTO platform_admin_credit_commands (id, tenant_id, amount_ms, reason, grant_key, created_by, expires_at, validity_seconds, trial)
+		VALUES ($1::uuid, $2::uuid, $3, $4, 'admin:' || $1::text, $5, $6, $7, $7::bigint IS NOT NULL)
 		RETURNING `+commandColumns, id, tenantID, amountMS, reason, operator, expiry, validity))
 	if err != nil {
 		var pgErr *pgconn.PgError

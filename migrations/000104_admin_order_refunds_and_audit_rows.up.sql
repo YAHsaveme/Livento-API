@@ -45,21 +45,27 @@ ALTER TABLE payment_order_events DROP CONSTRAINT IF EXISTS payment_order_events_
 ALTER TABLE payment_order_events ADD CONSTRAINT payment_order_events_event_check CHECK (event IN
     ('settled', 'credit_granted', 'credit_grant_parked', 'credit_grant_retry_requested', 'cancelled_by_operator', 'refund_requested', 'refunded'));
 
--- 3. Minute-wallet clawback entry: a session-less debit that never counts as usage (the shape check admits it explicitly).
-ALTER TABLE live_credit_ledger_entries DROP CONSTRAINT IF EXISTS live_credit_ledger_kind_check;
-ALTER TABLE live_credit_ledger_entries ADD CONSTRAINT live_credit_ledger_kind_check CHECK (entry_kind IN ('grant', 'usage', 'adjustment', 'clawback'));
-ALTER TABLE live_credit_ledger_entries DROP CONSTRAINT IF EXISTS live_credit_ledger_shape_check;
-ALTER TABLE live_credit_ledger_entries ADD CONSTRAINT live_credit_ledger_shape_check CHECK (
-    (entry_kind = 'grant' AND direction = 'credit' AND amount_ms > 0
-        AND business_session_id IS NULL AND runtime_session_id IS NULL AND generation IS NULL
-        AND actor_id <> '' AND reason_code <> '')
-    OR (entry_kind = 'usage' AND direction = 'debit' AND amount_ms > 0
-        AND business_session_id IS NOT NULL AND runtime_session_id IS NOT NULL AND generation IS NOT NULL)
-    OR (entry_kind = 'adjustment' AND reason_code <> ''
-        AND business_session_id IS NOT NULL AND runtime_session_id IS NOT NULL AND generation IS NOT NULL)
-    OR (entry_kind = 'clawback' AND direction = 'debit'
-        AND business_session_id IS NULL AND runtime_session_id IS NULL AND generation IS NULL
-        AND actor_id <> '' AND reason_code <> ''));
+-- 3. Minute-wallet clawback entry: a session-less debit that never counts as usage. Both constraints are EXTENDED from their live
+-- definitions, so every shape added by other migrations (session adjustments, the sessionless admin deduction of 000103) is kept.
+DO $ledger$
+DECLARE
+    def text;
+    kinds text[];
+BEGIN
+    SELECT pg_get_constraintdef(c.oid) INTO def FROM pg_constraint c
+        WHERE c.conrelid = 'public.live_credit_ledger_entries'::regclass AND c.conname = 'live_credit_ledger_kind_check';
+    SELECT array_agg(DISTINCT m[1]) INTO kinds FROM regexp_matches(def, '''([^'']+)''', 'g') AS m;
+    kinds := ARRAY(SELECT DISTINCT unnest(kinds || ARRAY['clawback']));
+    EXECUTE format('ALTER TABLE public.live_credit_ledger_entries DROP CONSTRAINT live_credit_ledger_kind_check, ADD CONSTRAINT live_credit_ledger_kind_check CHECK (entry_kind IN (%s))',
+        (SELECT string_agg(quote_literal(k), ',' ORDER BY k) FROM unnest(kinds) k));
+
+    SELECT pg_get_constraintdef(c.oid) INTO def FROM pg_constraint c
+        WHERE c.conrelid = 'public.live_credit_ledger_entries'::regclass AND c.conname = 'live_credit_ledger_shape_check';
+    IF def NOT LIKE '%clawback%' THEN
+        EXECUTE format('ALTER TABLE public.live_credit_ledger_entries DROP CONSTRAINT live_credit_ledger_shape_check, ADD CONSTRAINT live_credit_ledger_shape_check CHECK (%s OR (entry_kind = ''clawback'' AND direction = ''debit'' AND business_session_id IS NULL AND runtime_session_id IS NULL AND generation IS NULL AND actor_id <> '''' AND reason_code <> ''''))',
+            substr(def, 7));
+    END IF;
+END $ledger$;
 
 -- 4. Views for the platform administrator reader. Same owner/ACL pattern as 000075.
 DO $mig$

@@ -26,10 +26,13 @@ func TestCreditWalletOpenAPIDocumentsRoutesAndPlanCredit(t *testing.T) {
 	local := loadOpenAPI(t, "livento-local.openapi.yaml")
 	paths, _ := local["paths"].(map[string]any)
 	for path, method := range map[string]string{
-		"/internal/v1/credit-wallet/grants":                     "post",
-		"/internal/v1/credit-wallet/consumptions":               "post",
-		"/internal/v1/credit-wallet/refunds":                    "post",
-		"/internal/v1/credit-wallet/tenants/{tenantID}/summary": "get",
+		"/internal/v1/credit-wallet/grants":                        "post",
+		"/internal/v1/credit-wallet/consumptions":                  "post",
+		"/internal/v1/credit-wallet/refunds":                       "post",
+		"/internal/v1/credit-wallet/tenants/{tenantID}/summary":    "get",
+		"/internal/v1/credit-wallet/tenants/{tenantID}/admin-view": "get",
+		"/internal/v1/live-credits/deductions":                     "post",
+		"/internal/v1/live-credits/tenants/{tenantID}/admin-view":  "get",
 	} {
 		item, ok := paths[path].(map[string]any)
 		if !ok {

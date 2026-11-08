@@ -306,3 +306,54 @@ func (w *PostgresCreditWallet) Summary(ctx context.Context, tenantID string) (us
 	})
 	return out, err
 }
+
+var _ usecase.CreditWalletAdminViewer = (*PostgresCreditWallet)(nil)
+
+func (w *PostgresCreditWallet) AdminView(ctx context.Context, tenantID string, limit int) (usecase.CreditWalletAdminView, error) {
+	out := usecase.CreditWalletAdminView{Lots: []usecase.CreditWalletAdminLot{}, Ledger: []usecase.CreditWalletAdminEntry{}}
+	if _, err := uuid.Parse(tenantID); err != nil {
+		return out, usecase.ErrCreditWalletInvalid
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	limit = min(limit, 100)
+	err := w.tx(ctx, tenantID, func(tx pgx.Tx, now time.Time) error {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(remaining), 0)::bigint, MIN(expires_at) FILTER (WHERE remaining > 0) FROM credit_wallet_lots
+			WHERE tenant_id = $1 AND available_at <= $2 AND (expires_at IS NULL OR expires_at > $2)`, tenantID, now).Scan(&out.Balance, &out.NearestExpiresAt); err != nil {
+			return err
+		}
+		lots, err := tx.Query(ctx, `SELECT id::text, grant_key, granted, remaining, available_at, expires_at FROM credit_wallet_lots
+			WHERE tenant_id = $1 ORDER BY available_at DESC, id LIMIT 100`, tenantID)
+		if err != nil {
+			return err
+		}
+		for lots.Next() {
+			var l usecase.CreditWalletAdminLot
+			if err := lots.Scan(&l.ID, &l.SourceKey, &l.Granted, &l.Remaining, &l.AvailableAt, &l.ExpiresAt); err != nil {
+				lots.Close()
+				return err
+			}
+			out.Lots = append(out.Lots, l)
+		}
+		lots.Close()
+		if err := lots.Err(); err != nil {
+			return err
+		}
+		entries, err := tx.Query(ctx, `SELECT entry_kind, amount, idempotency_key, ref_key, actor_id, reason, created_at FROM credit_wallet_ledger
+			WHERE tenant_id = $1 ORDER BY id DESC LIMIT $2`, tenantID, limit)
+		if err != nil {
+			return err
+		}
+		defer entries.Close()
+		for entries.Next() {
+			var e usecase.CreditWalletAdminEntry
+			if err := entries.Scan(&e.Kind, &e.Amount, &e.Key, &e.RefKey, &e.ActorID, &e.Reason, &e.CreatedAt); err != nil {
+				return err
+			}
+			out.Ledger = append(out.Ledger, e)
+		}
+		return entries.Err()
+	})
+	return out, err
+}

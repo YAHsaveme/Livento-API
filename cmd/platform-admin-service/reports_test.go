@@ -34,7 +34,8 @@ type OrderRefundResultDoc struct {
 	CompletedAt       *time.Time         `json:"completed_at"`
 	Partial           bool               `json:"partial_clawback"`
 	Minutes           orderRefundPartDoc `json:"minutes_ms"`
-	Credit            orderRefundPartDoc `json:"credit"`
+	Photo             orderRefundPartDoc `json:"photo_units"`
+	Video             orderRefundPartDoc `json:"video_units"`
 	Replayed          bool               `json:"replayed"`
 }
 

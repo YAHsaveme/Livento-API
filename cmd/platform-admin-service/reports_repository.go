@@ -30,6 +30,17 @@ type RevenuePlanRow struct {
 	RefundedCount int64  `json:"refunded_count"`
 	RefundedVND   int64  `json:"refunded_vnd"`
 	NetVND        int64  `json:"net_vnd"`
+	// Units the paid orders of this row granted (photo = lượt tạo ảnh, video = lượt tạo video). Prices are VND; there is no
+	// conversion between money, minutes and units.
+	PhotoUnitsSold int64 `json:"photo_units_sold"`
+	VideoUnitsSold int64 `json:"video_units_sold"`
+}
+
+// UnitsUsed is the net consumption of the unit wallets in the window (consumptions minus their refunds; clawbacks of a refunded
+// purchase are not usage), over every tenant.
+type UnitsUsed struct {
+	Photo int64 `json:"photo_units"`
+	Video int64 `json:"video_units"`
 }
 
 type RevenuePlansResult struct {
@@ -39,6 +50,7 @@ type RevenuePlansResult struct {
 	ProductKind string           `json:"product_kind"`
 	Items       []RevenuePlanRow `json:"items"`
 	Totals      RevenuePlanRow   `json:"totals"`
+	UnitsUsed   UnitsUsed        `json:"units_used"`
 	ObservedAt  time.Time        `json:"observed_at"`
 }
 
@@ -54,8 +66,10 @@ func adminRevenuePlans(ctx context.Context, tx pgx.Tx, q businessQuery) (Revenue
 	out.Totals = RevenuePlanRow{PlanCode: "*", ProductKind: "*"}
 	rows, err := tx.Query(ctx, `SELECT r.plan_code, r.product_kind, count(*), coalesce(sum(r.amount_vnd),0)::bigint,
  count(*) FILTER (WHERE r.refund_state = 'refunded'),
- coalesce(sum(r.refund_amount_vnd) FILTER (WHERE r.refund_state = 'refunded'),0)::bigint
- FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2
+ coalesce(sum(r.refund_amount_vnd) FILTER (WHERE r.refund_state = 'refunded'),0)::bigint,
+ coalesce(sum(u.photo_units),0)::bigint, coalesce(sum(u.video_units),0)::bigint
+ FROM public.platform_admin_revenue_v1 r LEFT JOIN public.platform_admin_unit_sales_v1 u ON u.order_id = r.order_id
+ WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2
  AND ($3='' OR r.plan_code=$3) AND ($4='' OR r.product_kind=$4)
  GROUP BY r.plan_code, r.product_kind ORDER BY 4 DESC, r.plan_code LIMIT 500`, q.From, q.To, q.PlanCode, q.ProductKind)
 	if err != nil {
@@ -64,7 +78,7 @@ func adminRevenuePlans(ctx context.Context, tx pgx.Tx, q businessQuery) (Revenue
 	defer rows.Close()
 	for rows.Next() {
 		var it RevenuePlanRow
-		if err := rows.Scan(&it.PlanCode, &it.ProductKind, &it.PaidCount, &it.TotalVND, &it.RefundedCount, &it.RefundedVND); err != nil {
+		if err := rows.Scan(&it.PlanCode, &it.ProductKind, &it.PaidCount, &it.TotalVND, &it.RefundedCount, &it.RefundedVND, &it.PhotoUnitsSold, &it.VideoUnitsSold); err != nil {
 			return out, err
 		}
 		it.NetVND = it.TotalVND - it.RefundedVND
@@ -74,8 +88,32 @@ func adminRevenuePlans(ctx context.Context, tx pgx.Tx, q businessQuery) (Revenue
 		out.Totals.RefundedCount += it.RefundedCount
 		out.Totals.RefundedVND += it.RefundedVND
 		out.Totals.NetVND += it.NetVND
+		out.Totals.PhotoUnitsSold += it.PhotoUnitsSold
+		out.Totals.VideoUnitsSold += it.VideoUnitsSold
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	used, err := tx.Query(ctx, `SELECT unit_kind, coalesce(sum(CASE entry_kind WHEN 'consume' THEN amount ELSE -amount END),0)::bigint
+ FROM public.platform_admin_unit_usage_v1 WHERE created_at >= $1 AND created_at < $2 GROUP BY unit_kind`, q.From, q.To)
+	if err != nil {
+		return out, err
+	}
+	defer used.Close()
+	for used.Next() {
+		var kind string
+		var net int64
+		if err := used.Scan(&kind, &net); err != nil {
+			return out, err
+		}
+		if kind == "photo" {
+			out.UnitsUsed.Photo = net
+		} else if kind == "video" {
+			out.UnitsUsed.Video = net
+		}
+	}
+	return out, used.Err()
 }
 
 // ---- cost per tenant and plan ---------------------------------------------------------------------------------

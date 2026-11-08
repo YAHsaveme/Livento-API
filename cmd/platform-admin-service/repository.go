@@ -25,6 +25,7 @@ var safeViews = []string{
 	"platform_admin_email_outbox_v1",
 	"platform_admin_session_costs_v1",
 	"platform_admin_audit_rows_v1",
+	"platform_admin_unit_sales_v1", "platform_admin_unit_usage_v1",
 }
 
 func validateRole(ctx context.Context, p *pgxpool.Pool, kind string) error {

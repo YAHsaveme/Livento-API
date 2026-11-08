@@ -45,9 +45,13 @@ func TestGroup3BRevenueByPlanNetOfRefundsAndFilters(t *testing.T) {
 	to := from.Add(24 * time.Hour)
 	order := func(plan, kind string, amount int64, status string, paid time.Time) string {
 		id := uuid.NewString()
-		exec(`INSERT INTO payment_orders(id,tenant_id,user_id,plan_id,provider,provider_order_id,idempotency_key,amount_vnd,status,expires_at,created_at,paid_at,product_kind)
-			VALUES($1::uuid,$2,$3,$4,'payos',$1::text,$1::text,$5,$6,$7,$8,$9,$10)`, id, tenant, user, plan, amount, status, paid.Add(time.Hour), paid.Add(-time.Minute),
-			map[bool]any{true: paid, false: nil}[status == "paid"], kind)
+		photo, video := 0, 0
+		if kind == "plan" {
+			photo, video = 20, 2
+		}
+		exec(`INSERT INTO payment_orders(id,tenant_id,user_id,plan_id,provider,provider_order_id,idempotency_key,amount_vnd,status,expires_at,created_at,paid_at,product_kind,photo_units_granted,video_units_granted,grant_key,grant_reason)
+			VALUES($1::uuid,$2,$3,$4,'payos',$1::text,$1::text,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $11::int+$12::int>0 THEN 'order:'||$1::text END,CASE WHEN $11::int+$12::int>0 THEN 'plan purchase' END)`, id, tenant, user, plan, amount, status, paid.Add(time.Hour), paid.Add(-time.Minute),
+			map[bool]any{true: paid, false: nil}[status == "paid"], kind, photo, video)
 		return id
 	}
 	o1 := order(pro, "plan", 100000, "paid", from.Add(time.Hour))
@@ -60,11 +64,21 @@ func TestGroup3BRevenueByPlanNetOfRefundsAndFilters(t *testing.T) {
 		if state != "pending" {
 			completed, minutes = time.Now(), rec
 		}
-		exec(`INSERT INTO payment_order_refunds(order_id,tenant_id,amount_vnd,reason,operator,state,minutes_granted_ms,minutes_recovered_ms,credit_granted,credit_recovered,completed_at)
-			VALUES($1,$2,$3,'r','op',$4,600000,$5,0,$6,$7)`, order, tenant, amount, state, minutes, map[bool]any{true: int64(0), false: nil}[state != "pending"], completed)
+		exec(`INSERT INTO payment_order_refunds(order_id,tenant_id,amount_vnd,reason,operator,state,minutes_granted_ms,minutes_recovered_ms,photo_units_granted,video_units_granted,photo_units_recovered,video_units_recovered,completed_at)
+			VALUES($1,$2,$3,'r','op',$4,600000,$5,0,0,$6,$6,$7)`, order, tenant, amount, state, minutes, map[bool]any{true: int64(0), false: nil}[state != "pending"], completed)
 	}
 	refund(o1, 100000, "refunded", 250000)
 	refund(o4, 50000, "pending", 0) // not counted until the clawback finished
+	// unit wallet movements of the window: 12 photo consumed, 2 returned, 1 video consumed; a clawback is not usage; outside the window is ignored
+	led := func(kind, entry string, amount int64, key string, at time.Time) {
+		exec(`INSERT INTO unit_wallet_ledger(tenant_id,unit_kind,entry_kind,amount,idempotency_key,actor_id,reason,created_at) VALUES($1,$2,$3,$4,$5,'t','t',$6)`, tenant, kind, entry, amount, key, at)
+	}
+	led("photo", "consume", 12, "u1", from.Add(time.Hour))
+	led("photo", "refund", 2, "u2", from.Add(2*time.Hour))
+	led("video", "consume", 1, "u3", from.Add(3*time.Hour))
+	led("photo", "consume", 99, "clawback:u4", from.Add(4*time.Hour))
+	led("video", "consume", 50, "u5", from.Add(-time.Hour))
+	led("video", "grant", 7, "u6", from.Add(time.Hour))
 	exec(`SET LOCAL ROLE platform_admin_test_reader`)
 	res, err := adminRevenuePlans(ctx, tx, businessQuery{From: from, To: to, Limit: 25, ObservedAt: to})
 	if err != nil {
@@ -83,6 +97,13 @@ func TestGroup3BRevenueByPlanNetOfRefundsAndFilters(t *testing.T) {
 	}
 	if res.Totals.TotalVND != 250000 || res.Totals.NetVND != 150000 || res.Totals.PaidCount != 3 {
 		t.Fatalf("totals: %+v", res.Totals)
+	}
+	// units sold per kind come from the paid orders (2 paid plan orders x 20 photo + 2 video; the top-up grants none), never from a price
+	if pr.PhotoUnitsSold != 40 || pr.VideoUnitsSold != 4 || tp.PhotoUnitsSold != 0 || tp.VideoUnitsSold != 0 || res.Totals.PhotoUnitsSold != 40 || res.Totals.VideoUnitsSold != 4 {
+		t.Fatalf("units sold: pro=%+v topup=%+v totals=%+v", pr, tp, res.Totals)
+	}
+	if res.UnitsUsed.Photo != 10 || res.UnitsUsed.Video != 1 {
+		t.Fatalf("units used (net of refunds, without clawbacks, inside the window): %+v", res.UnitsUsed)
 	}
 	if only, _ := adminRevenuePlans(ctx, tx, businessQuery{From: from, To: to, Limit: 25, PlanCode: "g3b_topup"}); len(only.Items) != 1 || only.Items[0].PlanCode != "g3b_topup" {
 		t.Fatalf("plan_code filter: %+v", only)

@@ -231,6 +231,9 @@ func (c adminConfig) scopesFor(subject string) []string {
 	if c.SupportManageSubjects[subject] {
 		scopes = append(scopes, "admin.support.manage")
 	}
+	if c.MediaOrderSubjects[subject] {
+		scopes = append(scopes, "admin.media_orders.manage")
+	}
 	return scopes
 }
 func (c adminConfig) routeAllowed(subject, route string) bool {

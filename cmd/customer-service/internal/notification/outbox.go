@@ -105,3 +105,8 @@ func (n *OutboxNotifier) enqueueForTenant(
 	}
 	return nil
 }
+
+// MediaOrderEvent queues one manual photo/video order email for the tenant's recipients (repository.MediaOrderNotifier).
+func (n *OutboxNotifier) MediaOrderEvent(ctx context.Context, tx pgx.Tx, tenantID, template string, payload map[string]any, dedupe string) error {
+	return n.enqueueForTenant(ctx, tx, tenantID, template, payload, template, dedupe)
+}

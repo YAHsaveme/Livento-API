@@ -15,7 +15,7 @@ func normalizeOwnerBaseURL(raw, owner string, production bool) (string, error) {
 	}
 	canonical := ""
 	switch owner {
-	case "customer-profile", "support-command":
+	case "customer-profile", "support-command", "media-orders":
 		canonical = "http://customer-service:8012"
 	case "stream-admin":
 		canonical = "http://stream-service:8004"

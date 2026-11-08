@@ -48,6 +48,8 @@ type walletRefundDTO struct {
 	ActorID    string `json:"actor_id"`
 	Reason     string `json:"reason"`
 	RefundKey  string `json:"refund_key"`
+	// FenceIfMissing: see usecase.CreditWalletRefund. Default false.
+	FenceIfMissing bool `json:"fence_if_missing"`
 }
 
 func (h *CreditWalletHandler) Grant(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +78,7 @@ func (h *CreditWalletHandler) Refund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	replayed, err := h.store.Refund(r.Context(), usecase.CreditWalletRefund{TenantID: in.TenantID, ConsumeKey: in.ConsumeKey, Amount: in.Amount,
-		Key: in.RefundKey, Actor: in.ActorID, Reason: in.Reason})
+		Key: in.RefundKey, Actor: in.ActorID, Reason: in.Reason, FenceIfMissing: in.FenceIfMissing})
 	h.finish(w, r, in.TenantID, replayed, err)
 }
 
@@ -155,6 +157,8 @@ func (h *CreditWalletHandler) writeError(w http.ResponseWriter, r *http.Request,
 		response.Error(w, r, http.StatusConflict, "CREDIT_WALLET_KEY_CONFLICT", "The key was already used with different content.")
 	case errors.Is(err, usecase.ErrCreditWalletNotRefundable):
 		response.Error(w, r, http.StatusConflict, "CREDIT_WALLET_NOT_REFUNDABLE", "The refund exceeds what the consumption can still return.")
+	case errors.Is(err, usecase.ErrCreditWalletFenced):
+		response.Error(w, r, http.StatusConflict, "CREDIT_CONSUMPTION_FENCED", "The consumption key was closed by a refund; nothing was charged.")
 	case errors.Is(err, usecase.ErrCreditWalletNotFound):
 		response.Error(w, r, http.StatusNotFound, "CREDIT_WALLET_CONSUMPTION_NOT_FOUND", "No such consumption.")
 	default:

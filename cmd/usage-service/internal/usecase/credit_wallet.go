@@ -17,6 +17,7 @@ var (
 	ErrCreditWalletInsufficient  = errors.New("credit wallet: insufficient credit")
 	ErrCreditWalletConflict      = errors.New("credit wallet: idempotency key reused with different content")
 	ErrCreditWalletNotFound      = errors.New("credit wallet: consumption not found")
+	ErrCreditWalletFenced        = errors.New("credit wallet: consumption key is fenced by an earlier refund of a missing consumption")
 	ErrCreditWalletNotRefundable = errors.New("credit wallet: refund exceeds what the consumption can still return")
 )
 
@@ -50,6 +51,9 @@ type CreditWalletRefund struct {
 	Key        string
 	Actor      string
 	Reason     string
+	// FenceIfMissing makes a refund of an unknown consumption key leave a fence (a later consume of the key is rejected).
+	// Only the media-order compensation sets it; every other caller keeps the plain "not found" with no side effect.
+	FenceIfMissing bool
 }
 
 type CreditWalletLot struct {

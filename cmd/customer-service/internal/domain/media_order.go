@@ -1,0 +1,393 @@
+package domain
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// Manually produced photo/video orders (Group 2). The credit prices and the limits below are product decisions; the
+// order freezes the price it was charged, so changing a constant never alters an existing order.
+const (
+	MediaTypePhoto = "photo"
+	MediaTypeVideo = "video"
+
+	PhotoCredit = 5  // credit per photo (1 credit = 1000 VND)
+	VideoCredit = 49 // credit per 15 s video
+
+	MaxPhotoQuantity = 50
+	MaxVideoQuantity = 50
+	MaxPhotoInputs   = 10
+	MaxVideoInputs   = 5
+	MaxInputBytes    = 10 << 20
+	// Results are produced by the team: a photo is an image, a video is an mp4.
+	MaxResultImageBytes = 25 << 20
+	MaxResultVideoBytes = 300 << 20
+	MaxResultFiles      = 60
+
+	MediaStatusNew            = "new"
+	MediaStatusInProgress     = "in_progress"
+	MediaStatusNeedsInfo      = "needs_info"
+	MediaStatusDelivered      = "delivered"
+	MediaStatusRedoInProgress = "redo_in_progress"
+	MediaStatusRefunded       = "refunded"
+	MediaStatusCancelled      = "cancelled"
+
+	MediaRoleInput  = "input"
+	MediaRoleResult = "result"
+
+	FileStatusPending  = "pending"
+	FileStatusReady    = "ready"
+	FileStatusDeleting = "deleting"
+	FileStatusDeleted  = "deleted"
+
+	FixRequested = "requested"
+	FixAccepted  = "accepted"
+	FixRejected  = "rejected"
+
+	RefundPending = "pending"
+	RefundDone    = "done"
+)
+
+var (
+	ErrMediaDisabled       = errors.New("media orders are disabled")
+	ErrCreditInsufficient  = errors.New("not enough credit")
+	ErrCreditUnavailable   = errors.New("credit wallet unavailable")
+	ErrCreditFenced        = errors.New("consumption key was closed by a refund; nothing was charged")
+	ErrIdempotencyConflict = errors.New("idempotency key reused with different content")
+	ErrStateConflict       = errors.New("order is not in a state that allows this action")
+	ErrAlreadyClaimed      = errors.New("order already picked up")
+	ErrFileInvalid         = errors.New("uploaded file is missing or invalid")
+	ErrFileExpired         = errors.New("file was deleted by the retention policy")
+	ErrFixWindowClosed     = errors.New("the fix window is closed")
+	ErrFixAlreadyRequested = errors.New("a fix was already requested for this order")
+	ErrStorageUnavailable  = errors.New("object storage unavailable")
+)
+
+// FieldError is a validation failure naming the offending field; it unwraps to ErrInvalidInput.
+type FieldError struct{ Field, Reason string }
+
+func (e *FieldError) Error() string { return e.Field + ": " + e.Reason }
+func (e *FieldError) Unwrap() error { return ErrInvalidInput }
+
+func fieldErr(field, reason string) error { return &FieldError{Field: field, Reason: reason} }
+
+// MediaCreditPerUnit is the credit one unit of the type costs; 0 for an unknown type.
+func MediaCreditPerUnit(orderType string) int {
+	switch orderType {
+	case MediaTypePhoto:
+		return PhotoCredit
+	case MediaTypeVideo:
+		return VideoCredit
+	}
+	return 0
+}
+
+func MediaMaxQuantity(orderType string) int {
+	if orderType == MediaTypeVideo {
+		return MaxVideoQuantity
+	}
+	return MaxPhotoQuantity
+}
+
+func MediaMaxInputs(orderType string) int {
+	if orderType == MediaTypeVideo {
+		return MaxVideoInputs
+	}
+	return MaxPhotoInputs
+}
+
+// InputContentTypes are the only customer uploads accepted, with the extension used in the object key.
+var InputContentTypes = map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+
+// ResultContentTypes returns what the team may upload as a result of the order type.
+func ResultContentTypes(orderType string) map[string]string {
+	if orderType == MediaTypeVideo {
+		return map[string]string{"video/mp4": "mp4"}
+	}
+	return InputContentTypes
+}
+
+func MaxResultBytes(orderType string) int64 {
+	if orderType == MediaTypeVideo {
+		return MaxResultVideoBytes
+	}
+	return MaxResultImageBytes
+}
+
+var FixReasons = map[string]bool{"product_shape_or_color": true, "text_logo_wrong": true, "image_defect": true, "not_per_form": true, "file_broken": true}
+
+// PhotoForm and VideoForm are the validated form of an order, stored as JSON. This is the one place the field list lives.
+type PhotoForm struct {
+	ProductName   string   `json:"product_name"`
+	ProductType   string   `json:"product_type"`
+	Purpose       string   `json:"purpose"`
+	AspectRatio   string   `json:"aspect_ratio"`
+	StyleNotes    string   `json:"style_notes"`
+	MustKeepNotes string   `json:"must_keep_notes"`
+	MustAvoid     string   `json:"must_avoid_notes"`
+	ReferenceURLs []string `json:"reference_urls,omitempty"`
+}
+
+type VideoForm struct {
+	ProductName     string `json:"product_name"`
+	KeyMessage      string `json:"key_message"`
+	StyleNotes      string `json:"style_notes"`
+	VoiceoverOrText string `json:"voiceover_or_text"`
+	CTA             string `json:"cta"`
+	AspectRatio     string `json:"aspect_ratio"`
+	MustKeepNotes   string `json:"must_keep_notes"`
+	MustAvoid       string `json:"must_avoid_notes"`
+}
+
+var aspectRatioPattern = regexp.MustCompile(`^[1-9][0-9]?:[1-9][0-9]?$`)
+var photoPurposes = map[string]bool{"shopee": true, "tiktok": true, "facebook": true, "web": true, "other": true}
+
+// ParseMediaForm strictly decodes the form of the type (unknown fields are rejected), trims and validates it and returns
+// the normalized JSON that is stored and hashed.
+func ParseMediaForm(orderType string, raw json.RawMessage) (json.RawMessage, error) {
+	var form any
+	switch orderType {
+	case MediaTypePhoto:
+		form = &PhotoForm{}
+	case MediaTypeVideo:
+		form = &VideoForm{AspectRatio: "9:16"}
+	default:
+		return nil, fieldErr("order_type", "must be photo or video")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(form); err != nil {
+		return nil, fieldErr("form", "is not a valid "+orderType+" form: "+err.Error())
+	}
+	if dec.Decode(&struct{}{}) != io.EOF {
+		return nil, fieldErr("form", "must be one JSON object")
+	}
+	var err error
+	switch f := form.(type) {
+	case *PhotoForm:
+		err = f.validate()
+	case *VideoForm:
+		err = f.validate()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(form)
+}
+
+func (f *PhotoForm) validate() error {
+	for _, field := range []struct {
+		name string
+		v    *string
+		max  int
+		req  bool
+	}{
+		{"form.product_name", &f.ProductName, 200, true}, {"form.product_type", &f.ProductType, 100, true},
+		{"form.aspect_ratio", &f.AspectRatio, 7, true}, {"form.style_notes", &f.StyleNotes, 2000, false},
+		{"form.must_keep_notes", &f.MustKeepNotes, 2000, false}, {"form.must_avoid_notes", &f.MustAvoid, 2000, false},
+	} {
+		if err := text(field.name, field.v, field.max, field.req); err != nil {
+			return err
+		}
+	}
+	if !photoPurposes[f.Purpose] {
+		return fieldErr("form.purpose", "must be one of shopee, tiktok, facebook, web, other")
+	}
+	if !aspectRatioPattern.MatchString(f.AspectRatio) {
+		return fieldErr("form.aspect_ratio", "must look like 1:1, 4:5 or 9:16")
+	}
+	if len(f.ReferenceURLs) > 5 {
+		return fieldErr("form.reference_urls", "at most 5 links")
+	}
+	for i, raw := range f.ReferenceURLs {
+		raw = strings.TrimSpace(raw)
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || len(raw) > 500 {
+			return fieldErr("form.reference_urls", "each link must be an http(s) URL of at most 500 characters")
+		}
+		f.ReferenceURLs[i] = raw
+	}
+	return nil
+}
+
+func (f *VideoForm) validate() error {
+	for _, field := range []struct {
+		name string
+		v    *string
+		max  int
+		req  bool
+	}{
+		{"form.product_name", &f.ProductName, 200, true}, {"form.key_message", &f.KeyMessage, 500, true},
+		{"form.style_notes", &f.StyleNotes, 2000, false}, {"form.voiceover_or_text", &f.VoiceoverOrText, 2000, false},
+		{"form.cta", &f.CTA, 200, false}, {"form.aspect_ratio", &f.AspectRatio, 7, true},
+		{"form.must_keep_notes", &f.MustKeepNotes, 2000, false}, {"form.must_avoid_notes", &f.MustAvoid, 2000, false},
+	} {
+		if err := text(field.name, field.v, field.max, field.req); err != nil {
+			return err
+		}
+	}
+	if !aspectRatioPattern.MatchString(f.AspectRatio) {
+		return fieldErr("form.aspect_ratio", "must look like 9:16 or 16:9")
+	}
+	return nil
+}
+
+// text trims the value in place and enforces presence, length (in characters) and no control characters.
+func text(name string, v *string, max int, required bool) error {
+	*v = strings.TrimSpace(*v)
+	if required && *v == "" {
+		return fieldErr(name, "is required")
+	}
+	if len([]rune(*v)) > max {
+		return fieldErr(name, fmt.Sprintf("is longer than %d characters", max))
+	}
+	for _, r := range *v {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return fieldErr(name, "contains control characters")
+		}
+	}
+	return nil
+}
+
+// ValidateMessage checks a free-text message (needs-info question, rejection reason, refund reason).
+func ValidateMessage(name, v string, max int, required bool) (string, error) {
+	err := text(name, &v, max, required)
+	return v, err
+}
+
+// MediaOrder is one order as the repository reads it.
+type MediaOrder struct {
+	ID             string
+	TenantID       string
+	CreatedBy      string
+	OrderType      string
+	Quantity       int
+	CreditAmount   int
+	Form           json.RawMessage
+	Status         string
+	IdempotencyKey string
+	RequestHash    string
+	ConsumeKey     string
+	Assignee       *string
+	ClaimedAt      *time.Time
+	InfoRequest    *string
+	DeliveryNote   *string
+	DeliveredAt    *time.Time
+	PurgeAfter     *time.Time
+	FilesPurgedAt  *time.Time
+	RefundState    *string
+	RefundReason   *string
+	Version        int
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	Files          []MediaOrderFile
+	FixRequest     *MediaFixRequest
+	Events         []MediaOrderEvent
+}
+
+type MediaOrderFile struct {
+	ID          string
+	TenantID    string
+	OrderID     *string
+	Role        string
+	ObjectKey   string
+	FileName    string
+	ContentType string
+	SizeBytes   int64
+	Status      string
+	UploadedBy  string
+	CreatedAt   time.Time
+	ReadyAt     *time.Time
+	DeletedAt   *time.Time
+	// DeliveredAt marks a result the customer may see; a result attached during a redo stays NULL until the next delivery.
+	DeliveredAt *time.Time
+}
+
+type MediaFixRequest struct {
+	ID             string
+	OrderID        string
+	Reason         string
+	FileIDs        []string
+	Note           string
+	Status         string
+	DecisionReason *string
+	DecidedAt      *time.Time
+	CreatedAt      time.Time
+}
+
+type MediaOrderEvent struct {
+	EventType string
+	ActorKind string
+	ActorID   string
+	Detail    json.RawMessage
+	CreatedAt time.Time
+}
+
+// MediaOrderFilter selects the team queue. Zero values mean "any".
+type MediaOrderFilter struct {
+	TenantID  string
+	Statuses  []string
+	OrderType string
+	Assignee  string // "unassigned", "me" resolved by the caller to a uuid, or a uuid
+	Newest    bool
+	Limit     int
+	Offset    int
+}
+
+// OrderCode is the short reference printed in emails and shown to both sides.
+func OrderCode(id string) string {
+	id = strings.ReplaceAll(id, "-", "")
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return strings.ToUpper(id)
+}
+
+const (
+	IntentPending   = "pending"
+	IntentConsumed  = "consumed"
+	IntentCompleted = "completed"
+	// IntentRefunding is persisted BEFORE the external refund: from then on the attempt (and its wallet key) is never reused.
+	IntentRefunding = "refunding"
+	IntentRefunded  = "refunded"
+)
+
+// MediaFileProof is what verifying an upload established. FinalKey is the immutable server-side copy that gets stored; the
+// browser-writable upload key is never used again.
+type MediaFileProof struct {
+	Size     int64
+	ETag     string
+	FinalKey string
+}
+
+// MediaIntent is the durable record of one credit charge attempt for an order.
+type MediaIntent struct {
+	OrderID        string
+	Attempt        int
+	TenantID       string
+	IdempotencyKey string
+	RequestHash    string
+	Actor          string
+	Amount         int
+	ConsumeKey     string
+	State          string
+	UpdatedAt      time.Time
+}
+
+// MediaConsumeKey is the wallet key of one attempt: a refunded attempt is never reused, so a retry really charges again.
+func MediaConsumeKey(orderID string, attempt int) string {
+	return fmt.Sprintf("media-order:%s:%d", orderID, attempt)
+}
+
+// MediaRefundKey is the wallet refund key paired with a consume key.
+func MediaRefundKey(consumeKey string) string {
+	return "media-order-refund:" + strings.TrimPrefix(consumeKey, "media-order:")
+}

@@ -125,6 +125,15 @@ func (w *PostgresCreditWallet) Consume(ctx context.Context, in usecase.CreditWal
 			replayed = true
 			return nil
 		}
+		// A refund of this key arrived before any consumption (a worker paused after its checks): the attempt was closed, so
+		// a late consume must not charge. The fence and this check run under the same per-tenant lock.
+		var fenced bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM credit_wallet_fences WHERE tenant_id = $1 AND consume_key = $2)`, in.TenantID, in.Key).Scan(&fenced); err != nil {
+			return err
+		}
+		if fenced {
+			return usecase.ErrCreditWalletFenced
+		}
 		rows, err := tx.Query(ctx, `SELECT id::text, remaining FROM credit_wallet_lots
 			WHERE tenant_id = $1 AND remaining > 0 AND available_at <= $2 AND (expires_at IS NULL OR expires_at > $2)
 			ORDER BY expires_at ASC NULLS LAST, available_at, id FOR UPDATE`, in.TenantID, now)
@@ -168,7 +177,7 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 	if err := in.Validate(); err != nil {
 		return false, err
 	}
-	replayed := false
+	replayed, missing := false, false
 	err := w.tx(ctx, in.TenantID, func(tx pgx.Tx, now time.Time) error {
 		kind, amount, ref, found, err := priorEntry(ctx, tx, in.TenantID, in.Key)
 		if err != nil {
@@ -186,7 +195,15 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 			return err
 		}
 		if !found || kind != "consume" {
-			return usecase.ErrCreditWalletNotFound
+			if !found && in.FenceIfMissing {
+				// Nothing was consumed under this key yet: leave a durable fence (only when the caller asked for it; committed with this transaction) so a late
+				// consume of the same key is rejected, then report "not found" after the commit.
+				if _, err := tx.Exec(ctx, `INSERT INTO credit_wallet_fences (tenant_id, consume_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`, in.TenantID, in.ConsumeKey); err != nil {
+					return err
+				}
+			}
+			missing = true
+			return nil
 		}
 		// Return to the original lots, oldest expiry first; a refund into an expired lot stays unspendable.
 		rows, err := tx.Query(ctx, `SELECT a.lot_id::text, a.amount - a.refunded, l.revoked_at IS NOT NULL FROM credit_wallet_allocations a
@@ -236,6 +253,9 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 		}
 		return addLedger(ctx, tx, in.TenantID, "refund", in.Amount, in.Key, in.ConsumeKey, in.Actor, reason)
 	})
+	if err == nil && missing {
+		return false, usecase.ErrCreditWalletNotFound
+	}
 	return replayed, err
 }
 

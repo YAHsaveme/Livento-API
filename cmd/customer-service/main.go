@@ -115,6 +115,13 @@ func main() {
 	// so a message queued while sending is off is delivered once it is switched on.
 	repo.WithNotifier(notification.NewOutboxNotifier(repo,
 		config.GetEnvBool(domain.EnvEmailOutboxIncludeAdmins, false)))
+	repo.WithMediaNotifier(notification.NewOutboxNotifier(repo, config.GetEnvBool(domain.EnvEmailOutboxIncludeAdmins, false)))
+	mediaOrders, err := setupMediaOrders(rootCtx, repo, usageCredits, logger)
+	if err != nil {
+		logger.Error("invalid media orders configuration", "error", err)
+		os.Exit(1)
+	}
+	startMediaOrderSweeper(rootCtx, mediaOrders, logger)
 	customerUsecase := usecase.NewCustomerUsecase(repo, chatAssistant,
 		map[string]domain.PaymentProvider{
 			domain.PaymentProviderMoMo:  momoProvider,
@@ -187,7 +194,7 @@ func main() {
 		customerUsecase,
 		config.LoadJWTConfig(),
 		internalSecret,
-	).WithOrderAdmin(usecase.NewOrderAdmin(repo, clawbacks)).RegisterRoutes(router)
+	).WithOrderAdmin(usecase.NewOrderAdmin(repo, clawbacks)).WithMediaOrders(mediaOrders).RegisterRoutes(router)
 
 	port := config.GetEnv("PORT", "8012")
 	if err := httpserver.Run(rootCtx, fmt.Sprintf(":%s", port), router, logger,

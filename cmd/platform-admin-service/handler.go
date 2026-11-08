@@ -348,6 +348,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if tr := ttsEndpointRouteOf(r.URL.Path, r.Method); tr != "" {
 		route = tr
 	}
+	if mr := mediaOrdersRouteOf(r.URL.Path, r.Method); mr != "" {
+		route = mr
+	}
 	if r.URL.Path == passwordPath {
 		route = passwordRoute
 	}
@@ -425,6 +428,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == ttsEndpointRoute || route == ttsCommandRoute {
 		h.ttsEndpointAPI(w, r, subject, route)
+		return
+	}
+	if route == mediaOrdersReadRoute || route == mediaOrdersCmdRoute {
+		h.mediaOrdersAPI(w, r, subject, route)
 		return
 	}
 	// Reads are GET; contact reveal and owning-service commands use POST.

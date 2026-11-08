@@ -2,8 +2,15 @@ package storage
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewS3ClientAcceptsDefaultAWSCredentialChain(t *testing.T) {
@@ -60,5 +67,53 @@ func TestNewS3ClientRejectsIncompleteConfiguration(t *testing.T) {
 				t.Fatalf("NewS3Client() error = %v, want containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestIsNotFoundMatchesMissingObjectsOnly(t *testing.T) {
+	if !IsNotFound(fmt.Errorf("head object: %w", &types.NotFound{})) {
+		t.Fatal("a NotFound head error must be reported as missing")
+	}
+	if IsNotFound(errors.New("connection refused")) {
+		t.Fatal("a transport error is not a missing object")
+	}
+}
+
+func TestPresignedUploadWithSizeSignsContentTypeAndLength(t *testing.T) {
+	client, err := NewS3Client(context.Background(), Config{Endpoint: "http://minio:9000", Region: "us-east-1", AccessKeyID: "a", SecretAccessKey: "b", Bucket: "bkt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := client.GeneratePresignedUploadURLWithSize(context.Background(), "p/k.jpg", "image/jpeg", 1234, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(raw)
+	signed := u.Query().Get("X-Amz-SignedHeaders")
+	if !strings.Contains(signed, "content-length") || !strings.Contains(signed, "content-type") {
+		t.Fatalf("content-length and content-type must be signed, got %q", signed)
+	}
+	if u.Query().Get("X-Amz-Expires") != "600" {
+		t.Fatalf("expiry: %s", u.Query().Get("X-Amz-Expires"))
+	}
+}
+
+func TestCopyObjectIssuesServerSideCopy(t *testing.T) {
+	var method, path, source string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path, source = r.Method, r.URL.Path, r.Header.Get("X-Amz-Copy-Source")
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<CopyObjectResult><ETag>"abc"</ETag></CopyObjectResult>`))
+	}))
+	defer srv.Close()
+	client, err := NewS3Client(context.Background(), Config{Endpoint: srv.URL, Region: "us-east-1", AccessKeyID: "a", SecretAccessKey: "b", Bucket: "bkt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.CopyObject(context.Background(), "uploads/x.jpg", "final/x.jpg"); err != nil {
+		t.Fatal(err)
+	}
+	if method != "PUT" || path != "/bkt/final/x.jpg" || !strings.HasSuffix(source, "bkt/uploads/x.jpg") {
+		t.Fatalf("%s %s %s", method, path, source)
 	}
 }

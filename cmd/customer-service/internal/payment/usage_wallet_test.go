@@ -1,0 +1,52 @@
+package payment
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/livento/livento/cmd/customer-service/internal/domain"
+)
+
+func TestWalletCallsMapUsageServiceAnswers(t *testing.T) {
+	var gotPath, gotSecret string
+	var gotBody map[string]any
+	status, code := 200, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotSecret = r.URL.Path, r.Header.Get("X-Livento-Internal-Secret")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"success":false,"error":{"code":"` + code + `"}}`))
+	}))
+	defer srv.Close()
+	c := NewUsageCreditClient(srv.URL, "internal-secret", time.Second)
+	ctx := context.Background()
+	if err := c.ConsumeWallet(ctx, "tenant", 15, "media-order:1", "customer:u", "media order"); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/internal/v1/credit-wallet/consumptions" || gotSecret != "internal-secret" || gotBody["request_key"] != "media-order:1" || gotBody["amount"] != float64(15) {
+		t.Fatalf("%s %v", gotPath, gotBody)
+	}
+	if err := c.RefundWallet(ctx, "tenant", "media-order:1", 15, "media-order-refund:1", "system", "why"); err != nil || gotPath != "/internal/v1/credit-wallet/refunds" || gotBody["consume_key"] != "media-order:1" {
+		t.Fatalf("%v %s %v", err, gotPath, gotBody)
+	}
+	for wantErr, answer := range map[error][2]any{
+		domain.ErrCreditInsufficient:  {409, "CREDIT_WALLET_INSUFFICIENT"},
+		domain.ErrIdempotencyConflict: {409, "CREDIT_WALLET_KEY_CONFLICT"},
+		domain.ErrCreditUnavailable:   {500, "CREDIT_WALLET_INTERNAL_ERROR"},
+	} {
+		status, code = answer[0].(int), answer[1].(string)
+		if err := c.ConsumeWallet(ctx, "tenant", 1, "k", "a", "r"); !errors.Is(err, wantErr) {
+			t.Errorf("%s: got %v", code, err)
+		}
+	}
+	if err := NewUsageCreditClient("", "", time.Second).ConsumeWallet(ctx, "t", 1, "k", "a", "r"); !errors.Is(err, domain.ErrCreditUnavailable) {
+		t.Errorf("unconfigured client: %v", err)
+	}
+}

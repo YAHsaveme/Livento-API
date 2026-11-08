@@ -186,9 +186,12 @@ func (s *S3Client) DeleteObject(ctx context.Context, objectKey string) error {
 	return nil
 }
 
+// ErrObjectNotFound lets other implementations (and test doubles) of a store signal a missing object.
+var ErrObjectNotFound = errors.New("object not found")
+
 // IsNotFound reports whether a HeadObject error means the object does not exist (as opposed to storage being down).
 func IsNotFound(err error) bool {
 	var notFound *types.NotFound
 	var noSuchKey *types.NoSuchKey
-	return errors.As(err, &notFound) || errors.As(err, &noSuchKey)
+	return errors.Is(err, ErrObjectNotFound) || errors.As(err, &notFound) || errors.As(err, &noSuchKey)
 }

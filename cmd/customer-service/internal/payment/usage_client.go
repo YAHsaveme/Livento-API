@@ -113,3 +113,54 @@ func (c *UsageCreditClient) GrantWallet(ctx context.Context, request domain.Cred
 	}
 	return c.postGrant(ctx, "/internal/v1/credit-wallet/grants", body)
 }
+
+// ConsumeWallet charges the credit wallet (POST /internal/v1/credit-wallet/consumptions). The key makes a retry a replay.
+// Not enough credit is domain.ErrCreditInsufficient; the same key with other content is domain.ErrIdempotencyConflict.
+func (c *UsageCreditClient) ConsumeWallet(ctx context.Context, tenantID string, amount int64, key, actor, reason string) error {
+	return c.walletCall(ctx, "/internal/v1/credit-wallet/consumptions", map[string]any{
+		"tenant_id": tenantID, "amount": amount, "actor_id": actor, "reason": reason, "request_key": key})
+}
+
+// RefundWallet returns credit taken by ConsumeWallet (POST /internal/v1/credit-wallet/refunds), idempotent by refundKey.
+func (c *UsageCreditClient) RefundWallet(ctx context.Context, tenantID, consumeKey string, amount int64, refundKey, actor, reason string) error {
+	return c.walletCall(ctx, "/internal/v1/credit-wallet/refunds", map[string]any{
+		"tenant_id": tenantID, "consume_key": consumeKey, "amount": amount, "actor_id": actor, "reason": reason, "refund_key": refundKey})
+}
+
+func (c *UsageCreditClient) walletCall(ctx context.Context, path string, payload map[string]any) error {
+	if !c.Configured() {
+		return domain.ErrCreditUnavailable
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Livento-Internal-Secret", c.secret)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", domain.ErrCreditUnavailable, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if resp.StatusCode == http.StatusOK {
+		return nil
+	}
+	var reply struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(data, &reply)
+	switch reply.Error.Code {
+	case "CREDIT_WALLET_INSUFFICIENT":
+		return domain.ErrCreditInsufficient
+	case "CREDIT_WALLET_KEY_CONFLICT":
+		return domain.ErrIdempotencyConflict
+	}
+	return fmt.Errorf("%w: usage-service answered HTTP %d", domain.ErrCreditUnavailable, resp.StatusCode)
+}

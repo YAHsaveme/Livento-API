@@ -30,9 +30,9 @@
     "value": null
   },
   "refunds": {
-    "availability": "unknown",
-    "reason": "refund producer unavailable",
-    "value": null
+    "availability": "available",
+    "reason": "recorded_source_value",
+    "value": 0
   },
   "series": [
     {

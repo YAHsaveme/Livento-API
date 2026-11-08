@@ -146,6 +146,16 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 						live[adminPrefix+template] = true
 					}
 				}
+				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "reportsRouteOf" {
+					for template, want := range map[string]string{"revenue/plans": revenuePlansRoute, "costs/tenants": costsTenantsRoute, "costs/rates": costsRatesRoute,
+						"audit/rows": auditRowsRoute, "orders/{orderId}/cancel": orderCmdRoute, "orders/{orderId}/refund": orderCmdRoute} {
+						path := strings.ReplaceAll(template, "{orderId}", avatarID1)
+						if reportsRouteOf(adminPrefix+path, "GET") != want {
+							t.Fatalf("runtime reports route mismatch: %s", template)
+						}
+						live[adminPrefix+template] = true
+					}
+				}
 				if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "avatarRouteOf" {
 					for template, route := range map[string]string{"avatars": avatarCommandsRoute, "avatars/{id}": avatarCommandsRoute, "avatars/{id}/status": avatarCommandsRoute} {
 						path := strings.ReplaceAll(template, "{id}", avatarID1)
@@ -199,13 +209,15 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 		"credit-commands/{id}": {"get"}, "credit-commands/{id}/dispatch": {"post"},
 		"credit-commands/{id}/reconcile": {"post"}, "tenants/{tenantId}/credit-summary": {"get"}, "tenants/{tenantId}/wallets": {"get"},
 		"plans": {"get", "post"}, "plans/{code}": {"patch"},
+		"revenue/plans": {"get"}, "costs/tenants": {"get"}, "costs/rates": {"get"}, "audit/rows": {"get"},
+		"orders/{orderId}/cancel": {"post"}, "orders/{orderId}/refund": {"post"},
 		"avatars": {"get", "post"}, "avatars/{id}": {"get", "put"}, "avatars/{id}/status": {"post"},
 	}
 	operations := 0
 	for path := range live {
 		t.Run(strings.TrimPrefix(path, adminPrefix), func(t *testing.T) {
 			method := "get"
-			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") || strings.HasSuffix(path, "/contacts/reveal") || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") || strings.HasSuffix(path, "/commands") {
+			if strings.HasSuffix(path, "/login") || strings.HasSuffix(path, "/logout") || strings.HasSuffix(path, "/contacts/reveal") || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") || strings.HasSuffix(path, "/commands") || strings.HasPrefix(path, "orders/") {
 				method = "post"
 			}
 			wantMethods, mainRoute := methods[strings.TrimPrefix(path, adminPrefix)]
@@ -274,7 +286,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 42 || operations != 47 {
+	if len(live) != 48 || operations != 53 {
 		t.Fatalf("review changed route inventory: %d paths, %d operations", len(live), operations)
 	}
 }
@@ -292,6 +304,8 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 		"customers/{id}/contacts/reveal": contactRevealResponse{},
 		"customers/{id}":                 AdminCustomerDetail{}, "customers/{id}/state": stateCommandResult{}, "workspaces/{id}/business-profile": businessProfile{},
 		"plans": planList{}, "tenants/{tenantId}/wallets": tenantWalletsView{},
+		"revenue/plans": RevenuePlansResult{}, "costs/tenants": AdminTenantCostsResult{}, "costs/rates": AdminCostRatesResult{}, "audit/rows": AuditRowsResult{},
+		"orders/{orderId}/cancel": OrderCancelResultDoc{}, "orders/{orderId}/refund": OrderRefundResultDoc{},
 		"support-cases": supportPage{}, "support-cases/{id}": supportCase{}, "support-cases/{id}/history": supportHistory{}, "support-cases/summary": supportSummary{}, "support-cases/{id}/commands": supportCommandResult{},
 	}
 	var check func(*testing.T, adminAPINode, reflect.Type, string)
@@ -365,7 +379,7 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 	for path, value := range responses {
 		t.Run(path, func(t *testing.T) {
 			method := "get"
-			if path == "customers/{id}/contacts/reveal" || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") || strings.HasSuffix(path, "/commands") {
+			if strings.HasPrefix(path, "orders/") || path == "customers/{id}/contacts/reveal" || strings.HasSuffix(path, "/state") || strings.HasSuffix(path, "/business-profile") || strings.HasSuffix(path, "/commands") {
 				method = "post"
 			}
 			check(t, paths.at(t, adminPrefix+path, method, "responses", "200", "content", "application/json", "schema"), reflect.TypeOf(value), path)
@@ -392,7 +406,9 @@ func TestAdminOpenAPIMetricCategories(t *testing.T) {
 func TestAdminOpenAPIQueryParameters(t *testing.T) {
 	queries := map[string]string{
 		"dashboard": "from to limit offset", "overview": "from to bucket limit offset search state plan",
-		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan", "costs/sessions": "from to limit offset", "operations/communications": "from to bucket limit offset",
+		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan plan_code product_kind", "revenue/orders": "from to bucket limit offset order_status credit_grant plan_code product_kind",
+		"revenue/plans": "from to plan_code product_kind", "costs/tenants": "from to limit offset", "costs/rates": "from to",
+		"audit/rows": "from to operator subject_id route outcome limit offset", "costs/sessions": "from to limit offset", "operations/communications": "from to bucket limit offset",
 		"merchants": "from to bucket limit offset search state plan", "audit-security": "from to bucket limit offset",
 		"analytics/web": "from to bucket", "analytics/studio": "from to bucket", "analytics/realtime": "",
 		"analytics/geography": "from to bucket", "data-quality": "from to bucket", "me": "", "fx": "amount_usd",

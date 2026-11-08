@@ -363,6 +363,18 @@ paths:
     $ref: './platform-admin-plans-wallet.openapi.yaml#/paths/~1api~1v1~1platform-admin~1plans'
   /api/v1/platform-admin/plans/{code}:
     $ref: './platform-admin-plans-wallet.openapi.yaml#/paths/~1api~1v1~1platform-admin~1plans~1{code}'
+  /api/v1/platform-admin/revenue/plans:
+    $ref: './platform-admin-reports.openapi.yaml#/paths/~1api~1v1~1platform-admin~1revenue~1plans'
+  /api/v1/platform-admin/costs/tenants:
+    $ref: './platform-admin-reports.openapi.yaml#/paths/~1api~1v1~1platform-admin~1costs~1tenants'
+  /api/v1/platform-admin/costs/rates:
+    $ref: './platform-admin-reports.openapi.yaml#/paths/~1api~1v1~1platform-admin~1costs~1rates'
+  /api/v1/platform-admin/audit/rows:
+    $ref: './platform-admin-reports.openapi.yaml#/paths/~1api~1v1~1platform-admin~1audit~1rows'
+  /api/v1/platform-admin/orders/{orderId}/cancel:
+    $ref: './platform-admin-reports.openapi.yaml#/paths/~1api~1v1~1platform-admin~1orders~1{orderId}~1cancel'
+  /api/v1/platform-admin/orders/{orderId}/refund:
+    $ref: './platform-admin-reports.openapi.yaml#/paths/~1api~1v1~1platform-admin~1orders~1{orderId}~1refund'
   /api/v1/platform-admin/overview:
     $ref: './platform-admin-business.openapi.yaml#/paths/~1api~1v1~1platform-admin~1overview'
   /api/v1/platform-admin/users:

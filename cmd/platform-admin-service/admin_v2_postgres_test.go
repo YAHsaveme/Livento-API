@@ -168,6 +168,7 @@ func TestAdminV2SafeViews(t *testing.T) {
 		"platform_admin_support_cases_v1": true, "platform_admin_support_events_v1": true,
 		"platform_admin_email_outbox_v1":  true, // latest operations, migration 000075
 		"platform_admin_session_costs_v1": true, // session costs, migration 000081
+		"platform_admin_audit_rows_v1":    true, // row-level access log, migration 000104
 	}
 	for view := range a2Columns {
 		approved[view] = true
@@ -331,7 +332,7 @@ func TestAdminV2PostgresPrivileges(t *testing.T) {
 		// Migration 74 appends safe settlement facts to the revenue projection;
 		// the original 000062 columns keep their order and the contract above.
 		if view == "platform_admin_revenue_v1" {
-			columns += ", provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at, product_kind"
+			columns += ", provider, credit_grant_status, settled_at, paid_after_expiry, last_reconciled_at, product_kind, refund_amount_vnd, refund_state"
 		}
 		readable := columns
 		if view == "platform_admin_customers_v1" {

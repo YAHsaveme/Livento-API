@@ -131,6 +131,11 @@ func TestV2AuditMigrationsRetainMainRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, match := range check.FindAllStringSubmatch(string(raw), -1) {
+			if match[1] == "%s" {
+				// 000104 (and later) rebuild the list from the LIVE constraint, so earlier routes can never be dropped; a real
+				// replay of every migration proves it (TestGroup3BMigrationShapesCompose).
+				continue
+			}
 			checked++
 			for _, route := range []string{"dashboard", "unknown", "authoring-settings", creditCommandsRoute, creditSummaryRoute} {
 				if !strings.Contains(match[1], "'"+route+"'") {

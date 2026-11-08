@@ -23,6 +23,7 @@ type Handler struct {
 	usecase        *usecase.CustomerUsecase
 	jwt            config.JWTConfig
 	internalSecret string
+	orderAdmin     *usecase.OrderAdmin
 	media          *usecase.MediaOrders
 }
 
@@ -79,6 +80,7 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 	h.registerMediaOrders(router)
 	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
 	router.With(h.requireInternal).Post("/internal/v1/payments/orders/{orderID}/retry-credit", h.RetryCreditGrant)
+	h.registerOrderAdmin(router)
 	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/workspaces/{tenantID}/business-profile", h.changeBusinessProfile)
 	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/support-cases/{caseID}/commands", h.supportCaseCommand)
 }

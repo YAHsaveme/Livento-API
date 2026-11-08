@@ -11,6 +11,7 @@ type businessQuery struct {
 	AccountKind, OrganizationKind, OperatingScale string
 	CustomerID                                    string // internal exact-target detail read; never parsed from filters
 	OrderStatus, CreditGrant                      string // revenue-orders only: closed enums validated in the handler
+	PlanCode, ProductKind                         string // revenue, revenue-orders, revenue-plans: exact plan code and closed product kind
 }
 
 // unavailableField deliberately carries no inferred value.

@@ -149,6 +149,36 @@ func (h *LiveCreditHandler) Grant(w http.ResponseWriter, r *http.Request) {
 	response.JSON(w, r, http.StatusOK, map[string]any{"balance_ms": balance, "replayed": replayed})
 }
 
+type clawbackRequestDTO struct {
+	TenantID   string `json:"tenant_id"`
+	GrantKey   string `json:"grant_key"`
+	RequestKey string `json:"request_key"`
+	ActorID    string `json:"actor_id"`
+	Reason     string `json:"reason"`
+}
+
+// Clawback takes back the unspent minutes of one purchased grant (internal secret). Spent minutes are never reversed; the
+// answer says how much was granted and how much was recovered.
+func (h *LiveCreditHandler) Clawback(w http.ResponseWriter, r *http.Request) {
+	if !h.authorizeInternal(w, r) {
+		return
+	}
+	var in clawbackRequestDTO
+	svc, ok := h.service.(interface {
+		ClawbackLot(ctx context.Context, tenantID, grantKey, requestKey, actor, reason string) (usecase.ClawbackResult, error)
+	})
+	if err := decodeJSON(w, r, &in); err != nil || !ok {
+		response.Error(w, r, http.StatusBadRequest, "LIVE_CREDIT_INVALID", "Invalid clawback request.")
+		return
+	}
+	out, err := svc.ClawbackLot(r.Context(), in.TenantID, in.GrantKey, in.RequestKey, in.ActorID, in.Reason)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, out)
+}
+
 func (h *LiveCreditHandler) GetSummary(w http.ResponseWriter, r *http.Request) {
 	tenantID := strings.TrimSpace(chi.URLParam(r, "tenantID"))
 	if tenantID == "" || !middleware.HasTenant(r.Context(), tenantID) {
@@ -236,6 +266,8 @@ func (h *LiveCreditHandler) writeError(w http.ResponseWriter, r *http.Request, e
 		response.Error(w, r, http.StatusConflict, "stale_generation", "The identity is not the one the API currently binds.")
 	case errors.Is(err, usecase.ErrLiveCreditInsufficient):
 		response.Error(w, r, http.StatusConflict, "LIVE_CREDIT_INSUFFICIENT", "Not enough live minutes.")
+	case errors.Is(err, usecase.ErrTenantLiveSessionActive):
+		response.Error(w, r, http.StatusConflict, "TENANT_LIVE_SESSION_ACTIVE", "The tenant has an open live session or unsettled usage.")
 	case errors.Is(err, usecase.ErrLiveCreditConflict):
 		response.Error(w, r, http.StatusConflict, "LIVE_CREDIT_KEY_CONFLICT", "The key was already used with different content.")
 	default:

@@ -258,7 +258,7 @@ func adminOverview(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminOvervi
 	return out, err
 }
 
-const revenuePlanFilter = ` AND ($3='' OR r.plan_code=$3) `
+const revenuePlanFilter = ` AND ($3='' OR r.plan_code=$3) AND ($4='' OR r.product_kind=$4) `
 const paidEvidence = ` r.status='paid' AND r.paid_at IS NOT NULL AND isfinite(r.paid_at) AND r.paid_at >= r.created_at AND r.amount_vnd>=1000 AND r.currency='VND' `
 
 func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenueResult, error) {
@@ -269,7 +269,7 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 	if q.Search != "" || q.State != "" {
 		return out, errors.New("revenue accepts only plan filter")
 	}
-	args := []any{q.From, q.To, q.Plan}
+	args := []any{q.From, q.To, q.Plan, q.ProductKind}
 	err := tx.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE r.status='pending'),count(*) FILTER(WHERE r.status='failed'),count(*) FILTER(WHERE r.status='cancelled'),count(*) FILTER(WHERE r.status='expired') FROM public.platform_admin_revenue_v1 r WHERE r.created_at >= $1 AND r.created_at < $2`+revenuePlanFilter, args...).Scan(&out.Transactions, &out.Pending, &out.Failed, &out.Cancelled, &out.Expired)
 	if err != nil {
 		return out, err
@@ -293,6 +293,13 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 	if err != nil {
 		return out, err
 	}
+	// Manual refunds (migration 000104) of the orders paid in this window; a refund counts once its clawback finished.
+	var refunded float64
+	err = tx.QueryRow(ctx, `SELECT coalesce(sum(r.refund_amount_vnd),0)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.refund_state = 'refunded' AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter, args...).Scan(&refunded)
+	if err != nil {
+		return out, err
+	}
+	out.Refunds = measured(refunded)
 	var cohortPaid, firstPayers int64
 	err = tx.QueryRow(ctx, `SELECT count(*) FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.created_at >= $1 AND r.created_at < $2 AND r.paid_at < $2`+revenuePlanFilter, args...).Scan(&cohortPaid)
 	if err != nil {
@@ -304,7 +311,7 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 	 SELECT DISTINCT r.user_id FROM public.platform_admin_revenue_v1 r
 	 WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+`
 	), first_paid AS (
-	 SELECT DISTINCT ON (r.user_id) r.user_id,r.plan_code,r.paid_at
+	 SELECT DISTINCT ON (r.user_id) r.user_id,r.plan_code,r.product_kind,r.paid_at
 	 FROM public.platform_admin_revenue_v1 r JOIN candidate_payers c ON c.user_id=r.user_id
 	 WHERE `+paidEvidence+` AND r.paid_at < $2
 	 ORDER BY r.user_id,r.paid_at,r.order_id
@@ -313,12 +320,12 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 		return out, err
 	}
 	var previous float64
-	err = tx.QueryRow(ctx, `SELECT coalesce(sum(r.amount_vnd),0)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter, out.PreviousPeriod.Window.From, q.From, q.Plan).Scan(&previous)
+	err = tx.QueryRow(ctx, `SELECT coalesce(sum(r.amount_vnd),0)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter, out.PreviousPeriod.Window.From, q.From, q.Plan, q.ProductKind).Scan(&previous)
 	if err != nil {
 		return out, err
 	}
 	finalizeRevenue(&out, amount, cohortPaid, firstPayers, previous)
-	rows, err := tx.Query(ctx, `SELECT date_trunc($4,r.paid_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh',count(*),sum(r.amount_vnd)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 1 LIMIT 367`, append(args, q.Bucket)...)
+	rows, err := tx.Query(ctx, `SELECT date_trunc($5,r.paid_at AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh',count(*),sum(r.amount_vnd)::double precision FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 1 LIMIT 367`, append(args, q.Bucket)...)
 	if err != nil {
 		return out, err
 	}
@@ -341,7 +348,7 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 		label  string
 		target *[]AdminRevenueGroup
 	}{{"r.plan_id", "max(r.plan_code)", &out.ByPlan}, {"r.merchant_id", "NULL::text", &out.ByMerchant}, {"r.provider", "NULL::text", &out.ByProvider}, {"r.product_kind", "NULL::text", &out.ByKind}} {
-		rows, err = tx.Query(ctx, `SELECT `+group.column+`::text,count(*),sum(r.amount_vnd)::double precision,`+group.label+` FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 3 DESC,1 LIMIT $4 OFFSET $5`, append(args, q.Limit, q.Offset)...)
+		rows, err = tx.Query(ctx, `SELECT `+group.column+`::text,count(*),sum(r.amount_vnd)::double precision,`+group.label+` FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2`+revenuePlanFilter+` GROUP BY 1 ORDER BY 3 DESC,1 LIMIT $5 OFFSET $6`, append(args, q.Limit, q.Offset)...)
 		if err != nil {
 			return out, err
 		}

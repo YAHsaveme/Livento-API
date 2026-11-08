@@ -169,3 +169,75 @@ func (c *UsageCreditClient) walletCall(ctx context.Context, path string, payload
 	}
 	return fmt.Errorf("%w: usage-service answered HTTP %d", domain.ErrCreditUnavailable, resp.StatusCode)
 }
+
+type usageClawbackBody struct {
+	TenantID   string `json:"tenant_id"`
+	GrantKey   string `json:"grant_key"`
+	RequestKey string `json:"request_key"`
+	ActorID    string `json:"actor_id"`
+	Reason     string `json:"reason"`
+}
+
+var _ domain.OrderClawbacker = (*UsageCreditClient)(nil)
+
+// ClawbackMinutes asks usage-service to take back the unspent minutes of one order's grant (POST /internal/v1/live-credits/clawbacks).
+func (c *UsageCreditClient) ClawbackMinutes(ctx context.Context, tenantID, grantKey, requestKey, actor string) (int64, int64, error) {
+	var out struct{ GrantedMS, RecoveredMS int64 }
+	err := c.postClawback(ctx, "/internal/v1/live-credits/clawbacks", tenantID, grantKey, requestKey, actor, &struct {
+		Granted   *int64 `json:"granted_ms"`
+		Recovered *int64 `json:"recovered_ms"`
+	}{&out.GrantedMS, &out.RecoveredMS})
+	return out.GrantedMS, out.RecoveredMS, err
+}
+
+// ClawbackWallet does the same for the photo/video credit lot (POST /internal/v1/credit-wallet/clawbacks).
+func (c *UsageCreditClient) ClawbackWallet(ctx context.Context, tenantID, grantKey, requestKey, actor string) (int64, int64, error) {
+	var granted, recovered int64
+	err := c.postClawback(ctx, "/internal/v1/credit-wallet/clawbacks", tenantID, grantKey, requestKey, actor, &struct {
+		Granted   *int64 `json:"granted"`
+		Recovered *int64 `json:"recovered"`
+	}{&granted, &recovered})
+	return granted, recovered, err
+}
+
+func (c *UsageCreditClient) postClawback(ctx context.Context, path, tenantID, grantKey, requestKey, actor string, into any) error {
+	if !c.Configured() {
+		return errors.New("usage credit client is not configured")
+	}
+	body, err := json.Marshal(usageClawbackBody{TenantID: tenantID, GrantKey: grantKey, RequestKey: requestKey, ActorID: actor, Reason: "order_refund"})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Livento-Internal-Secret", c.secret)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("clawback request: %w", err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	if resp.StatusCode == http.StatusConflict {
+		var e struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(data, &e) == nil && e.Error.Code == "TENANT_LIVE_SESSION_ACTIVE" {
+			return domain.ErrTenantLiveSessionActive
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("usage-service answered HTTP %d", resp.StatusCode)
+	}
+	var env struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(data, &env); err != nil || len(env.Data) == 0 {
+		return errors.New("usage-service clawback answer is not understood")
+	}
+	return json.Unmarshal(env.Data, into)
+}

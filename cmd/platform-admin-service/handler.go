@@ -336,6 +336,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if pr := plansRouteOf(r.URL.Path, r.Method); pr != "" {
 		route = pr
 	}
+	if rr := reportsRouteOf(r.URL.Path, r.Method); rr != "" {
+		route = rr
+	}
 	if ar := avatarRouteOf(r.URL.Path, r.Method); ar != "" {
 		route = ar
 	}
@@ -397,6 +400,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if route == "authoring-settings" {
 		h.authoringSettings(w, r, subject)
+		return
+	}
+	if reportsRouteOf(r.URL.Path, r.Method) == route && route != "unknown" {
+		h.reportsAPI(w, r, subject, route, now)
 		return
 	}
 	if route == plansRoute || route == planCommandsRoute {
@@ -503,7 +510,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		var orderStatus, creditGrant string
+		var orderStatus, creditGrant, planCode, productKind string
+		if route == "revenue" || route == "revenue-orders" {
+			var ferr error
+			if planCode, productKind, ferr = takePlanFilters(values); ferr != nil {
+				parseErr = ferr
+			}
+		}
 		if route == "revenue-orders" {
 			// Two closed-enum filters of this route only; everything else goes through the shared parser.
 			for _, key := range []string{"order_status", "credit_grant"} {
@@ -520,6 +533,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		bq, err = parseBusinessQuery(values, now)
 		bq.OrderStatus, bq.CreditGrant = orderStatus, creditGrant
+		bq.PlanCode, bq.ProductKind = planCode, productKind
+		if route == "revenue" && planCode != "" {
+			// plan_code is the documented name of the existing plan filter; naming both with different values is an error.
+			if bq.Plan != "" && bq.Plan != planCode {
+				err = errors.New("plan and plan_code differ")
+			}
+			bq.Plan = planCode
+		}
 		if err == nil && route == "costs-sessions" && bq.To.Sub(bq.From) > costMaxWindow {
 			err = errors.New("costs window exceeds 31 days")
 		}

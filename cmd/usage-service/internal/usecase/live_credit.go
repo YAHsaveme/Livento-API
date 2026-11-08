@@ -13,9 +13,10 @@ import (
 // (H1); there is no price, credit conversion or rounding anywhere in this package.
 
 var (
-	ErrLiveCreditStale    = errors.New("live credit: stale generation or unbound identity")
-	ErrLiveCreditInvalid  = errors.New("live credit: invalid request")
-	ErrLiveCreditConflict = errors.New("live credit: idempotency key reused with different content")
+	ErrLiveCreditStale         = errors.New("live credit: stale generation or unbound identity")
+	ErrLiveCreditInvalid       = errors.New("live credit: invalid request")
+	ErrTenantLiveSessionActive = errors.New("live credit: the tenant has an open session, unsettled usage or an active lease")
+	ErrLiveCreditConflict      = errors.New("live credit: idempotency key reused with different content")
 )
 
 // LiveCreditConfig holds the implementation defaults. The closing reserve (120000 ms) and the health

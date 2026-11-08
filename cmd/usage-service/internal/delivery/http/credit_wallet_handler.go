@@ -82,6 +82,33 @@ func (h *CreditWalletHandler) Refund(w http.ResponseWriter, r *http.Request) {
 	h.finish(w, r, in.TenantID, replayed, err)
 }
 
+type walletClawbackDTO struct {
+	TenantID   string `json:"tenant_id"`
+	GrantKey   string `json:"grant_key"`
+	RequestKey string `json:"request_key"`
+	ActorID    string `json:"actor_id"`
+	Reason     string `json:"reason"`
+}
+
+// Clawback takes back the unspent credit of one purchased grant; the answer states what was granted and what was recovered.
+func (h *CreditWalletHandler) Clawback(w http.ResponseWriter, r *http.Request) {
+	var in walletClawbackDTO
+	if !h.read(w, r, &in) {
+		return
+	}
+	store, ok := h.store.(usecase.CreditWalletClawbacker)
+	if !ok {
+		h.writeError(w, r, usecase.ErrCreditWalletInvalid)
+		return
+	}
+	out, err := store.Clawback(r.Context(), usecase.CreditWalletClawback{TenantID: in.TenantID, GrantKey: in.GrantKey, Key: in.RequestKey, Actor: in.ActorID, Reason: in.Reason})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, out)
+}
+
 // Summary answers GET /internal/v1/credit-wallet/tenants/{tenantID}/summary.
 func (h *CreditWalletHandler) Summary(w http.ResponseWriter, r *http.Request) {
 	if !h.auth.authorizeInternal(w, r) {

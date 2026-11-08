@@ -2,9 +2,11 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/livento/livento/cmd/usage-service/internal/domain"
 	"github.com/livento/livento/cmd/usage-service/internal/usecase"
 )
@@ -90,7 +92,7 @@ func (t *liveCreditTx) LotHorizon(ctx context.Context, now time.Time) (*time.Tim
 
 func (t *liveCreditTx) readLots(ctx context.Context) ([]usecase.LiveCreditLot, error) {
 	rows, err := t.tx.Query(ctx, `SELECT id::text,granted_ms,remaining_ms,available_at,expires_at FROM live_credit_lots
- WHERE tenant_id=$1 ORDER BY expires_at ASC NULLS LAST, available_at, id`, t.tenantID)
+ WHERE tenant_id=$1 AND revoked_at IS NULL ORDER BY expires_at ASC NULLS LAST, available_at, id`, t.tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +222,7 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 		}
 	}
 	if _, err := t.tx.Exec(ctx, `UPDATE live_credit_lots l SET remaining_ms=l.remaining_ms+a.amount_ms
- FROM live_credit_lot_allocations a WHERE a.lot_id=l.id AND a.`+identityWhere, identityArgs(id)...); err != nil {
+ FROM live_credit_lot_allocations a WHERE a.lot_id=l.id AND l.revoked_at IS NULL AND a.`+identityWhere, identityArgs(id)...); err != nil {
 		return err
 	}
 	if _, err := t.tx.Exec(ctx, `DELETE FROM live_credit_lot_allocations WHERE `+identityWhere, identityArgs(id)...); err != nil {
@@ -231,6 +233,28 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 		return err
 	}
 	used := make([]int64, len(lots))
+	// A refund REVOKES a purchased lot: new consumption and restoration are blocked (readLots hides it), but the history of what a
+	// session already took from it must stay resolvable, or every later settlement of that session would fail forever.
+	revoked := map[string]bool{}
+	historical := map[string]int64{}
+	if len(retained) > 0 {
+		rrows, err := t.tx.Query(ctx, `SELECT id::text FROM live_credit_lots WHERE tenant_id=$1 AND revoked_at IS NOT NULL`, t.tenantID)
+		if err != nil {
+			return err
+		}
+		for rrows.Next() {
+			var lotID string
+			if err := rrows.Scan(&lotID); err != nil {
+				rrows.Close()
+				return err
+			}
+			revoked[lotID] = true
+		}
+		rrows.Close()
+		if err := rrows.Err(); err != nil {
+			return err
+		}
+	}
 	// Restore retained allocations to the same lots, including expired ones.
 	// The refund/reapply is transaction-local under the tenant lock; only the
 	// removed ranges increase the committed remaining balance of each lot.
@@ -243,6 +267,11 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 				found = true
 				break
 			}
+		}
+		if !found && revoked[lotID] {
+			// Kept as history only: the lot stays emptied (nothing is subtracted from or restored to it).
+			historical[lotID] += n
+			found = true
 		}
 		if !found {
 			return errors.New("credit segment lot missing")
@@ -344,6 +373,15 @@ func (t *liveCreditTx) SettleLots(ctx context.Context, id domain.LiveCreditIdent
 			return err
 		}
 	}
+	for lotID, n := range historical {
+		if n <= 0 {
+			continue
+		}
+		if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_allocations(tenant_id,business_session_id,runtime_session_id,generation,lot_id,amount_ms)
+ VALUES($1,$2,$3,$4,$5::uuid,$6)`, append(identityArgs(id), lotID, n)...); err != nil {
+			return err
+		}
+	}
 	for _, s := range segments {
 		if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_lot_allocation_segments(tenant_id,business_session_id,runtime_session_id,generation,lot_id,start_at,end_at,amount_ms)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, append(identityArgs(id), s.LotID, s.Start, s.End, s.End.Sub(s.Start).Milliseconds())...); err != nil {
@@ -390,4 +428,83 @@ func subtractLotSegment(windows []domain.LiveCreditWindow, s creditLotSegment) [
 		}
 	}
 	return out
+}
+
+// ClawbackLot implements usecase.LiveCreditClawbackTx. The caller holds the tenant lock.
+//
+// Order: the durable receipt of the request key answers a replay first (whatever the tenant is doing now); then a tenant with an
+// open session, an unsettled accrual or an active lease is refused (usage is only final once nothing is open, so the recoverable
+// amount cannot be computed safely); then the lot is emptied, REVOKED (a later settlement correction can never put minutes back
+// into it) and the outcome, including a zero or missing-lot outcome, is stored as the receipt.
+func (t *liveCreditTx) ClawbackLot(ctx context.Context, grantKey, requestKey, actor, reason string, now time.Time) (usecase.ClawbackResult, error) {
+	var out usecase.ClawbackResult
+	if err := t.ensureLots(ctx); err != nil {
+		return out, err
+	}
+	var stored []byte
+	switch err := t.tx.QueryRow(ctx, `SELECT result FROM clawback_receipts WHERE tenant_id=$1 AND wallet='minutes' AND request_key=$2`, t.tenantID, requestKey).Scan(&stored); {
+	case err == nil:
+		var prior struct {
+			GrantKey    string `json:"grant_key"`
+			GrantedMS   int64  `json:"granted_ms"`
+			RecoveredMS int64  `json:"recovered_ms"`
+			LotFound    bool   `json:"lot_found"`
+		}
+		if err := json.Unmarshal(stored, &prior); err != nil {
+			return out, err
+		}
+		if prior.GrantKey != grantKey {
+			return out, usecase.ErrLiveCreditConflict
+		}
+		return usecase.ClawbackResult{GrantedMS: prior.GrantedMS, RecoveredMS: prior.RecoveredMS, LotFound: prior.LotFound, Replayed: true}, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return out, err
+	}
+	meters, err := t.OpenTenantMeters(ctx)
+	if err != nil {
+		return out, err
+	}
+	leases, err := t.ActiveLeases(ctx, now)
+	if err != nil {
+		return out, err
+	}
+	if len(meters) > 0 || len(leases) > 0 {
+		return out, usecase.ErrTenantLiveSessionActive
+	}
+	var lotID string
+	var remaining int64
+	var expires *time.Time
+	err = t.tx.QueryRow(ctx, `SELECT id::text, granted_ms, remaining_ms, expires_at FROM live_credit_lots
+ WHERE tenant_id=$1 AND grant_key=$2 FOR UPDATE`, t.tenantID, "grant:"+grantKey).Scan(&lotID, &out.GrantedMS, &remaining, &expires)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return out, t.storeClawbackReceipt(ctx, requestKey, grantKey, out)
+	case err != nil:
+		return out, err
+	}
+	out.LotFound = true
+	// Minutes of an expired lot are already unusable: they are reported as unrecovered, never "recovered".
+	if expires == nil || expires.After(now) {
+		out.RecoveredMS = max(remaining, 0)
+	}
+	if _, err := t.tx.Exec(ctx, `UPDATE live_credit_lots SET remaining_ms=remaining_ms-$2, revoked_at=COALESCE(revoked_at,$3) WHERE id=$1::uuid`, lotID, out.RecoveredMS, now); err != nil {
+		return out, err
+	}
+	if out.RecoveredMS > 0 {
+		if _, err := t.tx.Exec(ctx, `INSERT INTO live_credit_ledger_entries (tenant_id, entry_kind, direction, amount_ms, basis, reason_code, actor_id, idempotency_key)
+ VALUES ($1,'clawback','debit',$2,jsonb_build_object('grant_key',$3::text,'lot_granted_ms',$4::bigint),$5,$6,$7)`,
+			t.tenantID, out.RecoveredMS, grantKey, out.GrantedMS, reason, actor, "clawback:"+requestKey); err != nil {
+			return out, err
+		}
+	}
+	return out, t.storeClawbackReceipt(ctx, requestKey, grantKey, out)
+}
+
+func (t *liveCreditTx) storeClawbackReceipt(ctx context.Context, requestKey, grantKey string, r usecase.ClawbackResult) error {
+	result, err := json.Marshal(map[string]any{"grant_key": grantKey, "granted_ms": r.GrantedMS, "recovered_ms": r.RecoveredMS, "lot_found": r.LotFound})
+	if err != nil {
+		return err
+	}
+	_, err = t.tx.Exec(ctx, `INSERT INTO clawback_receipts (tenant_id, wallet, request_key, result) VALUES ($1,'minutes',$2,$3::jsonb)`, t.tenantID, requestKey, string(result))
+	return err
 }

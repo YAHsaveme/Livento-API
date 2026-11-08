@@ -122,6 +122,43 @@ func (r CreditWalletRefund) Validate() error {
 	return nil
 }
 
+// CreditWalletClawback takes back what is still unspent of the lot made by one grant key (a refunded order). It uses the
+// consume path: the lot is reduced and a `consume` ledger entry `clawback:<Key>` records it. Spent credit is never reversed.
+type CreditWalletClawback struct {
+	TenantID string
+	GrantKey string
+	Key      string
+	Actor    string
+	Reason   string
+}
+
+// CreditWalletClawbackResult: Recovered <= Granted; the rest was spent, expired or the lot is unknown (LotFound=false).
+type CreditWalletClawbackResult struct {
+	Granted   int64 `json:"granted"`
+	Recovered int64 `json:"recovered"`
+	LotFound  bool  `json:"lot_found"`
+	Replayed  bool  `json:"replayed"`
+}
+
+type CreditWalletClawbacker interface {
+	Clawback(ctx context.Context, in CreditWalletClawback) (CreditWalletClawbackResult, error)
+}
+
+func (c CreditWalletClawback) Validate() error {
+	if _, err := uuid.Parse(c.TenantID); err != nil {
+		return fmt.Errorf("%w: tenant_id", ErrCreditWalletInvalid)
+	}
+	for _, f := range []struct {
+		v   string
+		max int
+	}{{c.GrantKey, 200}, {c.Key, 190}, {c.Actor, 100}, {c.Reason, 200}} {
+		if n := len(f.v); n < 1 || n > f.max {
+			return fmt.Errorf("%w: field length", ErrCreditWalletInvalid)
+		}
+	}
+	return nil
+}
+
 // CreditWalletAdminLot / Entry / View: the platform administrator's read (newest 100 lots with their source key, exhausted and
 // expired ones included, and the newest `limit` ledger entries, 1..100, default 20).
 type CreditWalletAdminLot struct {

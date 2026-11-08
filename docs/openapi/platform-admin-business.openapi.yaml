@@ -31,6 +31,8 @@ paths:
         - {$ref: '#/components/parameters/Limit'}
         - {$ref: '#/components/parameters/Offset'}
         - {$ref: '#/components/parameters/Plan'}
+        - {name: plan_code, in: query, required: false, schema: {type: string, maxLength: 120}, description: Exact plan code (alias of plan on this route; naming both with different values is a 400)}
+        - {name: product_kind, in: query, required: false, schema: {type: string, enum: [plan, topup]}}
       responses:
         '200':
           description: Successful audited read; Cache-Control no-store
@@ -52,7 +54,8 @@ paths:
         One row per order CREATED in [from,to) in every status, for finding who paid and which orders are stuck
         (for example a paid order whose credit grant failed). Customers appear only as masked email. Provider
         references, checkout URLs and grant keys are never returned. order_status and credit_grant are optional
-        closed-enum filters; search, state and plan are rejected.
+        closed-enum filters; plan_code (exact) and product_kind filter the same way as on revenue; search, state and plan are rejected.
+        Each order carries refund_state / refund_amount_vnd when a manual refund was recorded (the order itself stays `paid`).
       parameters:
         - {$ref: '#/components/parameters/From'}
         - {$ref: '#/components/parameters/To'}
@@ -61,6 +64,8 @@ paths:
         - {$ref: '#/components/parameters/Offset'}
         - {name: order_status, in: query, required: false, schema: {type: string, enum: [paid, pending, failed, cancelled, expired]}}
         - {name: credit_grant, in: query, required: false, schema: {type: string, enum: [none, pending, granted, failed]}}
+        - {name: plan_code, in: query, required: false, schema: {type: string, maxLength: 120}, description: Exact plan code (alias of plan on this route; naming both with different values is a 400)}
+        - {name: product_kind, in: query, required: false, schema: {type: string, enum: [plan, topup]}}
       responses:
         '200':
           description: Successful audited read; Cache-Control no-store
@@ -475,7 +480,7 @@ components:
         revenue_vnd: {type: number, minimum: 0}
     RevenueOrder:
       type: object
-      required: [order_id, created_at, paid_at, status, amount_vnd, currency, provider, plan_code, product_kind, credit_grant_status, paid_after_expiry, merchant_id, workspace_name, customer_email_masked]
+      required: [order_id, created_at, paid_at, status, amount_vnd, currency, provider, plan_code, product_kind, credit_grant_status, refund_state, refund_amount_vnd, paid_after_expiry, merchant_id, workspace_name, customer_email_masked]
       properties:
         order_id: {type: string, format: uuid}
         created_at: {type: string, format: date-time}
@@ -487,13 +492,15 @@ components:
         plan_code: {type: string}
         product_kind: {type: string, enum: [plan, topup], description: Frozen on the order at checkout}
         credit_grant_status: {type: string, enum: [none, pending, granted, failed]}
+        refund_state: {type: string, enum: [pending, refunded], nullable: true, description: 'Manual refund record; null when none'}
+        refund_amount_vnd: {type: number, nullable: true}
         paid_after_expiry: {type: boolean}
         merchant_id: {type: string, format: uuid}
         workspace_name: {type: string, nullable: true}
         customer_email_masked: {type: string, nullable: true}
     RevenueOrders:
       type: object
-      required: [window, items, total, limit, offset, order_status, credit_grant, time_zone, observed_at]
+      required: [window, items, total, limit, offset, order_status, credit_grant, plan_code, product_kind, time_zone, observed_at]
       properties:
         window: {$ref: '#/components/schemas/Window'}
         items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RevenueOrder'}}
@@ -502,6 +509,8 @@ components:
         offset: {type: integer, minimum: 0, maximum: 10000}
         order_status: {type: string, enum: ['', paid, pending, failed, cancelled, expired]}
         credit_grant: {type: string, enum: ['', none, pending, granted, failed]}
+        plan_code: {type: string}
+        product_kind: {type: string, enum: ['', plan, topup]}
         time_zone: {type: string, enum: [Asia/Ho_Chi_Minh]}
         observed_at: {type: string, format: date-time}
     RevenueGroup:

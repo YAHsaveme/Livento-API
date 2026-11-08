@@ -38,6 +38,11 @@ func walletEnv(t *testing.T) (*noticeEnv, *PostgresCreditWallet, *time.Time) {
 		t.Fatal(err)
 	}
 	e.exec(string(up)) // idempotent; mirrors the live_credit_lots ACL onto the wallet tables
+	up104, err := os.ReadFile("../../../../migrations/000104_admin_entitlement_revocation.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(string(up104)) // idempotent; gives the same role the clawback receipts and the revoked_at columns
 	fence, err := os.ReadFile("../../../../migrations/000109_credit_wallet_fences.up.sql")
 	if err != nil {
 		t.Fatal(err)

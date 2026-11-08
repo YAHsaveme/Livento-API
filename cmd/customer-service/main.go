@@ -194,7 +194,7 @@ func main() {
 		customerUsecase,
 		config.LoadJWTConfig(),
 		internalSecret,
-	).WithOrderAdmin(usecase.NewOrderAdmin(repo, clawbacks)).WithMediaOrders(mediaOrders).RegisterRoutes(router)
+	).WithOrderAdmin(usecase.NewOrderAdmin(repo, clawbacks)).WithMediaOrders(mediaOrders).WithWalletReader(usageCredits).RegisterRoutes(router)
 
 	port := config.GetEnv("PORT", "8012")
 	if err := httpserver.Run(rootCtx, fmt.Sprintf(":%s", port), router, logger,

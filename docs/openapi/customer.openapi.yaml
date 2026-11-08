@@ -207,6 +207,28 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SubscriptionEnvelope'
+  /api/v1/workspaces/{tenantID}/wallet:
+    get:
+      operationId: getWorkspaceWallet
+      summary: Read-only balances of the workspace (live minutes, photo units, video units)
+      description: |
+        For each kind: what is left, the soonest expiry among its non-empty lots (null when none expires), and up to 5 lots
+        (amount left and expiry, soonest first, never-expiring lots last). Live time is whole minutes, rounded down.
+        The balances are read from usage-service on every call (`Cache-Control: no-store`). If they cannot be read the answer is
+        503 WALLET_UNAVAILABLE; zeros are never returned for an unreachable wallet.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: tenantID, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Balances of the caller's workspace
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WalletEnvelope' }
+        '401': { description: Missing or invalid access token }
+        '403': { description: Not a member of the workspace }
+        '503':
+          description: 'WALLET_UNAVAILABLE: the balances could not be read right now'
   /api/v1/customer/payments/momo/ipn:
     post:
       summary: Receive, verify and deduplicate a MoMo IPN
@@ -311,6 +333,34 @@ components:
         - type: object
           properties:
             data: { $ref: '#/components/schemas/PlanCatalog' }
+    WalletEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean }
+        request_id: { type: string }
+        data:
+          type: object
+          required: [live_minutes, photo_units, video_units]
+          properties:
+            live_minutes: { $ref: '#/components/schemas/WalletBalance' }
+            photo_units: { $ref: '#/components/schemas/WalletBalance' }
+            video_units: { $ref: '#/components/schemas/WalletBalance' }
+    WalletBalance:
+      type: object
+      required: [remaining, nearest_expires_at, lots]
+      properties:
+        remaining: { type: integer, format: int64, minimum: 0, description: Minutes (live) or units (photo, video) left }
+        nearest_expires_at: { type: string, format: date-time, nullable: true, description: Expiry of the earliest-expiring non-empty lot }
+        lots:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [remaining, expires_at]
+            properties:
+              remaining: { type: integer, format: int64, minimum: 1 }
+              expires_at: { type: string, format: date-time, nullable: true }
     SubscriptionEnvelope:
       allOf:
         - $ref: '#/components/schemas/APIEnvelope'

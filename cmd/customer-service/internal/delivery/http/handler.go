@@ -25,6 +25,7 @@ type Handler struct {
 	internalSecret string
 	orderAdmin     *usecase.OrderAdmin
 	media          *usecase.MediaOrders
+	wallet         domain.WalletReader
 }
 
 func NewHandler(customerUsecase *usecase.CustomerUsecase, jwt config.JWTConfig, internalSecret ...string) *Handler {
@@ -78,6 +79,7 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 		router.Put("/{notificationID}/read", h.readInbox)
 	})
 	h.registerMediaOrders(router)
+	h.registerWallet(router)
 	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
 	router.With(h.requireInternal).Post("/internal/v1/payments/orders/{orderID}/retry-credit", h.RetryCreditGrant)
 	h.registerOrderAdmin(router)

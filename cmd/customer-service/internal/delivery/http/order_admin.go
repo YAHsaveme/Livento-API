@@ -1,0 +1,89 @@
+package httpdelivery
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/livento/livento/cmd/customer-service/internal/domain"
+	"github.com/livento/livento/cmd/customer-service/internal/usecase"
+	"github.com/livento/livento/pkg/response"
+)
+
+// WithOrderAdmin enables the operator order commands (without it the routes answer 503).
+func (h *Handler) WithOrderAdmin(a *usecase.OrderAdmin) *Handler {
+	h.orderAdmin = a
+	return h
+}
+
+// Internal-secret routes called by platform-admin-service, which already authenticated the operator and names it in
+// X-Livento-Operator (same scheme as retry-credit).
+func (h *Handler) registerOrderAdmin(router chi.Router) {
+	router.With(h.requireInternal).Post("/internal/v1/admin/orders/{orderID}/cancel", h.adminCancelOrder)
+	router.With(h.requireInternal).Post("/internal/v1/admin/orders/{orderID}/refund", h.adminRefundOrder)
+}
+
+func strictBody(w http.ResponseWriter, r *http.Request, into any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	return dec.Decode(into) == nil && dec.Decode(&struct{}{}) == io.EOF
+}
+
+func (h *Handler) adminCancelOrder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Reason string `json:"reason"`
+	}
+	if h.orderAdmin == nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "ORDER_ADMIN_UNAVAILABLE", "Order commands are not enabled")
+		return
+	}
+	if !strictBody(w, r, &in) {
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Dữ liệu chưa hợp lệ")
+		return
+	}
+	out, err := h.orderAdmin.Cancel(r.Context(), chi.URLParam(r, "orderID"), r.Header.Get("X-Livento-Operator"), in.Reason)
+	if err != nil {
+		h.orderAdminError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, out)
+}
+
+func (h *Handler) adminRefundOrder(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		AmountVND         int64  `json:"amount_vnd"`
+		Reason            string `json:"reason"`
+		ProviderReference string `json:"provider_reference"`
+	}
+	if h.orderAdmin == nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "ORDER_ADMIN_UNAVAILABLE", "Order commands are not enabled")
+		return
+	}
+	if !strictBody(w, r, &in) {
+		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Dữ liệu chưa hợp lệ")
+		return
+	}
+	out, err := h.orderAdmin.Refund(r.Context(), domain.OrderRefundInput{OrderID: chi.URLParam(r, "orderID"),
+		Operator: r.Header.Get("X-Livento-Operator"), Reason: in.Reason, ProviderReference: in.ProviderReference, AmountVND: in.AmountVND})
+	if err != nil {
+		h.orderAdminError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, out)
+}
+
+func (h *Handler) orderAdminError(w http.ResponseWriter, r *http.Request, err error) {
+	var state *domain.OrderStateError
+	switch {
+	case errors.As(err, &state):
+		response.Error(w, r, http.StatusConflict, state.Code, "Đơn hàng không ở trạng thái cho phép thao tác này")
+	case usecase.IsClawbackUnavailable(err):
+		// The refund is recorded and pending: the same command resumes it.
+		response.Error(w, r, http.StatusServiceUnavailable, "REFUND_CLAWBACK_UNAVAILABLE", "Đã ghi nhận hoàn tiền nhưng chưa thu hồi được quyền lợi; gửi lại cùng lệnh để tiếp tục")
+	default:
+		h.handleError(w, r, err)
+	}
+}

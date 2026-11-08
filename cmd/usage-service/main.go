@@ -255,6 +255,7 @@ func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.B
 		})
 		r.Post("/internal/v1/live-credits/leases", liveCreditHandler.IssueLease)
 		r.Post("/internal/v1/live-credits/grants", liveCreditHandler.Grant)
+		r.Post("/internal/v1/live-credits/clawbacks", liveCreditHandler.Clawback)
 		r.Get("/internal/v1/live-credits/tenants/{tenantID}/summary", liveCreditHandler.GetTenantSummaryInternal)
 		r.Get("/internal/v1/live-credits/tenants/{tenantID}/go-live-check", liveCreditHandler.GoLiveCheckInternal)
 		if cfg.FailureSupervisorEnabled {
@@ -270,6 +271,7 @@ func mountCreditWallet(r chi.Router, h *usagehttp.CreditWalletHandler) {
 	r.Post("/internal/v1/credit-wallet/grants", h.Grant)
 	r.Post("/internal/v1/credit-wallet/consumptions", h.Consume)
 	r.Post("/internal/v1/credit-wallet/refunds", h.Refund)
+	r.Post("/internal/v1/credit-wallet/clawbacks", h.Clawback)
 	r.Get("/internal/v1/credit-wallet/tenants/{tenantID}/summary", h.Summary)
 }
 

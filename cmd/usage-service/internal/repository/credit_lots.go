@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/livento/livento/cmd/usage-service/internal/domain"
 	"github.com/livento/livento/cmd/usage-service/internal/usecase"
 )
@@ -390,4 +391,46 @@ func subtractLotSegment(windows []domain.LiveCreditWindow, s creditLotSegment) [
 		}
 	}
 	return out
+}
+
+// ClawbackLot implements usecase.LiveCreditClawbackTx. The caller holds the tenant lock.
+func (t *liveCreditTx) ClawbackLot(ctx context.Context, grantKey, requestKey, actor, reason string, now time.Time) (usecase.ClawbackResult, error) {
+	var out usecase.ClawbackResult
+	if err := t.ensureLots(ctx); err != nil {
+		return out, err
+	}
+	var lotID string
+	var remaining int64
+	var expires *time.Time
+	err := t.tx.QueryRow(ctx, `SELECT id::text, granted_ms, remaining_ms, expires_at FROM live_credit_lots
+ WHERE tenant_id=$1 AND grant_key=$2 FOR UPDATE`, t.tenantID, "grant:"+grantKey).Scan(&lotID, &out.GrantedMS, &remaining, &expires)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	out.LotFound = true
+	key := "clawback:" + requestKey
+	var prior int64
+	switch err := t.tx.QueryRow(ctx, `SELECT amount_ms FROM live_credit_ledger_entries WHERE tenant_id=$1 AND idempotency_key=$2`, t.tenantID, key).Scan(&prior); {
+	case err == nil:
+		out.RecoveredMS, out.Replayed = prior, true
+		return out, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return out, err
+	}
+	// Minutes of an expired lot are already unusable: they are reported as unrecovered, never "recovered".
+	if expires == nil || expires.After(now) {
+		out.RecoveredMS = max(remaining, 0)
+	}
+	if out.RecoveredMS > 0 {
+		if _, err := t.tx.Exec(ctx, `UPDATE live_credit_lots SET remaining_ms=remaining_ms-$2 WHERE id=$1::uuid`, lotID, out.RecoveredMS); err != nil {
+			return out, err
+		}
+	}
+	_, err = t.tx.Exec(ctx, `INSERT INTO live_credit_ledger_entries (tenant_id, entry_kind, direction, amount_ms, basis, reason_code, actor_id, idempotency_key)
+ VALUES ($1,'clawback','debit',$2,jsonb_build_object('grant_key',$3::text,'lot_granted_ms',$4::bigint),$5,$6,$7)`,
+		t.tenantID, out.RecoveredMS, grantKey, out.GrantedMS, reason, actor, key)
+	return out, err
 }

@@ -622,8 +622,8 @@ func (t *liveCreditTx) Summary(ctx context.Context) (usecase.LiveCreditSummary, 
 	}
 	if err := t.tx.QueryRow(ctx, `
 SELECT COALESCE(SUM(amount_ms) FILTER (WHERE entry_kind = 'grant'), 0)::bigint,
-       (COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'debit' AND entry_kind <> 'grant'), 0)
-        - COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'credit' AND entry_kind <> 'grant'), 0))::bigint,
+       (COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'debit' AND entry_kind NOT IN ('grant', 'clawback')), 0)
+        - COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'credit' AND entry_kind NOT IN ('grant', 'clawback')), 0))::bigint,
        (COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'credit'), 0)
         - COALESCE(SUM(amount_ms) FILTER (WHERE direction = 'debit'), 0))::bigint
   FROM live_credit_ledger_entries WHERE tenant_id = $1`, t.tenantID).Scan(&s.GrantedMS, &s.UsedMS, &s.BalanceMS); err != nil {

@@ -226,6 +226,58 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 	return replayed, err
 }
 
+var _ usecase.CreditWalletClawbacker = (*PostgresCreditWallet)(nil)
+
+// Clawback implements usecase.CreditWalletClawbacker. Same tenant lock and consume semantics as Consume, but aimed at ONE lot.
+func (w *PostgresCreditWallet) Clawback(ctx context.Context, in usecase.CreditWalletClawback) (usecase.CreditWalletClawbackResult, error) {
+	var out usecase.CreditWalletClawbackResult
+	if err := in.Validate(); err != nil {
+		return out, err
+	}
+	key := "clawback:" + in.Key
+	err := w.tx(ctx, in.TenantID, func(tx pgx.Tx, now time.Time) error {
+		var lotID string
+		var remaining int64
+		var expires *time.Time
+		err := tx.QueryRow(ctx, `SELECT id::text, granted, remaining, expires_at FROM credit_wallet_lots
+			WHERE tenant_id = $1 AND grant_key = $2 FOR UPDATE`, in.TenantID, in.GrantKey).Scan(&lotID, &out.Granted, &remaining, &expires)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out.LotFound = true
+		kind, amount, ref, found, err := priorEntry(ctx, tx, in.TenantID, key)
+		if err != nil {
+			return err
+		}
+		if found {
+			if kind != "consume" || ref != in.GrantKey {
+				return usecase.ErrCreditWalletConflict
+			}
+			out.Recovered, out.Replayed = amount, true
+			return nil
+		}
+		// Credit of an expired lot is already unusable: reported as unrecovered, never "recovered".
+		if expires == nil || expires.After(now) {
+			out.Recovered = max(remaining, 0)
+		}
+		if out.Recovered == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE credit_wallet_lots SET remaining = remaining - $2 WHERE id = $1::uuid`, lotID, out.Recovered); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO credit_wallet_allocations (tenant_id, consume_key, lot_id, amount) VALUES ($1, $2, $3::uuid, $4)`,
+			in.TenantID, key, lotID, out.Recovered); err != nil {
+			return err
+		}
+		return addLedger(ctx, tx, in.TenantID, "consume", out.Recovered, key, in.GrantKey, in.Actor, in.Reason)
+	})
+	return out, err
+}
+
 func (w *PostgresCreditWallet) Summary(ctx context.Context, tenantID string) (usecase.CreditWalletSummary, error) {
 	out := usecase.CreditWalletSummary{Lots: []usecase.CreditWalletLot{}}
 	if _, err := uuid.Parse(tenantID); err != nil {

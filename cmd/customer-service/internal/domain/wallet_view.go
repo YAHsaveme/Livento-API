@@ -18,7 +18,7 @@ type WalletKindView struct {
 	Lots             []WalletLotView `json:"lots"`
 }
 
-// WalletView is the read-only balance of one workspace. Live time is whole minutes (rounded down).
+// WalletView is the read-only balance of one workspace. Live time is whole minutes, rounded up (a positive sub-minute remainder shows as 1).
 type WalletView struct {
 	LiveMinutes WalletKindView
 	PhotoUnits  WalletKindView

@@ -157,7 +157,7 @@ locals {
     }
     customer = {
       service       = "customer-service", priority = 210,
-      regex_values  = ["^/api/v1/customer(?:/.*)?$", "^/api/v1/workspaces/[^/]+/billing(?:/.*)?$"],
+      regex_values  = ["^/api/v1/customer(?:/.*)?$", "^/api/v1/workspaces/[^/]+/billing(?:/.*)?$", "^/api/v1/workspaces/[^/]+/wallet/?$"],
       rewrite_regex = null, rewrite_replace = null
     }
   }

@@ -97,11 +97,15 @@ func TestWalletRouteReturnsBalancesOfTheCallersWorkspace(t *testing.T) {
 			t.Errorf("response leaks %q: %s", banned, raw)
 		}
 	}
+	reader.tenant = ""
 	if rec := getWallet(router, other, token); rec.Code != 403 {
 		t.Errorf("other workspace: %d", rec.Code)
 	}
 	if rec := getWallet(router, mine, ""); rec.Code != 401 {
 		t.Errorf("unauthenticated: %d", rec.Code)
+	}
+	if reader.tenant != "" {
+		t.Errorf("rejected requests must never reach the reader (read %q)", reader.tenant)
 	}
 }
 

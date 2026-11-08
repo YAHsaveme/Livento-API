@@ -47,17 +47,30 @@ func (c *UsageCreditClient) WalletView(ctx context.Context, tenantID string) (do
 		units["photo"] == nil || units["video"] == nil || units["photo"].Balance == nil || units["video"].Balance == nil {
 		return domain.WalletView{}, fmt.Errorf("%w: unit summary: %v", domain.ErrUnitsUnavailable, err)
 	}
-	const minute = int64(60000)
-	unit := func(l walletLotWire) int64 { return l.Remaining }
 	return domain.WalletView{
-		LiveMinutes: walletKind(max(*live.BalanceMS, 0)/minute, live.Lots, now, func(l walletLotWire) int64 { return l.RemainingMS / minute }),
-		PhotoUnits:  walletKind(max(*units["photo"].Balance, 0), units["photo"].Lots, now, unit),
-		VideoUnits:  walletKind(max(*units["video"].Balance, 0), units["video"].Lots, now, unit),
+		// Eligibility and expiry are decided on the raw amounts (ms for live time); only the display rounds, up to whole minutes.
+		LiveMinutes: walletKind(minutesUp(*live.BalanceMS), live.Lots, now, func(l walletLotWire) int64 { return l.RemainingMS }, minutesUp),
+		PhotoUnits:  walletKind(max(*units["photo"].Balance, 0), units["photo"].Lots, now, func(l walletLotWire) int64 { return l.Remaining }, nil),
+		VideoUnits:  walletKind(max(*units["video"].Balance, 0), units["video"].Lots, now, func(l walletLotWire) int64 { return l.Remaining }, nil),
 	}, nil
 }
 
+// minutesUp rounds a positive amount of milliseconds up to whole minutes (a sub-minute remainder shows as 1); <= 0 is 0.
+func minutesUp(ms int64) int64 {
+	if ms <= 0 {
+		return 0
+	}
+	return (ms + 59999) / 60000
+}
+
 // walletKind keeps the spendable non-empty lots, soonest expiry first (no expiry last), at most walletViewMaxLots.
-func walletKind(remaining int64, lots []walletLotWire, now time.Time, amount func(walletLotWire) int64) domain.WalletKindView {
+func walletKind(remaining int64, lots []walletLotWire, now time.Time, amount func(walletLotWire) int64, display func(int64) int64) domain.WalletKindView {
+	shown := func(v int64) int64 {
+		if display != nil {
+			return display(v)
+		}
+		return v
+	}
 	view := domain.WalletKindView{Remaining: remaining, Lots: []domain.WalletLotView{}}
 	live := []walletLotWire{}
 	for _, l := range lots {
@@ -80,7 +93,7 @@ func walletKind(remaining int64, lots []walletLotWire, now time.Time, amount fun
 			view.NearestExpiresAt = l.ExpiresAt
 		}
 		if len(view.Lots) < walletViewMaxLots {
-			view.Lots = append(view.Lots, domain.WalletLotView{Remaining: amount(l), ExpiresAt: l.ExpiresAt})
+			view.Lots = append(view.Lots, domain.WalletLotView{Remaining: shown(amount(l)), ExpiresAt: l.ExpiresAt})
 		}
 	}
 	return view

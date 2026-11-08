@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -113,5 +114,52 @@ func TestWalletViewCapsLotsAtFive(t *testing.T) {
 	got, err := c.WalletView(context.Background(), "t-1")
 	if err != nil || len(got.PhotoUnits.Lots) != 5 || got.PhotoUnits.Remaining != 8 {
 		t.Fatalf("%v %+v", err, got.PhotoUnits)
+	}
+}
+
+// Two 30 s lots are time the customer still has: they are listed, the expiry is known, the total is not 0.
+func TestWalletViewSubMinuteLotsStillCountAndCarryTheirExpiry(t *testing.T) {
+	soon := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
+	later := soon.Add(72 * time.Hour)
+	lot := func(ms int, exp time.Time) string {
+		return `{"id":"x","granted_ms":60000,"remaining_ms":` + strconv.Itoa(ms) + `,"available_at":"2026-01-01T00:00:00Z","expires_at":"` + exp.Format(time.RFC3339) + `"}`
+	}
+	live := `{"success":true,"data":{"balance_ms":90001,"lots":[` + lot(30000, later) + `,` + lot(30000, soon) + `,` + lot(30001, soon.Add(time.Hour)) + `]}}`
+	c, _ := fakeUsage(t, live, `{"success":true,"data":{"photo":{"balance":0,"lots":[]},"video":{"balance":0,"lots":[]}}}`, 200, 200)
+	got, err := c.WalletView(context.Background(), "t-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := got.LiveMinutes
+	if m.Remaining != 2 || len(m.Lots) != 3 || m.NearestExpiresAt == nil || !m.NearestExpiresAt.Equal(soon) {
+		t.Fatalf("%+v", m)
+	}
+	for _, l := range m.Lots {
+		if l.Remaining != 1 {
+			t.Fatalf("a positive sub-minute lot shows 1: %+v", m.Lots)
+		}
+	}
+	if !m.Lots[0].ExpiresAt.Equal(soon) || !m.Lots[2].ExpiresAt.Equal(later) {
+		t.Fatalf("order: %+v", m.Lots)
+	}
+	if minutesUp(0) != 0 || minutesUp(-5) != 0 || minutesUp(1) != 1 || minutesUp(60000) != 1 || minutesUp(60001) != 2 {
+		t.Fatal("minutesUp")
+	}
+}
+
+// usage-service answering with a redirect is a failure and the secret never travels to the redirect target.
+func TestWalletViewDoesNotFollowRedirectsWithTheSecret(t *testing.T) {
+	leaked := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = r.Header.Get("X-Livento-Internal-Secret") != ""
+		_, _ = w.Write([]byte(`{"success":true,"data":{"balance_ms":1,"lots":[]}}`))
+	}))
+	defer target.Close()
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/x", http.StatusFound)
+	}))
+	defer src.Close()
+	if _, err := NewUsageCreditClient(src.URL, "s3cret", time.Second).WalletView(context.Background(), "t-1"); !errors.Is(err, domain.ErrUnitsUnavailable) || leaked {
+		t.Fatalf("err=%v leaked=%v", err, leaked)
 	}
 }

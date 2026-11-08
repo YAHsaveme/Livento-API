@@ -213,7 +213,7 @@ paths:
       summary: Read-only balances of the workspace (live minutes, photo units, video units)
       description: |
         For each kind: what is left, the soonest expiry among its non-empty lots (null when none expires), and up to 5 lots
-        (amount left and expiry, soonest first, never-expiring lots last). Live time is whole minutes, rounded down.
+        (amount left and expiry, soonest first, never-expiring lots last). Live time is in whole minutes, rounded UP: any lot with time left shows at least 1 and counts for the expiry, so lot amounts can add up to a little more than the total.
         The balances are read from usage-service on every call (`Cache-Control: no-store`). If they cannot be read the answer is
         503 WALLET_UNAVAILABLE; zeros are never returned for an unreachable wallet.
       security: [{ bearerAuth: [] }]

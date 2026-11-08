@@ -320,3 +320,15 @@ func TestCreditWalletAdminViewListsLotsWithSourceAndNewestLedgerFirst(t *testing
 		t.Fatalf("invalid tenant: %v", err)
 	}
 }
+
+func TestCreditWalletAdminViewTotalsCoverEveryLot(t *testing.T) {
+	e, w, _ := walletEnv(t)
+	ctx := context.Background()
+	for i := 0; i < 103; i++ {
+		grantLot(t, w, e.tenant, "bulk:"+uuid.NewString(), 1, day(10+i%3))
+	}
+	v, err := w.AdminView(ctx, e.tenant, 1)
+	if err != nil || len(v.Lots) != 100 || v.Balance != 103 || v.NearestExpiresAt == nil || !v.NearestExpiresAt.Equal(*day(10)) {
+		t.Fatalf("totals over all 103 lots while the list is capped at 100: %d lots, %+v %v", len(v.Lots), v, err)
+	}
+}

@@ -333,3 +333,25 @@ func TestCheckoutRefusesWhenThePlanCreditChangedAfterTheRead(t *testing.T) {
 		t.Fatalf("a stale credit must be refused: %v", err)
 	}
 }
+
+// Group 3A: closing a plan (inactive or checkout off) after the checkout read must stop the order in the same statement.
+func TestCheckoutRefusesAPlanClosedAfterTheRead(t *testing.T) {
+	e := newSettleEnv(t)
+	for name, closeSQL := range map[string]string{"deactivated": `is_active = FALSE`, "checkout closed": `checkout_enabled = FALSE`} {
+		plan := e.plan("closed-"+strings.ReplaceAll(name, " ", "-"), 100_000, nil)
+		build := func() *domain.PaymentOrder {
+			return &domain.PaymentOrder{
+				ID: uuid.NewString(), TenantID: e.tenant, UserID: e.user, PlanID: plan, Provider: "payos",
+				ProviderOrderID: "po-" + uuid.NewString()[:8], IdempotencyKey: "idem-" + uuid.NewString(), AmountVND: 100_000,
+				ExpiresAt: time.Now().Add(time.Minute), PlanCatalogVersion: 1, ProductKind: "plan", GrantKey: "order:" + uuid.NewString(), GrantReason: "plan purchase",
+			}
+		}
+		if err := e.repo.CreatePaymentOrder(context.Background(), build()); err != nil {
+			t.Fatalf("%s: an open plan sells: %v", name, err)
+		}
+		e.exec(`UPDATE service_plans SET `+closeSQL+` WHERE id = $1`, plan)
+		if err := e.repo.CreatePaymentOrder(context.Background(), build()); !errors.Is(err, domain.ErrPlanChanged) {
+			t.Fatalf("%s: a closed plan must refuse the order: %v", name, err)
+		}
+	}
+}

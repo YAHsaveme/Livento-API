@@ -293,6 +293,7 @@ func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *doma
 		  AND p.product_kind = COALESCE(NULLIF($14::text, ''), 'plan')
 		  AND p.credit_validity_seconds IS NOT DISTINCT FROM $15::bigint
 		  AND p.credit_granted = $16::int
+		  AND p.is_active AND p.checkout_enabled
 		RETURNING id, currency, status, created_at, credit_grant_status`,
 		order.TenantID, order.UserID, order.PlanID, order.Provider, order.ProviderOrderID,
 		order.IdempotencyKey, order.AmountVND, order.ExpiresAt,

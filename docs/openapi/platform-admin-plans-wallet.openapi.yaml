@@ -69,7 +69,10 @@ paths:
         is not sent and would fall below it; validity_days (1..36) is only accepted for plans whose billing unit is `day`
         (it sets billing_period_count and credit_validity_seconds together); a plan that grants minutes or credit needs a validity;
         checkout_enabled needs is_active, amount_vnd >= 1000 and minutes or credit above zero; setting is_active=false also turns
-        checkout off; the plan `free` (the entitlement fallback) can neither be deactivated nor sold.
+        checkout off; turning is_active or checkout_enabled ON needs the plan's entitlements to carry every key of the `month` plan
+        (422 PLAN_ENTITLEMENTS_REQUIRED; create the plan with copy_entitlements_from); a plan referenced by any order or subscription
+        keeps its eligibility tier and price floor: changing eligibility_rank (or sort_order while no rank is set) or setting
+        amount_vnd to 0 is refused with 422 PLAN_IN_USE_FIELD_LOCKED and the field name (allowed for unreferenced plans); the plan `free` (the entitlement fallback) can neither be deactivated nor sold.
       parameters:
         - {in: path, name: code, required: true, schema: {type: string, pattern: '^[a-z][a-z0-9_-]{1,49}$'}}
       requestBody:
@@ -86,7 +89,7 @@ paths:
         '400': {description: 'PLAN_INVALID: malformed body, unknown field (including `code`) or missing expected_updated_at'}
         '404': {description: PLAN_NOT_FOUND, or PLANS_UNAVAILABLE when the feature is off}
         '409': {description: 'PLAN_VERSION_CONFLICT with `current`', content: {application/json: {schema: {$ref: '#/components/schemas/PlanConflict'}}}}
-        '422': {description: 'PLAN_INVALID with `field`', content: {application/json: {schema: {$ref: '#/components/schemas/PlanError'}}}}
+        '422': {description: 'PLAN_INVALID with `field`; PLAN_ENTITLEMENTS_REQUIRED; PLAN_IN_USE_FIELD_LOCKED with `field`', content: {application/json: {schema: {$ref: '#/components/schemas/PlanError'}}}}
         '429': {description: Write rate limit}
         '503': {description: Audit or plan store unavailable (nothing was done)}
   /api/v1/platform-admin/tenants/{tenantId}/wallets:
@@ -97,8 +100,7 @@ paths:
       description: >-
         Needs the credit feature (LIVENTO_PLATFORM_ADMIN_CREDIT_GRANT_ENABLED; 404 CREDIT_GRANTS_UNAVAILABLE otherwise). Each side lists
         the 100 newest lots (exhausted and expired ones included) and the `limit` newest movements. Per-session usage entries of the
-        minute wallet are not listed. `balance` is the sum of the active lots listed here; when lots_truncated is true it may be
-        partial.
+        minute wallet are not listed. `balance` and `nearest_expires_at` cover every lot, not only the 100 listed (lots_truncated says whether the list is cut).
       parameters:
         - {in: path, name: tenantId, required: true, schema: {type: string, format: uuid}}
         - {in: query, name: limit, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
@@ -204,7 +206,7 @@ components:
           type: object
           required: [code, message]
           properties:
-            code: {type: string, enum: [PLAN_INVALID, PLAN_CODE_EXISTS, PLAN_COPY_SOURCE_NOT_FOUND]}
+            code: {type: string, enum: [PLAN_INVALID, PLAN_CODE_EXISTS, PLAN_COPY_SOURCE_NOT_FOUND, PLAN_ENTITLEMENTS_REQUIRED, PLAN_IN_USE_FIELD_LOCKED]}
             message: {type: string}
             field: {type: string, description: The first offending field (or `constraint` for a database rule)}
     PlanConflict:
@@ -251,8 +253,8 @@ components:
       required: [unit, balance, nearest_expires_at, lots_truncated, lots, ledger]
       properties:
         unit: {type: string, enum: [ms, credit]}
-        balance: {type: integer, format: int64, description: Sum of the active lots listed}
-        nearest_expires_at: {type: string, format: date-time, nullable: true}
+        balance: {type: integer, format: int64, description: Net spendable balance over ALL lots (an overdrawn minute lot counts negative)}
+        nearest_expires_at: {type: string, format: date-time, nullable: true, description: Nearest expiry of a lot that still has balance, over ALL lots}
         lots_truncated: {type: boolean}
         lots: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/WalletLot'}}
         ledger: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/WalletEntry'}}

@@ -266,7 +266,11 @@ func (w *PostgresCreditWallet) AdminView(ctx context.Context, tenantID string, l
 		limit = 20
 	}
 	limit = min(limit, 100)
-	err := w.tx(ctx, tenantID, func(tx pgx.Tx, _ time.Time) error {
+	err := w.tx(ctx, tenantID, func(tx pgx.Tx, now time.Time) error {
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(remaining), 0)::bigint, MIN(expires_at) FILTER (WHERE remaining > 0) FROM credit_wallet_lots
+			WHERE tenant_id = $1 AND available_at <= $2 AND (expires_at IS NULL OR expires_at > $2)`, tenantID, now).Scan(&out.Balance, &out.NearestExpiresAt); err != nil {
+			return err
+		}
 		lots, err := tx.Query(ctx, `SELECT id::text, grant_key, granted, remaining, available_at, expires_at FROM credit_wallet_lots
 			WHERE tenant_id = $1 ORDER BY available_at DESC, id LIMIT 100`, tenantID)
 		if err != nil {

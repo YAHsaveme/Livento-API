@@ -31,6 +31,17 @@ func (m *memWalletRepo) CreateWalletCommand(_ context.Context, sp walletCommandS
 		}
 		return *c, false, nil
 	}
+	if sp.Trial && !sp.DupConfirmed {
+		var prior []creditCommand
+		for _, c := range m.commands {
+			if c.TenantID == sp.TenantID && c.Trial && (c.Status == cmdGranted || c.Status == cmdReplayed || c.Status == cmdDispatching || c.Status == cmdPendingReconc) {
+				prior = append(prior, *c)
+			}
+		}
+		if len(prior) > 0 {
+			return creditCommand{}, false, &trialDuplicateError{prior}
+		}
+	}
 	for _, c := range m.commands {
 		if c.TenantID == sp.TenantID && (c.Status == cmdDraft || c.Status == cmdDispatching || c.Status == cmdPendingReconc) {
 			return *c, false, nil
@@ -49,20 +60,11 @@ func (m *memWalletRepo) CreateWalletCommand(_ context.Context, sp walletCommandS
 	if sp.ConsumeKey != "" {
 		c.ConsumeKey = &sp.ConsumeKey
 	}
+	if sp.Ref != "" {
+		c.Ref = &sp.Ref
+	}
 	m.commands[id] = c
 	return *c, true, nil
-}
-
-func (m *memWalletRepo) PriorTrialGrants(_ context.Context, tenantID, excludeID string) ([]creditCommand, error) {
-	m.cmu.Lock()
-	defer m.cmu.Unlock()
-	out := []creditCommand{}
-	for _, c := range m.commands {
-		if c.TenantID == tenantID && c.Trial && c.ID != excludeID && (c.Status == cmdGranted || c.Status == cmdReplayed || c.Status == cmdDispatching || c.Status == cmdPendingReconc) {
-			out = append(out, *c)
-		}
-	}
-	return out, nil
 }
 
 // walletUsage adds the new operations to fakeUsage.
@@ -374,9 +376,11 @@ func TestUsageClientAdminWalletViewMergesBothWireShapes(t *testing.T) {
 
 type memPlans struct {
 	stubRepository
-	mu      sync.Mutex
-	plans   map[string]planView
-	history []string
+	mu       sync.Mutex
+	plans    map[string]planView
+	history  []string
+	required []string        // entitlement keys every sellable plan carries (the `month` plan's)
+	inUse    map[string]bool // plans referenced by an order or subscription
 }
 
 func (m *memPlans) ListPlans(context.Context) ([]planView, error) {
@@ -419,6 +423,14 @@ func (m *memPlans) UpdatePlan(_ context.Context, code string, expected time.Time
 	next, err := mutate(cur)
 	if err != nil {
 		return cur, err
+	}
+	if (next.IsActive && !cur.IsActive) || (next.CheckoutEnabled && !cur.CheckoutEnabled) {
+		if missingEntitlements(cur.entitlementKeys, m.required) {
+			return cur, planEntitlementsRequired{}
+		}
+	}
+	if field := lockedField(cur, next); field != "" && m.inUse[code] {
+		return cur, planLocked{field}
 	}
 	next.UpdatedAt = cur.UpdatedAt.Add(time.Second)
 	m.plans[code] = next
@@ -585,5 +597,115 @@ func TestPlanWritesShareTheOperatorWriteBudget(t *testing.T) {
 	v = repo.plans["live30"].UpdatedAt.Format(time.RFC3339Nano)
 	if w, _ := planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v+`","sort_order":2}`); w.Code != 429 {
 		t.Fatalf("rate limit: %d", w.Code)
+	}
+}
+
+func TestPlanActivationNeedsTheEntitlementKeysOfSellablePlans(t *testing.T) {
+	h, repo, c := plansHandler(t)
+	repo.required = []string{"studio", "avatars"}
+	off := false
+	// an inactive plan without entitlements: opening it (or only its sale) is refused, everything else is allowed
+	p := repo.plans["live30"]
+	p.IsActive, p.CheckoutEnabled, p.entitlementKeys = false, false, []string{"studio"}
+	repo.plans["live30"] = p
+	v := func() string { return repo.plans["live30"].UpdatedAt.Format(time.RFC3339Nano) }
+	for _, body := range []string{`"is_active":true`, `"is_active":true,"checkout_enabled":true`} {
+		w, out := planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v()+`",`+body+`}`)
+		if w.Code != 422 || errCode(out) != "PLAN_ENTITLEMENTS_REQUIRED" {
+			t.Fatalf("%s: %d %v", body, w.Code, out)
+		}
+	}
+	if w, _ := planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v()+`","name":"Renamed"}`); w.Code != 200 {
+		t.Fatalf("editing an inactive plan needs no entitlements: %d", w.Code)
+	}
+	p = repo.plans["live30"]
+	p.entitlementKeys = []string{"avatars", "studio", "extra"}
+	repo.plans["live30"] = p
+	if w, _ := planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v()+`","is_active":true,"checkout_enabled":true}`); w.Code != 200 {
+		t.Fatalf("a plan with the required keys opens: %d", w.Code)
+	}
+	// closing never needs them
+	if w, _ := planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v()+`","is_active":`+map[bool]string{false: "false"}[off]+`}`); w.Code != 200 {
+		t.Fatalf("deactivation: %d", w.Code)
+	}
+}
+
+func TestAPlanInUseKeepsItsTierAndAPriceFloor(t *testing.T) {
+	h, repo, c := plansHandler(t)
+	v := func() string { return repo.plans["live30"].UpdatedAt.Format(time.RFC3339Nano) }
+	patch := func(body string) (*httptest.ResponseRecorder, map[string]any) {
+		h.writeStart = time.Time{}
+		return planCall(t, h, c, "PATCH", "plans/live30", `{"expected_updated_at":"`+v()+`",`+body+`}`)
+	}
+	repo.inUse = map[string]bool{"live30": true}
+	for body, field := range map[string]string{`"eligibility_rank":5`: "eligibility_rank", `"sort_order":99`: "sort_order", `"amount_vnd":0,"checkout_enabled":false`: "amount_vnd"} {
+		w, out := patch(body)
+		e, _ := out["error"].(map[string]any)
+		if w.Code != 422 || errCode(out) != "PLAN_IN_USE_FIELD_LOCKED" || e["field"] != field {
+			t.Fatalf("%s: %d %v", body, w.Code, out)
+		}
+	}
+	for _, body := range []string{`"name":"New name"`, `"amount_vnd":259000`, `"credit_granted":70`, `"is_featured":true`} {
+		if w, out := patch(body); w.Code != 200 {
+			t.Fatalf("%s is not locked: %d %v", body, w.Code, out)
+		}
+	}
+	repo.inUse = nil // an unreferenced plan may change all of them
+	if w, out := patch(`"eligibility_rank":5,"sort_order":99`); w.Code != 200 {
+		t.Fatalf("unreferenced: %d %v", w.Code, out)
+	}
+}
+
+func TestIdempotencyKeyReuseComparesTheWholeNormalizedRequest(t *testing.T) {
+	future := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	later := time.Now().Add(72 * time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	base := func(extra string) string {
+		return `{"tenant_id":"` + tenantA + `","wallet":"credit","action":"refund","credit":50,"consume_key":"gen:1","ref":"order-1","reason":"refund generation"` + extra + `}`
+	}
+	grant := func(extra string) string {
+		return `{"tenant_id":"` + tenantA + `","wallet":"credit","credit":50,"expires_at":"` + future + `","reason":"goodwill credit"` + extra + `}`
+	}
+	trial := func(confirm string) string {
+		return `{"tenant_id":"` + tenantA + `","trial":true,"reason":"first trial"` + confirm + `}`
+	}
+	type variant struct{ original, changed string }
+	for name, v := range map[string]variant{
+		"reason":          {base(""), strings.Replace(base(""), "refund generation", "other reason", 1)},
+		"credit":          {base(""), strings.Replace(base(""), `"credit":50`, `"credit":51`, 1)},
+		"consume_key":     {base(""), strings.Replace(base(""), "gen:1", "gen:2", 1)},
+		"ref":             {base(""), strings.Replace(base(""), "order-1", "order-2", 1)},
+		"ref removed":     {base(""), strings.Replace(base(""), `"ref":"order-1",`, "", 1)},
+		"action":          {base(""), strings.Replace(strings.Replace(base(""), `"action":"refund"`, `"action":"deduct"`, 1), `"consume_key":"gen:1",`, "", 1)},
+		"wallet":          {base(""), `{"tenant_id":"` + tenantA + `","minutes":50,"reason":"refund generation"}`},
+		"tenant":          {base(""), strings.Replace(base(""), tenantA, "33333333-3333-4333-8333-333333333333", 1)},
+		"explicit expiry": {grant(""), strings.Replace(grant(""), future, later, 1)},
+		"expiry added":    {strings.Replace(grant(""), `"expires_at":"`+future+`",`, "", 1), grant("")},
+		"trial vs grant":  {trial(""), `{"tenant_id":"` + tenantA + `","minutes":10,"reason":"first trial"}`},
+		"confirm flag":    {trial(""), trial(`,"confirm_duplicate_trial":true`)},
+	} {
+		h, _, _, c := walletHandler(t)
+		key := uuid.NewString()
+		if w := post(t, h, c, v.original, "Idempotency-Key", key); w.Code != 201 {
+			t.Fatalf("%s: original: %d %s", name, w.Code, w.Body)
+		}
+		if w := post(t, h, c, v.original, "Idempotency-Key", key); w.Code != 200 {
+			t.Fatalf("%s: an identical retry replays: %d %s", name, w.Code, w.Body)
+		}
+		if w := post(t, h, c, v.changed, "Idempotency-Key", key); w.Code != 409 || !strings.Contains(w.Body.String(), "IDEMPOTENCY_KEY_REUSED") {
+			t.Fatalf("%s: a different request under the same key must be refused: %d %s", name, w.Code, w.Body)
+		}
+	}
+}
+
+func TestATrialNeverTakesAnExplicitExpiry(t *testing.T) {
+	h, repo, _, c := walletHandler(t)
+	future := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	w := post(t, h, c, `{"tenant_id":"`+tenantA+`","trial":true,"expires_at":"`+future+`","reason":"trial with expiry"}`)
+	if w.Code != 422 || !strings.Contains(w.Body.String(), "TRIAL_EXPIRY_NOT_ALLOWED") || len(repo.specs) != 0 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	cmd := decodeCommand(t, post(t, h, c, `{"tenant_id":"`+tenantA+`","trial":true,"reason":"plain trial"}`))
+	if cmd.ExpiresAt != nil || cmd.ValiditySeconds == nil || *cmd.ValiditySeconds != 7*86400 {
+		t.Fatalf("the expiry is always derived at dispatch: %+v", cmd)
 	}
 }

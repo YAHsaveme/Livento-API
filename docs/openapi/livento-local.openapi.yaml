@@ -3143,7 +3143,7 @@ paths:
     post:
       tags: [Internal Live Credits]
       summary: Deduct live minutes (platform administrator, Group 3A)
-      description: Takes minutes from the spendable lots, oldest expiry first, all or nothing, and records an `adjustment` debit with no session. `deduct_key` must start with `admin:`; idempotent (a replay must match amount, actor and reason).
+      description: Checks the NET spendable balance (overdrawn lots count negative), then takes minutes from the positive lots, oldest expiry first, all or nothing, and records an `adjustment` debit with no session. `deduct_key` must start with `admin:`; idempotent (a replay must match amount, actor and reason).
       security:
         - internalSecret: []
       requestBody:
@@ -3181,7 +3181,7 @@ paths:
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
         "200":
-          description: "lots[] (newest 100: id, source_key, granted_ms, remaining_ms, available_at, expires_at) and ledger[] (kind, direction, amount_ms, reason_code, actor_id, key, created_at; usage entries are not listed)"
+          description: "balance_ms (net spendable over ALL lots, overdrawn lots negative), nearest_expires_at, lots[] (newest 100: id, source_key, granted_ms, remaining_ms, available_at, expires_at) and ledger[] (kind, direction, amount_ms, reason_code, actor_id, key, created_at; usage entries are not listed)"
         "400":
           description: Invalid tenant
         "401":
@@ -3310,7 +3310,7 @@ paths:
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
       responses:
         "200":
-          description: "lots[] (newest 100: id, source_key, granted, remaining, available_at, expires_at) and ledger[] (kind, amount, key, ref_key, actor_id, reason, created_at)"
+          description: "balance and nearest_expires_at over ALL lots, lots[] (newest 100: id, source_key, granted, remaining, available_at, expires_at) and ledger[] (kind, amount, key, ref_key, actor_id, reason, created_at)"
         "400":
           description: Invalid tenant
         "401":

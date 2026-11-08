@@ -29,6 +29,17 @@ CREATE TRIGGER service_plan_history_no_truncate BEFORE TRUNCATE ON service_plan_
 REVOKE ALL ON TABLE service_plan_history FROM PUBLIC;
 REVOKE ALL ON SEQUENCE service_plan_history_id_seq FROM PUBLIC;
 
+
+-- Is any subscription or order bound to this plan? The plans role cannot read those tables (row security), so the answer comes
+-- from a narrow SECURITY DEFINER function owned by the migrator: it returns one boolean, pins its search_path and only the plans
+-- role may execute it.
+CREATE OR REPLACE FUNCTION service_plan_in_use(p_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT 1 FROM public.payment_orders o JOIN public.service_plans p ON p.id = o.plan_id WHERE p.code = p_code)
+        OR EXISTS (SELECT 1 FROM public.customer_subscriptions s JOIN public.service_plans p ON p.id = s.plan_id WHERE p.code = p_code);
+$$;
+REVOKE ALL ON FUNCTION service_plan_in_use(text) FROM PUBLIC;
+
 ALTER TABLE public.platform_admin_audit
     DROP CONSTRAINT platform_admin_audit_route_check,
     ADD CONSTRAINT platform_admin_audit_route_check CHECK (route IN ('authoring-settings', 'credit-commands', 'credit-summary', 'dashboard','overview','users','revenue','merchants','audit-security','analytics-web','analytics-studio','analytics-realtime','analytics-geography','data-quality','feedback-summary','feedback-list','survey-contacts','me','logout','fx','contacts-reveal','customer-detail','customer-profile','customer-state','support-list','support-detail','support-history','support-summary','support-command','operations-communications','revenue-orders','costs-sessions','avatars','avatar-commands','live-sessions','session-commands','password-commands','tts-endpoint','tts-commands','plans','plan-commands','tenant-wallets','unknown'));
@@ -47,4 +58,5 @@ BEGIN
     EXECUTE format('GRANT UPDATE (name, description, amount_vnd, original_amount_vnd, billing_period_months, billing_period_unit, billing_period_count, is_active, is_featured, checkout_enabled, sort_order, live_credit_minutes, credit_granted, credit_validity_seconds, badge, value_note, cta_label, benefit_groups, eligibility_rank) ON service_plans TO %I', plans_role);
     EXECUTE format('GRANT SELECT, INSERT ON service_plan_history TO %I', plans_role);
     EXECUTE format('GRANT USAGE ON SEQUENCE service_plan_history_id_seq TO %I', plans_role);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION service_plan_in_use(text) TO %I', plans_role);
 END $roles$;

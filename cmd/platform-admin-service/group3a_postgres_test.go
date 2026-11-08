@@ -296,3 +296,143 @@ func TestMigrationsKeepTheAuditRoutesAndAllowAnOperatorDeductionInTheLedger(t *t
 	e.exec(`DELETE FROM live_credit_ledger_entries WHERE tenant_id = $1`, e.tenant)
 	e.exec(`ALTER TABLE live_credit_ledger_entries ENABLE TRIGGER USER`)
 }
+
+// Review fix: the duplicate-trial check and the insert are serialized per tenant.
+func TestConcurrentTrialRequestsOfOneTenantCreateExactlyOneCommand(t *testing.T) {
+	e := newG3AEnv(t)
+	ctx := context.Background()
+	days := int64(7 * 86400)
+	const n = 12
+	type result struct {
+		created bool
+		dup     bool
+		err     error
+	}
+	results := make(chan result, n)
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		go func() {
+			<-start
+			sp := walletCommandSpec{TenantID: e.tenant, Wallet: walletMinutes, Action: actionGrant, AmountMS: 600000, Reason: "race trial", Operator: "op", Trial: true, ValiditySeconds: &days}
+			_, created, err := e.repo.CreateWalletCommand(ctx, sp)
+			var dup *trialDuplicateError
+			results <- result{created, errors.As(err, &dup), err}
+		}()
+	}
+	close(start)
+	made := 0
+	for i := 0; i < n; i++ {
+		r := <-results
+		if r.err != nil && !r.dup {
+			t.Fatal(r.err)
+		}
+		if r.created {
+			made++
+		}
+	}
+	if made != 1 || e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE tenant_id = $1 AND trial`, e.tenant) != 1 {
+		t.Fatalf("exactly one trial command may be created, got %d", made)
+	}
+	// once that trial has (maybe) granted, a new one is a warning, and a confirmed one goes through
+	e.exec(`UPDATE platform_admin_credit_commands SET status = 'dispatching' WHERE tenant_id = $1`, e.tenant)
+	e.exec(`UPDATE platform_admin_credit_commands SET status = 'granted' WHERE tenant_id = $1`, e.tenant)
+	sp := walletCommandSpec{TenantID: e.tenant, Wallet: walletMinutes, Action: actionGrant, AmountMS: 600000, Reason: "second trial", Operator: "op", Trial: true, ValiditySeconds: &days}
+	var dup *trialDuplicateError
+	if _, _, err := e.repo.CreateWalletCommand(ctx, sp); !errors.As(err, &dup) || len(dup.prior) != 1 {
+		t.Fatalf("warning: %v", err)
+	}
+	sp.DupConfirmed = true
+	if c, created, err := e.repo.CreateWalletCommand(ctx, sp); err != nil || !created || !c.DuplicateTrialConfirmed {
+		t.Fatalf("confirmed: %+v %v %v", c, created, err)
+	}
+}
+
+// Review fix: migration 000103 is repeatable, also with rows present (a trial and a credit command).
+func TestMigration103RerunsAndDownUpKeepTheRowsWithTheirShape(t *testing.T) {
+	e := newG3AEnv(t)
+	ctx := context.Background()
+	days := int64(7 * 86400)
+	if _, _, err := e.repo.CreateWalletCommand(ctx, walletCommandSpec{TenantID: e.tenant, Wallet: walletMinutes, Action: actionGrant, AmountMS: 600000, Reason: "trial rows", Operator: "op", Trial: true, ValiditySeconds: &days}); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE platform_admin_credit_commands SET status = 'dispatching' WHERE tenant_id = $1`, e.tenant)
+	e.exec(`UPDATE platform_admin_credit_commands SET status = 'granted' WHERE tenant_id = $1`, e.tenant)
+	if _, _, err := e.repo.CreateWalletCommand(ctx, walletCommandSpec{TenantID: e.tenant, Wallet: walletCredit, Action: actionGrant, AmountCredit: 5, Reason: "credit row", Operator: "op"}); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		raw, err := os.ReadFile("../../migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	up, down := read("000103_admin_wallet_commands.up.sql"), read("000103_admin_wallet_commands.down.sql")
+	for _, step := range []struct{ name, sql string }{{"rerun", up}, {"down", down}, {"up", up}, {"up again", up}} {
+		if _, err := e.admin.Exec(ctx, step.sql); err != nil {
+			t.Fatalf("%s with rows present: %v", step.name, err)
+		}
+		if n := e.count(`SELECT count(*) FROM platform_admin_credit_commands WHERE tenant_id = $1 AND ((trial AND wallet = 'minutes') OR (wallet = 'credit' AND amount_credit = 5))`, e.tenant); n != 2 {
+			t.Fatalf("after %s the trial and the credit command keep their shape: %d", step.name, n)
+		}
+	}
+}
+
+// Review fixes: opening a plan needs the entitlement keys of sellable plans; a plan in use keeps its tier and price floor.
+func TestPlanEntitlementsAndInUseLocksOnPostgres(t *testing.T) {
+	e := newG3AEnv(t)
+	ctx := context.Background()
+	code := "g3b-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
+	secs := int64(30 * 86400)
+	bare := planView{Code: code, Name: "Bare", AmountVND: 99000, OriginalAmountVND: 99000, ProductKind: "plan", BillingPeriodUnit: "day", BillingPeriodCount: 30, ValidityDays: 30,
+		LiveCreditMinutes: 10, CreditValiditySeconds: &secs, BenefitGroups: []benefitGroup{}, SortOrder: 600}
+	created, err := e.repo.CreatePlan(ctx, bare, "", "op")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		e.exec(`DELETE FROM customer_subscriptions WHERE plan_code_snapshot = $1`, code)
+		e.exec(`ALTER TABLE service_plan_history DISABLE TRIGGER USER`)
+		e.exec(`DELETE FROM service_plan_history WHERE plan_code = $1`, code)
+		e.exec(`ALTER TABLE service_plan_history ENABLE TRIGGER USER`)
+		e.exec(`DELETE FROM service_plans WHERE code = $1`, code)
+	})
+	on := true
+	open := func(cur planView) (planView, error) {
+		return applyPatch(cur, planPatchInput{IsActive: &on, CheckoutEnabled: &on})
+	}
+	if _, err := e.repo.UpdatePlan(ctx, code, created.UpdatedAt, "op", open); !errors.As(err, new(planEntitlementsRequired)) {
+		t.Fatalf("a plan without entitlements cannot open: %v", err)
+	}
+	// give it the keys of `month` (what copy_entitlements_from does), then it opens
+	e.exec(`UPDATE service_plans SET entitlements = (SELECT entitlements FROM service_plans WHERE code = 'month') WHERE code = $1`, code)
+	cur := e.listPlan(t, code)
+	opened, err := e.repo.UpdatePlan(ctx, code, cur.UpdatedAt, "op", open)
+	if err != nil || !opened.IsActive || !opened.CheckoutEnabled {
+		t.Fatalf("opens with the keys: %+v %v", opened, err)
+	}
+	// unreferenced: tier and price may change
+	rank, lowerRank := 7, 3
+	upd, err := e.repo.UpdatePlan(ctx, code, opened.UpdatedAt, "op", func(c planView) (planView, error) {
+		return applyPatch(c, planPatchInput{EligibilityRank: &rank})
+	})
+	if err != nil || upd.EligibilityRank == nil || *upd.EligibilityRank != 7 {
+		t.Fatalf("unreferenced plan: %+v %v", upd, err)
+	}
+	opened = upd
+	// bind a subscription: now the tier and the price floor are locked
+	e.exec(`INSERT INTO customer_subscriptions (tenant_id, plan_id, status, provider, plan_code_snapshot) SELECT $1::uuid, id, 'active', 'test', code FROM service_plans WHERE code = $2::text`, e.tenant, code)
+	zero := int64(0)
+	off := false
+	for field, patch := range map[string]planPatchInput{"eligibility_rank": {EligibilityRank: &lowerRank}, "amount_vnd": {AmountVND: &zero, CheckoutEnabled: &off}} {
+		var locked planLocked
+		_, err := e.repo.UpdatePlan(ctx, code, opened.UpdatedAt, "op", func(c planView) (planView, error) { return applyPatch(c, patch) })
+		if !errors.As(err, &locked) || locked.field != field {
+			t.Fatalf("%s must be locked: %v", field, err)
+		}
+	}
+	name := "Renamed while in use"
+	if upd, err := e.repo.UpdatePlan(ctx, code, opened.UpdatedAt, "op", func(c planView) (planView, error) { return applyPatch(c, planPatchInput{Name: &name}) }); err != nil || upd.Name != name {
+		t.Fatalf("other fields stay editable: %+v %v", upd, err)
+	}
+}

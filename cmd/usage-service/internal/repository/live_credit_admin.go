@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"time"
 
 	"github.com/livento/livento/cmd/usage-service/internal/usecase"
 )
@@ -13,6 +14,16 @@ func (t *liveCreditTx) DeductLots(ctx context.Context, amountMS int64) error {
 		return err
 	}
 	now := t.creditNow()
+	// The NET spendable balance counts every usable lot, including the negative ones settlement may have created (an overdrawn
+	// legacy lot): taking minutes from the positive lots alone would push the balance below zero.
+	var net int64
+	if err := t.tx.QueryRow(ctx, `SELECT COALESCE(SUM(remaining_ms), 0)::bigint FROM live_credit_lots
+ WHERE tenant_id=$1 AND available_at<=$2 AND (expires_at IS NULL OR expires_at>$2)`, t.tenantID, now).Scan(&net); err != nil {
+		return err
+	}
+	if net < amountMS {
+		return usecase.ErrLiveCreditInsufficient
+	}
 	rows, err := t.tx.Query(ctx, `SELECT id::text, remaining_ms FROM live_credit_lots
  WHERE tenant_id=$1 AND remaining_ms>0 AND available_at<=$2 AND (expires_at IS NULL OR expires_at>$2)
  ORDER BY expires_at ASC NULLS LAST, available_at, id FOR UPDATE`, t.tenantID, now)
@@ -70,6 +81,15 @@ func (t *liveCreditTx) AdminLots(ctx context.Context) ([]usecase.LiveCreditAdmin
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// AdminTotals: the net spendable balance (negative lots included) and the nearest expiry of a lot that still has minutes, over ALL lots.
+func (t *liveCreditTx) AdminTotals(ctx context.Context) (int64, *time.Time, error) {
+	var balance int64
+	var nearest *time.Time
+	err := t.tx.QueryRow(ctx, `SELECT COALESCE(SUM(remaining_ms), 0)::bigint, MIN(expires_at) FILTER (WHERE remaining_ms > 0) FROM live_credit_lots
+ WHERE tenant_id=$1 AND available_at<=$2 AND (expires_at IS NULL OR expires_at>$2)`, t.tenantID, t.creditNow()).Scan(&balance, &nearest)
+	return balance, nearest, err
 }
 
 func (t *liveCreditTx) AdminLedger(ctx context.Context, limit int) ([]usecase.LiveCreditAdminEntry, error) {

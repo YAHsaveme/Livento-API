@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -34,6 +35,11 @@ const (
 	actionRefund          = "refund"
 	openCommandIndex      = "uq_platform_admin_credit_commands_open"
 )
+
+// trialDuplicateError carries the earlier trial commands for the 409 warning.
+type trialDuplicateError struct{ prior []creditCommand }
+
+func (*trialDuplicateError) Error() string { return "tenant already has a trial" }
 
 var (
 	errIdempotencyReused = errors.New("idempotency key already used with another payload")
@@ -112,9 +118,9 @@ type walletCommandSpec struct {
 }
 
 type walletCommandRepository interface {
+	// CreateWalletCommand returns a *trialDuplicateError (nothing created) when spec.Trial, no confirmation was given and the tenant
+	// already has a trial that granted or may have granted minutes; that check and the insert are serialized per tenant.
 	CreateWalletCommand(ctx context.Context, spec walletCommandSpec) (cmd creditCommand, created bool, err error)
-	// PriorTrialGrants lists trial commands of the tenant that granted, or may have granted, minutes (excluding excludeID).
-	PriorTrialGrants(ctx context.Context, tenantID, excludeID string) ([]creditCommand, error)
 }
 
 // buildCommandSpec validates the request. ok=false means 400 CREDIT_COMMAND_INVALID.
@@ -146,6 +152,9 @@ func (h *handler) buildCommandSpec(in createCommandInput, subject, idemKey strin
 	if in.ExpiresAt != nil && !in.ExpiresAt.After(h.now()) {
 		return sp, false
 	}
+	if in.Trial && in.ExpiresAt != nil {
+		return sp, false // handled as 422 TRIAL_EXPIRY_NOT_ALLOWED by the caller before this point
+	}
 	if in.ConfirmDuplicateTrial && !in.Trial {
 		return sp, false
 	}
@@ -160,11 +169,10 @@ func (h *handler) buildCommandSpec(in createCommandInput, subject, idemKey strin
 			if sp.Action != actionGrant {
 				return sp, false
 			}
+			// Always dispatch time + the configured validity: an operator cannot pick another expiry for a trial.
 			minutes = h.cfg.trialMinutes()
-			if in.ExpiresAt == nil {
-				seconds := int64(h.cfg.trialValidity() / time.Second)
-				sp.ValiditySeconds = &seconds
-			}
+			seconds := int64(h.cfg.trialValidity() / time.Second)
+			sp.ValiditySeconds = &seconds
 		}
 		if minutes < 1 || minutes > h.cfg.maxGrantMinutes() || (sp.Action == actionDeduct && in.ExpiresAt != nil) {
 			return sp, false
@@ -203,6 +211,10 @@ func (h *handler) createCommand(w http.ResponseWriter, r *http.Request, repo cre
 		writeError(w, 400, "CREDIT_COMMAND_INVALID")
 		return
 	}
+	if in.Trial && in.ExpiresAt != nil {
+		writeJSON(w, 422, map[string]any{"error": map[string]string{"code": "TRIAL_EXPIRY_NOT_ALLOWED", "message": "Dùng thử luôn hết hạn sau số ngày cấu hình, không chọn ngày hết hạn."}})
+		return
+	}
 	sp, ok := h.buildCommandSpec(in, subject, r.Header.Get("Idempotency-Key"))
 	if !ok {
 		writeError(w, 400, "CREDIT_COMMAND_INVALID")
@@ -219,18 +231,12 @@ func (h *handler) createCommand(w http.ResponseWriter, r *http.Request, repo cre
 	var created bool
 	var err error
 	if wr, ok := repo.(walletCommandRepository); ok {
-		if sp.Trial && !sp.DupConfirmed {
-			prior, perr := wr.PriorTrialGrants(ctx, sp.TenantID, sp.ID)
-			if perr != nil {
-				writeError(w, 503, "CREDIT_COMMANDS_UNAVAILABLE")
-				return
-			}
-			if len(prior) > 0 {
-				writeTrialWarning(w, prior)
-				return
-			}
-		}
 		cmd, created, err = wr.CreateWalletCommand(ctx, sp)
+		var dup *trialDuplicateError
+		if errors.As(err, &dup) {
+			writeTrialWarning(w, dup.prior)
+			return
+		}
 	} else {
 		cmd, created, err = h.createLegacyCommand(ctx, repo, sp)
 	}
@@ -411,8 +417,21 @@ func sameWalletPayload(c creditCommand, sp walletCommandSpec) bool {
 	if c.ConsumeKey != nil {
 		consume = *c.ConsumeKey
 	}
-	return strings.EqualFold(c.TenantID, sp.TenantID) && wallet == sp.Wallet && action == sp.Action && c.AmountMS == sp.AmountMS &&
-		credit == sp.AmountCredit && c.Trial == sp.Trial && consume == sp.ConsumeKey && c.Reason == sp.Reason
+	ref := ""
+	if c.Ref != nil {
+		ref = *c.Ref
+	}
+	same := strings.EqualFold(c.TenantID, sp.TenantID) && wallet == sp.Wallet && action == sp.Action && c.AmountMS == sp.AmountMS &&
+		credit == sp.AmountCredit && c.Trial == sp.Trial && c.DuplicateTrialConfirmed == sp.DupConfirmed && consume == sp.ConsumeKey &&
+		ref == sp.Ref && c.Reason == sp.Reason
+	if !same || c.Trial {
+		return same // a trial's expiry is derived at dispatch, so it is not part of the comparison
+	}
+	// an explicit expiry is part of the request (microsecond precision, as stored)
+	if (c.ExpiresAt == nil) != (sp.ExpiresAt == nil) {
+		return false
+	}
+	return c.ExpiresAt == nil || c.ExpiresAt.UTC().Truncate(time.Microsecond).Equal(sp.ExpiresAt.UTC().Truncate(time.Microsecond))
 }
 
 func nilIfEmpty(s string) any {
@@ -455,6 +474,19 @@ func (p *pgRepository) createWalletOnce(ctx context.Context, sp walletCommandSpe
 		return creditCommand{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	if sp.Trial && !sp.DupConfirmed {
+		// Two concurrent trial requests of one tenant take turns here: the second sees what the first committed.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('wallet_trial:' || $1::text, 0))`, sp.TenantID); err != nil {
+			return creditCommand{}, false, err
+		}
+		prior, err := priorTrials(ctx, tx, sp.TenantID, id)
+		if err != nil {
+			return creditCommand{}, false, err
+		}
+		if len(prior) > 0 {
+			return creditCommand{}, false, &trialDuplicateError{prior}
+		}
+	}
 	var credit any
 	if sp.Wallet == walletCredit {
 		credit = sp.AmountCredit
@@ -489,12 +521,21 @@ func (p *pgRepository) createWalletOnce(ctx context.Context, sp walletCommandSpe
 	return cmd, true, tx.Commit(ctx)
 }
 
+type commandQuerier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// PriorTrialGrants lists trial commands of the tenant that granted, or may have granted, minutes (excluding excludeID).
 func (p *pgRepository) PriorTrialGrants(ctx context.Context, tenantID, excludeID string) ([]creditCommand, error) {
 	pool, err := p.commandsPool()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `SELECT `+commandColumns+` FROM platform_admin_credit_commands
+	return priorTrials(ctx, pool, tenantID, excludeID)
+}
+
+func priorTrials(ctx context.Context, q commandQuerier, tenantID, excludeID string) ([]creditCommand, error) {
+	rows, err := q.Query(ctx, `SELECT `+commandColumns+` FROM platform_admin_credit_commands
 		WHERE tenant_id = $1::uuid AND trial AND status IN (`+trialStatuses+`) AND ($2 = '' OR id <> $2::uuid)
 		ORDER BY created_at DESC LIMIT 5`, tenantID, excludeID)
 	if err != nil {
@@ -609,7 +650,10 @@ func (c *usageClient) AdminWalletView(ctx context.Context, wallet, tenantID stri
 		return out, err
 	}
 	type wire struct {
-		Lots []struct {
+		Balance          *int64     `json:"balance"`
+		BalanceMS        *int64     `json:"balance_ms"`
+		NearestExpiresAt *time.Time `json:"nearest_expires_at"`
+		Lots             []struct {
 			ID          string     `json:"id"`
 			SourceKey   string     `json:"source_key"`
 			Granted     int64      `json:"granted"`
@@ -655,6 +699,12 @@ func (c *usageClient) AdminWalletView(ctx context.Context, wallet, tenantID stri
 			AvailableAt: l.AvailableAt, ExpiresAt: l.ExpiresAt, Status: status})
 	}
 	out.LotsTruncated = len(w.Lots) >= 100
+	// the totals cover every lot (the list is only the newest 100) and count overdrawn minute lots
+	if w.Balance != nil {
+		out.Balance, out.NearestExpiresAt = *w.Balance, w.NearestExpiresAt
+	} else if w.BalanceMS != nil {
+		out.Balance, out.NearestExpiresAt = *w.BalanceMS, w.NearestExpiresAt
+	}
 	for _, e := range w.Ledger {
 		dir := e.Direction
 		if dir == "" { // the credit ledger has kinds only

@@ -257,7 +257,8 @@ paths:
         (1..LIVENTO_PLATFORM_ADMIN_MAX_GRANT_CREDIT, default 5000); the other amount must be absent. To give both wallets, create
         and dispatch one command, then the other (a tenant has one unresolved command at a time).
         TRIAL: `trial=true` is a minute grant of exactly LIVENTO_PLATFORM_ADMIN_TRIAL_MINUTES (default 10, `minutes` is ignored) valid
-        LIVENTO_PLATFORM_ADMIN_TRIAL_VALIDITY_DAYS (default 7) from dispatch, unless `expires_at` is given; a reason is required. If the
+        LIVENTO_PLATFORM_ADMIN_TRIAL_VALIDITY_DAYS (default 7) from dispatch; `expires_at` is refused (422 TRIAL_EXPIRY_NOT_ALLOWED); a reason is required.
+        The duplicate check and the insert are serialized per tenant. If the
         tenant already has a trial that granted (or may have granted) minutes the answer is 409 TRIAL_ALREADY_GRANTED with
         `details.previous[]` and nothing is created; repeat with `confirm_duplicate_trial=true` to create it anyway (the override is
         stored on the command as duplicate_trial_confirmed).
@@ -266,7 +267,7 @@ paths:
         took from; without it the credit is restored as a new non-expiring (or `expires_at`) lot. `ref` is a free reference
         (for example an order id), stored on the command. `expires_at` applies to grants and credit restores only.
         Idempotency: an optional `Idempotency-Key` header (UUID) becomes the command id (and the key `admin:<id>`); the same key with
-        the same payload returns the existing command (200, created=false), with another payload 409 IDEMPOTENCY_KEY_REUSED. Otherwise
+        the same full request (wallet, action, amount, reason, trial, confirm_duplicate_trial, ref, consume_key, explicit expires_at) returns the existing command (200, created=false), with another payload 409 IDEMPOTENCY_KEY_REUSED. Otherwise
         the tenant's single unresolved command is returned (200, created=false) if one exists, else one is created (201).
         The payload is immutable. Dispatch and reconcile are unchanged; a definite refusal (insufficient balance, refund above what the
         consumption can return) closes the command as `rejected`.
@@ -297,6 +298,7 @@ paths:
         '201': {description: Command created}
         '400': {description: CREDIT_COMMAND_INVALID}
         '404': {description: CREDIT_TENANT_NOT_FOUND or the feature is off}
+        '422': {description: TRIAL_EXPIRY_NOT_ALLOWED}
         '409': {description: 'TRIAL_ALREADY_GRANTED (body: error + details.previous[] {command_id, status, minutes, created_by, created_at, expires_at} + details.confirm_with) or IDEMPOTENCY_KEY_REUSED'}
         '429': {description: Write rate limit (10 per minute per operator)}
         '503': {description: Audit or command store unavailable (nothing was done)}

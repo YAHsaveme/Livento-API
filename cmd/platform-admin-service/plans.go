@@ -47,6 +47,16 @@ type planInvalid struct{ field string }
 
 func (e planInvalid) Error() string { return "invalid plan: " + e.field }
 
+// planEntitlementsRequired: opening a plan whose entitlements miss keys every sellable plan carries would sell a plan that unlocks
+// nothing. planLocked: a plan that subscriptions or orders reference keeps its eligibility tier and its price floor.
+type planEntitlementsRequired struct{}
+
+func (planEntitlementsRequired) Error() string { return "plan entitlements are missing required keys" }
+
+type planLocked struct{ field string }
+
+func (e planLocked) Error() string { return "field locked on a plan in use: " + e.field }
+
 type benefitGroup struct {
 	Title string   `json:"title"`
 	Items []string `json:"items"`
@@ -76,6 +86,42 @@ type planView struct {
 	EligibilityRank       *int           `json:"eligibility_rank"`
 	CreatedAt             time.Time      `json:"created_at"`
 	UpdatedAt             time.Time      `json:"updated_at"` // the version token: send it back as expected_updated_at
+	entitlementKeys       []string       // keys of the plan's entitlements object (never exposed)
+}
+
+// missingEntitlements reports whether have lacks any of the required keys.
+func missingEntitlements(have, required []string) bool {
+	set := map[string]bool{}
+	for _, k := range have {
+		set[k] = true
+	}
+	for _, k := range required {
+		if !set[k] {
+			return true
+		}
+	}
+	return false
+}
+
+func effectiveRank(p planView) int {
+	if p.EligibilityRank != nil {
+		return *p.EligibilityRank
+	}
+	return p.SortOrder
+}
+
+// lockedField names the field of a change that a plan in use may not make ("" = none): its eligibility tier (the rank, or the
+// sort order while no rank is set) and a price of zero.
+func lockedField(cur, next planView) string {
+	switch {
+	case effectiveRank(cur) != effectiveRank(next) && cur.EligibilityRank == nil && next.EligibilityRank == nil:
+		return "sort_order"
+	case effectiveRank(cur) != effectiveRank(next):
+		return "eligibility_rank"
+	case next.AmountVND == 0 && cur.AmountVND != 0:
+		return "amount_vnd"
+	}
+	return ""
 }
 
 type planList struct {
@@ -405,7 +451,13 @@ func (h *handler) patchPlan(w http.ResponseWriter, r *http.Request, repo planRep
 	})
 	var conflict planConflict
 	var invalid planInvalid
+	var locked planLocked
+	var noEntitlements planEntitlementsRequired
 	switch {
+	case errors.As(err, &noEntitlements):
+		writePlanError(w, 422, "PLAN_ENTITLEMENTS_REQUIRED", "entitlements")
+	case errors.As(err, &locked):
+		writePlanError(w, 422, "PLAN_IN_USE_FIELD_LOCKED", locked.field)
 	case errors.Is(err, errPlanNotFound):
 		writeError(w, 404, "PLAN_NOT_FOUND")
 	case errors.As(err, &conflict):
@@ -423,14 +475,15 @@ func (h *handler) patchPlan(w http.ResponseWriter, r *http.Request, repo planRep
 
 const planSelect = `code, name, description, amount_vnd, original_amount_vnd, product_kind, billing_period_unit, billing_period_count,
  COALESCE(live_credit_minutes, 0), credit_granted, credit_validity_seconds, benefit_groups, badge, value_note, cta_label,
- is_active, is_featured, checkout_enabled, sort_order, eligibility_rank, created_at, updated_at`
+ is_active, is_featured, checkout_enabled, sort_order, eligibility_rank, created_at, updated_at,
+ ARRAY(SELECT jsonb_object_keys(entitlements))`
 
 func scanPlan(row pgx.Row) (planView, error) {
 	var p planView
 	var groups []byte
 	err := row.Scan(&p.Code, &p.Name, &p.Description, &p.AmountVND, &p.OriginalAmountVND, &p.ProductKind, &p.BillingPeriodUnit, &p.BillingPeriodCount,
 		&p.LiveCreditMinutes, &p.CreditGranted, &p.CreditValiditySeconds, &groups, &p.Badge, &p.ValueNote, &p.CTALabel,
-		&p.IsActive, &p.IsFeatured, &p.CheckoutEnabled, &p.SortOrder, &p.EligibilityRank, &p.CreatedAt, &p.UpdatedAt)
+		&p.IsActive, &p.IsFeatured, &p.CheckoutEnabled, &p.SortOrder, &p.EligibilityRank, &p.CreatedAt, &p.UpdatedAt, &p.entitlementKeys)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, errPlanNotFound
 	}
@@ -571,6 +624,25 @@ func (p *pgRepository) UpdatePlan(ctx context.Context, code string, expected tim
 	if err != nil {
 		return planView{}, err
 	}
+	if (next.IsActive && !cur.IsActive) || (next.CheckoutEnabled && !cur.CheckoutEnabled) {
+		// The entitlement keys every sellable plan carries are the keys of the `month` plan.
+		var required []string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT ARRAY(SELECT jsonb_object_keys(entitlements)) FROM service_plans WHERE code = 'month'), ARRAY[]::text[])`).Scan(&required); err != nil {
+			return planView{}, err
+		}
+		if missingEntitlements(cur.entitlementKeys, required) {
+			return planView{}, planEntitlementsRequired{}
+		}
+	}
+	if field := lockedField(cur, next); field != "" {
+		var used bool
+		if err := tx.QueryRow(ctx, `SELECT service_plan_in_use($1)`, code).Scan(&used); err != nil {
+			return planView{}, err
+		}
+		if used {
+			return planView{}, planLocked{field}
+		}
+	}
 	groups, _ := json.Marshal(next.BenefitGroups)
 	var minutes any
 	if next.LiveCreditMinutes > 0 {
@@ -610,6 +682,7 @@ func validatePlansRole(ctx context.Context, p *pgxpool.Pool) error {
  AND has_table_privilege(current_user,'public.service_plan_history','SELECT')
  AND has_table_privilege(current_user,'public.service_plan_history','INSERT')
  AND has_sequence_privilege(current_user,'public.service_plan_history_id_seq','USAGE')
+ AND has_function_privilege(current_user,'public.service_plan_in_use(text)','EXECUTE')
  AND NOT has_table_privilege(current_user,'public.service_plans','INSERT,UPDATE')
  AND NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid='public.service_plans'::regclass AND a.attnum>0 AND NOT a.attisdropped AND (
    has_column_privilege(current_user,a.attrelid,a.attnum,'INSERT') <> (a.attname = ANY($1::text[]))
@@ -624,7 +697,7 @@ func validatePlansRole(ctx context.Context, p *pgxpool.Pool) error {
        AND has_sequence_privilege(current_user,c.oid,'USAGE,SELECT,UPDATE'))
    OR (c.relkind='S' AND n.nspname='public' AND c.relname='service_plan_history_id_seq' AND has_sequence_privilege(current_user,c.oid,'SELECT,UPDATE'))))
  AND NOT EXISTS (SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
-  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%' AND (f.proowner=r.oid OR (f.prosecdef AND has_function_privilege(current_user,f.oid,'EXECUTE')))) FROM r`,
+  WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg\_toast%' AND n.nspname NOT LIKE 'pg\_temp%' AND (f.proowner=r.oid OR (f.prosecdef AND f.oid<>to_regprocedure('public.service_plan_in_use(text)') AND has_function_privilege(current_user,f.oid,'EXECUTE')))) FROM r`,
 		planInsertColumns, planUpdateColumns).Scan(&safe)
 	if err != nil || !safe {
 		return errors.New("unsafe plan management role")

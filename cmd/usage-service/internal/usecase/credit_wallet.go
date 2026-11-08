@@ -140,8 +140,10 @@ type CreditWalletAdminEntry struct {
 }
 
 type CreditWalletAdminView struct {
-	Lots   []CreditWalletAdminLot   `json:"lots"`
-	Ledger []CreditWalletAdminEntry `json:"ledger"`
+	Balance          int64                    `json:"balance"` // spendable balance over ALL lots
+	NearestExpiresAt *time.Time               `json:"nearest_expires_at"`
+	Lots             []CreditWalletAdminLot   `json:"lots"`
+	Ledger           []CreditWalletAdminEntry `json:"ledger"`
 }
 
 // CreditWalletAdminViewer is optional on a store (the Postgres one implements it).

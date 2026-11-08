@@ -18,6 +18,15 @@ UPDATE platform_admin_credit_commands SET trial = TRUE
  WHERE NOT trial AND amount_ms = 600000 AND validity_seconds = 1209600 AND status IN ('granted', 'replayed', 'dispatching', 'pending_reconciliation');
 
 ALTER TABLE platform_admin_credit_commands DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_amount_ms_check;
+-- Repeatable: a direct rerun, or an up after a down that kept its data, replaces every constraint it owns.
+ALTER TABLE platform_admin_credit_commands
+    DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_wallet_check,
+    DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_action_check,
+    DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_amount_shape_check,
+    DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_trial_check,
+    DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_consume_key_check,
+    DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_ref_check,
+    DROP CONSTRAINT IF EXISTS platform_admin_credit_commands_dup_trial_check;
 ALTER TABLE platform_admin_credit_commands
     ADD CONSTRAINT platform_admin_credit_commands_wallet_check CHECK (wallet IN ('minutes', 'credit')),
     ADD CONSTRAINT platform_admin_credit_commands_action_check CHECK (action IN ('grant', 'deduct', 'refund')),
@@ -59,7 +68,7 @@ END; $$;
 
 -- Live minute ledger: an operator deduction is an `adjustment` debit of a positive amount that belongs to no session
 -- (a grant has no session either). Every other shape is unchanged.
-ALTER TABLE live_credit_ledger_entries DROP CONSTRAINT live_credit_ledger_shape_check;
+ALTER TABLE live_credit_ledger_entries DROP CONSTRAINT IF EXISTS live_credit_ledger_shape_check;
 ALTER TABLE live_credit_ledger_entries ADD CONSTRAINT live_credit_ledger_shape_check CHECK (
     (entry_kind = 'grant' AND direction = 'credit' AND amount_ms > 0
         AND business_session_id IS NULL AND runtime_session_id IS NULL AND generation IS NULL

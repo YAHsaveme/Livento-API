@@ -81,3 +81,28 @@ func TestAdminDeductTakesLotsFEFOIsIdempotentAndNeverGoesBelowZero(t *testing.T)
 		t.Fatalf("invalid tenant: %v", err)
 	}
 }
+
+// Settlement may overdraw the legacy lot: the deduction must check the NET balance, never go below zero, and the admin view reports
+// that net balance over all lots.
+func TestAdminDeductChecksTheNetBalanceIncludingOverdrawnLots(t *testing.T) {
+	e := newLCEnv(t, nil)
+	s := e.seedSession()
+	ctx := context.Background()
+	if _, _, err := e.leases.GrantWithBasis(ctx, usecase.GrantInput{TenantID: s.TenantID, AmountMS: 90_000, Actor: "ops:a", Reason: "grant", Key: "admin:net", BasisSource: usecase.GrantSourceAdmin, BasisRef: "net"}); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(`UPDATE live_credit_lots SET remaining_ms = -60000 WHERE tenant_id = $1 AND grant_key = 'legacy'`, s.TenantID)
+	view, err := e.leases.AdminView(ctx, s.TenantID, 5)
+	if err != nil || view.BalanceMS != 30_000 {
+		t.Fatalf("the reported balance is the net one: %+v %v", view, err)
+	}
+	if _, _, err := e.leases.Deduct(ctx, usecase.DeductInput{TenantID: s.TenantID, AmountMS: 60_000, Actor: "ops:b", Reason: "too much", Key: "admin:n1"}); !errors.Is(err, usecase.ErrLiveCreditInsufficient) {
+		t.Fatalf("90000 positive but 30000 net: 60000 must be refused: %v", err)
+	}
+	if e.count(`SELECT count(*) FROM live_credit_lots WHERE tenant_id=$1 AND remaining_ms = 90000`, s.TenantID) != 1 {
+		t.Fatal("a refused deduction touches no lot")
+	}
+	if bal, _, err := e.leases.Deduct(ctx, usecase.DeductInput{TenantID: s.TenantID, AmountMS: 30_000, Actor: "ops:b", Reason: "net ok", Key: "admin:n2"}); err != nil || bal != 0 {
+		t.Fatalf("the net balance can be taken exactly: %d %v", bal, err)
+	}
+}

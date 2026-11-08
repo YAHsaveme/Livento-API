@@ -112,13 +112,16 @@ type LiveCreditAdminEntry struct {
 }
 
 type LiveCreditAdminView struct {
-	Lots   []LiveCreditAdminLot   `json:"lots"`
-	Ledger []LiveCreditAdminEntry `json:"ledger"`
+	BalanceMS        int64                  `json:"balance_ms"` // net spendable balance over ALL lots (negative lots included)
+	NearestExpiresAt *time.Time             `json:"nearest_expires_at"`
+	Lots             []LiveCreditAdminLot   `json:"lots"`
+	Ledger           []LiveCreditAdminEntry `json:"ledger"`
 }
 
 type adminViewer interface {
 	AdminLots(ctx context.Context) ([]LiveCreditAdminLot, error)
 	AdminLedger(ctx context.Context, limit int) ([]LiveCreditAdminEntry, error)
+	AdminTotals(ctx context.Context) (int64, *time.Time, error)
 }
 
 // AdminView is the platform administrator's read: the 100 newest lots (exhausted and expired ones included, so the
@@ -138,6 +141,12 @@ func (s *LiveCreditLeases) AdminView(ctx context.Context, tenantID string, limit
 			return errors.New("live credit store cannot list lots")
 		}
 		var err error
+		if timed, ok := tx.(interface{ SetCreditTime(time.Time) }); ok {
+			timed.SetCreditTime(s.clock())
+		}
+		if out.BalanceMS, out.NearestExpiresAt, err = viewer.AdminTotals(ctx); err != nil {
+			return err
+		}
 		if out.Lots, err = viewer.AdminLots(ctx); err != nil {
 			return err
 		}

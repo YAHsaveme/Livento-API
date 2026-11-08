@@ -163,6 +163,7 @@ func main() {
 	}
 	rateLimitStore := middleware.NewRedisRateLimitStore(redisClient, httpConfig.RateLimitRedisPrefix)
 	router := httpserver.NewBaseRouterWithRateLimitStore(httpConfig, logger, rateLimitStore)
+	router.Use(middleware.CurrentWorkspaceMembership(db))
 	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		response.JSON(w, r, http.StatusOK, map[string]string{"status": "ok", "service": "customer-service"})
 	})

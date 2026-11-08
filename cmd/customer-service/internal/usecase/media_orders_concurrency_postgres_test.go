@@ -648,3 +648,26 @@ func TestMediaExtraChargeOfAnotherAttemptIsReturnedAndRetriedBySweeper(t *testin
 		t.Fatalf("the paying attempt must keep its charge: %v %v", err, done)
 	}
 }
+
+// An administrator or a sweeper fences the key of a PENDING attempt before its consume: the fenced answer closes that attempt
+// durably, so the very next iteration opens attempt+1 (it must not resume the same pending attempt) and one charge results.
+func TestMediaFencedConsumeClosesThePendingAttemptAndOpensTheNextOne(t *testing.T) {
+	e := newMediaEnv(t, 100)
+	const key = "fence-key-3"
+	id := orderIDFor(e.tenant, key)
+	e.m.wallet = &oneShotWallet{mediaWallet: e.wallet, before: func() {
+		e.wallet.mu.Lock()
+		e.wallet.fenced[domain.MediaConsumeKey(id, 1)] = true
+		e.wallet.mu.Unlock()
+	}}
+	o, replayed, err := e.submit(key, 2, e.upload(100, "image/png"))
+	if err != nil || replayed {
+		t.Fatalf("the submit must succeed on the first retry iteration: %v replayed=%v", err, replayed)
+	}
+	if e.intentStates(id) != "refunded,completed" || !strings.HasSuffix(o.ConsumeKey, ":2") || keysOf(e.wallet.consumed) != ":2" || e.wallet.Balance() != 90 {
+		t.Fatalf("intents=%s key=%s consumed=%s balance=%d", e.intentStates(id), o.ConsumeKey, keysOf(e.wallet.consumed), e.wallet.Balance())
+	}
+	if e.wallet.consumeHits != 2 {
+		t.Fatalf("exactly one fenced and one real consume, got %d wallet calls", e.wallet.consumeHits)
+	}
+}

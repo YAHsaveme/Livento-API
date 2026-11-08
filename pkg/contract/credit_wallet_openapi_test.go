@@ -68,3 +68,26 @@ func TestCreditWalletConsumeDocumentsTheFencedKeyError(t *testing.T) {
 		t.Fatalf("the consume 409 must document CREDIT_CONSUMPTION_FENCED, got %q", text)
 	}
 }
+
+// The refund endpoint documents fence_if_missing (default false) and the 404 with its side effect.
+func TestCreditWalletRefundDocumentsFenceIfMissing(t *testing.T) {
+	local := loadOpenAPI(t, "livento-local.openapi.yaml")
+	paths, _ := local["paths"].(map[string]any)
+	refund, _ := paths["/internal/v1/credit-wallet/refunds"].(map[string]any)
+	op, _ := refund["post"].(map[string]any)
+	body, _ := op["requestBody"].(map[string]any)
+	schema := body["content"].(map[string]any)["application/json"].(map[string]any)["schema"].(map[string]any)
+	field, _ := schema["properties"].(map[string]any)["fence_if_missing"].(map[string]any)
+	if field == nil || field["default"] != false || !strings.Contains(field["description"].(string), "CREDIT_CONSUMPTION_FENCED") {
+		t.Fatalf("fence_if_missing must be documented with default false: %v", field)
+	}
+	for _, required := range schema["required"].([]any) {
+		if required == "fence_if_missing" {
+			t.Fatal("fence_if_missing must be optional")
+		}
+	}
+	notFound, _ := op["responses"].(map[string]any)["404"].(map[string]any)
+	if text, _ := notFound["description"].(string); !strings.Contains(text, "fence_if_missing") {
+		t.Fatalf("the refund 404 and its side effect must be documented: %q", text)
+	}
+}

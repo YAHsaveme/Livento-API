@@ -124,7 +124,8 @@ func (c *UsageCreditClient) ConsumeWallet(ctx context.Context, tenantID string, 
 // RefundWallet returns credit taken by ConsumeWallet (POST /internal/v1/credit-wallet/refunds), idempotent by refundKey.
 func (c *UsageCreditClient) RefundWallet(ctx context.Context, tenantID, consumeKey string, amount int64, refundKey, actor, reason string) error {
 	return c.walletCall(ctx, "/internal/v1/credit-wallet/refunds", map[string]any{
-		"tenant_id": tenantID, "consume_key": consumeKey, "amount": amount, "actor_id": actor, "reason": reason, "refund_key": refundKey})
+		"tenant_id": tenantID, "consume_key": consumeKey, "amount": amount, "actor_id": actor, "reason": reason, "refund_key": refundKey,
+		"fence_if_missing": true}) // the media-order compensation closes a key that was never consumed
 }
 
 func (c *UsageCreditClient) walletCall(ctx context.Context, path string, payload map[string]any) error {

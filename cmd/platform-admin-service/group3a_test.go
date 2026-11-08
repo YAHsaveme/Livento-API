@@ -237,7 +237,7 @@ func TestCreditOperationsDispatchThroughTheWalletApplierAndRefusalsAreRejected(t
 }
 
 func TestClassifyOutcomeTreatsOnlyPreWriteRefusalsAsDefinite(t *testing.T) {
-	for code, want := range map[string]string{"CREDIT_WALLET_INSUFFICIENT": cmdRejected, "CREDIT_WALLET_NOT_REFUNDABLE": cmdRejected, "LIVE_CREDIT_INSUFFICIENT": cmdRejected,
+	for code, want := range map[string]string{"CREDIT_CONSUMPTION_FENCED": cmdRejected, "CREDIT_WALLET_INSUFFICIENT": cmdRejected, "CREDIT_WALLET_NOT_REFUNDABLE": cmdRejected, "LIVE_CREDIT_INSUFFICIENT": cmdRejected,
 		"CREDIT_WALLET_KEY_CONFLICT": cmdPendingReconc, "LIVE_CREDIT_KEY_CONFLICT": cmdPendingReconc, "": cmdPendingReconc} {
 		if got, _ := classifyOutcome(409, code, false, nil, false); got != want {
 			t.Errorf("409 %q -> %s, want %s", code, got, want)

@@ -192,8 +192,8 @@ func (w *PostgresCreditWallet) Refund(ctx context.Context, in usecase.CreditWall
 			return err
 		}
 		if !found || kind != "consume" {
-			if !found {
-				// Nothing was consumed under this key yet: leave a durable fence (committed with this transaction) so a late
+			if !found && in.FenceIfMissing {
+				// Nothing was consumed under this key yet: leave a durable fence (only when the caller asked for it; committed with this transaction) so a late
 				// consume of the same key is rejected, then report "not found" after the commit.
 				if _, err := tx.Exec(ctx, `INSERT INTO credit_wallet_fences (tenant_id, consume_key) VALUES ($1, $2) ON CONFLICT DO NOTHING`, in.TenantID, in.ConsumeKey); err != nil {
 					return err

@@ -416,7 +416,10 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 		}
 		if err = m.wallet.ConsumeWallet(ctx, tenant, int64(o.CreditAmount), o.ConsumeKey, actor, reason); err != nil {
 			if errors.Is(err, domain.ErrCreditFenced) {
-				continue // a refund closed this key before we consumed: nothing was charged, open the next attempt
+				// A refund closed this key before we consumed: nothing was charged. Close MY attempt durably (an open one only;
+				// a completed attempt is never overwritten) so the next iteration opens attempt+1 instead of resuming this one.
+				m.closeIntent(tenant, o.ID, attempt, domain.IntentRefunded)
+				continue
 			}
 			if errors.Is(err, domain.ErrCreditInsufficient) || errors.Is(err, domain.ErrIdempotencyConflict) {
 				// A definitive refusal: nothing was charged, so the attempt is closed. (An unreachable wallet is ambiguous and

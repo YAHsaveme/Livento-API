@@ -345,7 +345,7 @@ func TestCreditWalletRefundOfAMissingConsumptionFencesALateConsume(t *testing.T)
 	ctx := context.Background()
 	grantLot(t, w, e.tenant, "A", 50, day(10))
 	refund := func(consumeKey, key string) error {
-		_, err := w.Refund(ctx, usecase.CreditWalletRefund{TenantID: e.tenant, ConsumeKey: consumeKey, Amount: 5, Key: key, Actor: "a", Reason: "closed"})
+		_, err := w.Refund(ctx, usecase.CreditWalletRefund{TenantID: e.tenant, ConsumeKey: consumeKey, Amount: 5, Key: key, Actor: "a", Reason: "closed", FenceIfMissing: true})
 		return err
 	}
 	consume := func(key string) error {
@@ -381,5 +381,40 @@ func TestCreditWalletRefundOfAMissingConsumptionFencesALateConsume(t *testing.T)
 	grantLot(t, w, other, "B", 50, day(10))
 	if _, err := w.Consume(ctx, usecase.CreditWalletConsume{TenantID: other, Amount: 5, Key: "late", Actor: "a", Reason: "order"}); err != nil {
 		t.Fatalf("a fence is per tenant: %v", err)
+	}
+}
+
+// The generic refund (platform-admin refunds, any other caller) keeps its old behaviour: not found, NO side effect. Only a
+// refund that asks for it (fence_if_missing) fences, and repeating it under another refund key still leaves one fence.
+func TestCreditWalletGenericRefundOfAnUnknownKeyLeavesNoFence(t *testing.T) {
+	e, w, _ := walletEnv(t)
+	ctx := context.Background()
+	grantLot(t, w, e.tenant, "A", 50, day(10))
+	generic := usecase.CreditWalletRefund{TenantID: e.tenant, ConsumeKey: "admin-key", Amount: 5, Key: "g1", Actor: "a", Reason: "admin"}
+	if _, err := w.Refund(ctx, generic); !errors.Is(err, usecase.ErrCreditWalletNotFound) {
+		t.Fatalf("unknown key: %v", err)
+	}
+	var fences int
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM credit_wallet_fences WHERE tenant_id=$1`, e.tenant).Scan(&fences)
+	if fences != 0 {
+		t.Fatalf("a generic refund must not fence: %d", fences)
+	}
+	if _, err := w.Consume(ctx, usecase.CreditWalletConsume{TenantID: e.tenant, Amount: 5, Key: "admin-key", Actor: "a", Reason: "later"}); err != nil {
+		t.Fatalf("a later consume of the key must succeed: %v", err)
+	}
+	fenced := usecase.CreditWalletRefund{TenantID: e.tenant, ConsumeKey: "closed-key", Amount: 5, Key: "f1", Actor: "a", Reason: "x", FenceIfMissing: true}
+	if _, err := w.Refund(ctx, fenced); !errors.Is(err, usecase.ErrCreditWalletNotFound) {
+		t.Fatal(err)
+	}
+	fenced.Key, fenced.Amount = "f2", 9 // another refund key and payload for the same missing consumption
+	if _, err := w.Refund(ctx, fenced); !errors.Is(err, usecase.ErrCreditWalletNotFound) {
+		t.Fatal(err)
+	}
+	_ = e.pool.QueryRow(ctx, `SELECT count(*) FROM credit_wallet_fences WHERE tenant_id=$1 AND consume_key='closed-key'`, e.tenant).Scan(&fences)
+	if fences != 1 {
+		t.Fatalf("fences are deduplicated by consumption key: %d", fences)
+	}
+	if _, err := w.Consume(ctx, usecase.CreditWalletConsume{TenantID: e.tenant, Amount: 5, Key: "closed-key", Actor: "a", Reason: "late"}); !errors.Is(err, usecase.ErrCreditWalletFenced) {
+		t.Fatalf("fence_if_missing must fence: %v", err)
 	}
 }

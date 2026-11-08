@@ -33,12 +33,13 @@ func TestWalletCallsMapUsageServiceAnswers(t *testing.T) {
 	if gotPath != "/internal/v1/credit-wallet/consumptions" || gotSecret != "internal-secret" || gotBody["request_key"] != "media-order:1" || gotBody["amount"] != float64(15) {
 		t.Fatalf("%s %v", gotPath, gotBody)
 	}
-	if err := c.RefundWallet(ctx, "tenant", "media-order:1", 15, "media-order-refund:1", "system", "why"); err != nil || gotPath != "/internal/v1/credit-wallet/refunds" || gotBody["consume_key"] != "media-order:1" {
+	if err := c.RefundWallet(ctx, "tenant", "media-order:1", 15, "media-order-refund:1", "system", "why"); err != nil || gotPath != "/internal/v1/credit-wallet/refunds" || gotBody["consume_key"] != "media-order:1" || gotBody["fence_if_missing"] != true {
 		t.Fatalf("%v %s %v", err, gotPath, gotBody)
 	}
 	for wantErr, answer := range map[error][2]any{
 		domain.ErrCreditInsufficient:  {409, "CREDIT_WALLET_INSUFFICIENT"},
 		domain.ErrIdempotencyConflict: {409, "CREDIT_WALLET_KEY_CONFLICT"},
+		domain.ErrCreditFenced:        {409, "CREDIT_CONSUMPTION_FENCED"},
 		domain.ErrNotFound:            {404, "CREDIT_WALLET_CONSUMPTION_NOT_FOUND"},
 		domain.ErrCreditUnavailable:   {500, "CREDIT_WALLET_INTERNAL_ERROR"},
 	} {

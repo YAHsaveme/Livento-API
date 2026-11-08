@@ -105,3 +105,8 @@ Minimal IAM policy of the customer-service role (no secrets in the policy; use t
 - History (`media_order_events`) is append-only (UPDATE, DELETE and TRUNCATE are refused) and keeps the operator uuid of every team
   action. The platform-admin access log records each team request before it is forwarded.
 - RLS: customer routes set `app.current_tenant`; the team routes and the sweeper set `app.media_orders_scope = 'team'`.
+- Wallet fences (`credit_wallet_fences`, usage-service): a refund sent with `fence_if_missing` (only the media-order compensation
+  sends it) for a consumption that does not exist yet closes that key for good. Fences are kept INDEFINITELY, because deleting them
+  by age would let a very late worker consume a key whose attempt was already closed. One row per tenant and key, a few hundred
+  bytes each, written only when an attempt is closed before it consumed, so growth is slow; watch
+  `SELECT count(*) FROM credit_wallet_fences` and its table size. The 000109 rollback refuses while any fence exists.

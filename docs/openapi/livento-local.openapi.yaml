@@ -3273,6 +3273,10 @@ paths:
                 reason: {type: string}
                 consume_key: {type: string, maxLength: 200}
                 refund_key: {type: string, maxLength: 200}
+                fence_if_missing:
+                  type: boolean
+                  default: false
+                  description: "Only the media-order compensation sets this. When the consumption does not exist, the refund still answers 404 but ALSO records a durable fence for consume_key (one per key, however many refund keys), so a later consume of that key answers 409 CREDIT_CONSUMPTION_FENCED. Without it (the default; admin refunds and every other caller) an unknown key is a plain 404 with no side effect. Fences are kept indefinitely: deleting them by age would reopen the late-consumption hole."
       responses:
         "200":
           description: New spendable balance and whether the key was a replay
@@ -3280,6 +3284,8 @@ paths:
           description: Invalid request
         "401":
           description: Invalid internal secret
+        "404":
+          description: "CREDIT_WALLET_CONSUMPTION_NOT_FOUND: no such consumption. Side effect only when fence_if_missing is true: the key is fenced."
         "409":
           description: Key reused with different content, or insufficient credit, or refund above what the consumption can return
         "503":

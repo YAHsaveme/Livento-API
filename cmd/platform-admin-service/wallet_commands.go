@@ -319,7 +319,7 @@ func dispatchCommand(ctx context.Context, granter creditGranter, cmd creditComma
 
 // definiteRefusals are usage-service 409 answers that are given BEFORE anything is written (unlike a key conflict, which
 // proves an entry exists): the operation certainly did not happen.
-var definiteRefusals = map[string]bool{"CREDIT_WALLET_INSUFFICIENT": true, "CREDIT_WALLET_NOT_REFUNDABLE": true, "LIVE_CREDIT_INSUFFICIENT": true}
+var definiteRefusals = map[string]bool{"CREDIT_CONSUMPTION_FENCED": true, "CREDIT_WALLET_INSUFFICIENT": true, "CREDIT_WALLET_NOT_REFUNDABLE": true, "LIVE_CREDIT_INSUFFICIENT": true}
 
 func classifyOutcome(httpStatus int, code string, replayed bool, err error, reconcile bool) (status, event string) {
 	if err == nil && httpStatus == http.StatusConflict && definiteRefusals[code] {

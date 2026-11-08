@@ -238,6 +238,35 @@ func TestWalletDownMigrationKeepsOrderCreditAndRefusesWithWalletRows(t *testing.
 	if err := run(`ROLLBACK TO SAVEPOINT s1`); err != nil {
 		t.Fatal(err)
 	}
+	// 1b. fences block the 000109 rollback, and a role that cannot see every fence (no superuser, no BYPASSRLS) is refused
+	fenceDown := read("migrations/000109_credit_wallet_fences.down.sql")
+	if err := run(`SAVEPOINT s2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(`INSERT INTO credit_wallet_fences (tenant_id, consume_key) VALUES ('` + e.tenant + `', 'blocker')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(fenceDown); err == nil || !strings.Contains(err.Error(), "fences exist") {
+		t.Fatalf("fences must block the rollback: %v", err)
+	}
+	if err := run(`ROLLBACK TO SAVEPOINT s2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(`SAVEPOINT s3`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'fence_probe') THEN CREATE ROLE fence_probe NOSUPERUSER NOBYPASSRLS; END IF; END $r$`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(`SET LOCAL ROLE fence_probe`); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(fenceDown); err == nil || !strings.Contains(err.Error(), "superuser or BYPASSRLS") {
+		t.Fatalf("an unprivileged role must be refused: %v", err)
+	}
+	if err := run(`ROLLBACK TO SAVEPOINT s3`); err != nil {
+		t.Fatal(err)
+	}
 	// 2. with an empty wallet it drops the tables only
 	if err := run(`TRUNCATE credit_wallet_allocations, credit_wallet_lots, credit_wallet_ledger, credit_wallet_fences`); err != nil {
 		t.Fatal(err)

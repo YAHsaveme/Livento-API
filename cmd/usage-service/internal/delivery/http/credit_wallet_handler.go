@@ -48,6 +48,8 @@ type walletRefundDTO struct {
 	ActorID    string `json:"actor_id"`
 	Reason     string `json:"reason"`
 	RefundKey  string `json:"refund_key"`
+	// FenceIfMissing: see usecase.CreditWalletRefund. Default false.
+	FenceIfMissing bool `json:"fence_if_missing"`
 }
 
 func (h *CreditWalletHandler) Grant(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +78,7 @@ func (h *CreditWalletHandler) Refund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	replayed, err := h.store.Refund(r.Context(), usecase.CreditWalletRefund{TenantID: in.TenantID, ConsumeKey: in.ConsumeKey, Amount: in.Amount,
-		Key: in.RefundKey, Actor: in.ActorID, Reason: in.Reason})
+		Key: in.RefundKey, Actor: in.ActorID, Reason: in.Reason, FenceIfMissing: in.FenceIfMissing})
 	h.finish(w, r, in.TenantID, replayed, err)
 }
 

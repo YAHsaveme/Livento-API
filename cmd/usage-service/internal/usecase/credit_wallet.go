@@ -51,6 +51,9 @@ type CreditWalletRefund struct {
 	Key        string
 	Actor      string
 	Reason     string
+	// FenceIfMissing makes a refund of an unknown consumption key leave a fence (a later consume of the key is rejected).
+	// Only the media-order compensation sets it; every other caller keeps the plain "not found" with no side effect.
+	FenceIfMissing bool
 }
 
 type CreditWalletLot struct {

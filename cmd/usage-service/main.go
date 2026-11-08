@@ -190,6 +190,9 @@ func startLiveCredit(ctx context.Context, cfg usageconfig.Config, db *pgxpool.Po
 
 func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.BudgetHandler, liveCreditHandler *usagehttp.LiveCreditHandler) chi.Router {
 	r := chi.NewRouter()
+	if pool, ok := db.(*pgxpool.Pool); ok && pool != nil { // nil in unit tests
+		r.Use(pkgmiddleware.CurrentWorkspaceMembership(pool))
+	}
 	r.Use(chimiddleware.RequestID)
 	r.Use(pkgmiddleware.TrustedRealIP(strings.EqualFold(pkgconfig.GetEnv("APP_ENV", "development"), "production")))
 	r.Use(chimiddleware.Logger)

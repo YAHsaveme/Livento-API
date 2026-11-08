@@ -197,13 +197,13 @@ func TestWalletClawbackRevokesTheLotAndKeepsReceipts(t *testing.T) {
 	grantLot(t, w, e.tenant, "order:w1", 100, day(30))
 	grantLot(t, w, e.tenant, "order:other", 40, day(60))
 	// FEFO takes the 30 from the soonest-expiring lot (order:w1).
-	if _, err := w.Consume(ctx, usecase.CreditWalletConsume{TenantID: e.tenant, Amount: 30, Key: "photo-1", Actor: "t", Reason: "photo"}); err != nil {
+	if _, err := w.Consume(ctx, usecase.UnitWalletConsume{Kind: usecase.UnitPhoto, TenantID: e.tenant, Amount: 30, Key: "photo-1", Actor: "t", Reason: "photo"}); err != nil {
 		t.Fatal(err)
 	}
 	if lotRemaining(t, e, e.tenant, "order:w1") != 70 {
 		t.Fatal("fixture: 70 must remain")
 	}
-	first, err := w.Clawback(ctx, usecase.CreditWalletClawback{TenantID: e.tenant, GrantKey: "order:w1", Key: "refund:w1", Actor: "op", Reason: "order refund"})
+	first, err := w.Clawback(ctx, usecase.UnitWalletClawback{Kind: usecase.UnitPhoto, TenantID: e.tenant, GrantKey: "order:w1", Key: "refund:w1", Actor: "op", Reason: "order refund"})
 	if err != nil || first.Granted != 100 || first.Recovered != 70 || !first.LotFound || first.Replayed {
 		t.Fatalf("clawback: %+v %v", first, err)
 	}
@@ -211,56 +211,56 @@ func TestWalletClawbackRevokesTheLotAndKeepsReceipts(t *testing.T) {
 		t.Fatal("the purchase lot is emptied, the other lot is untouched")
 	}
 	// The customer's earlier consumption is refunded afterwards: success, but nothing spendable comes back from the revoked lot.
-	if replayed, err := w.Refund(ctx, usecase.CreditWalletRefund{TenantID: e.tenant, ConsumeKey: "photo-1", Amount: 30, Key: "photo-1-refund", Actor: "t", Reason: "failed render"}); err != nil || replayed {
+	if replayed, err := w.Refund(ctx, usecase.UnitWalletRefund{Kind: usecase.UnitPhoto, TenantID: e.tenant, ConsumeKey: "photo-1", Amount: 30, Key: "photo-1-refund", Actor: "t", Reason: "failed render"}); err != nil || replayed {
 		t.Fatalf("refund of the consumption: %v %v", replayed, err)
 	}
 	if lotRemaining(t, e, e.tenant, "order:w1") != 0 {
 		t.Fatal("a revoked lot must not become spendable again")
 	}
-	s, err := w.Summary(ctx, e.tenant)
+	s, err := w.Summary(ctx, e.tenant, usecase.UnitPhoto)
 	if err != nil || s.Balance != 40 {
 		t.Fatalf("spendable balance must be the other lot only: %+v %v", s, err)
 	}
 	var reason string
-	if err := e.pool.QueryRow(ctx, `SELECT reason FROM credit_wallet_ledger WHERE tenant_id=$1 AND idempotency_key='photo-1-refund'`, e.tenant).Scan(&reason); err != nil || !strings.HasPrefix(reason, "revoked-not-restored:30 ") {
+	if err := e.pool.QueryRow(ctx, `SELECT reason FROM unit_wallet_ledger WHERE tenant_id=$1 AND idempotency_key='photo-1-refund'`, e.tenant).Scan(&reason); err != nil || !strings.HasPrefix(reason, "revoked-not-restored:30 ") {
 		t.Fatalf("the audit trail must say the credit was not restored: %q %v", reason, err)
 	}
 	// Repeating the completed order refund and the consumption refund are no-ops.
-	if again, err := w.Clawback(ctx, usecase.CreditWalletClawback{TenantID: e.tenant, GrantKey: "order:w1", Key: "refund:w1", Actor: "op", Reason: "order refund"}); err != nil || again.Recovered != 70 || !again.Replayed {
+	if again, err := w.Clawback(ctx, usecase.UnitWalletClawback{Kind: usecase.UnitPhoto, TenantID: e.tenant, GrantKey: "order:w1", Key: "refund:w1", Actor: "op", Reason: "order refund"}); err != nil || again.Recovered != 70 || !again.Replayed {
 		t.Fatalf("replay: %+v %v", again, err)
 	}
-	if replayed, err := w.Refund(ctx, usecase.CreditWalletRefund{TenantID: e.tenant, ConsumeKey: "photo-1", Amount: 30, Key: "photo-1-refund", Actor: "t", Reason: "failed render"}); err != nil || !replayed {
+	if replayed, err := w.Refund(ctx, usecase.UnitWalletRefund{Kind: usecase.UnitPhoto, TenantID: e.tenant, ConsumeKey: "photo-1", Amount: 30, Key: "photo-1-refund", Actor: "t", Reason: "failed render"}); err != nil || !replayed {
 		t.Fatalf("consumption refund replay: %v %v", replayed, err)
 	}
 	// A fully consumed lot recovers 0; the zero result is a durable receipt and replays unchanged after a later consumption reversal.
 	grantLot(t, w, e.tenant, "order:w2", 50, day(10))
-	if _, err := w.Consume(ctx, usecase.CreditWalletConsume{TenantID: e.tenant, Amount: 50, Key: "video-1", Actor: "t", Reason: "video"}); err != nil {
+	if _, err := w.Consume(ctx, usecase.UnitWalletConsume{Kind: usecase.UnitPhoto, TenantID: e.tenant, Amount: 50, Key: "video-1", Actor: "t", Reason: "video"}); err != nil {
 		t.Fatal(err)
 	}
-	zero, err := w.Clawback(ctx, usecase.CreditWalletClawback{TenantID: e.tenant, GrantKey: "order:w2", Key: "refund:w2", Actor: "op", Reason: "order refund"})
+	zero, err := w.Clawback(ctx, usecase.UnitWalletClawback{Kind: usecase.UnitPhoto, TenantID: e.tenant, GrantKey: "order:w2", Key: "refund:w2", Actor: "op", Reason: "order refund"})
 	if err != nil || zero.Recovered != 0 || zero.Granted != 50 || !zero.LotFound || zero.Replayed {
 		t.Fatalf("fully consumed lot: %+v %v", zero, err)
 	}
-	if _, err := w.Refund(ctx, usecase.CreditWalletRefund{TenantID: e.tenant, ConsumeKey: "video-1", Amount: 50, Key: "video-1-refund", Actor: "t", Reason: "failed"}); err != nil {
+	if _, err := w.Refund(ctx, usecase.UnitWalletRefund{Kind: usecase.UnitPhoto, TenantID: e.tenant, ConsumeKey: "video-1", Amount: 50, Key: "video-1-refund", Actor: "t", Reason: "failed"}); err != nil {
 		t.Fatal(err)
 	}
 	if lotRemaining(t, e, e.tenant, "order:w2") != 0 {
 		t.Fatal("the reversal must not resurrect the revoked lot")
 	}
-	if rep, err := w.Clawback(ctx, usecase.CreditWalletClawback{TenantID: e.tenant, GrantKey: "order:w2", Key: "refund:w2", Actor: "op", Reason: "order refund"}); err != nil || rep.Recovered != 0 || !rep.Replayed || lotRemaining(t, e, e.tenant, "order:w2") != 0 {
+	if rep, err := w.Clawback(ctx, usecase.UnitWalletClawback{Kind: usecase.UnitPhoto, TenantID: e.tenant, GrantKey: "order:w2", Key: "refund:w2", Actor: "op", Reason: "order refund"}); err != nil || rep.Recovered != 0 || !rep.Replayed || lotRemaining(t, e, e.tenant, "order:w2") != 0 {
 		t.Fatalf("zero-result replay: %+v %v", rep, err)
 	}
-	none, err := w.Clawback(ctx, usecase.CreditWalletClawback{TenantID: e.tenant, GrantKey: "order:ghost", Key: "refund:ghost", Actor: "op", Reason: "r"})
+	none, err := w.Clawback(ctx, usecase.UnitWalletClawback{Kind: usecase.UnitPhoto, TenantID: e.tenant, GrantKey: "order:ghost", Key: "refund:ghost", Actor: "op", Reason: "r"})
 	if err != nil || none.LotFound || none.Recovered != 0 {
 		t.Fatalf("unknown lot: %+v %v", none, err)
 	}
-	if rep, err := w.Clawback(ctx, usecase.CreditWalletClawback{TenantID: e.tenant, GrantKey: "order:ghost", Key: "refund:ghost", Actor: "op", Reason: "r"}); err != nil || !rep.Replayed {
+	if rep, err := w.Clawback(ctx, usecase.UnitWalletClawback{Kind: usecase.UnitPhoto, TenantID: e.tenant, GrantKey: "order:ghost", Key: "refund:ghost", Actor: "op", Reason: "r"}); err != nil || !rep.Replayed {
 		t.Fatalf("missing-lot replay: %+v %v", rep, err)
 	}
-	if _, err := w.Clawback(ctx, usecase.CreditWalletClawback{TenantID: e.tenant, GrantKey: "order:other", Key: "refund:w2", Actor: "op", Reason: "r"}); !errors.Is(err, usecase.ErrCreditWalletConflict) {
+	if _, err := w.Clawback(ctx, usecase.UnitWalletClawback{Kind: usecase.UnitPhoto, TenantID: e.tenant, GrantKey: "order:other", Key: "refund:w2", Actor: "op", Reason: "r"}); !errors.Is(err, usecase.ErrUnitWalletConflict) {
 		t.Fatalf("key reused for another grant: %v", err)
 	}
-	if _, err := w.Clawback(ctx, usecase.CreditWalletClawback{TenantID: "bad", GrantKey: "x", Key: "k", Actor: "a", Reason: "r"}); !errors.Is(err, usecase.ErrCreditWalletInvalid) {
+	if _, err := w.Clawback(ctx, usecase.UnitWalletClawback{Kind: usecase.UnitPhoto, TenantID: "bad", GrantKey: "x", Key: "k", Actor: "a", Reason: "r"}); !errors.Is(err, usecase.ErrUnitWalletInvalid) {
 		t.Fatalf("invalid tenant: %v", err)
 	}
 }

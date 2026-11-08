@@ -82,8 +82,8 @@ func main() {
 	liveCreditHandler := startLiveCredit(rootCtx, cfg, dbPool, logger)
 
 	router := buildRouter(cfg, dbPool, budgetHandler, liveCreditHandler)
-	// The credit wallet (photo/video credit) is independent of LIVE_CREDIT_ENABLED: plan purchases grant into it.
-	mountCreditWallet(router, usagehttp.NewCreditWalletHandler(repository.NewPostgresCreditWallet(dbPool), cfg.LiveCreditInternalSecret))
+	// The unit wallet (photo and video units) is independent of LIVE_CREDIT_ENABLED: plan purchases grant into it.
+	mountUnitWallet(router, usagehttp.NewUnitWalletHandler(repository.NewPostgresUnitWallet(dbPool), cfg.LiveCreditInternalSecret))
 	addr := fmt.Sprintf(":%s", cfg.Port)
 	if err := httpserver.Run(rootCtx, addr, router, logger, cfg.ReadHeaderTimeout, cfg.ReadTimeout, cfg.WriteTimeout, cfg.IdleTimeout, cfg.ShutdownTimeout); err != nil {
 		logger.Error("usage-service server error", "error", err)
@@ -268,14 +268,14 @@ func buildRouter(cfg usageconfig.Config, db dbPinger, budgetHandler *usagehttp.B
 	return r
 }
 
-// mountCreditWallet adds the internal credit wallet routes (internal secret, like the live-credit routes).
-func mountCreditWallet(r chi.Router, h *usagehttp.CreditWalletHandler) {
-	r.Post("/internal/v1/credit-wallet/grants", h.Grant)
-	r.Post("/internal/v1/credit-wallet/consumptions", h.Consume)
-	r.Post("/internal/v1/credit-wallet/refunds", h.Refund)
-	r.Post("/internal/v1/credit-wallet/clawbacks", h.Clawback)
-	r.Get("/internal/v1/credit-wallet/tenants/{tenantID}/summary", h.Summary)
-	r.Get("/internal/v1/credit-wallet/tenants/{tenantID}/admin-view", h.AdminView)
+// mountUnitWallet adds the internal unit wallet routes (internal secret, like the live-credit routes).
+func mountUnitWallet(r chi.Router, h *usagehttp.UnitWalletHandler) {
+	r.Post("/internal/v1/unit-wallet/grants", h.Grant)
+	r.Post("/internal/v1/unit-wallet/consumptions", h.Consume)
+	r.Post("/internal/v1/unit-wallet/refunds", h.Refund)
+	r.Post("/internal/v1/unit-wallet/clawbacks", h.Clawback)
+	r.Get("/internal/v1/unit-wallet/tenants/{tenantID}/summary", h.Summary)
+	r.Get("/internal/v1/unit-wallet/tenants/{tenantID}/admin-view", h.AdminView)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

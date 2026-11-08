@@ -14,6 +14,8 @@ BEGIN
         EXECUTE 'LOCK TABLE public.unit_wallet_lots, public.unit_wallet_ledger, public.unit_wallet_fences IN ACCESS EXCLUSIVE MODE';
         EXECUTE 'SELECT EXISTS (SELECT 1 FROM unit_wallet_lots) OR EXISTS (SELECT 1 FROM unit_wallet_ledger) OR EXISTS (SELECT 1 FROM unit_wallet_fences)' INTO bad;
         IF bad THEN RAISE EXCEPTION 'the unit wallet has balances, ledger rows or fences; refusing to drop them. Export and clear them deliberately first'; END IF;
+        EXECUTE $q$SELECT EXISTS (SELECT 1 FROM clawback_receipts WHERE wallet IN ('photo', 'video'))$q$ INTO bad;
+        IF bad THEN RAISE EXCEPTION 'unit clawback receipts exist; refusing to drop that evidence'; END IF;
     END IF;
     IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'payment_orders' AND column_name = 'photo_units_granted') THEN
         EXECUTE 'SELECT EXISTS (SELECT 1 FROM payment_orders WHERE photo_units_granted > 0 OR video_units_granted > 0)' INTO bad;
@@ -71,6 +73,10 @@ BEGIN
         ALTER TABLE payment_order_refunds
             ADD COLUMN credit_granted BIGINT NOT NULL DEFAULT 0 CHECK (credit_granted >= 0),
             ADD COLUMN credit_recovered BIGINT CHECK (credit_recovered >= 0 AND credit_recovered <= credit_granted);
+        -- completed refunds had no units (the guard above refuses otherwise): their credit recovery is zero, pending ones stay NULL
+        ALTER TABLE payment_order_refunds DISABLE TRIGGER payment_order_refunds_guard;
+        UPDATE payment_order_refunds SET credit_recovered = 0 WHERE state = 'refunded';
+        ALTER TABLE payment_order_refunds ENABLE TRIGGER payment_order_refunds_guard;
         ALTER TABLE payment_order_refunds ADD CONSTRAINT payment_order_refunds_final_check CHECK (
             (state = 'pending' AND completed_at IS NULL AND minutes_recovered_ms IS NULL AND credit_recovered IS NULL)
             OR (state = 'refunded' AND completed_at IS NOT NULL AND minutes_recovered_ms IS NOT NULL AND credit_recovered IS NOT NULL));

@@ -208,8 +208,8 @@ func (w *PostgresUnitWallet) Refund(ctx context.Context, in usecase.UnitWalletRe
 		// Return to the original lots, oldest expiry first; a refund into an expired lot stays unspendable.
 		rows, err := tx.Query(ctx, `SELECT a.lot_id::text, a.amount - a.refunded, l.revoked_at IS NOT NULL FROM unit_wallet_allocations a
 			JOIN unit_wallet_lots l ON l.id = a.lot_id
-			WHERE a.tenant_id = $1 AND a.consume_key = $2 AND a.refunded < a.amount
-			ORDER BY l.expires_at ASC NULLS LAST, l.available_at, l.id FOR UPDATE OF a, l`, in.TenantID, in.ConsumeKey)
+			WHERE a.tenant_id = $1 AND a.consume_key = $2 AND l.unit_kind = $3 AND a.refunded < a.amount
+			ORDER BY l.expires_at ASC NULLS LAST, l.available_at, l.id FOR UPDATE OF a, l`, in.TenantID, in.ConsumeKey, string(in.Kind))
 		if err != nil {
 			return err
 		}

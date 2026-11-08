@@ -68,47 +68,43 @@ func (r *Runner) Run(ctx context.Context) {
 }
 
 func (r *Runner) tick(ctx context.Context) {
-	tickCtx, cancel := context.WithTimeout(ctx, minDuration(r.cfg.PollInterval, 30*time.Second))
-	defer cancel()
-
-	prepared, err := r.usecase.PrepareDueSessions(tickCtx, r.cfg.PreparationLead, r.cfg.BatchSize)
-	if err != nil {
-		r.logger.Error("stream scheduler prepare sweep failed", "error", err)
-	} else if len(prepared) > 0 {
-		r.logger.Info("stream scheduler prepared sessions", "count", len(prepared))
+	// Each sweep gets its own budget from the process context: a slow sweep (hung LiveKit) must not
+	// starve the following ones. Still sequential.
+	budget := minDuration(r.cfg.PollInterval, 30*time.Second)
+	sweep := func(name string, fn func(context.Context) (int, error), warn bool) {
+		sctx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		start := time.Now()
+		n, err := fn(sctx)
+		if err != nil {
+			r.logger.Error("stream scheduler sweep failed", "sweep", name, "elapsed", time.Since(start).String(), "error", err)
+		} else if n > 0 && warn {
+			r.logger.Warn("stream scheduler failed stale sessions", "sweep", name, "count", n)
+		} else if n > 0 {
+			r.logger.Info("stream scheduler sweep handled sessions", "sweep", name, "count", n)
+		}
 	}
+	count := func(s []*domain.StreamSession, err error) (int, error) { return len(s), err }
 
-	stopping, err := r.usecase.RequestOverdueStops(tickCtx, r.cfg.BatchSize)
-	if err != nil {
-		r.logger.Error("stream scheduler stop sweep failed", "error", err)
-	} else if len(stopping) > 0 {
-		r.logger.Info("stream scheduler requested session stops", "count", len(stopping))
-	}
-
-	stalePreparing, err := r.usecase.FailStalePreparingSessions(tickCtx, r.cfg.PreparationTimeout, r.cfg.BatchSize)
-	if err != nil {
-		r.logger.Error("stream scheduler preparing timeout sweep failed", "error", err)
-	} else if len(stalePreparing) > 0 {
-		r.logger.Warn("stream scheduler failed stale preparing sessions", "count", len(stalePreparing))
-	}
-
-	staleReady, err := r.usecase.FailStaleReadySessions(tickCtx, r.cfg.ReadyTimeout, r.cfg.BatchSize)
-	if err != nil {
-		r.logger.Error("stream scheduler ready timeout sweep failed", "error", err)
-	} else if len(staleReady) > 0 {
-		r.logger.Warn("stream scheduler failed stale ready sessions", "count", len(staleReady))
-	}
-
-	staleEnding, err := r.usecase.FailStaleEndingSessions(tickCtx, r.cfg.EndingTimeout, r.cfg.BatchSize)
-	if err != nil {
-		r.logger.Error("stream scheduler ending timeout sweep failed", "error", err)
-	} else if len(staleEnding) > 0 {
-		r.logger.Warn("stream scheduler failed stale ending sessions", "count", len(staleEnding))
-	}
+	sweep("prepare", func(c context.Context) (int, error) {
+		return count(r.usecase.PrepareDueSessions(c, r.cfg.PreparationLead, r.cfg.BatchSize))
+	}, false)
+	sweep("stop", func(c context.Context) (int, error) {
+		return count(r.usecase.RequestOverdueStops(c, r.cfg.BatchSize))
+	}, false)
+	sweep("preparing_timeout", func(c context.Context) (int, error) {
+		return count(r.usecase.FailStalePreparingSessions(c, r.cfg.PreparationTimeout, r.cfg.BatchSize))
+	}, true)
+	sweep("ready_timeout", func(c context.Context) (int, error) {
+		return count(r.usecase.FailStaleReadySessions(c, r.cfg.ReadyTimeout, r.cfg.BatchSize))
+	}, true)
+	sweep("ending_timeout", func(c context.Context) (int, error) {
+		return count(r.usecase.FailStaleEndingSessions(c, r.cfg.EndingTimeout, r.cfg.BatchSize))
+	}, true)
 
 	// Guarantees "no egress outlives a terminal session" even if an inline stop failed, a client
 	// disconnected or the process crashed between the commit and the stop.
-	// Its own budget, derived from the process context and not from the sweepers' tickCtx: a hung
+	// Its own budget, derived from the process context like every sweep: a hung
 	// LiveKit that ate the sweepers' budget must not starve the reconciler (or the other way round).
 	reconcileCtx, reconcileCancel := context.WithTimeout(ctx, minDuration(r.cfg.PollInterval, 30*time.Second))
 	defer reconcileCancel()

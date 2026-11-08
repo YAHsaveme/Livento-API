@@ -3249,7 +3249,7 @@ paths:
         "401":
           description: Invalid internal secret
         "409":
-          description: Key reused with different content, or insufficient credit, or refund above what the consumption can return
+          description: 'CREDIT_WALLET_KEY_CONFLICT (key reused with different content), CREDIT_WALLET_INSUFFICIENT, or CREDIT_CONSUMPTION_FENCED: a refund of this key arrived before any consumption, so the key is closed for good and nothing is charged (the caller opens a new key)'
         "503":
           description: Internal authentication is not configured
   /internal/v1/credit-wallet/refunds:

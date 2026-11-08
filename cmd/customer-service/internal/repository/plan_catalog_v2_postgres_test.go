@@ -239,7 +239,11 @@ func TestWalletDownMigrationKeepsOrderCreditAndRefusesWithWalletRows(t *testing.
 		t.Fatal(err)
 	}
 	// 2. with an empty wallet it drops the tables only
-	if err := run(`TRUNCATE credit_wallet_allocations, credit_wallet_lots, credit_wallet_ledger`); err != nil {
+	if err := run(`TRUNCATE credit_wallet_allocations, credit_wallet_lots, credit_wallet_ledger, credit_wallet_fences`); err != nil {
+		t.Fatal(err)
+	}
+	// Rollbacks run newest first: 000109 (fences, dropped when empty) before 000100.
+	if err := run(read("migrations/000109_credit_wallet_fences.down.sql")); err != nil {
 		t.Fatal(err)
 	}
 	if err := run(down); err != nil {

@@ -17,6 +17,7 @@ var (
 	ErrCreditWalletInsufficient  = errors.New("credit wallet: insufficient credit")
 	ErrCreditWalletConflict      = errors.New("credit wallet: idempotency key reused with different content")
 	ErrCreditWalletNotFound      = errors.New("credit wallet: consumption not found")
+	ErrCreditWalletFenced        = errors.New("credit wallet: consumption key is fenced by an earlier refund of a missing consumption")
 	ErrCreditWalletNotRefundable = errors.New("credit wallet: refund exceeds what the consumption can still return")
 )
 

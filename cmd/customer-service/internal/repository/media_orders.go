@@ -266,10 +266,10 @@ func (r *PostgresRepository) MediaIntentOpen(ctx context.Context, tenant, orderI
 	return open, err
 }
 
-// AttemptFate reports, under the order lock, what became of an attempt: its state and whether the order exists. A worker
+// AttemptFate reports, under the order lock, what became of an attempt: its state and the consumption key of the order, if one exists. A worker
 // whose own attempt was closed under it asks this before returning any charge: if the attempt completed or the order exists,
 // the charge belongs to a live order and must stay.
-func (r *PostgresRepository) AttemptFate(ctx context.Context, tenant, orderID string, attempt int) (state string, orderExists bool, err error) {
+func (r *PostgresRepository) AttemptFate(ctx context.Context, tenant, orderID string, attempt int) (state string, orderConsumeKey string, err error) {
 	err = r.mediaTx(ctx, tenant, func(tx pgx.Tx) error {
 		if err := lockMediaOrder(ctx, tx, orderID); err != nil {
 			return err
@@ -277,9 +277,13 @@ func (r *PostgresRepository) AttemptFate(ctx context.Context, tenant, orderID st
 		if err := tx.QueryRow(ctx, `SELECT state FROM media_order_intents WHERE order_id=$1 AND attempt=$2`, orderID, attempt).Scan(&state); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM media_orders WHERE id=$1)`, orderID).Scan(&orderExists)
+		// orderConsumeKey is empty when no order exists; otherwise it names the consumption that paid for it.
+		if err := tx.QueryRow(ctx, `SELECT consume_key FROM media_orders WHERE id=$1`, orderID).Scan(&orderConsumeKey); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
 	})
-	return state, orderExists, err
+	return state, orderConsumeKey, err
 }
 
 // Outcomes of SettleMediaIntent.

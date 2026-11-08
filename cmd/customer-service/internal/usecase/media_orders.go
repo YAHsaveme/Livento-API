@@ -29,7 +29,7 @@ type MediaOrderStore interface {
 	BeginMediaIntent(ctx context.Context, o *domain.MediaOrder, actor string) (int, error)
 	SetMediaIntentState(ctx context.Context, tenant, orderID string, attempt int, state string) (bool, error)
 	MediaIntentOpen(ctx context.Context, tenant, orderID string, attempt int) (bool, error)
-	AttemptFate(ctx context.Context, tenant, orderID string, attempt int) (string, bool, error)
+	AttemptFate(ctx context.Context, tenant, orderID string, attempt int) (string, string, error)
 	SettleMediaIntent(ctx context.Context, i domain.MediaIntent, refund func(context.Context) error) (string, error)
 	ReferencedMediaKeys(ctx context.Context, keys []string) (map[string]bool, error)
 	StaleMediaIntents(ctx context.Context, olderThan time.Duration, limit int) ([]domain.MediaIntent, error)
@@ -415,6 +415,9 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 			continue // fence before touching the wallet
 		}
 		if err = m.wallet.ConsumeWallet(ctx, tenant, int64(o.CreditAmount), o.ConsumeKey, actor, reason); err != nil {
+			if errors.Is(err, domain.ErrCreditFenced) {
+				continue // a refund closed this key before we consumed: nothing was charged, open the next attempt
+			}
 			if errors.Is(err, domain.ErrCreditInsufficient) || errors.Is(err, domain.ErrIdempotencyConflict) {
 				// A definitive refusal: nothing was charged, so the attempt is closed. (An unreachable wallet is ambiguous and
 				// leaves the intent open for the sweeper, which refunds idempotently if the charge did land.)
@@ -473,19 +476,41 @@ type replayResult struct {
 }
 
 // afterClosedAttempt decides what a worker does when its attempt was closed under it, looking at the attempt and the order
-// under the shared lock: completed attempt or an existing order -> replay it (done=true, nothing refunded); otherwise the
-// worker returns its own late charge (idempotent by key) and the caller opens the next attempt (done=false).
+// under the shared lock:
+//   - the order exists and was paid by MY consumption key -> the same charge: replay, nothing refunded;
+//   - the order exists but was paid by another attempt's key -> my consumption (if it landed) is an EXTRA charge: it is
+//     returned (the attempt goes through 'refunding' first, so a failed refund is retried by the sweeper), then the order
+//     is replayed without charging again;
+//   - no order -> the worker returns its own late charge (idempotent) and the caller opens the next attempt.
 func (m *MediaOrders) afterClosedAttempt(ctx context.Context, o *domain.MediaOrder, attempt int, key, hash string) (replayResult, bool, error) {
-	state, exists, err := m.store.AttemptFate(ctx, o.TenantID, o.ID, attempt)
+	state, orderKey, err := m.store.AttemptFate(ctx, o.TenantID, o.ID, attempt)
 	if err != nil {
 		return replayResult{}, true, err // unknown: refund nothing, the sweeper settles
 	}
-	if state == domain.IntentCompleted || exists {
-		existing, replayed, rerr := m.replayByKey(ctx, o.TenantID, key, hash)
-		return replayResult{existing, replayed}, true, rerr
+	if orderKey == "" && state != domain.IntentCompleted {
+		m.refundOwn(o)
+		return replayResult{}, false, nil
 	}
-	m.refundOwn(o)
-	return replayResult{}, false, nil
+	if orderKey != o.ConsumeKey {
+		m.returnExtraCharge(ctx, o, attempt, state)
+	}
+	existing, replayed, rerr := m.replayByKey(ctx, o.TenantID, key, hash)
+	return replayResult{existing, replayed}, true, rerr
+}
+
+// returnExtraCharge returns the consumption of an attempt that did not pay for the order. An open attempt is settled (that
+// persists 'refunding' before the refund); one that is already refunding is left to the sweeper; a refunded one is repeated
+// idempotently.
+func (m *MediaOrders) returnExtraCharge(ctx context.Context, o *domain.MediaOrder, attempt int, state string) {
+	switch state {
+	case domain.IntentPending, domain.IntentConsumed:
+		i := domain.MediaIntent{OrderID: o.ID, Attempt: attempt, TenantID: o.TenantID, ConsumeKey: o.ConsumeKey, Amount: o.CreditAmount}
+		if _, err := m.settle(ctx, i, "extra media order charge"); err != nil {
+			m.log.Error("extra media order charge could not be returned; the sweeper retries", "order_id", o.ID, "attempt", attempt, "error", err)
+		}
+	case domain.IntentRefunded:
+		m.refundOwn(o)
+	}
 }
 
 // settle compensates one attempt through the repository's locked settlement (see SettleMediaIntent).

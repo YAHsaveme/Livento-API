@@ -128,6 +128,8 @@ func (h *CreditWalletHandler) writeError(w http.ResponseWriter, r *http.Request,
 		response.Error(w, r, http.StatusConflict, "CREDIT_WALLET_KEY_CONFLICT", "The key was already used with different content.")
 	case errors.Is(err, usecase.ErrCreditWalletNotRefundable):
 		response.Error(w, r, http.StatusConflict, "CREDIT_WALLET_NOT_REFUNDABLE", "The refund exceeds what the consumption can still return.")
+	case errors.Is(err, usecase.ErrCreditWalletFenced):
+		response.Error(w, r, http.StatusConflict, "CREDIT_CONSUMPTION_FENCED", "The consumption key was closed by a refund; nothing was charged.")
 	case errors.Is(err, usecase.ErrCreditWalletNotFound):
 		response.Error(w, r, http.StatusNotFound, "CREDIT_WALLET_CONSUMPTION_NOT_FOUND", "No such consumption.")
 	default:

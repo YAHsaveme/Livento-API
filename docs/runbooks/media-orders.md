@@ -32,8 +32,8 @@ to 10 MB, at most 10 photos per photo order and 5 per video order, quantity 1..5
 ## Rollout order
 
 1. Create the bucket and apply the CORS, lifecycle and IAM policies below.
-2. Deploy migrations 000106, 000107 and 000108 (additive; old binaries ignore them).
-3. Deploy customer-service, then platform-admin-service, with the feature still off.
+2. Deploy migrations 000106 to 000109 (additive; old binaries ignore them). 000109 adds the credit wallet fence table (usage-service).
+3. Deploy usage-service (wallet fence: a refund of a missing consumption closes that key, a later consume answers 409 `CREDIT_CONSUMPTION_FENCED`), then customer-service and platform-admin-service, with the feature still off.
 4. Set the team grant on both services, set the bucket variables on customer-service, then `MEDIA_ORDERS_ENABLED=true`.
 5. Smoke: file a 1-photo order, claim it, upload a result, deliver, download, cancel another new order and check the credit returned.
 

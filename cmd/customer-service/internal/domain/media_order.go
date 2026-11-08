@@ -60,6 +60,7 @@ var (
 	ErrMediaDisabled       = errors.New("media orders are disabled")
 	ErrCreditInsufficient  = errors.New("not enough credit")
 	ErrCreditUnavailable   = errors.New("credit wallet unavailable")
+	ErrCreditFenced        = errors.New("consumption key was closed by a refund; nothing was charged")
 	ErrIdempotencyConflict = errors.New("idempotency key reused with different content")
 	ErrStateConflict       = errors.New("order is not in a state that allows this action")
 	ErrAlreadyClaimed      = errors.New("order already picked up")

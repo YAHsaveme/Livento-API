@@ -38,6 +38,11 @@ func walletEnv(t *testing.T) (*noticeEnv, *PostgresCreditWallet, *time.Time) {
 		t.Fatal(err)
 	}
 	e.exec(string(up)) // idempotent; mirrors the live_credit_lots ACL onto the wallet tables
+	fence, err := os.ReadFile("../../../../migrations/000109_credit_wallet_fences.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.exec(string(fence)) // idempotent; the fence table and its grants
 	u, err := url.Parse(os.Getenv("LIVENTO_M5_TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
@@ -330,5 +335,51 @@ func TestCreditWalletAdminViewTotalsCoverEveryLot(t *testing.T) {
 	v, err := w.AdminView(ctx, e.tenant, 1)
 	if err != nil || len(v.Lots) != 100 || v.Balance != 103 || v.NearestExpiresAt == nil || !v.NearestExpiresAt.Equal(*day(10)) {
 		t.Fatalf("totals over all 103 lots while the list is capped at 100: %d lots, %+v %v", len(v.Lots), v, err)
+	}
+}
+
+// A refund of a consumption that does not exist leaves a fence; the late consume with that key is then rejected, a replay of
+// a real consumption still works, and refunding a real consumption fences nothing.
+func TestCreditWalletRefundOfAMissingConsumptionFencesALateConsume(t *testing.T) {
+	e, w, _ := walletEnv(t)
+	ctx := context.Background()
+	grantLot(t, w, e.tenant, "A", 50, day(10))
+	refund := func(consumeKey, key string) error {
+		_, err := w.Refund(ctx, usecase.CreditWalletRefund{TenantID: e.tenant, ConsumeKey: consumeKey, Amount: 5, Key: key, Actor: "a", Reason: "closed"})
+		return err
+	}
+	consume := func(key string) error {
+		_, err := w.Consume(ctx, usecase.CreditWalletConsume{TenantID: e.tenant, Amount: 5, Key: key, Actor: "a", Reason: "order"})
+		return err
+	}
+	if err := refund("late", "r-late"); !errors.Is(err, usecase.ErrCreditWalletNotFound) {
+		t.Fatalf("a missing consumption is still reported as not found: %v", err)
+	}
+	if err := consume("late"); !errors.Is(err, usecase.ErrCreditWalletFenced) {
+		t.Fatalf("the late consume must be fenced: %v", err)
+	}
+	if lotRemaining(t, e, e.tenant, "A") != 50 {
+		t.Fatal("a fenced consume charges nothing")
+	}
+	// The fence is durable and idempotent.
+	if err := refund("late", "r-late2"); !errors.Is(err, usecase.ErrCreditWalletNotFound) {
+		t.Fatal(err)
+	}
+	// A real consumption: replay works, refunding it fences nothing, and its key can be replayed afterwards.
+	if err := consume("real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := refund("real", "r-real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := consume("real"); err != nil {
+		t.Fatalf("replay of an existing consumption must keep working: %v", err)
+	}
+	// Another tenant's keys are not fenced by ours.
+	other := uuid.NewString()
+	e.exec(`INSERT INTO tenants (id, name, slug, created_by) VALUES ($1, 'O', $2, $3)`, other, "o-"+other, e.owner)
+	grantLot(t, w, other, "B", 50, day(10))
+	if _, err := w.Consume(ctx, usecase.CreditWalletConsume{TenantID: other, Amount: 5, Key: "late", Actor: "a", Reason: "order"}); err != nil {
+		t.Fatalf("a fence is per tenant: %v", err)
 	}
 }

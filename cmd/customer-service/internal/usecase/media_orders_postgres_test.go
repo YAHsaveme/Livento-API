@@ -28,12 +28,13 @@ type mediaWallet struct {
 	balance     int64
 	consumed    map[string]int64
 	refunded    map[string]bool
+	fenced      map[string]bool
 	consumeHits int
 	failRefunds int
 }
 
 func newMediaWallet(balance int64) *mediaWallet {
-	return &mediaWallet{balance: balance, consumed: map[string]int64{}, refunded: map[string]bool{}}
+	return &mediaWallet{balance: balance, consumed: map[string]int64{}, refunded: map[string]bool{}, fenced: map[string]bool{}}
 }
 
 func (w *mediaWallet) ConsumeWallet(_ context.Context, _ string, amount int64, key, _, _ string) error {
@@ -45,6 +46,9 @@ func (w *mediaWallet) ConsumeWallet(_ context.Context, _ string, amount int64, k
 			return domain.ErrIdempotencyConflict
 		}
 		return nil
+	}
+	if w.fenced[key] {
+		return domain.ErrCreditFenced
 	}
 	if w.balance < amount {
 		return domain.ErrCreditInsufficient
@@ -65,6 +69,7 @@ func (w *mediaWallet) RefundWallet(_ context.Context, _, consumeKey string, amou
 		return domain.ErrCreditUnavailable
 	}
 	if _, ok := w.consumed[consumeKey]; !ok {
+		w.fenced[consumeKey] = true // like the real wallet: a refund of a missing consumption fences the key
 		return domain.ErrNotFound
 	}
 	if w.consumed[consumeKey] != amount {

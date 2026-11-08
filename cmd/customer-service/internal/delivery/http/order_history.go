@@ -20,6 +20,9 @@ type orderSummary struct {
 	PaidAt            *string `json:"paid_at"`
 	CreditGrantMS     int64   `json:"credit_grant_ms"`
 	CreditGrantStatus string  `json:"credit_grant_status"`
+	LiveMinutes       int64   `json:"live_minutes"`
+	PhotoUnits        int     `json:"photo_units"`
+	VideoUnits        int     `json:"video_units"`
 }
 
 func (h *Handler) listPaymentOrders(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +60,8 @@ func (h *Handler) listPaymentOrders(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []orderSummary{}
 	for _, o := range rows {
-		s := orderSummary{ID: o.ID, Plan: o.PlanName, AmountVND: o.AmountVND, Status: string(o.Status), CreatedAt: o.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"), CreditGrantMS: o.CreditGrantMS, CreditGrantStatus: string(o.CreditGrantStatus)}
+		s := orderSummary{ID: o.ID, Plan: o.PlanName, AmountVND: o.AmountVND, Status: string(o.Status), CreatedAt: o.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"), CreditGrantMS: o.CreditGrantMS, CreditGrantStatus: string(o.CreditGrantStatus),
+			LiveMinutes: o.CreditGrantMS / 60000, PhotoUnits: o.PhotoUnits, VideoUnits: o.VideoUnits}
 		if o.PaidAt != nil {
 			v := o.PaidAt.UTC().Format("2006-01-02T15:04:05Z07:00")
 			s.PaidAt = &v

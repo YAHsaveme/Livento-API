@@ -110,11 +110,11 @@ func TestAdminRefundRecordsOncePerOrderAndMakesPartialClawbackExplicit(t *testin
 		t.Fatalf("a second command must return the first record untouched: %+v %v", again, err)
 	}
 	// Only 250 s of 600 s could be recovered: the refund finishes, and recovered < granted says so.
-	done, err := e.repo.AdminFinishRefund(ctx, o.ID, 250_000, 0)
+	done, err := e.repo.AdminFinishRefund(ctx, o.ID, 250_000, 0, 0)
 	if err != nil || done.State != domain.OrderRefunded || done.MinutesRecoveredMS == nil || *done.MinutesRecoveredMS != 250_000 || done.CompletedAt == nil {
 		t.Fatalf("finish: %+v %v", done, err)
 	}
-	if replay, err := e.repo.AdminFinishRefund(ctx, o.ID, 600_000, 0); err != nil || replay.State != domain.OrderRefunded || *replay.MinutesRecoveredMS != 250_000 {
+	if replay, err := e.repo.AdminFinishRefund(ctx, o.ID, 600_000, 0, 0); err != nil || replay.State != domain.OrderRefunded || *replay.MinutesRecoveredMS != 250_000 {
 		t.Fatalf("a finished refund must not change: %+v %v", replay, err)
 	}
 	if got := e.eventsOf(o.ID); got[len(got)-2] != "refund_requested" || got[len(got)-1] != "refunded" {
@@ -139,7 +139,7 @@ func TestAdminRefundRecordsOncePerOrderAndMakesPartialClawbackExplicit(t *testin
 	if _, _, err := e.repo.AdminBeginRefund(ctx, domain.OrderRefundInput{OrderID: o2.ID, Operator: "op", Reason: "r", AmountVND: 100_000}); err != nil {
 		t.Fatal(err)
 	}
-	full, err := e.repo.AdminFinishRefund(ctx, o2.ID, 600_000, 0)
+	full, err := e.repo.AdminFinishRefund(ctx, o2.ID, 600_000, 0, 0)
 	if err != nil || full.State != domain.OrderRefunded {
 		t.Fatalf("full recovery: %+v %v", full, err)
 	}
@@ -157,11 +157,8 @@ func TestAdminRefundWorksForANonOwnerCustomerServiceRole(t *testing.T) {
 	e.exec(`GRANT SELECT, INSERT, UPDATE ON payment_orders TO ` + role)
 	e.exec(`GRANT SELECT, INSERT ON payment_order_events TO ` + role)
 	e.exec(`GRANT USAGE ON SEQUENCE payment_order_events_id_seq TO ` + role)
-	up, err := os.ReadFile("../../../../migrations/000105_admin_refunds_and_views.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.exec(string(up)) // idempotent: its grant block mirrors payment_orders onto the refund table
+	// the grant block of migration 000105 mirrors payment_orders onto the refund table for logins that exist when it runs
+	e.exec(`GRANT SELECT, INSERT, UPDATE ON payment_order_refunds TO ` + role)
 	u, err := url.Parse(os.Getenv("LIVENTO_M3_TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatal(err)
@@ -180,11 +177,43 @@ func TestAdminRefundWorksForANonOwnerCustomerServiceRole(t *testing.T) {
 	if err != nil || replayed || first.State != domain.OrderRefundPending {
 		t.Fatalf("begin as the non-owner role: %+v %v", first, err)
 	}
-	done, err := repo.AdminFinishRefund(ctx, o.ID, 0, 0)
+	done, err := repo.AdminFinishRefund(ctx, o.ID, 0, 0, 0)
 	if err != nil || done.State != domain.OrderRefunded {
 		t.Fatalf("finish as the non-owner role: %+v %v", done, err)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM payment_order_refunds WHERE order_id=$1`, o.ID); err == nil {
 		t.Fatal("the role must not be able to delete refunds")
+	}
+}
+
+// A refund of a plan that granted photo and video units records both lots and what could be taken back of each kind.
+func TestAdminRefundRecordsPhotoAndVideoUnitsSeparately(t *testing.T) {
+	e := newSettleEnv(t)
+	ctx := context.Background()
+	plan := e.plan("units-refund", 100_000, nil)
+	e.exec(`UPDATE service_plans SET photo_units = 20, video_units = 2, credit_validity_seconds = 2592000 WHERE id = $1`, plan)
+	o := e.walletOrder(plan, 0, 20, 2)
+	e.apply(cb(o, "paid-units", 0))
+	if err := e.repo.MarkCreditGranted(ctx, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := e.repo.AdminBeginRefund(ctx, domain.OrderRefundInput{OrderID: o.ID, Operator: "op", Reason: "r", AmountVND: 100_000})
+	if err != nil || first.PhotoGranted != 20 || first.VideoGranted != 2 || first.MinutesGrantedMS != 0 {
+		t.Fatalf("begin: %+v %v", first, err)
+	}
+	done, err := e.repo.AdminFinishRefund(ctx, o.ID, 0, 15, 2)
+	if err != nil || done.State != domain.OrderRefunded || done.PhotoRecovered == nil || *done.PhotoRecovered != 15 || done.VideoRecovered == nil || *done.VideoRecovered != 2 {
+		t.Fatalf("finish: %+v %v", done, err)
+	}
+	// recovered is clamped to what was granted, per kind
+	o2 := e.walletOrder(plan, 0, 20, 2)
+	e.apply(cb(o2, "paid-units-2", 0))
+	_ = e.repo.MarkCreditGranted(ctx, o2.ID)
+	if _, _, err := e.repo.AdminBeginRefund(ctx, domain.OrderRefundInput{OrderID: o2.ID, Operator: "op", Reason: "r", AmountVND: 100_000}); err != nil {
+		t.Fatal(err)
+	}
+	clamped, err := e.repo.AdminFinishRefund(ctx, o2.ID, 0, 99, 99)
+	if err != nil || *clamped.PhotoRecovered != 20 || *clamped.VideoRecovered != 2 {
+		t.Fatalf("clamp: %+v %v", clamped, err)
 	}
 }

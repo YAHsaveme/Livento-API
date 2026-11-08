@@ -34,7 +34,7 @@ const (
 	PaymentExpired       = "expired"
 	PaymentCancelled     = "cancelled"
 
-	// CreditGrantStatus values. none = the order carries no credit; pending/failed are retried by
+	// CreditGrantStatus values (the delivery of the minutes and units of an order). none = the order delivers nothing; pending/failed are retried by
 	// the worker (failed after too many attempts, resumable by an operator with the SAME key).
 	CreditGrantNone    = "none"
 	CreditGrantPending = "pending"
@@ -63,12 +63,14 @@ type ServicePlan struct {
 	ValueNote             string                 `json:"value_note"`
 	CTALabel              string                 `json:"cta_label"`
 	CatalogVersion        int                    `json:"catalog_version"`
-	// ProductKind is "plan" (a subscription period) or "topup" (credit minutes only, no subscription change).
+	// ProductKind is "plan" (a subscription period) or "topup" (live minutes only, no subscription change).
 	ProductKind string `json:"product_kind"`
-	// LiveCreditMinutes is the Live Credit a purchase delivers; nil = the plan carries none.
+	// LiveCreditMinutes is the legacy name of LiveMinutes (the deployed Web still reads it); nil = the plan carries none.
 	LiveCreditMinutes *int `json:"live_credit_minutes,omitempty"`
-	// CreditGranted is the shared photo/video credit wallet amount a purchase delivers (1 credit = 1000 VND).
-	CreditGranted   int  `json:"credit_granted"`
+	// The three fixed allowances a purchase delivers: live minutes, photo units and video units (1 unit = 1 lượt).
+	LiveMinutes     int  `json:"live_minutes"`
+	PhotoUnits      int  `json:"photo_units"`
+	VideoUnits      int  `json:"video_units"`
 	Featured        bool `json:"featured"`
 	CheckoutEnabled bool `json:"checkout_enabled"`
 }
@@ -168,9 +170,10 @@ type PaymentOrder struct {
 	PaidAt                *time.Time `json:"paid_at,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 
-	// Frozen at checkout: the credit an order delivers never follows later plan edits.
+	// Frozen at checkout: what an order delivers (minutes and units) never follows later plan edits.
 	CreditGrantMS      int64      `json:"credit_grant_ms"`
-	CreditGranted      int        `json:"credit_granted"`
+	PhotoUnits         int        `json:"photo_units"`
+	VideoUnits         int        `json:"video_units"`
 	PlanCatalogVersion int        `json:"plan_catalog_version,omitempty"`
 	GrantKey           string     `json:"-"`
 	GrantReason        string     `json:"-"`

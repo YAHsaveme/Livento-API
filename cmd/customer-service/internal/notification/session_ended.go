@@ -83,7 +83,7 @@ func enqueueSessionEnded(ctx context.Context, tx pgx.Tx, notifier *OutboxNotifie
 	if outcome == "failed_to_start" || outcome == "interrupted" {
 		payload["failure_label"] = publicFailure(failure)
 		if reason != nil && *reason == "entitlement_exhausted" {
-			payload["failure_label"] = "Credit hiện không đủ để bắt đầu phiên. Hãy nạp thêm credit rồi tạo lại."
+			payload["failure_label"] = "Phút live hiện không đủ để bắt đầu phiên. Hãy mua thêm phút live rồi tạo lại."
 		}
 	}
 	payload["credit_finalized"] = creditFinal

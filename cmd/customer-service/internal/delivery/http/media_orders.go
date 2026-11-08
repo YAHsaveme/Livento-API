@@ -60,7 +60,8 @@ type mediaOrderView struct {
 	Code          string           `json:"code"`
 	OrderType     string           `json:"order_type"`
 	Quantity      int              `json:"quantity"`
-	CreditAmount  int              `json:"credit_amount"`
+	UnitsCharged  int              `json:"units_charged"`
+	UnitKind      string           `json:"unit_kind"`
 	Status        string           `json:"status"`
 	Form          json.RawMessage  `json:"form"`
 	InfoRequest   *string          `json:"info_request"`
@@ -83,7 +84,7 @@ type mediaOrderView struct {
 }
 
 func (h *Handler) mediaView(o *domain.MediaOrder, team bool) mediaOrderView {
-	v := mediaOrderView{ID: o.ID, Code: domain.OrderCode(o.ID), OrderType: o.OrderType, Quantity: o.Quantity, CreditAmount: o.CreditAmount,
+	v := mediaOrderView{ID: o.ID, Code: domain.OrderCode(o.ID), OrderType: o.OrderType, Quantity: o.Quantity, UnitsCharged: o.UnitsCharged, UnitKind: domain.MediaUnitKind(o.OrderType),
 		Status: o.Status, Form: o.Form, InfoRequest: o.InfoRequest, DeliveryNote: o.DeliveryNote, DeliveredAt: o.DeliveredAt,
 		RefundState: o.RefundState, RefundReason: o.RefundReason, CreatedAt: o.CreatedAt, UpdatedAt: o.UpdatedAt}
 	if o.Status == domain.MediaStatusDelivered && o.DeliveredAt != nil {
@@ -127,10 +128,16 @@ func (h *Handler) mediaError(w http.ResponseWriter, r *http.Request, err error) 
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_ERROR", fe.Error())
 	case errors.Is(err, domain.ErrMediaDisabled):
 		response.Error(w, r, http.StatusNotFound, "MEDIA_ORDERS_DISABLED", "Tính năng đặt ảnh/video chưa được bật.")
-	case errors.Is(err, domain.ErrCreditInsufficient):
-		response.Error(w, r, http.StatusConflict, "CREDIT_INSUFFICIENT", "Số dư credit không đủ để đặt đơn này.")
-	case errors.Is(err, domain.ErrCreditUnavailable):
-		response.Error(w, r, http.StatusServiceUnavailable, "CREDIT_UNAVAILABLE", "Chưa thể xử lý credit lúc này. Vui lòng thử lại.")
+	case errors.Is(err, domain.ErrUnitsInsufficient):
+		// The answer names the kind that was short: PHOTO_UNITS_INSUFFICIENT or VIDEO_UNITS_INSUFFICIENT.
+		var short *domain.InsufficientUnitsError
+		if errors.As(err, &short) && short.Kind == domain.MediaTypeVideo {
+			response.Error(w, r, http.StatusConflict, "VIDEO_UNITS_INSUFFICIENT", "Bạn không còn đủ lượt tạo video để đặt đơn này.")
+		} else {
+			response.Error(w, r, http.StatusConflict, "PHOTO_UNITS_INSUFFICIENT", "Bạn không còn đủ lượt tạo ảnh để đặt đơn này.")
+		}
+	case errors.Is(err, domain.ErrUnitsUnavailable):
+		response.Error(w, r, http.StatusServiceUnavailable, "UNITS_UNAVAILABLE", "Chưa thể xử lý lượt tạo ảnh/video lúc này. Vui lòng thử lại.")
 	case errors.Is(err, domain.ErrIdempotencyConflict):
 		response.Error(w, r, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Khóa retry đã dùng cho đơn khác.")
 	case errors.Is(err, domain.ErrAlreadyClaimed):
@@ -250,7 +257,7 @@ func (h *Handler) mediaConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.JSON(w, r, http.StatusOK, map[string]any{
-		"enabled": h.media.Enabled(), "photo_credit": domain.PhotoCredit, "video_credit": domain.VideoCredit,
+		"enabled":            h.media.Enabled(),
 		"max_photo_quantity": domain.MaxPhotoQuantity, "max_video_quantity": domain.MaxVideoQuantity,
 		"max_photo_inputs": domain.MaxPhotoInputs, "max_video_inputs": domain.MaxVideoInputs, "max_input_bytes": domain.MaxInputBytes,
 		"input_content_types": []string{"image/jpeg", "image/png", "image/webp"},
@@ -422,7 +429,7 @@ func (h *Handler) teamList(w http.ResponseWriter, r *http.Request) {
 	if f.Assignee == "me" {
 		f.Assignee = operatorOf(r)
 	}
-	if !ok || !ok2 || (f.OrderType != "" && domain.MediaCreditPerUnit(f.OrderType) == 0) ||
+	if !ok || !ok2 || (f.OrderType != "" && domain.MediaUnitKind(f.OrderType) == "") ||
 		(f.Assignee != "" && f.Assignee != "unassigned" && !admincommand.ValidID(f.Assignee)) ||
 		(f.TenantID != "" && !admincommand.ValidID(f.TenantID)) || (q.Has("sort") && q.Get("sort") != "newest" && q.Get("sort") != "oldest") {
 		h.mediaError(w, r, domain.ErrInvalidInput)

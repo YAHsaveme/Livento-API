@@ -24,23 +24,24 @@ func (f *fakeOrderStore) AdminBeginRefund(_ context.Context, in domain.OrderRefu
 		return *f.refund, true, nil
 	}
 	f.refund = &domain.OrderRefund{OrderID: in.OrderID, TenantID: "t", GrantKey: "order:" + in.OrderID, State: domain.OrderRefundPending, AmountVND: in.AmountVND,
-		Operator: in.Operator, MinutesGrantedMS: 600_000, CreditGranted: 100}
+		Operator: in.Operator, MinutesGrantedMS: 600_000, PhotoGranted: 20, VideoGranted: 2}
 	return *f.refund, false, nil
 }
-func (f *fakeOrderStore) AdminFinishRefund(_ context.Context, _ string, minutes, credit int64) (domain.OrderRefund, error) {
+func (f *fakeOrderStore) AdminFinishRefund(_ context.Context, _ string, minutes, photo, video int64) (domain.OrderRefund, error) {
 	if f.finishFail > 0 {
 		f.finishFail--
 		return *f.refund, errors.New("commit failed")
 	}
-	f.refund.MinutesRecoveredMS, f.refund.CreditRecovered = &minutes, &credit
+	f.refund.MinutesRecoveredMS, f.refund.PhotoRecovered, f.refund.VideoRecovered = &minutes, &photo, &video
 	f.refund.State = domain.OrderRefunded
 	return *f.refund, nil
 }
 
 type fakeClawbacks struct {
-	minutes, credit          int64
+	minutes, photo, video    int64
 	failMinutes, failWallet  bool
 	liveSession              bool
+	kinds                    []string
 	minuteCalls, walletCalls int
 }
 
@@ -54,21 +55,25 @@ func (f *fakeClawbacks) ClawbackMinutes(context.Context, string, string, string,
 	}
 	return 600_000, f.minutes, nil
 }
-func (f *fakeClawbacks) ClawbackWallet(context.Context, string, string, string, string) (int64, int64, error) {
+func (f *fakeClawbacks) ClawbackWallet(_ context.Context, kind, _, _, _, _ string) (int64, int64, error) {
 	f.walletCalls++
+	f.kinds = append(f.kinds, kind)
 	if f.failWallet {
 		return 0, 0, errors.New("down")
 	}
-	return 100, f.credit, nil
+	if kind == "video" {
+		return 2, f.video, nil
+	}
+	return 20, f.photo, nil
 }
 
 var refundIn = domain.OrderRefundInput{OrderID: orderID, Operator: "op", Reason: "r", AmountVND: 1000}
 
 func TestRefundReportsPartialClawbackExplicitly(t *testing.T) {
-	store, claw := &fakeOrderStore{}, &fakeClawbacks{minutes: 250_000, credit: 100}
+	store, claw := &fakeOrderStore{}, &fakeClawbacks{minutes: 250_000, photo: 20, video: 1}
 	out, err := NewOrderAdmin(store, claw).Refund(context.Background(), refundIn)
 	if err != nil || out.State != domain.OrderRefunded || !out.Partial || out.Minutes.Unrecovered == nil || *out.Minutes.Unrecovered != 350_000 ||
-		*out.Credit.Unrecovered != 0 || out.Replayed {
+		*out.Photo.Unrecovered != 0 || *out.Video.Unrecovered != 1 || out.Replayed || len(claw.kinds) != 2 || claw.kinds[0] != "photo" || claw.kinds[1] != "video" {
 		t.Fatalf("%+v %v", out, err)
 	}
 	// Repeating a finished refund calls no wallet and returns the same facts.
@@ -77,14 +82,14 @@ func TestRefundReportsPartialClawbackExplicitly(t *testing.T) {
 	if err != nil || !again.Replayed || claw.minuteCalls+claw.walletCalls != calls || *again.Minutes.Recovered != 250_000 {
 		t.Fatalf("%+v %v", again, err)
 	}
-	full := &fakeClawbacks{minutes: 600_000, credit: 100}
+	full := &fakeClawbacks{minutes: 600_000, photo: 20, video: 2}
 	if out, err := NewOrderAdmin(&fakeOrderStore{}, full).Refund(context.Background(), refundIn); err != nil || out.Partial || out.State != domain.OrderRefunded {
 		t.Fatalf("full recovery is not partial: %+v %v", out, err)
 	}
 }
 
 func TestRefundStaysPendingWhenTheWalletIsDownAndResumes(t *testing.T) {
-	store, claw := &fakeOrderStore{}, &fakeClawbacks{minutes: 600_000, credit: 100, failMinutes: true}
+	store, claw := &fakeOrderStore{}, &fakeClawbacks{minutes: 600_000, photo: 20, video: 2, failMinutes: true}
 	admin := NewOrderAdmin(store, claw)
 	out, err := admin.Refund(context.Background(), refundIn)
 	if !IsClawbackUnavailable(err) || out.State != domain.OrderRefundPending || out.Minutes.Recovered != nil {
@@ -97,10 +102,10 @@ func TestRefundStaysPendingWhenTheWalletIsDownAndResumes(t *testing.T) {
 	}
 }
 
-// Minutes were taken back, then the credit wallet failed: the refund stays pending, and the resume replays the minute clawback
+// Minutes were taken back, then the unit wallet failed: the refund stays pending, and the resume replays the minute clawback
 // (idempotent on the owner side) before finishing.
-func TestRefundResumesAfterMinutesSucceededAndTheCreditWalletFailed(t *testing.T) {
-	store, claw := &fakeOrderStore{}, &fakeClawbacks{minutes: 600_000, credit: 100, failWallet: true}
+func TestRefundResumesAfterMinutesSucceededAndTheUnitWalletFailed(t *testing.T) {
+	store, claw := &fakeOrderStore{}, &fakeClawbacks{minutes: 600_000, photo: 20, video: 2, failWallet: true}
 	admin := NewOrderAdmin(store, claw)
 	out, err := admin.Refund(context.Background(), refundIn)
 	if !IsClawbackUnavailable(err) || out.State != domain.OrderRefundPending || claw.minuteCalls != 1 || claw.walletCalls != 1 {
@@ -108,20 +113,20 @@ func TestRefundResumesAfterMinutesSucceededAndTheCreditWalletFailed(t *testing.T
 	}
 	claw.failWallet = false
 	out, err = admin.Refund(context.Background(), refundIn)
-	if err != nil || out.State != domain.OrderRefunded || !out.Replayed || claw.minuteCalls != 2 || claw.walletCalls != 2 {
+	if err != nil || out.State != domain.OrderRefunded || !out.Replayed || claw.minuteCalls != 2 || claw.walletCalls != 3 {
 		t.Fatalf("resume: %+v %v (%d/%d)", out, err, claw.minuteCalls, claw.walletCalls)
 	}
 }
 
 // Both clawbacks succeeded but storing the outcome failed: the refund is still pending and the resume finishes it with the same numbers.
 func TestRefundResumesAfterTheFinishTransactionFailed(t *testing.T) {
-	store, claw := &fakeOrderStore{finishFail: 1}, &fakeClawbacks{minutes: 600_000, credit: 100}
+	store, claw := &fakeOrderStore{finishFail: 1}, &fakeClawbacks{minutes: 600_000, photo: 20, video: 2}
 	admin := NewOrderAdmin(store, claw)
 	if _, err := admin.Refund(context.Background(), refundIn); err == nil || store.refund.State != domain.OrderRefundPending {
 		t.Fatalf("a failed finish must surface and leave the refund pending: %v %+v", err, store.refund)
 	}
 	out, err := admin.Refund(context.Background(), refundIn)
-	if err != nil || out.State != domain.OrderRefunded || *out.Minutes.Recovered != 600_000 || *out.Credit.Recovered != 100 {
+	if err != nil || out.State != domain.OrderRefunded || *out.Minutes.Recovered != 600_000 || *out.Photo.Recovered != 20 || *out.Video.Recovered != 2 {
 		t.Fatalf("resume: %+v %v", out, err)
 	}
 }
@@ -129,7 +134,7 @@ func TestRefundResumesAfterTheFinishTransactionFailed(t *testing.T) {
 // An open session or unsettled usage refuses the minute clawback: the refund stays pending, the wallet is not touched, and the
 // same command finishes once the session ended.
 func TestRefundIsRefusedWhileTheTenantIsLive(t *testing.T) {
-	store, claw := &fakeOrderStore{}, &fakeClawbacks{minutes: 600_000, credit: 100, liveSession: true}
+	store, claw := &fakeOrderStore{}, &fakeClawbacks{minutes: 600_000, photo: 20, video: 2, liveSession: true}
 	admin := NewOrderAdmin(store, claw)
 	out, err := admin.Refund(context.Background(), refundIn)
 	if !errors.Is(err, domain.ErrTenantLiveSessionActive) || IsClawbackUnavailable(err) || out.State != domain.OrderRefundPending || claw.walletCalls != 0 {

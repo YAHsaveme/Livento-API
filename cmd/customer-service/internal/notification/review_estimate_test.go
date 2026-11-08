@@ -11,7 +11,7 @@ func TestSessionEmailLabelsUnsettledCredit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body, "Credit tạm tính") || !strings.Contains(body, "lịch sử phiên") {
+	if !strings.Contains(body, "Phút tạm tính") || !strings.Contains(body, "lịch sử phiên") {
 		t.Fatal("email presents an early meter snapshot as final")
 	}
 }

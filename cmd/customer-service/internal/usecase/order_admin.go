@@ -38,7 +38,8 @@ type OrderRefundResult struct {
 	// Partial is true when the refund finished but some granted units could not be taken back.
 	Partial  bool            `json:"partial_clawback"`
 	Minutes  OrderRefundPart `json:"minutes_ms"`
-	Credit   OrderRefundPart `json:"credit"`
+	Photo    OrderRefundPart `json:"photo_units"`
+	Video    OrderRefundPart `json:"video_units"`
 	Replayed bool            `json:"replayed"`
 }
 
@@ -73,7 +74,7 @@ func (a *OrderAdmin) Refund(ctx context.Context, in domain.OrderRefundInput) (Or
 		return OrderRefundResult{}, err
 	}
 	if refund.State == domain.OrderRefundPending {
-		var minutes, credit int64
+		var minutes, photo, video int64
 		actor := "operator:" + refund.Operator
 		key := "refund:" + refund.OrderID
 		if refund.MinutesGrantedMS > 0 {
@@ -88,16 +89,24 @@ func (a *OrderAdmin) Refund(ctx context.Context, in domain.OrderRefundInput) (Or
 				return a.result(refund, replayed), errors.Join(errClawbackUnavailable, err)
 			}
 		}
-		if refund.CreditGranted > 0 {
+		for _, lot := range []struct {
+			kind      string
+			granted   int64
+			recovered *int64
+		}{{"photo", refund.PhotoGranted, &photo}, {"video", refund.VideoGranted, &video}} {
+			if lot.granted == 0 {
+				continue
+			}
 			if a.clawbacks == nil {
 				return a.result(refund, replayed), errClawbackUnavailable
 			}
-			_, credit, err = a.clawbacks.ClawbackWallet(ctx, refund.TenantID, refund.GrantKey, key, actor)
+			// one request key per kind: the wallet keeps one receipt per (tenant, kind, key)
+			_, *lot.recovered, err = a.clawbacks.ClawbackWallet(ctx, lot.kind, refund.TenantID, refund.GrantKey, key, actor)
 			if err != nil {
 				return a.result(refund, replayed), errors.Join(errClawbackUnavailable, err)
 			}
 		}
-		if refund, err = a.store.AdminFinishRefund(ctx, refund.OrderID, minutes, credit); err != nil {
+		if refund, err = a.store.AdminFinishRefund(ctx, refund.OrderID, minutes, photo, video); err != nil {
 			return a.result(refund, replayed), err
 		}
 	}
@@ -112,9 +121,10 @@ func IsClawbackUnavailable(err error) bool { return errors.Is(err, errClawbackUn
 func (a *OrderAdmin) result(f domain.OrderRefund, replayed bool) OrderRefundResult {
 	out := OrderRefundResult{OrderRefund: f, Replayed: replayed}
 	out.Minutes = part(f.MinutesGrantedMS, f.MinutesRecoveredMS)
-	out.Credit = part(f.CreditGranted, f.CreditRecovered)
-	out.Partial = f.State == domain.OrderRefunded && f.MinutesRecoveredMS != nil && f.CreditRecovered != nil &&
-		(*f.MinutesRecoveredMS < f.MinutesGrantedMS || *f.CreditRecovered < f.CreditGranted)
+	out.Photo = part(f.PhotoGranted, f.PhotoRecovered)
+	out.Video = part(f.VideoGranted, f.VideoRecovered)
+	out.Partial = f.State == domain.OrderRefunded && f.MinutesRecoveredMS != nil && f.PhotoRecovered != nil && f.VideoRecovered != nil &&
+		(*f.MinutesRecoveredMS < f.MinutesGrantedMS || *f.PhotoRecovered < f.PhotoGranted || *f.VideoRecovered < f.VideoGranted)
 	return out
 }
 

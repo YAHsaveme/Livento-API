@@ -99,9 +99,9 @@ func renderPaymentReceived(payload map[string]any, brand emailkit.Brand) (string
 			subject += " gói " + plan
 		}
 	}
-	productLabel, closing := "Gói", "Nếu gói của bạn có kèm credit live, bạn sẽ nhận thêm một email xác nhận khi credit được cộng vào tài khoản."
+	productLabel, closing := "Gói", "Nếu gói của bạn có kèm phút live, bạn sẽ nhận thêm một email xác nhận khi phút live được cộng vào tài khoản."
 	if topup {
-		productLabel, closing = "Sản phẩm", "Số credit bạn vừa nạp sẽ được cộng vào tài khoản trong ít phút, bạn sẽ nhận thêm một email xác nhận. Gói đang dùng của bạn không thay đổi."
+		productLabel, closing = "Sản phẩm", "Số phút live bạn vừa mua sẽ được cộng vào tài khoản trong ít phút, bạn sẽ nhận thêm một email xác nhận. Gói đang dùng của bạn không thay đổi."
 	}
 	return subject, emailkit.Message{
 		Title:     "Đã nhận thanh toán",
@@ -124,21 +124,21 @@ func renderPaymentReceived(payload map[string]any, brand emailkit.Brand) (string
 func renderCreditGranted(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
 	minutes := duration(payload, "credit_grant_ms", "credit_minutes")
 	balance := duration(payload, "balance_ms", "balance_minutes")
-	subject := "[Livento] Đã cộng credit vào tài khoản"
+	subject := "[Livento] Đã cộng phút live vào tài khoản"
 	if known(minutes) {
 		subject = "[Livento] Đã cộng " + minutes + " vào tài khoản"
 	}
 	return subject, emailkit.Message{
-		Title:     "Credit đã được cộng",
-		Preheader: "Tài khoản Livento của bạn vừa được cộng thêm credit live.",
+		Title:     "Đã cộng phút live",
+		Preheader: "Tài khoản Livento của bạn vừa được cộng thêm phút live.",
 		Blocks: []emailkit.Block{
-			emailkit.Paragraph("Tài khoản Livento của bạn vừa được cộng thêm credit live. Bạn có thể dùng ngay cho phiên live tiếp theo."),
+			emailkit.Paragraph("Tài khoản Livento của bạn vừa được cộng thêm phút live. Bạn có thể dùng ngay cho phiên live tiếp theo."),
 			emailkit.Facts(
-				"Credit được cộng", minutes,
+				"Phút live được cộng", minutes,
 				"Số dư hiện tại", balance,
 				"Thời điểm", timeText(payload, "granted_at"),
 			),
-			emailkit.Callout("Credit không có hạn sử dụng."),
+			emailkit.Callout("Phút live có hạn sử dụng theo từng gói; phút sắp hết hạn được dùng trước."),
 		},
 		Button: openStudio(brand, "Bắt đầu phiên live"),
 	}
@@ -147,34 +147,34 @@ func renderCreditGranted(payload map[string]any, brand emailkit.Brand) (string, 
 func renderBalanceLow(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
 	balance := duration(payload, "balance_ms", "balance_minutes")
 	threshold := duration(payload, "threshold_ms", "threshold_minutes")
-	subject := "[Livento] Credit sắp hết"
+	subject := "[Livento] Phút live sắp hết"
 	if known(balance) {
 		subject += ": còn " + balance
 	}
 	return subject, emailkit.Message{
-		Title:     "Credit sắp hết",
-		Preheader: "Số dư credit của bạn đang ở mức thấp.",
+		Title:     "Phút live sắp hết",
+		Preheader: "Số dư phút live của bạn đang ở mức thấp.",
 		Blocks: []emailkit.Block{
-			emailkit.Paragraph("Số dư credit của bạn đang ở mức thấp. Phiên live đang chạy có thể dừng khi credit về 0."),
+			emailkit.Paragraph("Số dư phút live của bạn đang ở mức thấp. Phiên live đang chạy có thể dừng khi phút live về 0."),
 			emailkit.Facts(
 				"Số dư hiện tại", balance,
 				"Ngưỡng cảnh báo", threshold,
 			),
 		},
-		Button: openStudio(brand, "Nạp thêm credit"),
+		Button: openStudio(brand, "Mua thêm phút live"),
 	}
 }
 
 func renderCreditExhausted(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
 	balance := duration(payload, "balance_ms", "balance_minutes")
-	return "[Livento] Credit đã hết, nạp thêm để tiếp tục live", emailkit.Message{
-		Title:     "Credit đã hết",
-		Preheader: "Phiên live sẽ không chạy được cho đến khi bạn nạp thêm credit.",
+	return "[Livento] Đã hết phút live, mua thêm để tiếp tục live", emailkit.Message{
+		Title:     "Đã hết phút live",
+		Preheader: "Phiên live sẽ không chạy được cho đến khi bạn mua thêm phút live.",
 		Blocks: []emailkit.Block{
-			emailkit.Paragraph("Tài khoản của bạn đã dùng hết credit. Phiên live sẽ không chạy được cho đến khi bạn nạp thêm."),
+			emailkit.Paragraph("Tài khoản của bạn đã dùng hết phút live. Phiên live sẽ không chạy được cho đến khi bạn mua thêm."),
 			emailkit.Facts("Số dư hiện tại", balance),
 		},
-		Button: openStudio(brand, "Nạp thêm credit"),
+		Button: openStudio(brand, "Mua thêm phút live"),
 	}
 }
 
@@ -197,7 +197,7 @@ func renderSessionEnded(payload map[string]any, brand emailkit.Brand) (string, e
 		sentence = "Phiên đang phát đã bị gián đoạn. " + failureLabel
 		label = "Kiểm tra và tạo lại"
 	case "credit_exhausted":
-		label = "Nạp thêm credit"
+		label = "Mua thêm phút live"
 		module = "usage"
 	}
 	session := text(payload, "session_title")
@@ -217,13 +217,13 @@ func renderSessionEnded(payload map[string]any, brand emailkit.Brand) (string, e
 	// Never claim free usage just because an unmeasured field is absent.
 	noLive := outcome == "failed_to_start" || outcome == "canceled"
 	if !noLive {
-		creditLabel := "Credit tạm tính"
+		creditLabel := "Phút tạm tính"
 		if payload["credit_finalized"] == true {
-			creditLabel = "Credit đã dùng"
+			creditLabel = "Phút đã dùng"
 		}
 		facts = append(facts, creditLabel, pending(duration(payload, "credit_used_ms", "credit_used_minutes")))
 	} else if credit, ok := number(payload, "credit_used_ms"); ok && credit == 0 && payload["credit_finalized"] == true {
-		facts = append(facts, "Credit đã dùng", "Không trừ credit")
+		facts = append(facts, "Phút đã dùng", "Không trừ phút")
 	}
 	button := openStudio(brand, label)
 	if id := text(payload, "session_id"); known(id) {
@@ -238,7 +238,7 @@ func renderSessionEnded(payload map[string]any, brand emailkit.Brand) (string, e
 			}
 		}
 	}
-	return "[Livento] " + title, emailkit.Message{Title: title, Preheader: sentence, Blocks: []emailkit.Block{emailkit.Paragraph(session), emailkit.Paragraph(sentence), emailkit.Facts(facts...)}, Button: button, Note: "Xem số liệu cập nhật trong lịch sử phiên tại Studio. Credit có thể thay đổi khi đối soát hoàn tất."}
+	return "[Livento] " + title, emailkit.Message{Title: title, Preheader: sentence, Blocks: []emailkit.Block{emailkit.Paragraph(session), emailkit.Paragraph(sentence), emailkit.Facts(facts...)}, Button: button, Note: "Xem số liệu cập nhật trong lịch sử phiên tại Studio. Số phút có thể thay đổi khi đối soát hoàn tất."}
 }
 
 func elapsedDuration(payload map[string]any) string {
@@ -257,21 +257,21 @@ func elapsedDuration(payload map[string]any) string {
 	return fmt.Sprintf("%d phút %d giây", ms/60000, (ms/1000)%60)
 }
 
-// formatCredit is the sole presentation policy for email credit quantities:
-// 1 credit = 1 billed live minute, floored to one vi-VN decimal. Ledger milliseconds are unchanged.
+// formatCredit is the sole presentation policy for email minute quantities (the live-minute ledger kept its old internal
+// name): billed live minutes, floored to one vi-VN decimal. Ledger milliseconds are unchanged.
 func formatCredit(ms int64) string {
 	if ms <= 0 {
-		return "0 credit"
+		return "0 phút"
 	}
 	tenths := ms / 6000
 	if tenths == 0 {
-		return "<0,1 credit"
+		return "<0,1 phút"
 	}
 	out := groupDigits(fmt.Sprintf("%d", tenths/10))
 	if tenths%10 != 0 {
 		out += fmt.Sprintf(",%d", tenths%10)
 	}
-	return out + " credit"
+	return out + " phút"
 }
 
 // text reads a string payload field. A missing or blank field is not empty in the rendered message:
@@ -298,7 +298,7 @@ func money(payload map[string]any, key string) string {
 	return groupDigits(fmt.Sprintf("%d", value)) + " ₫"
 }
 
-// duration reads credit quantities in either legacy minutes or ledger milliseconds.
+// duration reads minute quantities in either legacy minutes or ledger milliseconds.
 // Session elapsed time uses elapsedDuration instead.
 func duration(payload map[string]any, keys ...string) string {
 	for _, key := range keys {

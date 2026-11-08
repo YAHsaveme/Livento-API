@@ -42,7 +42,7 @@ type endReasonText struct{ label, nextStep string }
 var endReasonTexts = map[EndReason]endReasonText{
 	EndReasonNormal:          {"Kết thúc bình thường", ""},
 	EndReasonMerchantStop:    {"Bạn đã dừng khẩn cấp", ""},
-	EndReasonCreditExhausted: {"Hết credit live", "Nạp thêm credit rồi tạo phiên mới."},
+	EndReasonCreditExhausted: {"Hết phút live", "Mua thêm phút live rồi tạo phiên mới."},
 	EndReasonCanceledBefore:  {"Đã huỷ trước khi phát", ""},
 	EndReasonSystemError:     {"Lỗi hệ thống trong lúc phát", "Hãy tạo phiên mới. Nếu lặp lại, liên hệ hỗ trợ."},
 	EndReasonPlatformError:   {"Facebook ngắt hoặc từ chối luồng phát", "Kiểm tra kết nối Page rồi tạo phiên mới."},

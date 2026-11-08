@@ -36,7 +36,7 @@ func (r *PostgresRepository) WithMediaNotifier(n MediaOrderNotifier) *PostgresRe
 	return r
 }
 
-const mediaOrderCols = `id::text, tenant_id::text, created_by::text, order_type, quantity, credit_amount, form, status,
+const mediaOrderCols = `id::text, tenant_id::text, created_by::text, order_type, quantity, units_charged, form, status,
 	idempotency_key, request_hash, consume_key, assignee::text, claimed_at, info_request, delivery_note, delivered_at,
 	purge_after, files_purged_at, refund_state, refund_reason, version, created_at, updated_at`
 
@@ -45,7 +45,7 @@ const mediaFileCols = `id::text, tenant_id::text, order_id::text, role, object_k
 
 func scanMediaOrder(row pgx.Row) (*domain.MediaOrder, error) {
 	var o domain.MediaOrder
-	err := row.Scan(&o.ID, &o.TenantID, &o.CreatedBy, &o.OrderType, &o.Quantity, &o.CreditAmount, &o.Form, &o.Status,
+	err := row.Scan(&o.ID, &o.TenantID, &o.CreatedBy, &o.OrderType, &o.Quantity, &o.UnitsCharged, &o.Form, &o.Status,
 		&o.IdempotencyKey, &o.RequestHash, &o.ConsumeKey, &o.Assignee, &o.ClaimedAt, &o.InfoRequest, &o.DeliveryNote,
 		&o.DeliveredAt, &o.PurgeAfter, &o.FilesPurgedAt, &o.RefundState, &o.RefundReason, &o.Version, &o.CreatedAt, &o.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -103,7 +103,7 @@ func (r *PostgresRepository) mediaEvent(ctx context.Context, tx pgx.Tx, o *domai
 }
 
 func (r *PostgresRepository) mediaMail(ctx context.Context, tx pgx.Tx, o *domain.MediaOrder, template string, extra map[string]any) error {
-	payload := map[string]any{"order_code": domain.OrderCode(o.ID), "order_type": o.OrderType, "quantity": o.Quantity, "credit_amount": o.CreditAmount}
+	payload := map[string]any{"order_code": domain.OrderCode(o.ID), "order_type": o.OrderType, "quantity": o.Quantity, "units_charged": o.UnitsCharged}
 	for k, v := range extra {
 		payload[k] = v
 	}
@@ -206,7 +206,7 @@ func attachMediaFiles(ctx context.Context, tx pgx.Tx, o *domain.MediaOrder, role
 	return nil
 }
 
-// ---- credit intents ----
+// ---- unit charge intents ----
 
 // BeginMediaIntent records (or resumes) the charge attempt of an order before the wallet is called. A completed attempt
 // means the order exists (ErrMediaDuplicate); a refunded one is closed for good, so a retry opens attempt+1 with a new
@@ -233,8 +233,8 @@ func (r *PostgresRepository) BeginMediaIntent(ctx context.Context, o *domain.Med
 		default:
 			return nil // open: resume
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO media_order_intents(order_id,attempt,tenant_id,idempotency_key,request_hash,actor,amount,consume_key)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, o.ID, attempt, o.TenantID, o.IdempotencyKey, o.RequestHash, actor, o.CreditAmount, domain.MediaConsumeKey(o.ID, attempt))
+		_, err = tx.Exec(ctx, `INSERT INTO media_order_intents(order_id,attempt,tenant_id,idempotency_key,request_hash,actor,amount,consume_key,unit_kind)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, o.ID, attempt, o.TenantID, o.IdempotencyKey, o.RequestHash, actor, o.UnitsCharged, domain.MediaConsumeKey(o.ID, attempt), domain.MediaUnitKind(o.OrderType))
 		return err
 	})
 	return attempt, err
@@ -379,7 +379,7 @@ func (r *PostgresRepository) ReferencedMediaKeys(ctx context.Context, keys []str
 func (r *PostgresRepository) StaleMediaIntents(ctx context.Context, olderThan time.Duration, limit int) ([]domain.MediaIntent, error) {
 	var out []domain.MediaIntent
 	err := r.mediaTx(ctx, "", func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT order_id::text, attempt, tenant_id::text, idempotency_key, request_hash, actor, amount, consume_key, state, updated_at
+		rows, err := tx.Query(ctx, `SELECT order_id::text, attempt, tenant_id::text, idempotency_key, request_hash, actor, amount, consume_key, state, updated_at, unit_kind
 			FROM media_order_intents WHERE state IN ('pending','consumed','refunding') AND updated_at < now() - make_interval(secs=>$1) ORDER BY updated_at LIMIT $2`, olderThan.Seconds(), limit)
 		if err != nil {
 			return err
@@ -387,7 +387,7 @@ func (r *PostgresRepository) StaleMediaIntents(ctx context.Context, olderThan ti
 		defer rows.Close()
 		for rows.Next() {
 			var i domain.MediaIntent
-			if err := rows.Scan(&i.OrderID, &i.Attempt, &i.TenantID, &i.IdempotencyKey, &i.RequestHash, &i.Actor, &i.Amount, &i.ConsumeKey, &i.State, &i.UpdatedAt); err != nil {
+			if err := rows.Scan(&i.OrderID, &i.Attempt, &i.TenantID, &i.IdempotencyKey, &i.RequestHash, &i.Actor, &i.Amount, &i.ConsumeKey, &i.State, &i.UpdatedAt, &i.Kind); err != nil {
 				return err
 			}
 			out = append(out, i)
@@ -404,8 +404,8 @@ func (r *PostgresRepository) InsertMediaOrder(ctx context.Context, o *domain.Med
 		if err := lockMediaOrder(ctx, tx, o.ID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO media_orders(id,tenant_id,created_by,order_type,quantity,credit_amount,form,idempotency_key,request_hash,consume_key)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, o.ID, o.TenantID, o.CreatedBy, o.OrderType, o.Quantity, o.CreditAmount, []byte(o.Form), o.IdempotencyKey, o.RequestHash, o.ConsumeKey)
+		_, err := tx.Exec(ctx, `INSERT INTO media_orders(id,tenant_id,created_by,order_type,quantity,units_charged,form,idempotency_key,request_hash,consume_key)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, o.ID, o.TenantID, o.CreatedBy, o.OrderType, o.Quantity, o.UnitsCharged, []byte(o.Form), o.IdempotencyKey, o.RequestHash, o.ConsumeKey)
 		if err != nil {
 			return err
 		}
@@ -419,7 +419,7 @@ func (r *PostgresRepository) InsertMediaOrder(ctx context.Context, o *domain.Med
 		if err = attachMediaFiles(ctx, tx, o, domain.MediaRoleInput, proofs); err != nil {
 			return err
 		}
-		if err = r.mediaEvent(ctx, tx, o, "created", "customer", o.CreatedBy, map[string]any{"credit": o.CreditAmount}); err != nil {
+		if err = r.mediaEvent(ctx, tx, o, "created", "customer", o.CreatedBy, map[string]any{"units_charged": o.UnitsCharged, "unit_kind": domain.MediaUnitKind(o.OrderType)}); err != nil {
 			return err
 		}
 		o.Version = 1
@@ -522,8 +522,8 @@ func (r *PostgresRepository) GetMediaFile(ctx context.Context, tenant, orderID, 
 	return f, err
 }
 
-// BeginMediaRefund moves the order to cancelled/refunded and marks the credit return pending; the caller then returns the
-// credit and calls FinishMediaRefund. A retry after a crash finds refund_state='pending' and repeats only the return.
+// BeginMediaRefund moves the order to cancelled/refunded and marks the unit return pending; the caller then returns the
+// units and calls FinishMediaRefund. A retry after a crash finds refund_state='pending' and repeats only the return.
 func (r *PostgresRepository) BeginMediaRefund(ctx context.Context, tenant, id string, from []string, to, kind, actor, reason string, purgeDays int) (*domain.MediaOrder, error) {
 	var o *domain.MediaOrder
 	err := r.mediaTx(ctx, tenant, func(tx pgx.Tx) (err error) {

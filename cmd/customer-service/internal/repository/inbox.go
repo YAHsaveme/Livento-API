@@ -111,22 +111,22 @@ func renderInbox(n *domain.InboxNotification, label string) {
 		n.PlainText = "Livento đã ghi nhận thanh toán của workspace. Mở lịch sử để đối chiếu đơn."
 		n.Action.Kind = "billing"
 	case "credit_granted":
-		n.Title = "Đã ghi nhận credit"
-		n.PlainText = "Credit đã được ghi nhận cho workspace. Xem số dư và lịch sử sử dụng."
+		n.Title = "Đã cộng phút live"
+		n.PlainText = "Phút live đã được cộng cho workspace. Xem số dư và lịch sử sử dụng."
 		n.Action.Kind = "usage"
 	case "balance_low":
-		n.Title = "Credit live sắp hết"
+		n.Title = "Phút live sắp hết"
 		n.PlainText = "Kiểm tra số dư trước buổi live tiếp theo."
 		n.Action.Kind = "usage"
 		n.Severity = "warning"
 	case "credit_exhausted":
-		n.Title = "Đã hết credit live"
-		n.PlainText = "Kiểm tra số dư và nạp credit trước khi bắt đầu phiên mới."
+		n.Title = "Đã hết phút live"
+		n.PlainText = "Kiểm tra số dư và mua thêm phút live trước khi bắt đầu phiên mới."
 		n.Action.Kind = "usage"
 		n.Severity = "error"
 	case "session_ended":
 		n.Title = domain.SessionOutcomeTitle(n.Outcome)
-		n.PlainText = "Xem lịch sử để kiểm tra kết quả và credit đã ghi nhận."
+		n.PlainText = "Xem lịch sử để kiểm tra kết quả và số phút đã ghi nhận."
 		n.Action.Kind = "history"
 	case "facebook_expiring":
 		n.Title = "Kết nối Facebook sắp hết hạn"

@@ -185,10 +185,10 @@ func TestCreditNoticeCarriesTheFrozenAmount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render failed: %v", err)
 	}
-	if !strings.Contains(body, "Credit được cộng</td>") || !strings.Contains(body, ">90 credit</td>") {
-		t.Fatalf("rendered email must state the credit added as 90 credit, got:\n%s", body)
+	if !strings.Contains(body, "Phút live được cộng</td>") || !strings.Contains(body, ">90 phút</td>") {
+		t.Fatalf("rendered email must state the credit added as 90 phút, got:\n%s", body)
 	}
-	if strings.Contains(body, ">0 credit</td>") {
+	if strings.Contains(body, ">0 phút</td>") {
 		t.Fatalf("double-division defect detected: email rendered '0 phút':\n%s", body)
 	}
 }

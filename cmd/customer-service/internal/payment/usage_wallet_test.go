@@ -27,28 +27,28 @@ func TestWalletCallsMapUsageServiceAnswers(t *testing.T) {
 	defer srv.Close()
 	c := NewUsageCreditClient(srv.URL, "internal-secret", time.Second)
 	ctx := context.Background()
-	if err := c.ConsumeWallet(ctx, "tenant", 15, "media-order:1", "customer:u", "media order"); err != nil {
+	if err := c.ConsumeWallet(ctx, "video", "tenant", 15, "media-order:1", "customer:u", "media order"); err != nil {
 		t.Fatal(err)
 	}
-	if gotPath != "/internal/v1/credit-wallet/consumptions" || gotSecret != "internal-secret" || gotBody["request_key"] != "media-order:1" || gotBody["amount"] != float64(15) {
+	if gotPath != "/internal/v1/unit-wallet/consumptions" || gotSecret != "internal-secret" || gotBody["request_key"] != "media-order:1" || gotBody["amount"] != float64(15) || gotBody["unit_kind"] != "video" {
 		t.Fatalf("%s %v", gotPath, gotBody)
 	}
-	if err := c.RefundWallet(ctx, "tenant", "media-order:1", 15, "media-order-refund:1", "system", "why"); err != nil || gotPath != "/internal/v1/credit-wallet/refunds" || gotBody["consume_key"] != "media-order:1" || gotBody["fence_if_missing"] != true {
+	if err := c.RefundWallet(ctx, "video", "tenant", "media-order:1", 15, "media-order-refund:1", "system", "why"); err != nil || gotPath != "/internal/v1/unit-wallet/refunds" || gotBody["consume_key"] != "media-order:1" || gotBody["fence_if_missing"] != true || gotBody["unit_kind"] != "video" {
 		t.Fatalf("%v %s %v", err, gotPath, gotBody)
 	}
 	for wantErr, answer := range map[error][2]any{
-		domain.ErrCreditInsufficient:  {409, "CREDIT_WALLET_INSUFFICIENT"},
-		domain.ErrIdempotencyConflict: {409, "CREDIT_WALLET_KEY_CONFLICT"},
-		domain.ErrCreditFenced:        {409, "CREDIT_CONSUMPTION_FENCED"},
-		domain.ErrNotFound:            {404, "CREDIT_WALLET_CONSUMPTION_NOT_FOUND"},
-		domain.ErrCreditUnavailable:   {500, "CREDIT_WALLET_INTERNAL_ERROR"},
+		domain.ErrUnitsInsufficient:   {409, "UNIT_WALLET_INSUFFICIENT"},
+		domain.ErrIdempotencyConflict: {409, "UNIT_WALLET_KEY_CONFLICT"},
+		domain.ErrUnitsFenced:         {409, "UNIT_CONSUMPTION_FENCED"},
+		domain.ErrNotFound:            {404, "UNIT_WALLET_CONSUMPTION_NOT_FOUND"},
+		domain.ErrUnitsUnavailable:    {500, "UNIT_WALLET_INTERNAL_ERROR"},
 	} {
 		status, code = answer[0].(int), answer[1].(string)
-		if err := c.ConsumeWallet(ctx, "tenant", 1, "k", "a", "r"); !errors.Is(err, wantErr) {
+		if err := c.ConsumeWallet(ctx, "photo", "tenant", 1, "k", "a", "r"); !errors.Is(err, wantErr) {
 			t.Errorf("%s: got %v", code, err)
 		}
 	}
-	if err := NewUsageCreditClient("", "", time.Second).ConsumeWallet(ctx, "t", 1, "k", "a", "r"); !errors.Is(err, domain.ErrCreditUnavailable) {
+	if err := NewUsageCreditClient("", "", time.Second).ConsumeWallet(ctx, "photo", "t", 1, "k", "a", "r"); !errors.Is(err, domain.ErrUnitsUnavailable) {
 		t.Errorf("unconfigured client: %v", err)
 	}
 }

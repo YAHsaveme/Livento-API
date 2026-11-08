@@ -91,6 +91,7 @@ func (c *UsageCreditClient) postGrant(ctx context.Context, path string, body []b
 type usageWalletGrantBody struct {
 	AvailableAt *time.Time `json:"available_at,omitempty"`
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	UnitKind    string     `json:"unit_kind"`
 	TenantID    string     `json:"tenant_id"`
 	Amount      int64      `json:"amount"`
 	ActorID     string     `json:"actor_id"`
@@ -98,39 +99,39 @@ type usageWalletGrantBody struct {
 	GrantKey    string     `json:"grant_key"`
 }
 
-// GrantWallet delivers the photo/video credit of an order (POST /internal/v1/credit-wallet/grants). The key is the
-// frozen order key, so a retry is an idempotent replay.
-func (c *UsageCreditClient) GrantWallet(ctx context.Context, request domain.CreditWalletGrantRequest) (bool, error) {
+// GrantWallet delivers one photo or video unit lot of an order (POST /internal/v1/unit-wallet/grants). The key is the
+// frozen order key (one per kind), so a retry is an idempotent replay.
+func (c *UsageCreditClient) GrantWallet(ctx context.Context, request domain.UnitWalletGrantRequest) (bool, error) {
 	if !c.Configured() {
 		return false, errors.New("usage credit client is not configured")
 	}
 	body, err := json.Marshal(usageWalletGrantBody{
-		TenantID: request.TenantID, Amount: request.Amount, ActorID: request.Actor, Reason: request.Reason,
+		UnitKind: request.Kind, TenantID: request.TenantID, Amount: request.Amount, ActorID: request.Actor, Reason: request.Reason,
 		AvailableAt: request.AvailableAt, ExpiresAt: request.ExpiresAt, GrantKey: request.Key,
 	})
 	if err != nil {
 		return false, err
 	}
-	return c.postGrant(ctx, "/internal/v1/credit-wallet/grants", body)
+	return c.postGrant(ctx, "/internal/v1/unit-wallet/grants", body)
 }
 
-// ConsumeWallet charges the credit wallet (POST /internal/v1/credit-wallet/consumptions). The key makes a retry a replay.
-// Not enough credit is domain.ErrCreditInsufficient; the same key with other content is domain.ErrIdempotencyConflict.
-func (c *UsageCreditClient) ConsumeWallet(ctx context.Context, tenantID string, amount int64, key, actor, reason string) error {
-	return c.walletCall(ctx, "/internal/v1/credit-wallet/consumptions", map[string]any{
-		"tenant_id": tenantID, "amount": amount, "actor_id": actor, "reason": reason, "request_key": key})
+// ConsumeWallet charges units of one kind (POST /internal/v1/unit-wallet/consumptions). The key makes a retry a replay.
+// Not enough units of that kind is domain.ErrUnitsInsufficient; the same key with other content is domain.ErrIdempotencyConflict.
+func (c *UsageCreditClient) ConsumeWallet(ctx context.Context, kind, tenantID string, amount int64, key, actor, reason string) error {
+	return c.walletCall(ctx, "/internal/v1/unit-wallet/consumptions", map[string]any{
+		"unit_kind": kind, "tenant_id": tenantID, "amount": amount, "actor_id": actor, "reason": reason, "request_key": key})
 }
 
-// RefundWallet returns credit taken by ConsumeWallet (POST /internal/v1/credit-wallet/refunds), idempotent by refundKey.
-func (c *UsageCreditClient) RefundWallet(ctx context.Context, tenantID, consumeKey string, amount int64, refundKey, actor, reason string) error {
-	return c.walletCall(ctx, "/internal/v1/credit-wallet/refunds", map[string]any{
-		"tenant_id": tenantID, "consume_key": consumeKey, "amount": amount, "actor_id": actor, "reason": reason, "refund_key": refundKey,
+// RefundWallet returns units taken by ConsumeWallet, in the same kind (POST /internal/v1/unit-wallet/refunds), idempotent by refundKey.
+func (c *UsageCreditClient) RefundWallet(ctx context.Context, kind, tenantID, consumeKey string, amount int64, refundKey, actor, reason string) error {
+	return c.walletCall(ctx, "/internal/v1/unit-wallet/refunds", map[string]any{
+		"unit_kind": kind, "tenant_id": tenantID, "consume_key": consumeKey, "amount": amount, "actor_id": actor, "reason": reason, "refund_key": refundKey,
 		"fence_if_missing": true}) // the media-order compensation closes a key that was never consumed
 }
 
 func (c *UsageCreditClient) walletCall(ctx context.Context, path string, payload map[string]any) error {
 	if !c.Configured() {
-		return domain.ErrCreditUnavailable
+		return domain.ErrUnitsUnavailable
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -144,7 +145,7 @@ func (c *UsageCreditClient) walletCall(ctx context.Context, path string, payload
 	req.Header.Set("X-Livento-Internal-Secret", c.secret)
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", domain.ErrCreditUnavailable, err)
+		return fmt.Errorf("%w: %v", domain.ErrUnitsUnavailable, err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
@@ -158,19 +159,20 @@ func (c *UsageCreditClient) walletCall(ctx context.Context, path string, payload
 	}
 	_ = json.Unmarshal(data, &reply)
 	switch reply.Error.Code {
-	case "CREDIT_WALLET_INSUFFICIENT":
-		return domain.ErrCreditInsufficient
-	case "CREDIT_WALLET_KEY_CONFLICT":
+	case "UNIT_WALLET_INSUFFICIENT":
+		return domain.ErrUnitsInsufficient
+	case "UNIT_WALLET_KEY_CONFLICT":
 		return domain.ErrIdempotencyConflict
-	case "CREDIT_CONSUMPTION_FENCED":
-		return domain.ErrCreditFenced
-	case "CREDIT_WALLET_CONSUMPTION_NOT_FOUND":
+	case "UNIT_CONSUMPTION_FENCED":
+		return domain.ErrUnitsFenced
+	case "UNIT_WALLET_CONSUMPTION_NOT_FOUND":
 		return domain.ErrNotFound // a refund of a key that was never charged
 	}
-	return fmt.Errorf("%w: usage-service answered HTTP %d", domain.ErrCreditUnavailable, resp.StatusCode)
+	return fmt.Errorf("%w: usage-service answered HTTP %d", domain.ErrUnitsUnavailable, resp.StatusCode)
 }
 
 type usageClawbackBody struct {
+	UnitKind   string `json:"unit_kind,omitempty"`
 	TenantID   string `json:"tenant_id"`
 	GrantKey   string `json:"grant_key"`
 	RequestKey string `json:"request_key"`
@@ -183,28 +185,28 @@ var _ domain.OrderClawbacker = (*UsageCreditClient)(nil)
 // ClawbackMinutes asks usage-service to take back the unspent minutes of one order's grant (POST /internal/v1/live-credits/clawbacks).
 func (c *UsageCreditClient) ClawbackMinutes(ctx context.Context, tenantID, grantKey, requestKey, actor string) (int64, int64, error) {
 	var out struct{ GrantedMS, RecoveredMS int64 }
-	err := c.postClawback(ctx, "/internal/v1/live-credits/clawbacks", tenantID, grantKey, requestKey, actor, &struct {
+	err := c.postClawback(ctx, "/internal/v1/live-credits/clawbacks", "", tenantID, grantKey, requestKey, actor, &struct {
 		Granted   *int64 `json:"granted_ms"`
 		Recovered *int64 `json:"recovered_ms"`
 	}{&out.GrantedMS, &out.RecoveredMS})
 	return out.GrantedMS, out.RecoveredMS, err
 }
 
-// ClawbackWallet does the same for the photo/video credit lot (POST /internal/v1/credit-wallet/clawbacks).
-func (c *UsageCreditClient) ClawbackWallet(ctx context.Context, tenantID, grantKey, requestKey, actor string) (int64, int64, error) {
+// ClawbackWallet does the same for one kind of unit lot (POST /internal/v1/unit-wallet/clawbacks).
+func (c *UsageCreditClient) ClawbackWallet(ctx context.Context, kind, tenantID, grantKey, requestKey, actor string) (int64, int64, error) {
 	var granted, recovered int64
-	err := c.postClawback(ctx, "/internal/v1/credit-wallet/clawbacks", tenantID, grantKey, requestKey, actor, &struct {
+	err := c.postClawback(ctx, "/internal/v1/unit-wallet/clawbacks", kind, tenantID, grantKey, requestKey, actor, &struct {
 		Granted   *int64 `json:"granted"`
 		Recovered *int64 `json:"recovered"`
 	}{&granted, &recovered})
 	return granted, recovered, err
 }
 
-func (c *UsageCreditClient) postClawback(ctx context.Context, path, tenantID, grantKey, requestKey, actor string, into any) error {
+func (c *UsageCreditClient) postClawback(ctx context.Context, path, kind, tenantID, grantKey, requestKey, actor string, into any) error {
 	if !c.Configured() {
 		return errors.New("usage credit client is not configured")
 	}
-	body, err := json.Marshal(usageClawbackBody{TenantID: tenantID, GrantKey: grantKey, RequestKey: requestKey, ActorID: actor, Reason: "order_refund"})
+	body, err := json.Marshal(usageClawbackBody{UnitKind: kind, TenantID: tenantID, GrantKey: grantKey, RequestKey: requestKey, ActorID: actor, Reason: "order_refund"})
 	if err != nil {
 		return err
 	}

@@ -25,7 +25,8 @@ import (
 
 type mediaWallet struct {
 	mu          sync.Mutex
-	balance     int64
+	bal         map[string]int64 // unit balance per kind: photo, video
+	kinds       map[string]string
 	consumed    map[string]int64
 	refunded    map[string]bool
 	fenced      map[string]bool
@@ -33,11 +34,18 @@ type mediaWallet struct {
 	failRefunds int
 }
 
-func newMediaWallet(balance int64) *mediaWallet {
-	return &mediaWallet{balance: balance, consumed: map[string]int64{}, refunded: map[string]bool{}, fenced: map[string]bool{}}
+// newMediaWallet starts with `photo` photo units and no video units; tests that order videos call setBalance.
+func newMediaWallet(photo int64) *mediaWallet {
+	return &mediaWallet{bal: map[string]int64{"photo": photo, "video": 0}, kinds: map[string]string{}, consumed: map[string]int64{}, refunded: map[string]bool{}, fenced: map[string]bool{}}
 }
 
-func (w *mediaWallet) ConsumeWallet(_ context.Context, _ string, amount int64, key, _, _ string) error {
+func (w *mediaWallet) setBalance(kind string, n int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.bal[kind] = n
+}
+
+func (w *mediaWallet) ConsumeWallet(_ context.Context, kind, _ string, amount int64, key, _, _ string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.consumeHits++
@@ -48,17 +56,18 @@ func (w *mediaWallet) ConsumeWallet(_ context.Context, _ string, amount int64, k
 		return nil
 	}
 	if w.fenced[key] {
-		return domain.ErrCreditFenced
+		return domain.ErrUnitsFenced
 	}
-	if w.balance < amount {
-		return domain.ErrCreditInsufficient
+	if w.bal[kind] < amount {
+		return domain.ErrUnitsInsufficient // the usage-service answer; the use case names the kind
 	}
-	w.balance -= amount
+	w.bal[kind] -= amount
+	w.kinds[key] = kind
 	w.consumed[key] = amount
 	return nil
 }
 
-func (w *mediaWallet) RefundWallet(_ context.Context, _, consumeKey string, amount int64, refundKey, _, _ string) error {
+func (w *mediaWallet) RefundWallet(_ context.Context, kind, _, consumeKey string, amount int64, refundKey, _, _ string) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.refunded[refundKey] {
@@ -66,21 +75,26 @@ func (w *mediaWallet) RefundWallet(_ context.Context, _, consumeKey string, amou
 	}
 	if w.failRefunds > 0 {
 		w.failRefunds--
-		return domain.ErrCreditUnavailable
+		return domain.ErrUnitsUnavailable
 	}
-	if _, ok := w.consumed[consumeKey]; !ok {
+	if _, ok := w.consumed[consumeKey]; !ok || w.kinds[consumeKey] != kind {
 		w.fenced[consumeKey] = true // like the real wallet: a refund of a missing consumption fences the key
 		return domain.ErrNotFound
 	}
 	if w.consumed[consumeKey] != amount {
 		return errors.New("refund exceeds consumption")
 	}
-	w.balance += amount
+	w.bal[kind] += amount // back to the SAME kind it was taken from
 	w.refunded[refundKey] = true
 	return nil
 }
 
-func (w *mediaWallet) Balance() int64 { w.mu.Lock(); defer w.mu.Unlock(); return w.balance }
+func (w *mediaWallet) Balance() int64 { return w.BalanceOf("photo") }
+func (w *mediaWallet) BalanceOf(kind string) int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.bal[kind]
+}
 
 type mediaObjects struct {
 	mu         sync.Mutex
@@ -240,14 +254,14 @@ func TestMediaSubmitChargesOnceAndIsIdempotent(t *testing.T) {
 	e := newMediaEnv(t, 100)
 	f := e.upload(2000, "image/jpeg")
 	o, replayed, err := e.submit("idem-key-1", 3, f)
-	if err != nil || replayed || o.Status != "new" || o.CreditAmount != 15 {
+	if err != nil || replayed || o.Status != "new" || o.UnitsCharged != 3 {
 		t.Fatalf("submit: %+v replayed=%v err=%v", o, replayed, err)
 	}
-	if e.wallet.Balance() != 85 {
-		t.Fatalf("balance %d", e.wallet.Balance())
+	if e.wallet.Balance() != 97 {
+		t.Fatalf("balance %d (3 photos charge 3 photo units)", e.wallet.Balance())
 	}
 	again, replayed, err := e.submit("idem-key-1", 3, f)
-	if err != nil || !replayed || again.ID != o.ID || e.wallet.Balance() != 85 {
+	if err != nil || !replayed || again.ID != o.ID || e.wallet.Balance() != 97 {
 		t.Fatalf("replay: %+v %v %v balance=%d", again, replayed, err, e.wallet.Balance())
 	}
 	if _, _, err = e.submit("idem-key-1", 4, f); !errors.Is(err, domain.ErrIdempotencyConflict) {
@@ -263,13 +277,14 @@ func TestMediaSubmitChargesOnceAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestMediaSubmitInsufficientCreditLeavesNoOrder(t *testing.T) {
-	e := newMediaEnv(t, 4)
-	_, _, err := e.submit("idem-key-2", 1, e.upload(100, "image/png"))
-	if !errors.Is(err, domain.ErrCreditInsufficient) {
-		t.Fatalf("want ErrCreditInsufficient, got %v", err)
+func TestMediaSubmitShortBalanceNamesTheKindAndLeavesNoOrder(t *testing.T) {
+	e := newMediaEnv(t, 2) // 2 photo units, no video units
+	_, _, err := e.submit("idem-key-2", 3, e.upload(100, "image/png"))
+	var short *domain.InsufficientUnitsError
+	if !errors.Is(err, domain.ErrUnitsInsufficient) || !errors.As(err, &short) || short.Kind != "photo" {
+		t.Fatalf("3 photos with 2 photo units: want the photo kind to be short, got %v", err)
 	}
-	if n := e.count(`SELECT count(*) FROM media_orders WHERE tenant_id=$1`, e.tenant); n != 0 || e.wallet.Balance() != 4 {
+	if n := e.count(`SELECT count(*) FROM media_orders WHERE tenant_id=$1`, e.tenant); n != 0 || e.wallet.Balance() != 2 {
 		t.Fatalf("orders=%d balance=%d", n, e.wallet.Balance())
 	}
 }
@@ -346,7 +361,7 @@ func TestMediaConcurrentDoubleSubmitCreatesOneOrder(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if n := e.count(`SELECT count(*) FROM media_orders WHERE tenant_id=$1`, e.tenant); n != 1 || e.wallet.Balance() != 95 {
+	if n := e.count(`SELECT count(*) FROM media_orders WHERE tenant_id=$1`, e.tenant); n != 1 || e.wallet.Balance() != 99 {
 		t.Fatalf("orders=%d balance=%d created=%d replays=%d failures=%d", n, e.wallet.Balance(), created.Load(), replays.Load(), failures.Load())
 	}
 	if failures.Load() != 0 || created.Load() != 1 {
@@ -456,7 +471,7 @@ func TestMediaLifecycleNeedsInfoDeliverFixAndRedo(t *testing.T) {
 		t.Fatal(err)
 	}
 	cur, _ = e.m.TeamGet(ctx, o.ID)
-	if cur.Status != "redo_in_progress" || cur.FixRequest.Status != "accepted" || e.wallet.Balance() != 90 {
+	if cur.Status != "redo_in_progress" || cur.FixRequest.Status != "accepted" || e.wallet.Balance() != 98 {
 		t.Fatalf("redo: %s fix=%+v balance=%d (a redo is free)", cur.Status, cur.FixRequest, e.wallet.Balance())
 	}
 	e.deliver(o, op)
@@ -509,7 +524,7 @@ func TestMediaCancelRefundsAndIsRepeatable(t *testing.T) {
 	e := newMediaEnv(t, 100)
 	ctx := context.Background()
 	o := e.newOrder(4)
-	if e.wallet.Balance() != 80 {
+	if e.wallet.Balance() != 96 {
 		t.Fatal("charge")
 	}
 	c, err := e.m.Cancel(ctx, e.tenant, e.user, o.ID)
@@ -530,7 +545,7 @@ func TestMediaPendingRefundIsRetriedBySweeper(t *testing.T) {
 	o := e.newOrder(1)
 	e.wallet.failRefunds = 1
 	c, err := e.m.Cancel(ctx, e.tenant, e.user, o.ID)
-	if err != nil || *c.RefundState != "pending" || e.wallet.Balance() != 95 {
+	if err != nil || *c.RefundState != "pending" || e.wallet.Balance() != 99 {
 		t.Fatalf("pending: %+v %v", c, err)
 	}
 	e.exec(`UPDATE media_orders SET updated_at = now() - interval '5 minutes' WHERE id=$1`, o.ID)
@@ -666,5 +681,41 @@ func TestMediaEventsAreAppendOnly(t *testing.T) {
 	}
 	if _, err := e.pool.Exec(context.Background(), `DELETE FROM media_order_events WHERE order_id=$1`, o.ID); err == nil {
 		t.Fatal("events must be append-only")
+	}
+}
+
+// Photo and video units are separate: a video order never spends photo units (and the answer says VIDEO was short), a
+// photo order never spends video units, a video order charges one video unit per video, and cancelling restores the same kind.
+func TestMediaOrdersChargeAndRefundTheirOwnKindOnly(t *testing.T) {
+	e := newMediaEnv(t, 50)
+	e.wallet.setBalance("video", 2)
+	ctx := context.Background()
+	video := func(key string, qty int) (*domain.MediaOrder, bool, error) {
+		return e.m.SubmitOrder(ctx, e.tenant, e.user, key, SubmitInput{OrderType: "video", Quantity: qty, FileIDs: []string{e.upload(1000, "image/jpeg")},
+			Form: json.RawMessage(`{"product_name":"Ao","key_message":"giam gia"}`)})
+	}
+	_, _, err := video("video-key-1", 3)
+	var short *domain.InsufficientUnitsError
+	if !errors.As(err, &short) || short.Kind != "video" {
+		t.Fatalf("3 videos with 2 video units (and 50 photo units) must be refused naming video: %v", err)
+	}
+	if e.wallet.BalanceOf("photo") != 50 || e.wallet.BalanceOf("video") != 2 {
+		t.Fatal("a refused order changes no balance")
+	}
+	o, _, err := video("video-key-2", 2)
+	if err != nil || o.UnitsCharged != 2 || o.OrderType != "video" {
+		t.Fatalf("2 videos charge 2 video units: %+v %v", o, err)
+	}
+	if e.wallet.BalanceOf("photo") != 50 || e.wallet.BalanceOf("video") != 0 {
+		t.Fatalf("video order spends only video units: photo=%d video=%d", e.wallet.BalanceOf("photo"), e.wallet.BalanceOf("video"))
+	}
+	if _, err := e.m.Cancel(ctx, e.tenant, e.user, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	if e.wallet.BalanceOf("photo") != 50 || e.wallet.BalanceOf("video") != 2 {
+		t.Fatalf("cancel restores the same kind: photo=%d video=%d", e.wallet.BalanceOf("photo"), e.wallet.BalanceOf("video"))
+	}
+	if _, _, err := e.submit("photo-key-1", 4, e.upload(1000, "image/jpeg")); err != nil || e.wallet.BalanceOf("photo") != 46 || e.wallet.BalanceOf("video") != 2 {
+		t.Fatalf("a photo order spends only photo units: %v photo=%d video=%d", err, e.wallet.BalanceOf("photo"), e.wallet.BalanceOf("video"))
 	}
 }

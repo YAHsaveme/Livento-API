@@ -21,7 +21,9 @@ import (
 func TestMediaErrorsMapToDocumentedStatusAndCode(t *testing.T) {
 	h := &Handler{}
 	cases := map[error][2]any{
-		domain.ErrCreditInsufficient:                       {409, "CREDIT_INSUFFICIENT"},
+		domain.ErrUnitsInsufficient:                        {409, "PHOTO_UNITS_INSUFFICIENT"},
+		&domain.InsufficientUnitsError{Kind: "video"}:      {409, "VIDEO_UNITS_INSUFFICIENT"},
+		&domain.InsufficientUnitsError{Kind: "photo"}:      {409, "PHOTO_UNITS_INSUFFICIENT"},
 		domain.ErrIdempotencyConflict:                      {409, "IDEMPOTENCY_CONFLICT"},
 		domain.ErrAlreadyClaimed:                           {409, "ORDER_ALREADY_CLAIMED"},
 		domain.ErrStateConflict:                            {409, "ORDER_STATE_CONFLICT"},
@@ -30,7 +32,7 @@ func TestMediaErrorsMapToDocumentedStatusAndCode(t *testing.T) {
 		domain.ErrFileInvalid:                              {422, "FILE_INVALID"},
 		domain.ErrFileExpired:                              {410, "FILE_EXPIRED"},
 		domain.ErrStorageUnavailable:                       {503, "STORAGE_UNAVAILABLE"},
-		domain.ErrCreditUnavailable:                        {503, "CREDIT_UNAVAILABLE"},
+		domain.ErrUnitsUnavailable:                         {503, "UNITS_UNAVAILABLE"},
 		domain.ErrMediaDisabled:                            {404, "MEDIA_ORDERS_DISABLED"},
 		domain.ErrNotFound:                                 {404, "NOT_FOUND"},
 		&domain.FieldError{Field: "quantity", Reason: "x"}: {400, "VALIDATION_ERROR"},
@@ -121,5 +123,18 @@ func TestMediaRoutesThroughTheRouterAre404WhenTheFeatureIsOff(t *testing.T) {
 	}
 	if rec := call("GET", base, false); rec.Code != 401 {
 		t.Errorf("unauthenticated: %d", rec.Code)
+	}
+}
+
+// A short balance answers with the kind that was short, in the customer's words, and never says credit.
+func TestShortUnitBalanceNamesTheKind(t *testing.T) {
+	h := &Handler{}
+	for kind, want := range map[string]string{"photo": "lượt tạo ảnh", "video": "lượt tạo video"} {
+		rec := httptest.NewRecorder()
+		h.mediaError(rec, httptest.NewRequest("POST", "/", nil), &domain.InsufficientUnitsError{Kind: kind})
+		body := rec.Body.String()
+		if rec.Code != 409 || !strings.Contains(body, want) || !strings.Contains(body, strings.ToUpper(kind)+"_UNITS_INSUFFICIENT") || strings.Contains(strings.ToLower(body), "credit") {
+			t.Errorf("%s: %d %s", kind, rec.Code, body)
+		}
 	}
 }

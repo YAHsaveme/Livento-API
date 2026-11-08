@@ -59,7 +59,7 @@ func (r *PostgresRepository) ListActivePlans(ctx context.Context) ([]domain.Serv
 	return r.listActive(ctx, "plan")
 }
 
-// ListActiveTopups lists the credit-only packs (never part of the plan catalog).
+// ListActiveTopups lists the minutes-only packs (never part of the plan catalog).
 func (r *PostgresRepository) ListActiveTopups(ctx context.Context) ([]domain.ServicePlan, error) {
 	return r.listActive(ctx, "topup")
 }
@@ -69,7 +69,7 @@ func (r *PostgresRepository) listActive(ctx context.Context, kind string) ([]dom
 		SELECT id, code, name, description, amount_vnd, original_amount_vnd,
 		       monthly_equivalent_vnd, billing_period_months, billing_period_unit,
 		       billing_period_count, features, benefit_groups, entitlements, badge,
-		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind, credit_validity_seconds, credit_granted
+		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind, credit_validity_seconds, photo_units, video_units
 		FROM service_plans
 		WHERE is_active = TRUE AND product_kind = $1 AND checkout_enabled
 		ORDER BY sort_order, amount_vnd, code`, kind)
@@ -119,7 +119,7 @@ func (r *PostgresRepository) GetActivePlanByCode(ctx context.Context, code strin
 		SELECT id, code, name, description, amount_vnd, original_amount_vnd,
 		       monthly_equivalent_vnd, billing_period_months, billing_period_unit,
 		       billing_period_count, features, benefit_groups, entitlements, badge,
-		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind, credit_validity_seconds, credit_granted
+		       value_note, cta_label, catalog_version, is_featured, checkout_enabled, live_credit_minutes, product_kind, credit_validity_seconds, photo_units, video_units
 		FROM service_plans
 		WHERE code = $1 AND is_active = TRUE`, code)
 	plan, err := scanPlan(row)
@@ -141,9 +141,12 @@ func scanPlan(row rowScanner) (*domain.ServicePlan, error) {
 		&plan.OriginalAmountVND, &plan.MonthlyEquivalentVND, &plan.BillingPeriodMonths,
 		&plan.BillingPeriodUnit, &plan.BillingPeriodCount, &features, &benefitGroups,
 		&entitlements, &plan.Badge, &plan.ValueNote, &plan.CTALabel,
-		&plan.CatalogVersion, &plan.Featured, &plan.CheckoutEnabled, &plan.LiveCreditMinutes, &plan.ProductKind, &plan.CreditValiditySeconds, &plan.CreditGranted,
+		&plan.CatalogVersion, &plan.Featured, &plan.CheckoutEnabled, &plan.LiveCreditMinutes, &plan.ProductKind, &plan.CreditValiditySeconds, &plan.PhotoUnits, &plan.VideoUnits,
 	); err != nil {
 		return nil, err
+	}
+	if plan.LiveCreditMinutes != nil {
+		plan.LiveMinutes = *plan.LiveCreditMinutes
 	}
 	if err := json.Unmarshal(features, &plan.Features); err != nil {
 		return nil, fmt.Errorf("decode plan features: %w", err)
@@ -261,7 +264,7 @@ func (r *PostgresRepository) GetPaymentOrderByIdempotency(ctx context.Context, t
 
 // CreatePaymentOrder also freezes, from the plan row in the same statement, the billing period and the
 // plan/entitlement snapshots that settlement copies onto the subscription (frozen_*, migration 000095).
-// The row is inserted only while the plan still has the price, credit, catalog version, kind and validity
+// The row is inserted only while the plan still has the price, units, catalog version, kind and validity
 // the caller read, so everything frozen on the order comes from one state of the plan; otherwise nothing
 // is written and ErrPlanChanged is returned.
 func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *domain.PaymentOrder) error {
@@ -270,7 +273,7 @@ func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *doma
 			(tenant_id, user_id, plan_id, provider, provider_order_id, idempotency_key,
 			 amount_vnd, currency, status, expires_at,
 			 credit_grant_ms, plan_catalog_version, grant_key, grant_reason, id, product_kind, credit_validity_seconds,
-			 frozen_period_unit, frozen_period_count, frozen_plan_snapshot, frozen_entitlements, credit_granted)
+			 frozen_period_unit, frozen_period_count, frozen_plan_snapshot, frozen_entitlements, photo_units_granted, video_units_granted)
 		SELECT $1::uuid, $2::uuid, p.id, $4::text, $5::text, $6::text,
 		       $7::bigint, 'VND', 'pending', $8::timestamptz,
 		       $9::bigint, NULLIF($10::int, 0), NULLIF($11::text, ''), NULLIF($12::text, ''),
@@ -286,7 +289,7 @@ func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *doma
 		           'billing_period_count', p.billing_period_count,
 		           'benefit_groups', p.benefit_groups
 		       ),
-		       p.entitlements, $16::int
+		       p.entitlements, $16::int, $17::int
 		FROM service_plans p
 		WHERE p.id = $3::uuid
 		  AND p.amount_vnd = $7::bigint
@@ -294,13 +297,13 @@ func (r *PostgresRepository) CreatePaymentOrder(ctx context.Context, order *doma
 		  AND p.catalog_version = $10::int
 		  AND p.product_kind = COALESCE(NULLIF($14::text, ''), 'plan')
 		  AND p.credit_validity_seconds IS NOT DISTINCT FROM $15::bigint
-		  AND p.credit_granted = $16::int
+		  AND p.photo_units = $16::int AND p.video_units = $17::int
 		  AND p.is_active AND p.checkout_enabled
 		FOR SHARE OF p
 		RETURNING id, currency, status, created_at, credit_grant_status`,
 		order.TenantID, order.UserID, order.PlanID, order.Provider, order.ProviderOrderID,
 		order.IdempotencyKey, order.AmountVND, order.ExpiresAt,
-		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID, order.ProductKind, order.CreditValiditySeconds, order.CreditGranted,
+		order.CreditGrantMS, order.PlanCatalogVersion, order.GrantKey, order.GrantReason, order.ID, order.ProductKind, order.CreditValiditySeconds, order.PhotoUnits, order.VideoUnits,
 	).Scan(&order.ID, &order.Currency, &order.Status, &order.CreatedAt, &order.CreditGrantStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ErrPlanChanged
@@ -354,7 +357,7 @@ const orderColumns = `po.id, po.tenant_id, po.user_id, po.plan_id, COALESCE(po.f
 	       po.credit_grant_ms, COALESCE(po.plan_catalog_version, 0), COALESCE(po.grant_key, ''),
 	       COALESCE(po.grant_reason, ''), po.credit_grant_status, po.credit_granted_at,
 	       po.settled_at, po.paid_after_expiry, COALESCE(po.provider_payment_link_id, ''),
-	       po.credit_grant_attempts, sp.name, po.product_kind, po.credit_validity_seconds, po.credit_granted`
+	       po.credit_grant_attempts, sp.name, po.product_kind, po.credit_validity_seconds, po.photo_units_granted, po.video_units_granted`
 
 func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 	var order domain.PaymentOrder
@@ -366,7 +369,7 @@ func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 		&order.CreditGrantMS, &order.PlanCatalogVersion, &order.GrantKey,
 		&order.GrantReason, &order.CreditGrantStatus, &order.CreditGrantedAt,
 		&order.SettledAt, &order.PaidAfterExpiry, &order.ProviderPaymentLinkID,
-		&order.CreditGrantAttempts, &order.PlanName, &order.ProductKind, &order.CreditValiditySeconds, &order.CreditGranted,
+		&order.CreditGrantAttempts, &order.PlanName, &order.ProductKind, &order.CreditValiditySeconds, &order.PhotoUnits, &order.VideoUnits,
 	}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return nil, err
@@ -466,8 +469,8 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 			    provider_payment_link_id = COALESCE(provider_payment_link_id, NULLIF($3, '')),
 			    paid_at = CURRENT_TIMESTAMP,
 			    settled_at = CURRENT_TIMESTAMP,
-			    credit_grant_status = CASE WHEN credit_grant_ms > 0 OR credit_granted > 0 THEN 'pending' ELSE 'none' END,
-			    credit_grant_next_at = CASE WHEN credit_grant_ms > 0 OR credit_granted > 0 THEN CURRENT_TIMESTAMP END,
+			    credit_grant_status = CASE WHEN credit_grant_ms > 0 OR photo_units_granted > 0 OR video_units_granted > 0 THEN 'pending' ELSE 'none' END,
+			    credit_grant_next_at = CASE WHEN credit_grant_ms > 0 OR photo_units_granted > 0 OR video_units_granted > 0 THEN CURRENT_TIMESTAMP END,
 			    updated_at = CURRENT_TIMESTAMP
 			WHERE id = $1 AND settled_at IS NULL`,
 			order.ID, callback.ProviderTransactionID, callback.PaymentLinkID)
@@ -590,7 +593,7 @@ func (r *PostgresRepository) ClaimCreditGrant(ctx context.Context, orderID strin
 		WITH claimed AS (
 			UPDATE payment_orders
 			SET credit_grant_next_at = CURRENT_TIMESTAMP + make_interval(secs => $2)
-			WHERE id = $1 AND credit_grant_status = 'pending' AND (credit_grant_ms > 0 OR credit_granted > 0)
+			WHERE id = $1 AND credit_grant_status = 'pending' AND (credit_grant_ms > 0 OR photo_units_granted > 0 OR video_units_granted > 0)
 			  AND settled_at IS NOT NULL
 			  AND (credit_grant_next_at IS NULL OR credit_grant_next_at <= CURRENT_TIMESTAMP)
 			RETURNING *
@@ -609,7 +612,7 @@ func (r *PostgresRepository) ClaimDueCreditGrants(ctx context.Context, limit int
 	rows, err := r.db.Query(ctx, `
 		WITH due AS (
 			SELECT id FROM payment_orders
-			WHERE credit_grant_status = 'pending' AND (credit_grant_ms > 0 OR credit_granted > 0) AND settled_at IS NOT NULL
+			WHERE credit_grant_status = 'pending' AND (credit_grant_ms > 0 OR photo_units_granted > 0 OR video_units_granted > 0) AND settled_at IS NOT NULL
 			  AND credit_grant_next_at <= CURRENT_TIMESTAMP
 			ORDER BY credit_grant_next_at
 			LIMIT $1

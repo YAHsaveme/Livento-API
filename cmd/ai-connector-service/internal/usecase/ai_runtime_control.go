@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 	"github.com/livento/livento/pkg/executioncontract"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -65,6 +67,23 @@ type AIRuntimeControlOptions struct {
 	// AvatarCredentials (LIVENTO_BYOK_AVATAR_ENABLED) seals a workspace's own avatar-provider key for the Runtime. Nil (the
 	// default) means BYOK avatars cannot start and no credential field is ever sent.
 	AvatarCredentials AvatarCredentialSealer
+	// PrepareGate (LIVE_CREDIT_ENFORCEMENT) checks the workspace has live minutes before a provider session is
+	// started at prepare time. Nil (default) leaves prepare untouched. Nothing is charged.
+	PrepareGate PrepareCreditGate
+	// MaxUnbroadcastPrepares caps, per workspace and Vietnam calendar day, the prepares that started a provider session but never
+	// went live. 0 disables the cap.
+	MaxUnbroadcastPrepares int
+}
+
+// PrepareCreditGate says whether a workspace can afford to go live (usage-service go-live check).
+type PrepareCreditGate interface {
+	CanPrepare(ctx context.Context, tenantID string) error
+}
+
+// UnbroadcastPrepareCounter is implemented by the Postgres repository: provider sessions started since `since` for
+// streams that never went live, leaving the stream being prepared out.
+type UnbroadcastPrepareCounter interface {
+	CountUnbroadcastPrepares(ctx context.Context, tenantID, excludeStreamSessionID string, since, inFlightSince time.Time) (int, error)
 }
 
 type aiRuntimeControlUsecase struct {
@@ -83,6 +102,9 @@ type aiRuntimeControlUsecase struct {
 	requireLiveFacebook bool
 	leaseGate           StartLeaseGate
 	credentials         AvatarCredentialSealer
+	prepareGate         PrepareCreditGate
+	maxUnbroadcast      int
+	prepareMu           sync.Map // tenant id -> *sync.Mutex
 }
 
 func NewAIRuntimeControlUsecase(
@@ -121,7 +143,56 @@ func NewAIRuntimeControlUsecase(
 		requireLiveFacebook: opts.RequireLiveForFacebookP0,
 		leaseGate:           opts.LeaseGate,
 		credentials:         opts.AvatarCredentials,
+		prepareGate:         opts.PrepareGate,
+		maxUnbroadcast:      opts.MaxUnbroadcastPrepares,
 	}
+}
+
+// vietnamZone is Asia/Ho_Chi_Minh: fixed UTC+7, no DST, so no tzdata is needed in containers.
+var vietnamZone = time.FixedZone("ICT", 7*60*60)
+
+// vietnamDayStart is 00:00 of the Vietnam calendar day containing t, so "today" matches the customer's day.
+func vietnamDayStart(t time.Time) time.Time {
+	v := t.In(vietnamZone)
+	return time.Date(v.Year(), v.Month(), v.Day(), 0, 0, 0, 0, vietnamZone)
+}
+
+// prepareInFlightWindow is how long a claim still `starting` is assumed to be in flight and keeps its capacity,
+// across the Vietnam midnight too.
+const prepareInFlightWindow = 30 * time.Minute
+
+// lockPrepare serializes the cap check and the claim of one workspace, so concurrent prepares cannot all pass the
+// count before any of them is visible in it. The returned unlock is idempotent. Off (no cap) it is a no-op.
+// ponytail: in-process mutex, valid because ai-connector runs as ONE instance; with several instances take a
+// pg_advisory_xact_lock(tenant) around the check + claim instead.
+func (u *aiRuntimeControlUsecase) lockPrepare(tenantID string) func() {
+	if u.maxUnbroadcast <= 0 {
+		return func() {}
+	}
+	// ponytail: the per-tenant mutex map is never pruned; fine for a bounded tenant count, prune idle entries if it grows.
+	m, _ := u.prepareMu.LoadOrStore(tenantID, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	var once sync.Once
+	return func() { once.Do(mu.Unlock) }
+}
+
+// checkPrepareAllowed runs before a prepare is persisted or any provider (avatar) session is started: the daily cap
+// of prepares that never went live, then the live-minute balance. Both are off by default and charge nothing.
+func (u *aiRuntimeControlUsecase) checkPrepareAllowed(ctx context.Context, tenantID, streamSessionID string) error {
+	if counter, ok := u.sessions.(UnbroadcastPrepareCounter); ok && u.maxUnbroadcast > 0 {
+		n, err := counter.CountUnbroadcastPrepares(ctx, tenantID, streamSessionID, vietnamDayStart(u.clock()), u.clock().Add(-prepareInFlightWindow))
+		if err != nil {
+			return err
+		}
+		if n >= u.maxUnbroadcast {
+			return &domain.PrepareLimitError{Limit: u.maxUnbroadcast}
+		}
+	}
+	if u.prepareGate != nil {
+		return u.prepareGate.CanPrepare(ctx, tenantID)
+	}
+	return nil
 }
 
 func (u *aiRuntimeControlUsecase) Health(ctx context.Context) (*domain.AIRuntimeHealth, error) {
@@ -259,6 +330,20 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		record.RuntimeAvatarID = primarySpec.Avatar.RuntimeAvatarID
 	}
 
+	// A new prepare is checked BEFORE anything is written, so a denial leaves the stream retryable with the same
+	// idempotency key. A retry of a failed start is checked right before it restarts (below); replays skip the check.
+	unlock := u.lockPrepare(tenantID)
+	defer unlock()
+	existing, err := u.sessions.GetRuntimeSession(ctx, tenantID, streamSessionID)
+	if err != nil && !errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
+		return nil, err
+	}
+	if existing == nil {
+		if err := u.checkPrepareAllowed(ctx, tenantID, streamSessionID); err != nil {
+			return nil, err
+		}
+	}
+
 	claim, err := u.sessions.ClaimRuntimeSession(ctx, record)
 	if err != nil {
 		return nil, err
@@ -293,6 +378,10 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			if p0Execution {
 				return nil, domain.ErrAIRuntimeInvalidTransition
 			}
+			// The status read before the claim may be stale, so a restart is gated here, before it is written.
+			if err := u.checkPrepareAllowed(ctx, tenantID, streamSessionID); err != nil {
+				return nil, err
+			}
 			if _, markErr := u.sessions.MarkRuntimeSessionStatus(
 				ctx,
 				tenantID,
@@ -308,6 +397,8 @@ func (u *aiRuntimeControlUsecase) StartSession(
 			return nil, domain.ErrAIRuntimeInvalidTransition
 		}
 	}
+
+	unlock() // the claim is now visible to the cap count of other prepares
 
 	// A workspace's own avatar needs its connection alive. Refuse before the budget and any provider call (a replay of an
 	// already running session returned above and is unaffected).

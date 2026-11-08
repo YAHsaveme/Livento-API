@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -39,6 +40,8 @@ var (
 	// ErrEntitlementExhausted: autonomous start refused, no Live Credit entitlement
 	// (P0-FB-018). The session stays READY and nothing is charged.
 	ErrEntitlementExhausted = errors.New("entitlement_exhausted: no Live Credit entitlement to start")
+	// ErrPrepareLimit: too many prepares today that never went live; no provider session is started.
+	ErrPrepareLimit = errors.New("prepare_limit: too many prepares without going live today")
 	// ErrLiveCreditUnavailable: enforcement is on and the lease could not be obtained
 	// (usage-service down, capability missing): start fails closed.
 	ErrLiveCreditUnavailable = errors.New("live credit lease unavailable")
@@ -561,3 +564,11 @@ type AIRuntimeAvatarUsecase interface {
 	DeleteAvatar(ctx context.Context, tenantID, avatarID string) error
 	RegenerateIdle(ctx context.Context, tenantID, avatarID string) (map[string]any, error)
 }
+
+// PrepareLimitError carries the configured cap so the message can name it; it matches ErrPrepareLimit.
+type PrepareLimitError struct{ Limit int }
+
+func (e *PrepareLimitError) Error() string {
+	return fmt.Sprintf("%s (limit %d)", ErrPrepareLimit, e.Limit)
+}
+func (e *PrepareLimitError) Is(target error) bool { return target == ErrPrepareLimit }

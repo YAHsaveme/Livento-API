@@ -521,7 +521,7 @@ func TestPatchPlanIsOptimisticValidatedAndNeverChangesTheCode(t *testing.T) {
 		"checkout under 1000":  pre(`"amount_vnd":500`),
 		"empty name":           pre(`"name":"  "`),
 		"validity 0":           pre(`"validity_days":0`),
-		"validity 37":          pre(`"validity_days":37`),
+		"validity 366":         pre(`"validity_days":366`),
 		"benefit title":        pre(`"benefit_groups":[{"title":"","items":["a"]}]`),
 		"unknown field":        pre(`"entitlements":{}`),
 		"no benefit on sale":   pre(`"live_minutes":0,"photo_units":0`),
@@ -713,5 +713,30 @@ func TestATrialNeverTakesAnExplicitExpiry(t *testing.T) {
 	cmd := decodeCommand(t, post(t, h, c, `{"tenant_id":"`+tenantA+`","trial":true,"reason":"plain trial"}`))
 	if cmd.ExpiresAt != nil || cmd.ValiditySeconds == nil || *cmd.ValiditySeconds != 7*86400 {
 		t.Fatalf("the expiry is always derived at dispatch: %+v", cmd)
+	}
+}
+
+func TestValidatePlanValidityBounds(t *testing.T) {
+	secs := int64(86400)
+	base := planView{Code: "promo-x", Name: "Promo", BillingPeriodUnit: "day", ValiditySeconds: &secs, SortOrder: 1}
+	for days, ok := range map[int]bool{0: false, 1: true, 30: true, 365: true, 366: false} {
+		p := base
+		p.BillingPeriodCount = days
+		if err := validatePlan(p); (err == nil) != ok {
+			t.Errorf("validity %d: err=%v want ok=%v", days, err, ok)
+		}
+	}
+	for name, mutate := range map[string]func(*planView){
+		"uppercase code":  func(p *planView) { p.Code = "Promo" },
+		"negative price":  func(p *planView) { p.AmountVND = -1 },
+		"negative units":  func(p *planView) { p.PhotoUnits = -1 },
+		"open without on": func(p *planView) { p.CheckoutEnabled = true },
+	} {
+		p := base
+		p.BillingPeriodCount = 30
+		mutate(&p)
+		if validatePlan(p) == nil {
+			t.Errorf("%s accepted", name)
+		}
 	}
 }

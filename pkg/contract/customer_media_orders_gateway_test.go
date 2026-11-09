@@ -91,3 +91,21 @@ func TestGatewaysRouteMediaOrdersToCustomerService(t *testing.T) {
 		}
 	}
 }
+
+// An ALB listener rule allows at most 3 values per condition and 5 evaluations in total; routing.tf adds one header condition.
+func TestEcsRoutesStayWithinAlbRuleLimits(t *testing.T) {
+	locals := readRepoFile(t, "infrastructure/modules/ecs-services/locals.tf")
+	list := regexp.MustCompile(`regex_values\s*=\s*\[([^\]]*)\]`)
+	quoted := regexp.MustCompile(`"[^"]+"`)
+	found := 0
+	for _, m := range list.FindAllStringSubmatch(locals, -1) {
+		n := len(quoted.FindAllString(m[1], -1))
+		found++
+		if n > 3 || n+1 > 5 {
+			t.Errorf("rule with %d path regex values exceeds the ALB limits: %s", n, m[1])
+		}
+	}
+	if found == 0 {
+		t.Fatal("no regex_values found")
+	}
+}

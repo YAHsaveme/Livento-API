@@ -17,3 +17,18 @@ CREATE TABLE IF NOT EXISTS wallet_expiry_reminders (
 );
 CREATE INDEX IF NOT EXISTS wallet_expiry_reminders_day ON wallet_expiry_reminders (tenant_id, reminded_on);
 CREATE INDEX IF NOT EXISTS wallet_expiry_reminders_expires ON wallet_expiry_reminders (expires_at);
+
+-- The app login is not the table owner in production: give it the access the reminder job needs (read, record, purge old rows),
+-- to the same roles that hold UPDATE on payment_orders (same pattern as 000106 and 000114). Idempotent.
+DO $grants$
+DECLARE r text;
+BEGIN
+    FOR r IN
+        SELECT DISTINCT a.grantee::regrole::text
+        FROM pg_class c, LATERAL aclexplode(c.relacl) a
+        WHERE c.oid = 'public.payment_orders'::regclass AND a.privilege_type = 'UPDATE'
+          AND a.grantee <> 0 AND a.grantee <> c.relowner
+    LOOP
+        EXECUTE format('GRANT SELECT, INSERT, DELETE ON wallet_expiry_reminders TO %s', r);
+    END LOOP;
+END $grants$;

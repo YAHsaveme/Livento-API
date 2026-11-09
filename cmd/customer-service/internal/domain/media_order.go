@@ -333,6 +333,17 @@ type MediaOrderEvent struct {
 	CreatedAt time.Time
 }
 
+// MediaOrderNote is an internal team note. It is team-only by construction: no customer view, and no MediaOrder field, carries it.
+type MediaOrderNote struct {
+	ID        int64
+	Author    string
+	Body      string
+	CreatedAt time.Time
+}
+
+// MediaNoteMaxChars is the longest note.
+const MediaNoteMaxChars = 2000
+
 // MediaOrderFilter selects the team queue. Zero values mean "any".
 type MediaOrderFilter struct {
 	TenantID  string

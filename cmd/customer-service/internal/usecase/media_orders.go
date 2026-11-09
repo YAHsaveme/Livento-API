@@ -47,6 +47,8 @@ type MediaOrderStore interface {
 	AttachMediaResults(ctx context.Context, id, operator string, proofs map[string]domain.MediaFileProof) (*domain.MediaOrder, error)
 	DeliverMediaOrder(ctx context.Context, id, operator, note string, purgeDays int) (*domain.MediaOrder, error)
 	DecideMediaFix(ctx context.Context, id, operator string, accept bool, reason string) (*domain.MediaOrder, error)
+	AddMediaNote(ctx context.Context, orderID, author, body string) (*domain.MediaOrderNote, error)
+	ListMediaNotes(ctx context.Context, orderID string, limit int) ([]domain.MediaOrderNote, error)
 	PendingMediaRefunds(ctx context.Context, limit int) ([]domain.MediaOrder, error)
 	MediaPurgeCandidates(ctx context.Context, orphanAfter time.Duration, limit int) ([]domain.MediaOrderFile, error)
 	PurgeMediaFile(ctx context.Context, f domain.MediaOrderFile, orphanAfter time.Duration, del func(context.Context) error) (bool, error)
@@ -704,6 +706,20 @@ func (m *MediaOrders) TeamList(ctx context.Context, f domain.MediaOrderFilter) (
 
 func (m *MediaOrders) TeamGet(ctx context.Context, id string) (*domain.MediaOrder, error) {
 	return m.store.GetMediaOrder(ctx, "", id)
+}
+
+// AddNote records an internal team note (1..2000 characters). Customers never see it.
+func (m *MediaOrders) AddNote(ctx context.Context, id, op, body string) (*domain.MediaOrderNote, error) {
+	body, err := domain.ValidateMessage("note", body, domain.MediaNoteMaxChars, true)
+	if err != nil {
+		return nil, err
+	}
+	return m.store.AddMediaNote(ctx, id, op, body)
+}
+
+// Notes lists the notes of an order, oldest first.
+func (m *MediaOrders) Notes(ctx context.Context, id string) ([]domain.MediaOrderNote, error) {
+	return m.store.ListMediaNotes(ctx, id, 500)
 }
 
 func (m *MediaOrders) Claim(ctx context.Context, id, op string) (*domain.MediaOrder, error) {

@@ -144,8 +144,8 @@ func TestMediaOrdersDocumentedOperationsAreServed(t *testing.T) {
 			n++
 		}
 	}
-	if n != 10 {
-		t.Fatalf("expected 10 documented operations, got %d", n)
+	if n != 12 {
+		t.Fatalf("expected 12 documented operations, got %d", n)
 	}
 }
 
@@ -173,5 +173,51 @@ func TestMediaOrdersAuditFailureStopsTheForward(t *testing.T) {
 	store.auditErr = errors.New("audit database down")
 	if w := liveCall(h, "POST", mediaOrdersPrefix+"/"+mediaOrderID+"/refund", tok, `{"reason":"x"}`); w.Code != 503 || stub.calls != 0 {
 		t.Fatalf("no audit row, no forward: %d calls=%d", w.Code, stub.calls)
+	}
+}
+
+// Internal notes (plan 2.5): GET is a logged read, POST a logged command; both need the team grant and only the notes suffix.
+func TestMediaOrderNotesProxy(t *testing.T) {
+	stub := newOwnerStub(t, 201, `{"success":true,"data":{"id":1,"author":"op","text":"x","created_at":"2026-11-09T00:00:00Z"}}`)
+	h, store, tok := mediaHandler(t, stub, true)
+	p := mediaOrdersPrefix + "/" + mediaOrderID + "/notes"
+	if w := liveCall(h, "POST", p, tok, `{"text":"x"}`); w.Code != 201 || stub.method != "POST" || stub.path != "/internal/v1/admin/media-orders/"+mediaOrderID+"/notes" || !strings.Contains(stub.gotBody, `"text":"x"`) {
+		t.Fatalf("%d %+v", w.Code, stub)
+	}
+	if a := store.audits[len(store.audits)-1]; a.Route != "media-order-commands" || a.Outcome != "allowed" {
+		t.Fatalf("%+v", a)
+	}
+	stub.status, stub.body = 200, `{"success":true,"data":{"notes":[]}}`
+	if w := liveCall(h, "GET", p, tok, ""); w.Code != 200 || stub.method != "GET" {
+		t.Fatalf("%d %+v", w.Code, stub)
+	}
+	if a := store.audits[len(store.audits)-1]; a.Route != "media-orders" || a.Outcome != "allowed" {
+		t.Fatalf("%+v", a)
+	}
+	calls := stub.calls
+	for _, c := range []struct{ method, path string }{{"DELETE", p}, {"PATCH", p}, {"GET", p + "?x=1"}, {"POST", p + "/1"}} {
+		if w := liveCall(h, c.method, c.path, tok, "{}"); w.Code != 404 {
+			t.Errorf("%s %s: %d", c.method, c.path, w.Code)
+		}
+	}
+	if stub.calls != calls {
+		t.Fatal("a malformed notes request must not reach the owner")
+	}
+}
+
+func TestMediaOrderNotesNeedTheTeamGrant(t *testing.T) {
+	stub := newOwnerStub(t, 201, `{}`)
+	h, store, tok := mediaHandler(t, stub, false)
+	p := mediaOrdersPrefix + "/" + mediaOrderID + "/notes"
+	for _, m := range []string{"GET", "POST"} {
+		if w := liveCall(h, m, p, tok, `{"text":"x"}`); w.Code != 403 {
+			t.Errorf("%s without the grant: %d", m, w.Code)
+		}
+		if a := store.audits[len(store.audits)-1]; a.Outcome != "denied" {
+			t.Errorf("%s: %+v", m, a)
+		}
+	}
+	if stub.calls != 0 {
+		t.Fatal("a denied operator must not reach the owner")
 	}
 }

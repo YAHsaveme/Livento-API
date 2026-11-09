@@ -624,6 +624,51 @@ func (r *PostgresRepository) CreateMediaFix(ctx context.Context, tenant, id, use
 
 // ---- team ----
 
+// AddMediaNote appends an internal note; the order must exist.
+func (r *PostgresRepository) AddMediaNote(ctx context.Context, orderID, author, body string) (*domain.MediaOrderNote, error) {
+	var n domain.MediaOrderNote
+	err := r.mediaTx(ctx, "", func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `INSERT INTO media_order_notes(tenant_id,order_id,author,body)
+ SELECT tenant_id,id,$2,$3 FROM media_orders WHERE id=$1 RETURNING id,author,body,created_at`, orderID, author, body).Scan(&n.ID, &n.Author, &n.Body, &n.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrNotFound
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+// ListMediaNotes returns the notes of an order, oldest first; an unknown order is ErrNotFound.
+func (r *PostgresRepository) ListMediaNotes(ctx context.Context, orderID string, limit int) ([]domain.MediaOrderNote, error) {
+	out := []domain.MediaOrderNote{}
+	err := r.mediaTx(ctx, "", func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM media_orders WHERE id=$1)`, orderID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return domain.ErrNotFound
+		}
+		rows, err := tx.Query(ctx, `SELECT id,author,body,created_at FROM media_order_notes WHERE order_id=$1 ORDER BY id LIMIT $2`, orderID, limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var n domain.MediaOrderNote
+			if err := rows.Scan(&n.ID, &n.Author, &n.Body, &n.CreatedAt); err != nil {
+				return err
+			}
+			out = append(out, n)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
 func (r *PostgresRepository) ClaimMediaOrder(ctx context.Context, id, operator string) (*domain.MediaOrder, error) {
 	var o *domain.MediaOrder
 	err := r.mediaTx(ctx, "", func(tx pgx.Tx) (err error) {

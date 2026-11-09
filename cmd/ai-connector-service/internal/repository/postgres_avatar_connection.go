@@ -330,7 +330,7 @@ func (r *postgresAvatarConnectionRepo) CreateByokAvatar(ctx context.Context, ten
 		INSERT INTO avatar_catalog (slug, display_name, gender, language, thumbnail_url, kind, provider_ref, suggested_voice_id,
 			sample_line, tier, status, sort_order, owner_tenant_id, connection_id, avatar_params)
 		SELECT $3, $4, $5, $6, NULLIF($7, ''),
-			CASE c.provider WHEN 'simli' THEN 'simli_face' WHEN 'bithuman' THEN 'bithuman_agent'
+			CASE c.provider WHEN 'simli' THEN 'simli_face'
 				WHEN 'beyondpresence' THEN 'beyondpresence_avatar' WHEN 'tavus' THEN 'tavus_face' WHEN 'anam' THEN 'anam_avatar'
 				WHEN 'runway' THEN 'runway_avatar' ELSE 'lemonslice_agent' END,
 			$8, NULLIF($9, ''), $10, 'standard', 'active', 1000, c.tenant_id, c.id, $11::jsonb

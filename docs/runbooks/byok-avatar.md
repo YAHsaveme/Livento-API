@@ -1,6 +1,6 @@
 # Avatar riêng của khách (BYOK avatar)
 
-Khách (workspace) có thể dùng tài khoản nhà cung cấp avatar của CHÍNH HỌ (LemonSlice, Simli, bitHuman) để chi phí avatar do họ chịu.
+Khách (workspace) có thể dùng tài khoản nhà cung cấp avatar của CHÍNH HỌ (LemonSlice, Simli và các nhà cung cấp wave 2) để chi phí avatar do họ chịu.
 Hai avatar mặc định của Livento vẫn dùng tài khoản LemonSlice của nền tảng, không đổi.
 Hợp đồng gốc: `BYOK_AVATAR_CONTRACT_2026-11-01.md` (023-prep); hợp đồng JSON cho Web: `BYOK_AVATAR_API_CONTRACT_2026-11-01.md`.
 
@@ -28,7 +28,7 @@ Không biết (không có bộ kiểm tra, lỗi truy vấn) = không trả phí
 | `AVATAR_CRED_TRANSIT_KEY` | S1 và S2 (Runtime) | base64 32 byte, khác hẳn master key. Niêm phong khóa khi gửi S1 -> S2. |
 | `AVATAR_CRED_TRANSIT_KEY_ID` | S1 và S2 | mặc định `t1`. |
 | `AI_RUNTIME_INTERNAL_TOKEN` | S1 | Bắt buộc khi bật (đã dùng cho avatar catalog). |
-| `LIVENTO_BYOK_PROVIDERS` | S1 | Danh sách nhà cung cấp được bật, mặc định `lemonslice`. Ví dụ `lemonslice,simli`. `bithuman` chỉ bật khi ghi rõ (chưa kiểm chứng). |
+| `LIVENTO_BYOK_PROVIDERS` | S1 | Danh sách nhà cung cấp được bật, mặc định `lemonslice`. Ví dụ `lemonslice,simli`. |
 
 Bật cờ mà thiếu khóa, khóa sai độ dài, trùng master/transit, thiếu `AI_RUNTIME_INTERNAL_TOKEN` hoặc tên nhà cung cấp lạ: dịch vụ TỪ CHỐI KHỞI ĐỘNG và log ra tên biến thiếu (không bao giờ in giá trị khóa).
 Sinh khóa: `openssl rand -base64 32`. Đặt trong file env của dịch vụ, không đưa vào git, không dán vào chat.
@@ -61,9 +61,8 @@ Vector kiểm tra chung Go/Python: `cmd/ai-connector-service/internal/avatarcred
 
 ## Chưa kiểm chứng
 
-- Chưa chạy với Runtime thật, chưa có tài khoản Simli/bitHuman trả phí để thử.
+- Chưa chạy với Runtime thật, chưa có tài khoản Simli trả phí để thử.
 - Đường dẫn trợ giúp (`help_url`) của nhà cung cấp là trang chủ, chưa kiểm tra liên kết sâu.
-- Mẫu mã avatar bitHuman (`[A-Za-z0-9_-]{3,64}`) là suy đoán.
 
 ## Trước khi deploy
 
@@ -79,7 +78,6 @@ Cùng cơ chế BYOK, cùng envelope, khóa theo phiên. `LIVENTO_BYOK_PROVIDERS
 |---|---|---|---|
 | lemonslice | mặc định bật | (backend sẵn có) | đã chạy thật (khóa nền tảng) |
 | simli | `simli` | Runtime #138 đã deploy | CHƯA thử với khóa khách thật |
-| bithuman | `bithuman` | `BITHUMAN_ENABLED` | UNVERIFIED, chưa có tài khoản |
 | beyondpresence | `beyondpresence` | `BEYOND_PRESENCE_ENABLED` | UNVERIFIED |
 | tavus | `tavus` | `TAVUS_ENABLED` | UNVERIFIED |
 | anam | `anam` | `ANAM_ENABLED` | UNVERIFIED |
@@ -93,3 +91,4 @@ Kind mới: `beyondpresence_avatar`, `tavus_face`, `anam_avatar`, `runway_avatar
 ## Rollback
 
 Trên production rollback bằng rollback stamp của gói deploy (đặt lại cờ TẮT và bản code trước). KHÔNG chạy `000098_byok_avatar_connections.down.sql`: file đó chỉ dành cho môi trường dev, nó xóa avatar riêng và toàn bộ kết nối. Migration 000098 chỉ thêm, bản code cũ vẫn chạy được trên schema mới.
+bitHuman đã bị gỡ (migration 000112 xóa kết nối/avatar bitHuman còn lại); `bithuman` bị từ chối như provider không hỗ trợ.

@@ -238,7 +238,7 @@ func TestBYOKPostgresAvatarReferencesOnlySameTenantSameProvider(t *testing.T) {
 	}{
 		"other tenant's connection": {"simli_face", b, simliA.ID, "23503"},
 		"provider mismatch":         {"lemonslice_agent", a, simliA.ID, "23503"}, // simli connection, lemonslice kind
-		"bithuman on a simli key":   {"bithuman_agent", a, simliA.ID, "23503"},
+		"bithuman kind is gone":     {"bithuman_agent", a, simliA.ID, "23514"},
 		"simli without connection":  {"simli_face", a, "", "23514"},
 	} {
 		var conn any = tc.conn

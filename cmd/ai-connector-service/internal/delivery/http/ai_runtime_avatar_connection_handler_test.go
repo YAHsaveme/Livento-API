@@ -283,9 +283,9 @@ func TestBYOKNoSecretInAnyResponseOrLog(t *testing.T) {
 	for _, step := range []struct{ method, path, body string }{
 		{http.MethodGet, "/avatar-connections", ""},
 		{http.MethodPost, "/avatar-connections/" + created.ID + "/check", `{}`},
-		{http.MethodPost, "/avatar-connections", `{"provider":"simli","label":"x","api_key":"` + byokSecret + `"}`},                        // terms missing
-		{http.MethodPost, "/avatar-connections", `{"provider":"bithuman","label":"x","api_key":"` + byokSecret + `","accept_terms":true}`}, // provider off
-		{http.MethodPost, "/avatar-connections", `{"provider":"simli","label":"","api_key":"` + byokSecret + `","accept_terms":true}`},     // invalid
+		{http.MethodPost, "/avatar-connections", `{"provider":"simli","label":"x","api_key":"` + byokSecret + `"}`},                      // terms missing
+		{http.MethodPost, "/avatar-connections", `{"provider":"runway","label":"x","api_key":"` + byokSecret + `","accept_terms":true}`}, // provider off
+		{http.MethodPost, "/avatar-connections", `{"provider":"simli","label":"","api_key":"` + byokSecret + `","accept_terms":true}`},   // invalid
 		{http.MethodPost, "/avatar-connections", `{"provider":"simli","label":"x","api_key":"` + byokSecret + `","accept_terms":true,"extra":1}`},
 		{http.MethodDelete, "/avatar-connections/" + created.ID, ""},
 		{http.MethodDelete, "/avatar-connections/" + created.ID, ""},
@@ -312,7 +312,8 @@ func TestBYOKCreateErrorsAndBodyLimits(t *testing.T) {
 		code   string
 	}{
 		"terms":        {`{"provider":"simli","label":"x","api_key":"` + byokSecret + `","accept_terms":false}`, 400, "ACCEPT_TERMS_REQUIRED"},
-		"provider off": {`{"provider":"bithuman","label":"x","api_key":"` + byokSecret + `","accept_terms":true}`, 400, "AVATAR_PROVIDER_NOT_AVAILABLE"},
+		"provider off": {`{"provider":"runway","label":"x","api_key":"` + byokSecret + `","accept_terms":true}`, 400, "AVATAR_PROVIDER_NOT_AVAILABLE"},
+		"bithuman":     {`{"provider":"bithuman","label":"x","api_key":"` + byokSecret + `","accept_terms":true}`, 400, "VALIDATION_FAILED"},
 		"validation":   {`{"provider":"simli","label":"","api_key":"` + byokSecret + `","accept_terms":true}`, 400, "VALIDATION_FAILED"},
 		"unknown":      {`{"provider":"simli","label":"x","api_key":"` + byokSecret + `","accept_terms":true,"role":"admin"}`, 400, "VALIDATION_FAILED"},
 		"not json":     {`nope`, 400, "VALIDATION_FAILED"},
@@ -390,11 +391,13 @@ func TestBYOKListShapeHasProviders(t *testing.T) {
 		}
 		Connections []any
 	}
-	if err := json.Unmarshal(env.Data, &data); err != nil || data.Max != 5 || len(data.Providers) != 7 || data.Connections == nil || len(data.Connections) != 0 {
+	if err := json.Unmarshal(env.Data, &data); err != nil || data.Max != 5 || len(data.Providers) != 6 || data.Connections == nil || len(data.Connections) != 0 {
 		t.Fatalf("shape: %s", rec.Body.String())
 	}
-	if p := data.Providers[2]; p.Provider != "bithuman" || p.Available || p.AvatarIDLabel != "Agent code" {
-		t.Fatalf("bithuman must be listed but unavailable: %+v", p)
+	for _, p := range data.Providers {
+		if p.Provider == "bithuman" {
+			t.Fatalf("bithuman must not be listed: %+v", p)
+		}
 	}
 	byName := map[string]int{}
 	for i, p := range data.Providers {

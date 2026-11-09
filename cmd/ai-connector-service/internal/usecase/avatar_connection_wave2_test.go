@@ -76,7 +76,7 @@ func TestBYOKProviderListShapeWave2(t *testing.T) {
 			t.Fatalf("%s available=%v", p.Provider, p.Available)
 		}
 	}
-	if strings.Join(order, ",") != "lemonslice,simli,bithuman,beyondpresence,tavus,anam,runway" {
+	if strings.Join(order, ",") != "lemonslice,simli,beyondpresence,tavus,anam,runway" {
 		t.Fatalf("order %v", order)
 	}
 	raw, _ := json.Marshal(byName["runway"])

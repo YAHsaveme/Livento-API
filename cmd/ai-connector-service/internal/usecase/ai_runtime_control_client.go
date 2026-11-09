@@ -85,8 +85,6 @@ func catalogRuntimeStart(catalog *domain.AvatarCatalog) *RuntimeAvatarCatalogSta
 		start.AvatarImageURL = strings.TrimSpace(catalog.ProviderRef)
 	case "simli_face":
 		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderSimli, strings.TrimSpace(catalog.ProviderRef)
-	case "bithuman_agent":
-		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderBitHuman, strings.TrimSpace(catalog.ProviderRef)
 	case "beyondpresence_avatar":
 		start.AvatarProvider, start.AvatarAgentID = domain.AvatarProviderBeyondPresence, strings.TrimSpace(catalog.ProviderRef)
 	case "tavus_face":

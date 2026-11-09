@@ -216,7 +216,7 @@ func TestBYOKCreateEncryptsAndNeverReturnsTheKey(t *testing.T) {
 	// The overview lists no secret either.
 	ov, err := svc.Overview(context.Background(), byokTenantA)
 	raw, _ = json.Marshal(ov)
-	if err != nil || strings.Contains(string(raw), "TOPSECRET") || len(ov.Connections) != 1 || ov.MaxConnections != 5 || len(ov.Providers) != 7 {
+	if err != nil || strings.Contains(string(raw), "TOPSECRET") || len(ov.Connections) != 1 || ov.MaxConnections != 5 || len(ov.Providers) != 6 {
 		t.Fatalf("overview: %s %v", raw, err)
 	}
 	for _, p := range ov.Providers {
@@ -240,7 +240,7 @@ func TestBYOKCreateValidationAndLimits(t *testing.T) {
 		"short key":    {func(i *CreateAvatarConnectionInput) { i.APIKey = "short" }, domain.ErrValidation},
 		"space in key": {func(i *CreateAvatarConnectionInput) { i.APIKey = "abcd efgh ijkl" }, domain.ErrValidation},
 		"no terms":     {func(i *CreateAvatarConnectionInput) { i.AcceptTerms = false }, ErrAcceptTerms},
-		"bithuman off": {func(i *CreateAvatarConnectionInput) { i.Provider = "bithuman" }, ErrProviderNotAvailable},
+		"bithuman":     {func(i *CreateAvatarConnectionInput) { i.Provider = "bithuman" }, domain.ErrValidation},
 	}
 	for name, tc := range cases {
 		in := ok
@@ -562,7 +562,7 @@ func TestHTTPClientCredentialCheckContract(t *testing.T) {
 }
 
 func TestCatalogRuntimeStartMapsProviders(t *testing.T) {
-	for kind, want := range map[string]string{"simli_face": "simli", "bithuman_agent": "bithuman", "lemonslice_agent": "lemonslice"} {
+	for kind, want := range map[string]string{"simli_face": "simli", "lemonslice_agent": "lemonslice"} {
 		s := catalogRuntimeStart(&domain.AvatarCatalog{Kind: kind, ProviderRef: "ref-1234"})
 		if s == nil || s.AvatarProvider != want || s.AvatarAgentID != "ref-1234" {
 			t.Fatalf("%s: %#v", kind, s)

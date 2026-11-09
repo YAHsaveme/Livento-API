@@ -20,7 +20,7 @@ BEGIN
     ('vid3',      147000,   0,  5, 3, 30),
     ('vid5',      245000,   0,  0, 6, 30),
     ('live30',    249000,  30, 10, 0, 30),
-    ('live55',    419000,  55, 20, 0, 30),
+    ('live55',    419000,  55, 10, 1, 30),
     ('combo-shop', 499000, 55, 20, 2, 30),
     ('combo-pro',  999000, 110, 45, 4, 30)
  ) AS e(code, amount_vnd, minutes, photo_units, video_units, days)

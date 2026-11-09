@@ -146,7 +146,7 @@ FROM (VALUES
     ('vid3',        5, 3, 'Gói tạo video AI: 3 lượt tạo video và 5 lượt tạo ảnh tặng, dùng trong 30 ngày.',               '3 lượt tạo video, tặng 5 lượt tạo ảnh'),
     ('vid5',        0, 6, 'Gói tạo video AI: 6 lượt tạo video (đã gồm 1 lượt tặng), dùng trong 30 ngày.',                 '6 lượt tạo video'),
     ('live30',     10, 0, '30 phút AI live kèm 10 lượt tạo ảnh, dùng trong 30 ngày.',                                    '30 phút live, 10 lượt tạo ảnh'),
-    ('live55',     20, 0, '55 phút AI live kèm 20 lượt tạo ảnh, dùng trong 30 ngày.',                                    '55 phút live, 20 lượt tạo ảnh'),
+    ('live55',     10, 1, '55 phút AI live kèm 10 lượt tạo ảnh và 1 lượt tạo video, dùng trong 30 ngày.',                  '55 phút live, 10 lượt tạo ảnh, 1 lượt tạo video'),
     ('combo-shop', 20, 2, '55 phút AI live, 20 lượt tạo ảnh và 2 lượt tạo video, dùng trong 30 ngày.',                    '55 phút live, 20 lượt tạo ảnh, 2 lượt tạo video'),
     ('combo-pro',  45, 4, '110 phút AI live, 45 lượt tạo ảnh và 4 lượt tạo video, dùng trong 30 ngày.',                   '110 phút live, 45 lượt tạo ảnh, 4 lượt tạo video')
 ) AS v(code, photo, video, description, value_note)

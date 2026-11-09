@@ -92,20 +92,68 @@ func TestGatewaysRouteMediaOrdersToCustomerService(t *testing.T) {
 	}
 }
 
+// regexValueCounts returns the number of quoted values in every regex_values list, ignoring brackets inside quotes.
+func regexValueCounts(locals string) []int {
+	var counts []int
+	for rest := locals; ; {
+		i := strings.Index(rest, "regex_values")
+		if i < 0 {
+			return counts
+		}
+		rest = rest[i+len("regex_values"):]
+		open := strings.Index(rest, "[")
+		if open < 0 {
+			return counts
+		}
+		n, inQuote := 0, false
+		end := len(rest)
+		for j := open + 1; j < len(rest); j++ {
+			c := rest[j]
+			if inQuote {
+				if c == '\\' {
+					j++
+				} else if c == '"' {
+					inQuote = false
+				}
+			} else if c == '"' {
+				inQuote = true
+				n++
+			} else if c == ']' {
+				end = j
+				break
+			}
+		}
+		counts = append(counts, n)
+		rest = rest[end:]
+	}
+}
+
 // An ALB listener rule allows at most 3 values per condition and 5 evaluations in total; routing.tf adds one header condition.
 func TestEcsRoutesStayWithinAlbRuleLimits(t *testing.T) {
-	locals := readRepoFile(t, "infrastructure/modules/ecs-services/locals.tf")
-	list := regexp.MustCompile(`regex_values\s*=\s*\[([^\]]*)\]`)
-	quoted := regexp.MustCompile(`"[^"]+"`)
-	found := 0
-	for _, m := range list.FindAllStringSubmatch(locals, -1) {
-		n := len(quoted.FindAllString(m[1], -1))
-		found++
-		if n > 3 || n+1 > 5 {
-			t.Errorf("rule with %d path regex values exceeds the ALB limits: %s", n, m[1])
-		}
-	}
-	if found == 0 {
+	counts := regexValueCounts(readRepoFile(t, "infrastructure/modules/ecs-services/locals.tf"))
+	if len(counts) == 0 {
 		t.Fatal("no regex_values found")
 	}
+	for _, n := range counts {
+		if n > 3 || n+1 > 5 {
+			t.Errorf("rule with %d path regex values exceeds the ALB limits", n)
+		}
+	}
+	if !containsCount(counts, 2) {
+		t.Errorf("expected the folded customer rule (2 values) in %v", counts)
+	}
+	// The five-pattern customer list from commit 45cf268 must be counted as five (and so rejected).
+	old := `regex_values  = ["^/api/v1/customer(?:/.*)?$", "^/api/v1/workspaces/[^/]+/billing(?:/.*)?$", "^/api/v1/workspaces/[^/]+/wallet/?$", "^/api/v1/workspaces/[^/]+/notifications(?:/.*)?$", "^/api/v1/workspaces/[^/]+/media-orders(?:/.*)?$"],`
+	if got := regexValueCounts(old); len(got) != 1 || got[0] != 5 {
+		t.Errorf("old five-pattern list counted as %v, want [5]", got)
+	}
+}
+
+func containsCount(counts []int, want int) bool {
+	for _, n := range counts {
+		if n == want {
+			return true
+		}
+	}
+	return false
 }

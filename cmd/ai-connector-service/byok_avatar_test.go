@@ -64,8 +64,11 @@ func TestParseBYOKProvidersDefaultsToLemonSliceOnly(t *testing.T) {
 		t.Fatalf("default: %v %v", got, err)
 	}
 	got, err = parseBYOKProviders(" Simli , lemonslice,,")
-	if err != nil || !got["simli"] || !got["lemonslice"] || got["bithuman"] {
+	if err != nil || !got["simli"] || !got["lemonslice"] {
 		t.Fatalf("explicit: %v %v", got, err)
+	}
+	if _, err := parseBYOKProviders("lemonslice,bithuman"); err == nil {
+		t.Fatal("bithuman must be an unknown provider")
 	}
 	if _, err := parseBYOKProviders(" , "); err == nil {
 		t.Fatal("a list of blanks must be rejected")

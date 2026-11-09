@@ -66,8 +66,6 @@ var providerSpecs = []providerSpec{
 		AvatarIDPattern: `^agent_[A-Za-z0-9_-]{4,32}$`, HelpURL: "https://lemonslice.com"}},
 	{info: AvatarProviderInfo{Provider: domain.AvatarProviderSimli, Name: "Simli", AvatarIDLabel: "Face ID",
 		AvatarIDPattern: uuidPattern, HelpURL: "https://www.simli.com"}},
-	{info: AvatarProviderInfo{Provider: domain.AvatarProviderBitHuman, Name: "bitHuman", AvatarIDLabel: "Agent code",
-		AvatarIDPattern: `^[A-Za-z0-9_-]{3,64}$`, HelpURL: "https://www.bithuman.ai"}},
 	{info: AvatarProviderInfo{Provider: domain.AvatarProviderBeyondPresence, Name: "Beyond Presence", AvatarIDLabel: "Avatar ID",
 		AvatarIDPattern: `^[A-Za-z0-9_-]{8,64}$`, HelpURL: "https://bey.dev"}},
 	{info: AvatarProviderInfo{Provider: domain.AvatarProviderTavus, Name: "Tavus", AvatarIDLabel: "Face ID",

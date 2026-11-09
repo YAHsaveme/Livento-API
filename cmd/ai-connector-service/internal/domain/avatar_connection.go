@@ -25,7 +25,6 @@ var (
 const (
 	AvatarProviderLemonSlice = "lemonslice"
 	AvatarProviderSimli      = "simli"
-	AvatarProviderBitHuman   = "bithuman"
 
 	// Wave 2 (UNVERIFIED against the real services; enabled only via LIVENTO_BYOK_PROVIDERS).
 	AvatarProviderBeyondPresence = "beyondpresence"

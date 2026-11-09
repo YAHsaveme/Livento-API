@@ -202,6 +202,37 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /api/v1/platform-admin/media-orders/{orderID}/notes:
+    get:
+      operationId: listMediaOrderNotes
+      summary: Internal team notes of an order, oldest first (never visible to customers; not part of the order read)
+      x-required-scope: admin.media_orders.manage
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/orderID' }]
+      responses:
+        '200':
+          description: The notes (at most 500)
+          content: { application/json: { schema: { $ref: '#/components/schemas/NoteListEnvelope' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    post:
+      operationId: addMediaOrderNote
+      summary: Add an internal note (author = the calling operator, set by the server). Append-only; allowed in every order status.
+      x-required-scope: admin.media_orders.manage
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/orderID' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, required: [text], properties: { text: { type: string, minLength: 1, maxLength: 2000, description: 'Trimmed; control characters other than newline and tab are refused' } } } } }
+      responses:
+        '201':
+          description: The stored note
+          content: { application/json: { schema: { $ref: '#/components/schemas/NoteEnvelope' } } }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -218,6 +249,30 @@ components:
     FileInvalid: { description: 'FILE_INVALID: nothing attached yet, an upload missing, wrong type or too large', content: { application/json: { schema: { $ref: './customer-media-orders.openapi.yaml#/components/schemas/Error' } } } }
     Unavailable: { description: 'PLATFORM_ADMIN_OWNER_UNAVAILABLE, PLATFORM_ADMIN_AUDIT_UNAVAILABLE or STORAGE_UNAVAILABLE', content: { application/json: { schema: { $ref: '#/components/schemas/PlatformError' } } } }
   schemas:
+    Note:
+      type: object
+      required: [id, author, text, created_at]
+      properties:
+        id: { type: integer, format: int64 }
+        author: { type: string, description: Operator subject id }
+        text: { type: string, maxLength: 2000 }
+        created_at: { type: string, format: date-time }
+    NoteEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data: { $ref: '#/components/schemas/Note' }
+    NoteListEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data:
+          type: object
+          required: [notes]
+          properties:
+            notes: { type: array, items: { $ref: '#/components/schemas/Note' } }
     PlatformError:
       type: object
       required: [error]

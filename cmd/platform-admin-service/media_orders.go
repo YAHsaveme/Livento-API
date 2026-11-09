@@ -41,6 +41,8 @@ func mediaOrdersTarget(path, method string) (suffix string, ok bool) {
 	switch {
 	case len(parts) == 1:
 		return "/" + parts[0], method == http.MethodGet
+	case len(parts) == 2 && parts[1] == "notes": // internal team notes: list (GET) and add (POST)
+		return "/" + strings.Join(parts, "/"), method == http.MethodGet || method == http.MethodPost
 	case len(parts) == 2 && mediaOrderActions[parts[1]]:
 		return "/" + strings.Join(parts, "/"), method == http.MethodPost
 	case len(parts) == 4 && parts[1] == "files" && safeSubject(parts[2]) && parts[3] == "download":

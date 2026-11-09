@@ -216,7 +216,7 @@ func validatePlan(p planView) error {
 		return planInvalid{"sort_order"}
 	case p.EligibilityRank != nil && (*p.EligibilityRank < 0 || *p.EligibilityRank > 100_000):
 		return planInvalid{"eligibility_rank"}
-	case p.BillingPeriodUnit == "day" && (p.BillingPeriodCount < 1 || p.BillingPeriodCount > 36):
+	case p.BillingPeriodUnit == "day" && (p.BillingPeriodCount < 1 || p.BillingPeriodCount > 365):
 		return planInvalid{"validity_days"}
 	}
 	if len(p.BenefitGroups) > 10 {

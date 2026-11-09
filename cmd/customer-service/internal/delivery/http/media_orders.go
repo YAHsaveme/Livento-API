@@ -246,6 +246,8 @@ func (h *Handler) registerMediaOrders(router chi.Router) {
 		r.Post("/{orderID}/deliver", h.mediaGate(h.teamDeliver))
 		r.Post("/{orderID}/fix-decision", h.mediaGate(h.teamFixDecision))
 		r.Post("/{orderID}/refund", h.mediaGate(h.teamRefund))
+		r.Get("/{orderID}/notes", h.mediaGate(h.teamNotes))
+		r.Post("/{orderID}/notes", h.mediaGate(h.teamAddNote))
 	})
 }
 
@@ -526,6 +528,54 @@ func (h *Handler) teamRefund(w http.ResponseWriter, r *http.Request) {
 	h.teamAct(w, r, &in, func(ctx context.Context, id, op string) (*domain.MediaOrder, error) {
 		return h.media.Refund(ctx, id, op, in.Reason)
 	})
+}
+
+type mediaNoteView struct {
+	ID        int64     `json:"id"`
+	Author    string    `json:"author"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func noteView(n domain.MediaOrderNote) mediaNoteView {
+	return mediaNoteView{ID: n.ID, Author: n.Author, Text: n.Body, CreatedAt: n.CreatedAt}
+}
+
+func (h *Handler) teamNotes(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.teamOrderID(w, r)
+	if !ok {
+		return
+	}
+	rows, err := h.media.Notes(r.Context(), id)
+	if err != nil {
+		h.mediaError(w, r, err)
+		return
+	}
+	out := make([]mediaNoteView, 0, len(rows))
+	for _, n := range rows {
+		out = append(out, noteView(n))
+	}
+	response.JSON(w, r, http.StatusOK, map[string]any{"notes": out})
+}
+
+func (h *Handler) teamAddNote(w http.ResponseWriter, r *http.Request) {
+	id, ok := h.teamOrderID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Text string `json:"text"`
+	}
+	if decodeJSON(w, r, &in) != nil {
+		h.mediaError(w, r, domain.ErrInvalidInput)
+		return
+	}
+	n, err := h.media.AddNote(r.Context(), id, operatorOf(r), in.Text)
+	if err != nil {
+		h.mediaError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusCreated, noteView(*n))
 }
 
 func (h *Handler) teamResultUpload(w http.ResponseWriter, r *http.Request) {

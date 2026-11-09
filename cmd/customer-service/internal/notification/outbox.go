@@ -106,6 +106,12 @@ func (n *OutboxNotifier) enqueueForTenant(
 	return nil
 }
 
+// WalletExpiring queues the expiry reminder for the tenant's recipients. The dedupe key is tenant + day + recipient, so a
+// workspace gets at most one reminder email per day (the store also records each lot once).
+func (n *OutboxNotifier) WalletExpiring(ctx context.Context, tx pgx.Tx, tenantID, day string, payload map[string]any) error {
+	return n.enqueueForTenant(ctx, tx, tenantID, domain.TemplateWalletExpiring, payload, domain.TemplateWalletExpiring, tenantID+":"+day)
+}
+
 // MediaOrderEvent queues one manual photo/video order email for the tenant's recipients (repository.MediaOrderNotifier).
 func (n *OutboxNotifier) MediaOrderEvent(ctx context.Context, tx pgx.Tx, tenantID, template string, payload map[string]any, dedupe string) error {
 	return n.enqueueForTenant(ctx, tx, tenantID, template, payload, template, dedupe)

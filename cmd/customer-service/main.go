@@ -122,6 +122,7 @@ func main() {
 		os.Exit(1)
 	}
 	startMediaOrderSweeper(rootCtx, mediaOrders, logger)
+	startExpiryReminders(rootCtx, repo, usageCredits, usageCredits.Configured(), logger)
 	customerUsecase := usecase.NewCustomerUsecase(repo, chatAssistant,
 		map[string]domain.PaymentProvider{
 			domain.PaymentProviderMoMo:  momoProvider,

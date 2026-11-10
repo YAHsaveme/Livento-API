@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -211,7 +212,7 @@ func (f *PhotoForm) validate() error {
 		}
 	}
 	if !photoPurposes[f.Purpose] {
-		return fieldErr("form.purpose", "must be one of shopee, tiktok, facebook, web, other")
+		return fieldErr("form.purpose", "must be one of "+codeList(photoPurposes))
 	}
 	if !aspectRatioPattern.MatchString(f.AspectRatio) {
 		return fieldErr("form.aspect_ratio", "must look like 1:1, 4:5 or 9:16")
@@ -266,6 +267,16 @@ func (f *VideoForm) validate() error {
 }
 
 // text trims the value in place and enforces presence, length (in characters) and no control characters.
+// codeList renders the allowed codes, sorted, so an error message cannot drift from the set it describes.
+func codeList(m map[string]bool) string {
+	codes := make([]string, 0, len(m))
+	for c := range m {
+		codes = append(codes, c)
+	}
+	sort.Strings(codes)
+	return strings.Join(codes, ", ")
+}
+
 func text(name string, v *string, max int, required bool) error {
 	*v = strings.TrimSpace(*v)
 	if required && *v == "" {

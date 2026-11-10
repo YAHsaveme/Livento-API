@@ -334,6 +334,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == adminPrefix+"authoring-settings" {
 		route = "authoring-settings"
 	}
+	if r.URL.Path == adminPrefix+"system-flags" {
+		route = systemFlagsRoute
+	}
 	if cr := creditRouteOf(r.URL.Path); cr != "" {
 		route = cr
 	}
@@ -400,6 +403,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, status, "PLATFORM_ADMIN_FORBIDDEN")
+		return
+	}
+	if route == systemFlagsRoute {
+		h.systemFlagsAPI(w, r, subject)
 		return
 	}
 	if route == "authoring-settings" {

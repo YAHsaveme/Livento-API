@@ -205,6 +205,23 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '503': {$ref: '#/components/responses/DataUnavailable'}
+  /api/v1/platform-admin/system-flags:
+    get:
+      operationId: getPlatformAdminSystemFlags
+      summary: Read which operational switches are on (read-only)
+      x-required-role: platform_admin
+      description: Booleans derived from the service own configuration, never secrets or addresses. No query parameters. Audited under the settings route.
+      responses:
+        '200':
+          description: Switch list; editable is always false (changing one needs an env change and restart)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SystemFlags'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '503': {description: Session or audit unavailable}
   /api/v1/platform-admin/authoring-settings:
     get:
       operationId: getPlatformAdminAuthoringSettings
@@ -631,6 +648,23 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
   schemas:
+    SystemFlags:
+      type: object
+      additionalProperties: false
+      required: [flags, editable]
+      properties:
+        editable: {type: boolean}
+        flags:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, label, description, enabled]
+            properties:
+              key: {type: string}
+              label: {type: string}
+              description: {type: string}
+              enabled: {type: boolean}
     AuthoringPolicy:
       type: object
       additionalProperties: false

@@ -12,6 +12,9 @@ import (
 type fakeOrderStore struct {
 	refund     *domain.OrderRefund
 	finishFail int // number of AdminFinishRefund calls that fail before one succeeds
+	// what the wallet says about the order's grant: mimics the Postgres guard (guardRefundUse)
+	used, mediaOpen bool
+	begun           []domain.OrderRefundInput
 }
 
 const orderID = "11111111-1111-4111-8111-111111111111"
@@ -23,6 +26,13 @@ func (f *fakeOrderStore) AdminBeginRefund(_ context.Context, in domain.OrderRefu
 	if f.refund != nil {
 		return *f.refund, true, nil
 	}
+	if f.mediaOpen {
+		return domain.OrderRefund{}, false, &domain.OrderStateError{Code: domain.RefundMediaOrderOpen}
+	}
+	if f.used && !in.AcknowledgeUsedUnits {
+		return domain.OrderRefund{}, false, &domain.OrderStateError{Code: domain.RefundUnitsAlreadyUsed}
+	}
+	f.begun = append(f.begun, in)
 	f.refund = &domain.OrderRefund{OrderID: in.OrderID, TenantID: "t", GrantKey: "order:" + in.OrderID, State: domain.OrderRefundPending, AmountVND: in.AmountVND,
 		Operator: in.Operator, MinutesGrantedMS: 600_000, PhotoGranted: 20, VideoGranted: 2}
 	return *f.refund, false, nil

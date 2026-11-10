@@ -58,6 +58,8 @@ func (h *Handler) adminRefundOrder(w http.ResponseWriter, r *http.Request) {
 		AmountVND         int64  `json:"amount_vnd"`
 		Reason            string `json:"reason"`
 		ProviderReference string `json:"provider_reference"`
+		// AcknowledgeUsedUnits overrides REFUND_UNITS_ALREADY_USED; it needs a reason of at least 10 characters.
+		AcknowledgeUsedUnits bool `json:"acknowledge_used_units"`
 	}
 	if h.orderAdmin == nil {
 		response.Error(w, r, http.StatusServiceUnavailable, "ORDER_ADMIN_UNAVAILABLE", "Order commands are not enabled")
@@ -68,7 +70,7 @@ func (h *Handler) adminRefundOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.orderAdmin.Refund(r.Context(), domain.OrderRefundInput{OrderID: chi.URLParam(r, "orderID"),
-		Operator: r.Header.Get("X-Livento-Operator"), Reason: in.Reason, ProviderReference: in.ProviderReference, AmountVND: in.AmountVND})
+		Operator: r.Header.Get("X-Livento-Operator"), Reason: in.Reason, ProviderReference: in.ProviderReference, AmountVND: in.AmountVND, AcknowledgeUsedUnits: in.AcknowledgeUsedUnits})
 	if err != nil {
 		h.orderAdminError(w, r, err)
 		return
@@ -80,7 +82,16 @@ func (h *Handler) orderAdminError(w http.ResponseWriter, r *http.Request, err er
 	var state *domain.OrderStateError
 	switch {
 	case errors.As(err, &state):
-		response.Error(w, r, http.StatusConflict, state.Code, "Đơn hàng không ở trạng thái cho phép thao tác này")
+		msg := "Đơn hàng không ở trạng thái cho phép thao tác này"
+		switch state.Code {
+		case domain.RefundUnitsAlreadyUsed:
+			msg = "Khách đã dùng một phần quyền lợi của đơn này; cần acknowledge_used_units=true kèm lý do tối thiểu 10 ký tự để vẫn hoàn tiền"
+		case domain.RefundMediaOrderOpen:
+			msg = "Khách còn đơn ảnh/video đang xử lý dùng quyền lợi của đơn này; chờ giao hoặc hủy đơn đó trước"
+		}
+		response.Error(w, r, http.StatusConflict, state.Code, msg)
+	case errors.Is(err, domain.ErrRefundOverrideReason):
+		response.Error(w, r, http.StatusUnprocessableEntity, "REFUND_OVERRIDE_REASON_REQUIRED", "Hoàn tiền khi quyền lợi đã dùng cần lý do tối thiểu 10 ký tự")
 	case errors.Is(err, domain.ErrRefundAmount):
 		response.Error(w, r, http.StatusUnprocessableEntity, "REFUND_AMOUNT_MUST_EQUAL_ORDER", "Chỉ ghi nhận hoàn tiền toàn phần: số tiền phải bằng số tiền đơn hàng")
 	case errors.Is(err, domain.ErrTenantLiveSessionActive):

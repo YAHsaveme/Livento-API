@@ -24,6 +24,16 @@ var (
 	ErrRefundAmount = errors.New("refund amount must equal the order amount")
 	// ErrTenantLiveSessionActive: the tenant has an open session, unsettled usage or an active lease; the refund stays pending.
 	ErrTenantLiveSessionActive = errors.New("tenant has an active live session")
+	// ErrRefundOverrideReason: acknowledge_used_units needs a reason of at least MinOverrideReasonRunes characters.
+	ErrRefundOverrideReason = errors.New("refunding used units needs a reason of at least 10 characters")
+)
+
+// Stable 409 codes of a refused refund.
+const (
+	RefundUnitsAlreadyUsed = "REFUND_UNITS_ALREADY_USED" // part of the order's grant was consumed and no override was sent
+	RefundMediaOrderOpen   = "REFUND_MEDIA_ORDER_OPEN"   // an open photo/video order consumed units from this order's grant
+
+	MinOverrideReasonRunes = 10
 )
 
 type OrderRefundInput struct {
@@ -32,6 +42,8 @@ type OrderRefundInput struct {
 	Reason            string
 	ProviderReference string
 	AmountVND         int64
+	// AcknowledgeUsedUnits lets a refund proceed although part of the grant was consumed (only the unused part is clawed back).
+	AcknowledgeUsedUnits bool
 }
 
 // OrderRefund is the stored refund. Recovered values are nil while pending.

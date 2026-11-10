@@ -69,6 +69,9 @@ func (a *OrderAdmin) Refund(ctx context.Context, in domain.OrderRefundInput) (Or
 		(in.ProviderReference != "" && !validText(in.ProviderReference, 120)) {
 		return OrderRefundResult{}, domain.ErrInvalidInput
 	}
+	if in.AcknowledgeUsedUnits && utf8.RuneCountInString(in.Reason) < domain.MinOverrideReasonRunes {
+		return OrderRefundResult{}, domain.ErrRefundOverrideReason
+	}
 	refund, replayed, err := a.store.AdminBeginRefund(ctx, in)
 	if err != nil {
 		return OrderRefundResult{}, err

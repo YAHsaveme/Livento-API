@@ -423,7 +423,11 @@ func (r *PostgresRepository) InsertMediaOrder(ctx context.Context, o *domain.Med
 			return err
 		}
 		o.Version = 1
-		return r.mediaMail(ctx, tx, o, "media_order_received", nil)
+		if err = r.mediaMail(ctx, tx, o, "media_order_received", nil); err != nil {
+			return err
+		}
+		r.mediaTeamMail(ctx, tx, o, "media_team_new_order")
+		return nil
 	})
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" {
@@ -568,7 +572,11 @@ func (r *PostgresRepository) ReplyMediaInfo(ctx context.Context, tenant, id, use
 		if err = attachMediaFiles(ctx, tx, o, domain.MediaRoleInput, proofs); err != nil {
 			return err
 		}
-		return r.mediaEvent(ctx, tx, o, "info_replied", "customer", user, map[string]any{"message": message, "files": len(proofs)})
+		if err = r.mediaEvent(ctx, tx, o, "info_replied", "customer", user, map[string]any{"message": message, "files": len(proofs)}); err != nil {
+			return err
+		}
+		r.mediaTeamMail(ctx, tx, o, "media_team_info_replied")
+		return nil
 	})
 	return o, err
 }
@@ -617,7 +625,11 @@ func (r *PostgresRepository) CreateMediaFix(ctx context.Context, tenant, id, use
 		if err = bumpMediaOrder(ctx, tx, o); err != nil {
 			return err
 		}
-		return r.mediaEvent(ctx, tx, o, "fix_requested", "customer", user, map[string]any{"reason": reason})
+		if err = r.mediaEvent(ctx, tx, o, "fix_requested", "customer", user, map[string]any{"reason": reason}); err != nil {
+			return err
+		}
+		r.mediaTeamMail(ctx, tx, o, "media_team_fix_requested")
+		return nil
 	})
 	return o, err
 }

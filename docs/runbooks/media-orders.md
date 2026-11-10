@@ -18,6 +18,9 @@ the two balances never convert into each other and an order can only be placed w
 | Variable | Service | Default | Meaning |
 |---|---|---|---|
 | `MEDIA_ORDERS_ENABLED` | customer-service | `false` | Switch. Off: routes answer 404 `MEDIA_ORDERS_DISABLED`, `GET .../config` answers `{enabled:false}`, no sweeper. |
+| `MEDIA_ORDERS_TEAM_NOTIFY_ENABLED` | customer-service | `false` | Switch for the internal email on a new order, a customer answer to a needs-info order and a new fix request. Needs the list below; no valid list = nothing is sent. Never fails an order. |
+| `MEDIA_ORDERS_TEAM_NOTIFY_EMAILS` | customer-service | empty | Comma-separated bare addresses, at most 5. One bad entry disables the feature (logged). |
+| `MEDIA_ORDERS_TEAM_NOTIFY_ADMIN_URL` | customer-service | empty | Optional https link of the admin queue shown as a button; omitted when empty. |
 | `MEDIA_ORDERS_S3_BUCKET` | customer-service | falls back to `S3_BUCKET` | Required when enabled. |
 | `MEDIA_ORDERS_S3_PREFIX` | customer-service | `media-orders` | Key prefix: `<prefix>/pending/<tenant>/...` for uploads and `<prefix>/final/<tenant>/<order>/...` for accepted objects. |
 | `MEDIA_ORDERS_RETENTION_DAYS` | customer-service | `30` | Files are deleted this many days after delivery, cancel or refund. |

@@ -116,6 +116,15 @@ func main() {
 	repo.WithNotifier(notification.NewOutboxNotifier(repo,
 		config.GetEnvBool(domain.EnvEmailOutboxIncludeAdmins, false)))
 	repo.WithMediaNotifier(notification.NewOutboxNotifier(repo, config.GetEnvBool(domain.EnvEmailOutboxIncludeAdmins, false)))
+	// Internal (team) emails of new/answered media orders: OFF unless the flag is on AND a valid address list is set. A bad
+	// list is logged and ignored; it never blocks startup or an order.
+	if config.GetEnvBool("MEDIA_ORDERS_TEAM_NOTIFY_ENABLED", false) {
+		if emails, perr := notification.ParseTeamEmails(config.GetEnv("MEDIA_ORDERS_TEAM_NOTIFY_EMAILS", "")); perr != nil {
+			logger.Error("media orders team notify disabled: invalid MEDIA_ORDERS_TEAM_NOTIFY_EMAILS")
+		} else if tn := notification.NewTeamNotifier(repo, emails, config.GetEnv("MEDIA_ORDERS_TEAM_NOTIFY_ADMIN_URL", "")); tn != nil {
+			repo.WithMediaTeamNotifier(tn)
+		}
+	}
 	mediaOrders, err := setupMediaOrders(rootCtx, repo, usageCredits, logger)
 	if err != nil {
 		logger.Error("invalid media orders configuration", "error", err)

@@ -160,7 +160,7 @@ func (h *handler) serveAnalytics(w http.ResponseWriter, r *http.Request, subject
 			writeJSON(w, http.StatusOK, result)
 			return
 		}
-		if errors.Is(err, errAnalyticsNotEnabled) && (route == "analytics-studio" || route == "analytics-realtime") {
+		if errors.Is(err, errAnalyticsNotEnabled) && (route == "analytics-studio" || route == "analytics-realtime" || route == "analytics-geography") {
 			writeError(w, http.StatusNotFound, "PLATFORM_ADMIN_ANALYTICS_NOT_ENABLED")
 			return
 		}

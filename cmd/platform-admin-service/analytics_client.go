@@ -89,6 +89,11 @@ type analyticsEnvelope[T any] struct {
 }
 
 func (c *analyticsClient) request(ctx context.Context, method, path string, query url.Values, input, output any) error {
+	return c.requestWith(ctx, method, path, query, input, output, false)
+}
+
+// requestWith: bareNotFoundIsOff=true reads a bare 404 as "no producer yet" (geography only); every other caller keeps bare 404 = outage.
+func (c *analyticsClient) requestWith(ctx context.Context, method, path string, query url.Values, input, output any, bareNotFoundIsOff bool) error {
 	if c == nil || c.http == nil || c.base == "" || len(c.secret) < 32 {
 		return errAnalyticsUnavailable
 	}
@@ -126,6 +131,9 @@ func (c *analyticsClient) request(ctx context.Context, method, path string, quer
 			} `json:"error"`
 		}
 		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&off) == nil && off.Error.Code == "PRODUCT_USAGE_DISABLED" {
+			return errAnalyticsNotEnabled
+		}
+		if bareNotFoundIsOff {
 			return errAnalyticsNotEnabled
 		}
 		return errAnalyticsUnavailable
@@ -413,7 +421,11 @@ func (c *analyticsClient) Geography(ctx context.Context, from, to time.Time, buc
 	}
 	values := url.Values{"from": {from.UTC().Format(time.RFC3339Nano)}, "to": {to.UTC().Format(time.RFC3339Nano)}, "bucket": {bucket}}
 	var envelope analyticsEnvelope[AnalyticsGeographyReport]
-	if err := c.request(ctx, http.MethodGet, analyticsInternalPrefix+"/geography", values, nil, &envelope); err != nil || !envelope.Success {
+	// ponytail: no geography producer exists yet, so any 404 means "not enabled"; drop the flag when the producer ships.
+	if err := c.requestWith(ctx, http.MethodGet, analyticsInternalPrefix+"/geography", values, nil, &envelope, true); err != nil || !envelope.Success {
+		if err == errAnalyticsNotEnabled {
+			return AnalyticsGeographyReport{}, err
+		}
 		return AnalyticsGeographyReport{}, errAnalyticsUnavailable
 	}
 	if err := validateGeoSurface(envelope.Data.Website, "website", from.UTC(), to.UTC()); err != nil {

@@ -66,3 +66,29 @@ func TestVendorRateCard20261022(t *testing.T) {
 		})
 	}
 }
+
+// The in-plan card: LemonSlice at the owner's effective in-plan rate (about $100 / 610 min), Qwen unchanged, FX 27500 VND/USD from the pricing workbook.
+func TestVendorRateCard20261110InPlan(t *testing.T) {
+	c, err := loadRateCard(filepath.Join("..", "..", "config", "cost-rates", "2026-11-10.lemonslice-plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Version != "2026-11-10.2-lemonslice-plan" || len(c.LLM) != 1 || len(c.TTS) != 0 || len(c.Avatar) != 1 || c.UsdVnd == nil || *c.UsdVnd != 27500 {
+		t.Fatalf("unexpected card: %+v", c)
+	}
+	l, a := c.LLM[0], c.Avatar[0]
+	if l.Provider != "openai_compatible" || l.Model != "qwen3.7-flash" || *l.InputPer1MUSD != 0.03 || *l.OutputPer1MUSD != 0.13 ||
+		a.Provider != "lemonslice" || *a.PerMinuteUSD != 0.164 {
+		t.Fatalf("unexpected prices: %+v %+v", l, a)
+	}
+	av := costGroup{Kind: costKindAvatar, Provider: "lemonslice", UsageSource: "measured", Events: 1, SecondsN: 1, Seconds: 600}
+	if v, why := priceGroup(c, av); why != "" || usd(v) != 1.64 {
+		t.Fatalf("10 minutes at the in-plan rate: %v %q", v, why)
+	}
+	// $1.64 x 27500 = 45,100 VND; margin against 249,000 VND revenue = (249000-45100)/249000 = 81.89 %.
+	row := tenantCostRow{TenantID: "t", Sessions: 1, EndedSessions: 1, LiveSeconds: 600, Groups: []costGroup{av}, RevenueVND: 249000}
+	got := computeTenantCosts(tenantCostData{Tenants: []tenantCostRow{row}}, c, businessQuery{Limit: 25}).Tenants[0].Avatar
+	if got.VND.Value == nil || *got.VND.Value != 45100 || got.MarginPct.Value == nil || *got.MarginPct.Value != 81.89 {
+		t.Fatalf("VND/margin: %+v", got)
+	}
+}

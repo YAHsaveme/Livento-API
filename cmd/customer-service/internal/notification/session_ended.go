@@ -97,7 +97,7 @@ func enqueueSessionEnded(ctx context.Context, tx pgx.Tx, notifier *OutboxNotifie
 		payload["credit_used_ms"] = *credit
 	}
 	// Stable session+recipient identity also deduplicates different terminal events.
-	if err = notifier.enqueueForTenant(ctx, tx, event.TenantID, "session_ended", payload, "session_ended", event.SessionID); err != nil {
+	if _, err = notifier.enqueueForTenant(ctx, tx, event.TenantID, "session_ended", payload, "session_ended", event.SessionID); err != nil {
 		return err
 	}
 

@@ -209,3 +209,15 @@ func TestAMessageWithoutTimestampsStillRenders(t *testing.T) {
 		}
 	}
 }
+
+// WalletExpiring reports how many recipients have the reminder queued, so the caller can roll back when it is 0.
+func TestWalletExpiringReportsRecipientCount(t *testing.T) {
+	queue := &fakeQueue{}
+	if n, err := NewOutboxNotifier(queue, false).WalletExpiring(context.Background(), nil, "tenant-1", "2026-11-10", nil); err != nil || n != 0 {
+		t.Fatalf("no recipients: n=%d err=%v", n, err)
+	}
+	queue.recipients = []domain.EmailRecipient{{UserID: "u1", Email: "a@example.test"}}
+	if n, err := NewOutboxNotifier(queue, false).WalletExpiring(context.Background(), nil, "tenant-1", "2026-11-10", nil); err != nil || n != 1 || len(queue.queued) != 1 {
+		t.Fatalf("one recipient: n=%d err=%v queued=%d", n, err, len(queue.queued))
+	}
+}

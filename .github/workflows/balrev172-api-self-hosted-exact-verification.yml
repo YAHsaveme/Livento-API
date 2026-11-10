@@ -1,0 +1,250 @@
+name: Hoang pr145 API Self-Hosted Exact-Head Verification
+
+on:
+  push:
+    branches:
+      - ci/balrev172-api-self-hosted-exact-verification
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: balrev172-api-self-hosted-exact-verification-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOFLAGS: -mod=readonly
+  CANDIDATE_SHA: 0d100a3dd52672a9abe1b5351e227f42b0abd76f
+
+jobs:
+
+  runner-preflight:
+    name: Runner Infrastructure Preflight
+    runs-on: [self-hosted, linux, x64]
+    steps:
+      - name: Record runner identity and diagnose required infrastructure
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME"
+          for tool in bash git python3 docker gcc openssl; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "Missing required self-hosted runner tool: $tool" >&2
+              exit 1
+            fi
+          done
+          gcc --version
+          docker version
+          docker info >/dev/null
+          docker compose version
+
+
+  format-and-contracts:
+    name: Format and Contracts
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact candidate with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Check gofmt
+        shell: bash
+        run: |
+          set -euo pipefail
+          files="$(gofmt -l ./pkg ./cmd)"
+          if [ -n "$files" ]; then
+            echo "Files need gofmt:"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: Check module manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for module in pkg cmd/*; do
+            if [ ! -f "${module}/go.mod" ]; then
+              continue
+            fi
+            echo "Checking ${module}"
+            (
+              cd "${module}"
+              GOFLAGS='' GOWORK=off go mod tidy -diff
+            )
+          done
+
+      - name: Verify repository boundaries and module registration
+        run: python3 scripts/verify-repository-structure.py
+
+      - name: Verify API and Runtime operation contracts without running AI
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-ai-contracts.py
+          python3 scripts/sync-runtime-operations-contract.py --check
+
+
+  compose:
+    name: Compose Config
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Validate Compose configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose --env-file .env.example config --quiet
+          docker compose \
+            --env-file deployments/observability/.env.example \
+            --file deployments/observability/compose.yaml \
+            config --quiet
+
+
+  secret-scan:
+    name: Secret Scan
+    runs-on: [self-hosted, linux, x64]
+    needs: runner-preflight
+    steps:
+      - name: Checkout exact candidate with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Scan Git history without network access
+        run: >-
+          docker run --rm --network none
+          --volume "$PWD:/repo:ro"
+          zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
+          git --redact --no-banner /repo
+
+
+  customer-service-test:
+    name: Test (customer-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet customer-service
+        working-directory: cmd/customer-service
+        run: go vet ./...
+
+      - name: Scan reachable Go vulnerabilities
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.work
+          work-dir: cmd/customer-service
+          go-package: ./...
+
+      - name: Linux customer-service tests with race detector
+        working-directory: cmd/customer-service
+        run: go test -race -count=1 -cover ./...
+
+      - name: Build Linux customer-service binary
+        working-directory: cmd/customer-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/customer-service .
+          test -s /tmp/customer-service
+
+  pkg-test:
+    name: Test (pkg incl. safeerr)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet and test pkg
+        working-directory: pkg
+        run: |
+          go vet ./...
+          go test -race -count=1 -cover ./...

@@ -453,7 +453,7 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		return &domain.SettlementResult{Order: order}, nil
 	}
 
-	settled := false
+	settled, held := false, false
 	if callback.ResultCode != 0 {
 		if _, err := tx.Exec(ctx, `
 			UPDATE payment_orders SET status = 'failed', updated_at = CURRENT_TIMESTAMP
@@ -461,6 +461,13 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 			return nil, err
 		}
 	} else {
+		// Money arrived for an order an OPERATOR cancelled: record the payment (paid, paid_after_expiry) but grant nothing and
+		// leave the subscription alone; the operator reviews it and refunds or reinstates by hand.
+		if order.Status == "cancelled" {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payment_order_events WHERE order_id = $1 AND event = 'cancelled_by_operator')`, order.ID).Scan(&held); err != nil {
+				return nil, err
+			}
+		}
 		command, err := tx.Exec(ctx, `
 			UPDATE payment_orders
 			SET paid_after_expiry = (status IN ('expired', 'cancelled')),
@@ -469,11 +476,11 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 			    provider_payment_link_id = COALESCE(provider_payment_link_id, NULLIF($3, '')),
 			    paid_at = CURRENT_TIMESTAMP,
 			    settled_at = CURRENT_TIMESTAMP,
-			    credit_grant_status = CASE WHEN credit_grant_ms > 0 OR photo_units_granted > 0 OR video_units_granted > 0 THEN 'pending' ELSE 'none' END,
-			    credit_grant_next_at = CASE WHEN credit_grant_ms > 0 OR photo_units_granted > 0 OR video_units_granted > 0 THEN CURRENT_TIMESTAMP END,
+			    credit_grant_status = CASE WHEN NOT $4::boolean AND (credit_grant_ms > 0 OR photo_units_granted > 0 OR video_units_granted > 0) THEN 'pending' ELSE 'none' END,
+			    credit_grant_next_at = CASE WHEN NOT $4::boolean AND (credit_grant_ms > 0 OR photo_units_granted > 0 OR video_units_granted > 0) THEN CURRENT_TIMESTAMP END,
 			    updated_at = CURRENT_TIMESTAMP
 			WHERE id = $1 AND settled_at IS NULL`,
-			order.ID, callback.ProviderTransactionID, callback.PaymentLinkID)
+			order.ID, callback.ProviderTransactionID, callback.PaymentLinkID, held)
 		if err != nil {
 			return nil, err
 		}
@@ -482,12 +489,12 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 
 	if settled {
 		// Buying minutes never changes or extends the plan: only a subscription product moves customer_subscriptions.
-		if order.ProductKind != "topup" {
+		if order.ProductKind != "topup" && !held {
 			if err := r.applySubscription(ctx, tx, order, provider, periodUnit, periodCount, catalogVersion, planSnapshot, entitlementsSnapshot); err != nil {
 				return nil, err
 			}
 		}
-		if err := insertOrderEvent(ctx, tx, order.ID, "system", "settled", provider); err != nil {
+		if err := insertOrderEvent(ctx, tx, order.ID, "system", "settled", settledDetail(provider, held)); err != nil {
 			return nil, err
 		}
 	}
@@ -726,6 +733,14 @@ func (r *PostgresRepository) ResetCreditGrantForRetry(ctx context.Context, order
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// settledDetail marks a payment that arrived after an operator cancelled the order: nothing was granted, manual review needed.
+func settledDetail(provider string, held bool) string {
+	if held {
+		return provider + " held_after_operator_cancel: no grant, review"
+	}
+	return provider
 }
 
 // ExpirePendingOrders marks unpaid, unsettled orders past their expiry as expired. A late payment

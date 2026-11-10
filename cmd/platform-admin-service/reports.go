@@ -222,6 +222,8 @@ type orderCommandInput struct {
 	AmountVND         *int64  `json:"amount_vnd"`
 	Reason            string  `json:"reason"`
 	ProviderReference *string `json:"provider_reference"`
+	// AcknowledgeUsedUnits (refund only) overrides REFUND_UNITS_ALREADY_USED and needs a reason of at least 10 characters.
+	AcknowledgeUsedUnits *bool `json:"acknowledge_used_units"`
 }
 
 func (h *handler) orderCommand(w http.ResponseWriter, r *http.Request, subject string) {
@@ -239,13 +241,14 @@ func (h *handler) orderCommand(w http.ResponseWriter, r *http.Request, subject s
 		reason := strings.TrimSpace(in.Reason)
 		valid = reason != "" && len([]rune(reason)) <= 200 && !strings.ContainsFunc(reason, func(c rune) bool { return c < 0x20 || c == 0x7f })
 		if m[2] == "refund" {
+			valid = valid && (in.AcknowledgeUsedUnits == nil || !*in.AcknowledgeUsedUnits || len([]rune(reason)) >= 10)
 			valid = valid && in.AmountVND != nil && *in.AmountVND >= 1 && *in.AmountVND <= 1_000_000_000_000
 			if in.ProviderReference != nil {
 				ref := strings.TrimSpace(*in.ProviderReference)
 				valid = valid && ref != "" && len([]rune(ref)) <= 120 && !strings.ContainsFunc(ref, func(c rune) bool { return c < 0x20 || c == 0x7f })
 			}
 		} else {
-			valid = valid && in.AmountVND == nil && in.ProviderReference == nil
+			valid = valid && in.AmountVND == nil && in.ProviderReference == nil && in.AcknowledgeUsedUnits == nil
 		}
 		in.Reason = reason
 	}
@@ -269,12 +272,19 @@ func (h *handler) orderCommand(w http.ResponseWriter, r *http.Request, subject s
 	payload := map[string]any{"reason": in.Reason}
 	if m[2] == "refund" {
 		payload["amount_vnd"] = *in.AmountVND
+		if in.AcknowledgeUsedUnits != nil && *in.AcknowledgeUsedUnits {
+			payload["acknowledge_used_units"] = true
+		}
 		if in.ProviderReference != nil {
 			payload["provider_reference"] = strings.TrimSpace(*in.ProviderReference)
 		}
 	}
 	status, code, data := h.customerOrderCall(r.Context(), m[1], m[2], subject, payload)
 	if code != "" {
+		if status == 409 || status == 422 {
+			// The "allowed" row above only says the operator may try; a business refusal gets its own row. Best effort: the refusal itself is the answer.
+			_ = h.audit(r.Context(), auditRecord{Subject: subject, Route: orderCmdRoute, Outcome: "denied"})
+		}
 		writeError(w, status, code)
 		return
 	}
@@ -315,13 +325,14 @@ func (h *handler) customerOrderCall(ctx context.Context, orderID, action, subjec
 	switch {
 	case status == 200 && len(env.Data) > 0:
 		return 200, "", env.Data
-	case status == 422 && env.Error.Code == "REFUND_AMOUNT_MUST_EQUAL_ORDER":
+	case status == 422 && (env.Error.Code == "REFUND_AMOUNT_MUST_EQUAL_ORDER" || env.Error.Code == "REFUND_OVERRIDE_REASON_REQUIRED"):
 		return 422, env.Error.Code, nil
 	case status == 400:
 		return 400, "ORDER_COMMAND_INVALID", nil
 	case status == 404:
 		return 404, "ORDER_NOT_FOUND", nil
-	case status == 409 && (env.Error.Code == "ORDER_NOT_PENDING" || env.Error.Code == "ORDER_NOT_PAID" || env.Error.Code == "ORDER_GRANT_UNSETTLED" || env.Error.Code == "TENANT_LIVE_SESSION_ACTIVE"):
+	case status == 409 && (env.Error.Code == "ORDER_NOT_PENDING" || env.Error.Code == "ORDER_NOT_PAID" || env.Error.Code == "ORDER_GRANT_UNSETTLED" || env.Error.Code == "TENANT_LIVE_SESSION_ACTIVE" ||
+		env.Error.Code == "REFUND_UNITS_ALREADY_USED" || env.Error.Code == "REFUND_MEDIA_ORDER_OPEN"):
 		return 409, env.Error.Code, nil
 	case status == 503 && env.Error.Code == "REFUND_CLAWBACK_UNAVAILABLE":
 		return 503, env.Error.Code, nil

@@ -288,6 +288,8 @@ func TestOrderCommandsForwardToTheOwnerAndMapErrors(t *testing.T) {
 	}{
 		{409, `{"error":{"code":"TENANT_LIVE_SESSION_ACTIVE"}}`, 409, "TENANT_LIVE_SESSION_ACTIVE"}, {422, `{"error":{"code":"REFUND_AMOUNT_MUST_EQUAL_ORDER"}}`, 422, "REFUND_AMOUNT_MUST_EQUAL_ORDER"},
 		{409, `{"error":{"code":"ORDER_NOT_PAID"}}`, 409, "ORDER_NOT_PAID"}, {409, `{"error":{"code":"ORDER_GRANT_UNSETTLED"}}`, 409, "ORDER_GRANT_UNSETTLED"},
+		{409, `{"error":{"code":"REFUND_UNITS_ALREADY_USED"}}`, 409, "REFUND_UNITS_ALREADY_USED"}, {409, `{"error":{"code":"REFUND_MEDIA_ORDER_OPEN"}}`, 409, "REFUND_MEDIA_ORDER_OPEN"},
+		{422, `{"error":{"code":"REFUND_OVERRIDE_REASON_REQUIRED"}}`, 422, "REFUND_OVERRIDE_REASON_REQUIRED"},
 		{409, `{"error":{"code":"SOMETHING_ELSE"}}`, 503, "ORDER_COMMANDS_UNAVAILABLE"}, {404, `{}`, 404, "ORDER_NOT_FOUND"}, {400, `{}`, 400, "ORDER_COMMAND_INVALID"},
 		{503, `{"error":{"code":"REFUND_CLAWBACK_UNAVAILABLE"}}`, 503, "REFUND_CLAWBACK_UNAVAILABLE"}, {500, `{}`, 503, "ORDER_COMMANDS_UNAVAILABLE"},
 	} {
@@ -296,6 +298,24 @@ func TestOrderCommandsForwardToTheOwnerAndMapErrors(t *testing.T) {
 		if w.Code != tc.want || !strings.Contains(w.Body.String(), tc.code) {
 			t.Fatalf("owner %d: got %d %s", tc.status, w.Code, w.Body.String())
 		}
+	}
+	// A refusal by the owner leaves a "denied" audit row after the "allowed" one.
+	status, reply = 409, `{"error":{"code":"REFUND_UNITS_ALREADY_USED"}}`
+	before := len(repo.audits)
+	postBody(h, adminPrefix+"orders/"+order+"/refund", tok, `{"amount_vnd":1,"reason":"r"}`)
+	if len(repo.audits) != before+2 || repo.audits[before].Outcome != "allowed" || repo.audits[before+1].Outcome != "denied" || repo.audits[before+1].Route != orderCmdRoute {
+		t.Fatalf("refusal must be audited: %+v", repo.audits[before:])
+	}
+	// The override travels to the owner only with a reason of 10+ characters.
+	status, reply = 200, `{"success":true,"data":{"order_id":"`+order+`"}}`
+	if w := postBody(h, adminPrefix+"orders/"+order+"/refund", tok, `{"amount_vnd":1,"reason":"too short","acknowledge_used_units":true}`); w.Code != 400 {
+		t.Fatalf("short override reason: %d", w.Code)
+	}
+	if w := postBody(h, adminPrefix+"orders/"+order+"/refund", tok, `{"amount_vnd":1,"reason":"khach da dung mot phan","acknowledge_used_units":true}`); w.Code != 200 || !strings.Contains(gotBody, `"acknowledge_used_units":true`) {
+		t.Fatalf("override: %d %s", w.Code, gotBody)
+	}
+	if w := postBody(h, adminPrefix+"orders/"+order+"/cancel", tok, `{"reason":"khach da dung mot phan","acknowledge_used_units":true}`); w.Code != 400 {
+		t.Fatalf("cancel takes no override: %d", w.Code)
 	}
 	// Invalid commands never reach the owner and are audited as invalid_request.
 	calls := gotBody

@@ -96,6 +96,9 @@ func (r *PostgresRepository) AdminBeginRefund(ctx context.Context, in domain.Ord
 	var minutes, photoUnits, videoUnits int64
 	if grantStatus == "granted" {
 		minutes, photoUnits, videoUnits = grantMS, int64(photo), int64(video)
+		if err := guardRefundUse(ctx, tx, tenant, grantKey, in.AcknowledgeUsedUnits); err != nil {
+			return domain.OrderRefund{}, false, err
+		}
 	}
 	var ref any
 	if in.ProviderReference != "" {
@@ -105,7 +108,7 @@ func (r *PostgresRepository) AdminBeginRefund(ctx context.Context, in domain.Ord
 		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, 'pending', $7, $8, $9)`, in.OrderID, tenant, in.AmountVND, in.Reason, in.Operator, ref, minutes, photoUnits, videoUnits); err != nil {
 		return domain.OrderRefund{}, false, err
 	}
-	if err := insertOrderEvent(ctx, tx, in.OrderID, in.Operator, "refund_requested", fmt.Sprintf("amount_vnd=%d", in.AmountVND)); err != nil {
+	if err := insertOrderEvent(ctx, tx, in.OrderID, in.Operator, "refund_requested", refundRequestedDetail(in)); err != nil {
 		return domain.OrderRefund{}, false, err
 	}
 	created, err := scanRefund(tx.QueryRow(ctx, `SELECT `+refundColumns+` FROM payment_order_refunds r JOIN payment_orders o ON o.id = r.order_id WHERE r.order_id = $1::uuid`, in.OrderID))
@@ -113,6 +116,54 @@ func (r *PostgresRepository) AdminBeginRefund(ctx context.Context, in domain.Ord
 		return domain.OrderRefund{}, false, err
 	}
 	return created, false, tx.Commit(ctx)
+}
+
+func refundRequestedDetail(in domain.OrderRefundInput) string {
+	if in.AcknowledgeUsedUnits {
+		return fmt.Sprintf("amount_vnd=%d used_units_override", in.AmountVND)
+	}
+	return fmt.Sprintf("amount_vnd=%d", in.AmountVND)
+}
+
+// guardRefundUse refuses a refund while an open media order holds units of THIS order's lots, and (unless acknowledged) when any
+// of the grant was consumed. The media link is exact: a media order debits through its consume_key (media_orders.consume_key, or
+// the open intent that is about to become the order) and unit_wallet_allocations says which lot that debit came from; the lot is
+// this order's when its grant_key equals the order's grant_key. Minutes are not used by media orders.
+// refundUsedSQL: units of the order lots (grant_key as is) or its minutes lot (usage-service stores "grant:"+grantKey) were consumed.
+const refundUsedSQL = `SELECT EXISTS (SELECT 1 FROM unit_wallet_lots WHERE tenant_id = $1::uuid AND grant_key = $2 AND remaining < granted)
+		OR EXISTS (SELECT 1 FROM live_credit_lots WHERE tenant_id = $1::uuid AND grant_key = 'grant:' || $2 AND remaining_ms < granted_ms)`
+
+func guardRefundUse(ctx context.Context, tx pgx.Tx, tenant, grantKey string, acknowledged bool) error {
+	if grantKey == "" {
+		return nil
+	}
+	// RLS: the tenant and (for media_orders) the team scope; owner logins bypass, other logins need both.
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true), set_config('app.media_orders_scope', 'team', true)`, tenant); err != nil {
+		return err
+	}
+	var mediaOpen, used bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM unit_wallet_allocations a JOIN unit_wallet_lots l ON l.id = a.lot_id
+			WHERE a.tenant_id = $1::uuid AND l.grant_key = $2 AND a.amount > a.refunded AND (
+				EXISTS (SELECT 1 FROM media_orders o WHERE o.tenant_id = a.tenant_id AND o.consume_key = a.consume_key
+					AND (o.status NOT IN ('delivered', 'cancelled', 'refunded') OR o.refund_state = 'pending'))
+				OR EXISTS (SELECT 1 FROM media_order_intents i WHERE i.tenant_id = a.tenant_id AND i.consume_key = a.consume_key
+					AND i.state IN ('pending', 'consumed', 'refunding'))))`, tenant, grantKey).Scan(&mediaOpen); err != nil {
+		return err
+	}
+	if mediaOpen {
+		return &domain.OrderStateError{Code: domain.RefundMediaOrderOpen}
+	}
+	if acknowledged {
+		return nil
+	}
+	if err := tx.QueryRow(ctx, refundUsedSQL, tenant, grantKey).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return &domain.OrderStateError{Code: domain.RefundUnitsAlreadyUsed}
+	}
+	return nil
 }
 
 func (r *PostgresRepository) AdminFinishRefund(ctx context.Context, orderID string, minutesRecoveredMS, photoRecovered, videoRecovered int64) (domain.OrderRefund, error) {

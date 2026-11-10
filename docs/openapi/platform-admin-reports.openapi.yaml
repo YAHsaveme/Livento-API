@@ -26,7 +26,9 @@ paths:
       description: >-
         pending -> cancelled with a `cancelled_by_operator` event in the order trail. A paid, failed or expired order is refused
         (409 ORDER_NOT_PENDING). A repeat on an order an operator already cancelled answers 200 with `replayed: true`. If the
-        customer still pays the payment link later, the order settles normally (flagged paid_after_expiry).
+        customer still pays the payment link later, the payment is RECORDED but nothing is granted: the order becomes `paid` with
+        `paid_after_expiry` = true, `credit_grant_status` = none, no subscription change and a `settled` event whose detail is
+        `<provider> held_after_operator_cancel: no grant, review`. The operator then reviews it and refunds the money by hand.
       parameters:
         - {name: orderId, in: path, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -66,6 +68,15 @@ paths:
         REFUND_CLAWBACK_UNAVAILABLE and the refund stays `pending`: send the SAME command again to resume. The clawback REVOKES the
         purchase's lots: a later refund of an earlier consumption never puts balance back into them.
         The first command wins: a repeat with other values returns the first record unchanged.
+        Guards (checked only when the refund is first recorded, so a replay is always idempotent): (1) refused with 409
+        REFUND_MEDIA_ORDER_OPEN while a photo/video order of the tenant that was paid from THIS order's unit lots is still open (status not
+        delivered, cancelled or refunded, or its charge is in flight); the link is exact (media consume_key -> wallet allocation -> lot
+        grant_key), an open media order paid from another purchase does not block; no override exists for it. (2) refused with 409
+        REFUND_UNITS_ALREADY_USED when any of the grant's minutes or units was consumed, unless the body carries
+        `acknowledge_used_units: true` AND a `reason` of at least 10 characters (400 ORDER_COMMAND_INVALID otherwise); then only the unused
+        part is clawed back (`partial_clawback` true) and the event `refund_requested` carries `used_units_override`.
+        `provider_reference` stays optional and is stored when sent (money moves outside the system).
+        Every 409/422 refusal writes a second audit row (route `order-commands`, outcome `denied`) after the `allowed` row of the attempt.
       parameters:
         - {name: orderId, in: path, required: true, schema: {type: string, format: uuid}}
       requestBody:
@@ -80,6 +91,7 @@ paths:
                 amount_vnd: {type: integer, format: int64, minimum: 1, description: Must equal the order amount}
                 reason: {type: string, minLength: 1, maxLength: 200}
                 provider_reference: {type: string, minLength: 1, maxLength: 120}
+                acknowledge_used_units: {type: boolean, description: 'Proceed although part of the grant was consumed; needs reason of at least 10 characters'}
       responses:
         '200':
           description: Refund recorded (state refunded, or the stored record of an earlier command)
@@ -88,7 +100,7 @@ paths:
               schema: {$ref: '#/components/schemas/OrderRefundResult'}
         '400': {description: 'ORDER_COMMAND_INVALID (bad id, body or unknown field)'}
         '404': {description: ORDER_NOT_FOUND, or ORDER_COMMANDS_UNAVAILABLE when the feature is not configured}
-        '409': {description: 'ORDER_NOT_PAID, ORDER_GRANT_UNSETTLED or TENANT_LIVE_SESSION_ACTIVE (refund recorded and pending)'}
+        '409': {description: 'ORDER_NOT_PAID, ORDER_GRANT_UNSETTLED, REFUND_UNITS_ALREADY_USED, REFUND_MEDIA_ORDER_OPEN (nothing recorded) or TENANT_LIVE_SESSION_ACTIVE (refund recorded and pending)'}
         '422': {description: REFUND_AMOUNT_MUST_EQUAL_ORDER}
         '429': {description: Write rate limit}
         '503': {description: 'PLATFORM_ADMIN_AUDIT_UNAVAILABLE, ORDER_COMMANDS_UNAVAILABLE, or REFUND_CLAWBACK_UNAVAILABLE (refund recorded and pending)'}

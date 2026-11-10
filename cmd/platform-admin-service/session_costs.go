@@ -52,6 +52,9 @@ type rateCard struct {
 	LLM     []llmRate    `json:"llm"`
 	TTS     []ttsRate    `json:"tts"`
 	Avatar  []avatarRate `json:"avatar"`
+	// UsdVnd is the operator's USD->VND rate for the VND columns of costs/tenants. Optional: absent = VND is "unknown"
+	// (no built-in rate, no silent default).
+	UsdVnd *float64 `json:"usd_vnd"`
 }
 
 func validRate(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1e6 }
@@ -116,6 +119,9 @@ func parseRateCard(raw []byte) (*rateCard, error) {
 		if r.PerMinuteUSD == nil || !validRate(*r.PerMinuteUSD) {
 			return nil, errors.New("cost rate card prices must be finite and non-negative")
 		}
+	}
+	if c.UsdVnd != nil && (!validRate(*c.UsdVnd) || *c.UsdVnd < 1) {
+		return nil, errors.New("cost rate card usd_vnd must be a finite rate of at least 1")
 	}
 	return &c, nil
 }

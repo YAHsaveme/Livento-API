@@ -139,7 +139,7 @@ paths:
         quantity or live duration makes the value `unknown` or `partial` (with `known_usd` the priced part), never 0. LIVEKIT is always
         unknown. `plan_code` of a tenant is its latest paid plan order (not top-up) before the window ends (`plan_source`); null =
         none found, grouped as `none` in by_plan. by_plan and summary cover ALL tenants of the window (at most 5000, `truncated`
-        otherwise); only `tenants` is paged (largest known spend first). Money is USD.
+        otherwise); only `tenants` is paged (largest known spend first). Money is USD; `avatar` adds LemonSlice minutes, VND (needs `usd_vnd` in the rate card), window revenue and avatar-only margin.
       parameters:
         - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
         - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
@@ -303,7 +303,7 @@ components:
         usage_source: {type: string, nullable: true}
     TenantCost:
       type: object
-      required: [tenant_id, plan_code, sessions, live_seconds, kinds, total_usd, known_usd, per_live_minute_usd, missing_kinds]
+      required: [tenant_id, plan_code, sessions, live_seconds, kinds, total_usd, known_usd, per_live_minute_usd, missing_kinds, avatar]
       properties:
         tenant_id: {type: string, format: uuid}
         plan_code: {type: string, nullable: true}
@@ -314,15 +314,39 @@ components:
         known_usd: {type: number, nullable: true, description: The priced part when total_usd is partial}
         per_live_minute_usd: {$ref: '#/components/schemas/Measured'}
         missing_kinds: {type: array, items: {type: string}}
+        avatar: {$ref: '#/components/schemas/AvatarCost'}
     PlanCost:
       type: object
-      required: [plan_code, tenants, sessions, total_usd, known_usd]
+      required: [plan_code, tenants, sessions, total_usd, known_usd, avatar]
       properties:
         plan_code: {type: string, description: '"none" = no paid plan order found'}
         tenants: {type: integer}
         sessions: {type: integer, format: int64}
         total_usd: {$ref: '#/components/schemas/Measured'}
         known_usd: {type: number, nullable: true}
+        avatar: {$ref: '#/components/schemas/AvatarCost'}
+    CostFX:
+      type: object
+      required: [usd_vnd, status]
+      description: USD->VND rate from the operator rate card (`usd_vnd`). Never defaulted - not_configured makes every VND value unknown.
+      properties:
+        usd_vnd: {type: number, nullable: true}
+        status: {type: string, enum: [configured, not_configured]}
+    AvatarCost:
+      type: object
+      required: [minutes, usd, known_usd, vnd, revenue_vnd, margin_pct]
+      description: >-
+        LemonSlice avatar cost. minutes = measured AVATAR seconds / 60 (tenant: null unless every event carried seconds; plan: sum of
+        tenants that have them). usd comes from the rate card, vnd = usd x fx.usd_vnd (unknown with reason fx_rate_not_configured when
+        absent). revenue_vnd = net VND (paid minus refunded) of orders paid in the window. margin_pct = (revenue - avatar vnd) / revenue x 100,
+        AVATAR cost only (LLM/TTS/LiveKit not subtracted), unknown without revenue, FX or a complete USD value.
+      properties:
+        minutes: {type: number, nullable: true}
+        usd: {$ref: '#/components/schemas/Measured'}
+        known_usd: {type: number, nullable: true}
+        vnd: {$ref: '#/components/schemas/Measured'}
+        revenue_vnd: {type: number}
+        margin_pct: {$ref: '#/components/schemas/Measured'}
     CostSummary:
       type: object
       required: [sessions, total_usd, known_usd, per_live_minute_usd, by_kind, margin]
@@ -335,12 +359,13 @@ components:
         margin: {$ref: '#/components/schemas/Measured'}
     TenantCosts:
       type: object
-      required: [window, rates_version, currency, plan_source, summary, by_plan, tenants, total, truncated, limit, offset, next_offset, observed_at]
+      required: [window, rates_version, currency, plan_source, fx, summary, by_plan, tenants, total, truncated, limit, offset, next_offset, observed_at]
       properties:
         window: {$ref: '#/components/schemas/Window'}
         rates_version: {type: string, nullable: true}
         currency: {type: string, enum: [USD]}
         plan_source: {type: string}
+        fx: {$ref: '#/components/schemas/CostFX'}
         summary: {$ref: '#/components/schemas/CostSummary'}
         by_plan: {type: array, items: {$ref: '#/components/schemas/PlanCost'}}
         tenants: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/TenantCost'}}

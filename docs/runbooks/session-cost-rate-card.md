@@ -91,3 +91,11 @@ GOWORK=off go vet ./...
 ```
 
 Test load **chính JSON giao**, kiểm giá Qwen/avatar và unknown/partial cho Gemini, alias/provider sai, token thiếu, GPU TTS và LiveKit. Suite hiện có kiểm absent card, strict schema, route/audit và lượng dùng thiếu. Test Postgres cần DB riêng theo hướng dẫn suite; không dùng DB production hoặc cổng 5432 của Anh.
+
+## Chi phí avatar theo khách/gói, VND và biên (costs/tenants)
+
+`GET /costs/tenants` trả thêm `fx` và khối `avatar` cho từng tenant và từng plan: phút avatar đo được, USD theo card, VND, doanh thu ròng trong cửa sổ (đơn đã trả trừ hoàn) và `margin_pct` (chỉ trừ chi phí avatar, chưa trừ LLM/TTS/LiveKit nên là cận trên).
+
+- VND cần trường tùy chọn `"usd_vnd": <tỷ giá>` trong file card (số hữu hạn >= 1). Không có tỷ giá thì VND/biên là `unknown` với lý do `fx_rate_not_configured`; không có giá mặc định. Chủ sở hữu phải cung cấp tỷ giá này; thêm vào card, đổi `version`, restart platform-admin-service (card chỉ đọc lúc khởi động).
+- Giá avatar vẫn là $0.19/phút vượt gói của file hiện có (phép ước tính cận trên, không phân bổ hóa đơn gói tháng $100/$240).
+- Biên là `unknown` khi tenant không có đơn trả tiền trong cửa sổ (cửa sổ tối đa 31 ngày; khách mua gói tháng trước cửa sổ sẽ không có doanh thu).

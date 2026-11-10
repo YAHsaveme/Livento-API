@@ -125,6 +125,7 @@ type tenantCostRow struct {
 	EndedSessions int64
 	LiveSeconds   float64
 	Groups        []costGroup
+	RevenueVND    float64 // net paid VND (paid minus refunded) of orders paid inside the window
 }
 type tenantCostData struct{ Tenants []tenantCostRow }
 
@@ -187,6 +188,27 @@ func adminTenantCosts(ctx context.Context, tx pgx.Tx, q businessQuery) (tenantCo
 	if err := groups.Err(); err != nil {
 		return out, err
 	}
+	rev, err := tx.Query(ctx, `SELECT r.merchant_id::text,
+ coalesce(sum(r.amount_vnd - CASE WHEN r.refund_state = 'refunded' THEN coalesce(r.refund_amount_vnd,0) ELSE 0 END),0)::double precision
+ FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2 GROUP BY r.merchant_id`, q.From, q.To)
+	if err != nil {
+		return out, err
+	}
+	for rev.Next() {
+		var tenant string
+		var amount float64
+		if err := rev.Scan(&tenant, &amount); err != nil {
+			rev.Close()
+			return out, err
+		}
+		if i, ok := index[tenant]; ok {
+			out.Tenants[i].RevenueVND = amount
+		}
+	}
+	rev.Close()
+	if err := rev.Err(); err != nil {
+		return out, err
+	}
 	// The plan a tenant held: its latest paid plan order (not top-up) before the window ends.
 	plans, err := tx.Query(ctx, `SELECT DISTINCT ON (r.merchant_id) r.merchant_id::text, r.plan_code
  FROM public.platform_admin_revenue_v1 r WHERE `+paidEvidence+` AND r.product_kind='plan' AND r.paid_at < $1
@@ -218,6 +240,7 @@ type TenantCost struct {
 	KnownUSD         *float64                 `json:"known_usd"`
 	PerLiveMinuteUSD adminMeasuredValue       `json:"per_live_minute_usd"`
 	MissingKinds     []string                 `json:"missing_kinds"`
+	Avatar           AvatarCost               `json:"avatar"`
 }
 
 type PlanCost struct {
@@ -226,6 +249,7 @@ type PlanCost struct {
 	Sessions int64              `json:"sessions"`
 	TotalUSD adminMeasuredValue `json:"total_usd"`
 	KnownUSD *float64           `json:"known_usd"`
+	Avatar   AvatarCost         `json:"avatar"`
 }
 
 type AdminTenantCostsResult struct {
@@ -233,6 +257,7 @@ type AdminTenantCostsResult struct {
 	RatesVersion *string            `json:"rates_version"`
 	Currency     string             `json:"currency"`
 	PlanSource   string             `json:"plan_source"`
+	FX           CostFX             `json:"fx"`
 	Summary      SessionCostSummary `json:"summary"`
 	ByPlan       []PlanCost         `json:"by_plan"`
 	Tenants      []TenantCost       `json:"tenants"`
@@ -255,12 +280,14 @@ func computeTenantCosts(data tenantCostData, c *rateCard, q businessQuery) Admin
 		v := c.Version
 		res.RatesVersion = &v
 	}
+	res.FX = costFX(c)
 	all := make([]TenantCost, 0, len(data.Tenants))
 	byKind := map[string][]adminMeasuredValue{}
 	var totals []adminMeasuredValue
 	type planAcc struct {
 		tenants  int
 		sessions int64
+		avatar   avatarAcc
 		totals   []adminMeasuredValue
 		known    float64
 		haveKnow bool
@@ -294,6 +321,7 @@ func computeTenantCosts(data tenantCostData, c *rateCard, q businessQuery) Admin
 		}
 		tc.TotalUSD, tc.KnownUSD = combine(vals, "kinds_missing")
 		tc.PerLiveMinuteUSD = perLiveMinute(tc.TotalUSD, tc.LiveSeconds)
+		tc.Avatar = avatarCost(res.FX.UsdVnd, tc.Kinds[costKindAvatar], t.RevenueVND)
 		all = append(all, tc)
 		totals = append(totals, tc.TotalUSD)
 		key := "none"
@@ -307,6 +335,7 @@ func computeTenantCosts(data tenantCostData, c *rateCard, q businessQuery) Admin
 		a.tenants++
 		a.sessions += t.Sessions
 		a.totals = append(a.totals, tc.TotalUSD)
+		a.avatar.add(tc.Kinds[costKindAvatar], t.RevenueVND)
 		if tc.KnownUSD != nil {
 			a.known += *tc.KnownUSD
 			a.haveKnow = true
@@ -339,6 +368,7 @@ func computeTenantCosts(data tenantCostData, c *rateCard, q businessQuery) Admin
 	for _, k := range keys {
 		a := plans[k]
 		pc := PlanCost{PlanCode: k, Tenants: a.tenants, Sessions: a.sessions}
+		pc.Avatar = a.avatar.result(res.FX.UsdVnd)
 		pc.TotalUSD, pc.KnownUSD = combine(a.totals, "tenants_incomplete")
 		if a.haveKnow {
 			kn := usd(a.known)

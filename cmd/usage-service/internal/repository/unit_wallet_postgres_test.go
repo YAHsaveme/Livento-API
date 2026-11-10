@@ -20,7 +20,7 @@ import (
 // Unit wallet (migrations 000100 + 000110) on a real PostgreSQL: LIVENTO_M5_TEST_DATABASE_URL (superuser, fully migrated, seeds tenants). The wallet itself runs as a NOSUPERUSER NOBYPASSRLS non-owner login that, like the real
 // usage-service role, only holds privileges on live_credit_lots; the migration must give it the wallet grants.
 
-var walletT0 = time.Date(2026, 11, 8, 3, 0, 0, 0, time.UTC)
+var walletT0 = time.Now().UTC().Truncate(time.Second) // DB now() is the wall clock; never pin a calendar date
 
 const walletRole = "g1_usage_role"
 

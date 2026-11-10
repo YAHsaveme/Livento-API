@@ -241,20 +241,25 @@ func TestPostgresTikTokOrderUpdateIsScopedAndRefundCannotRegress(t *testing.T) {
 
 func TestPostgresTikTokRevocationPreservesNewGrantAndOtherPlatforms(t *testing.T) {
 	repo := isolatedTikTokRepository(t)
-	tenant := uuid.NewString()
-	if _, err := repo.db.Exec(t.Context(), "INSERT INTO tenants(id) VALUES($1)", tenant); err != nil {
-		t.Fatal(err)
+	// idx_platform_connections_external makes (tenant, platform, external id) unique, so one open id
+	// can hold a tiktok row in several tenants (and a tiktok_shop row beside it), never two in one tenant.
+	// A re-grant in the SAME tenant updates its row, which the other tenant's newer grant stands in for here.
+	oldTenant, newTenant := uuid.NewString(), uuid.NewString()
+	for _, tenant := range []string{oldTenant, newTenant} {
+		if _, err := repo.db.Exec(t.Context(), "INSERT INTO tenants(id) VALUES($1)", tenant); err != nil {
+			t.Fatal(err)
+		}
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	for _, item := range []struct {
-		account, platform string
-		grant             int64
+		account, platform, tenant string
+		grant                     int64
 	}{
-		{"old", "tiktok", now.Add(-time.Minute).Unix()},
-		{"new", "tiktok", now.Add(time.Minute).Unix()},
-		{"shop", "tiktok_shop", now.Add(-time.Minute).Unix()},
+		{"old", "tiktok", oldTenant, now.Add(-time.Minute).Unix()},
+		{"new", "tiktok", newTenant, now.Add(time.Minute).Unix()},
+		{"shop", "tiktok_shop", oldTenant, now.Add(-time.Minute).Unix()},
 	} {
-		_, err := repo.db.Exec(t.Context(), `INSERT INTO platform_connections(id,tenant_id,platform,external_account_id,metadata,access_token) VALUES($1,$2,$3,'same-open-id',jsonb_build_object('authorization_granted_at_unix',$4::bigint,'test_account',$5::text),'fixture-token')`, uuid.NewString(), tenant, item.platform, item.grant, item.account)
+		_, err := repo.db.Exec(t.Context(), `INSERT INTO platform_connections(id,tenant_id,platform,external_account_id,metadata,access_token) VALUES($1,$2,$3,'same-open-id',jsonb_build_object('authorization_granted_at_unix',$4::bigint,'test_account',$5::text),'fixture-token')`, uuid.NewString(), item.tenant, item.platform, item.grant, item.account)
 		if err != nil {
 			t.Fatal(err)
 		}

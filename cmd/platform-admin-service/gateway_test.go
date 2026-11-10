@@ -94,10 +94,12 @@ func TestPlatformAdminGateway(t *testing.T) {
 			// Keep the exact route precedence/proxy targets but bypass Nginx's
 			// per-IP limiter in this security proof (service subject limit is tested
 			// separately). Gateway limiter presence remains asserted below.
-			if !strings.Contains(text, "limit_req zone=api_platform_admin burst=5 nodelay;") {
+			// The burst is tuned per gateway (nginx.conf 20, free-preview 5), so match any value.
+			limiter := regexp.MustCompile(`limit_req zone=api_platform_admin burst=[0-9]+ nodelay;`)
+			if !limiter.MatchString(text) {
 				t.Fatal("admin gateway rate limit absent")
 			}
-			text = strings.ReplaceAll(text, "limit_req zone=api_platform_admin burst=5 nodelay;", "")
+			text = limiter.ReplaceAllString(text, "")
 			l, e := net.Listen("tcp", "127.0.0.1:0")
 			if e != nil {
 				t.Fatal(e)

@@ -205,7 +205,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 	}
 	paths := adminAPIRoot(t).at(t, "paths")
 	methods := map[string][]string{
-		"authoring-settings": {"get", "put"}, "credit-commands": {"get", "post"},
+		"authoring-settings": {"get", "put"}, "system-flags": {"get"}, "credit-commands": {"get", "post"},
 		"credit-commands/{id}": {"get"}, "credit-commands/{id}/dispatch": {"post"},
 		"credit-commands/{id}/reconcile": {"post"}, "tenants/{tenantId}/credit-summary": {"get"}, "tenants/{tenantId}/wallets": {"get"},
 		"plans": {"get", "post"}, "plans/{code}": {"patch"},
@@ -286,7 +286,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 			t.Errorf("documented route is not live: %s", path)
 		}
 	}
-	if len(live) != 48 || operations != 53 {
+	if len(live) != 49 || operations != 54 {
 		t.Fatalf("review changed route inventory: %d paths, %d operations", len(live), operations)
 	}
 }
@@ -300,7 +300,7 @@ func TestAdminOpenAPIResponseFields(t *testing.T) {
 		"analytics/web": AnalyticsSurfaceReport{}, "analytics/studio": AnalyticsSurfaceReport{},
 		"analytics/realtime": AnalyticsRealtimeReport{}, "analytics/geography": AnalyticsGeographyReport{},
 		"data-quality": foundationQualityReport{}, "feedback/summary": FeedbackSummaryResult{},
-		"feedback": FeedbackPageResult{}, "survey-contacts": SurveyContactPage{}, "me": meResponse{}, "fx": fxResponse{},
+		"feedback": FeedbackPageResult{}, "survey-contacts": SurveyContactPage{}, "me": meResponse{}, "fx": fxResponse{}, "system-flags": systemFlagsResponse{},
 		"customers/{id}/contacts/reveal": contactRevealResponse{},
 		"customers/{id}":                 AdminCustomerDetail{}, "customers/{id}/state": stateCommandResult{}, "workspaces/{id}/business-profile": businessProfile{},
 		"plans": planList{}, "tenants/{tenantId}/wallets": tenantWalletsView{},

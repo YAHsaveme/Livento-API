@@ -24,7 +24,12 @@ func TestSystemFlagsReadOnlyAndNoSecrets(t *testing.T) {
 	if w := request(h, "POST", adminPrefix+"system-flags", adminToken(t, c)); w.Code != 404 {
 		t.Fatalf("write must not exist, got %d", w.Code)
 	}
-	if w := request(h, "GET", adminPrefix+"system-flags", ""); w.Code == 200 {
-		t.Fatal("anonymous must be refused")
+	before := len(repo.audits)
+	if w := request(h, "GET", adminPrefix+"system-flags", ""); w.Code != 401 {
+		t.Fatalf("anonymous must be refused with 401, got %d %s", w.Code, w.Body.String())
+	}
+	// The denied audit row must carry a route name the audit table accepts (the settings family), or production answers 503.
+	if n := len(repo.audits); n != before+1 || repo.audits[n-1].Route != "authoring-settings" || repo.audits[n-1].Outcome != "denied" {
+		t.Fatalf("denied audit: %+v", repo.audits)
 	}
 }

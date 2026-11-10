@@ -334,8 +334,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == adminPrefix+"authoring-settings" {
 		route = "authoring-settings"
 	}
-	if r.URL.Path == adminPrefix+"system-flags" {
-		route = systemFlagsRoute
+	// The audit table only knows the settings family; the flags view is audited under it (see system_flags.go), so the denied /
+	// rate-limited / unavailable audit rows below must use the same name or the insert fails and the route answers 503 instead of 401.
+	systemFlagsView := r.URL.Path == adminPrefix+"system-flags"
+	if systemFlagsView {
+		route = "authoring-settings"
 	}
 	if cr := creditRouteOf(r.URL.Path); cr != "" {
 		route = cr
@@ -405,7 +408,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, "PLATFORM_ADMIN_FORBIDDEN")
 		return
 	}
-	if route == systemFlagsRoute {
+	if systemFlagsView {
 		h.systemFlagsAPI(w, r, subject)
 		return
 	}

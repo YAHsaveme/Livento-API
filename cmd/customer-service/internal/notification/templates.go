@@ -45,6 +45,8 @@ func RenderMessage(template string, payload map[string]any) (subject, body, plai
 		subject, msg = renderWalletExpiring(payload, brand)
 	case "media_order_received", "media_order_needs_info", "media_order_delivered", "media_order_fix_decided":
 		subject, msg = renderMediaOrder(template, payload, brand)
+	case "media_team_new_order", "media_team_info_replied", "media_team_fix_requested":
+		subject, msg = renderMediaTeam(template, payload, brand)
 	default:
 		return "", "", "", fmt.Errorf("%w: %q", domain.ErrUnknownTemplate, template)
 	}

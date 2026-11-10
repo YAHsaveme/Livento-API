@@ -25,6 +25,7 @@ type PostgresRepository struct {
 	notifier SettlementNotifier
 	// mediaNotifier queues the manual photo/video order emails (default: none).
 	mediaNotifier MediaOrderNotifier
+	mediaTeam     MediaTeamNotifier
 	// afterLatestCheck is a test seam: it runs between the "is this the newest order" decision and the
 	// subscription write, so a test can interleave a second settlement exactly there.
 	afterLatestCheck func(orderID string)

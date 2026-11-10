@@ -100,7 +100,7 @@ func TestPhase2EveryAdminRouteGuardContract(t *testing.T) {
 					now := time.Now().UTC()
 					h := newHandler(cfg, repo, func() time.Time { return now }, withAnalytics(analytics))
 					if guard == "rate" {
-						for i := 0; i < 30; i++ {
+						for i := 0; i < adminRateLimitPerMinute; i++ {
 							// Admission is shared per subject, across route families.
 							if w := request(h, method, adminPrefix+"dashboard", auth); w.Code != http.StatusOK {
 								t.Fatalf("route registration/admission %d: %d %s", i, w.Code, w.Body.String())

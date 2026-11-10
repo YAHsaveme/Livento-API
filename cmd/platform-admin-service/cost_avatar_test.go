@@ -15,7 +15,7 @@ func TestTenantAvatarCostVNDRevenueMargin(t *testing.T) {
 		{TenantID: "t1", PlanCode: &plan, Sessions: 1, EndedSessions: 1, LiveSeconds: 600, Groups: []costGroup{av}, RevenueVND: 249000},
 		{TenantID: "t2", PlanCode: &plan, Sessions: 1, EndedSessions: 1, LiveSeconds: 60, Groups: nil},
 	}}
-	per, fx := 0.164, 26000.0
+	per, fx := 0.164, 27500.0
 	card := &rateCard{Version: "v", Avatar: []avatarRate{{Provider: "lemonslice", PerMinuteUSD: &per}}}
 	// No FX: USD is priced (10 min x 0.164), VND and margin stay unknown with a reason, never 0.
 	res := computeTenantCosts(data, card, q)
@@ -26,8 +26,8 @@ func TestTenantAvatarCostVNDRevenueMargin(t *testing.T) {
 	}
 	card.UsdVnd = &fx
 	res = computeTenantCosts(data, card, q)
-	a = res.Tenants[0].Avatar // 1.64 USD x 26000 = 42640 VND; (249000-42640)/249000 = 82.88 %
-	if res.FX.UsdVnd == nil || *res.FX.UsdVnd != fx || *a.VND.Value != 42640 || a.RevenueVND != 249000 || a.MarginPct.Value == nil || *a.MarginPct.Value != 82.88 {
+	a = res.Tenants[0].Avatar // 1.64 USD x 27500 = 45100 VND; (249000-45100)/249000 = 81.89 %
+	if res.FX.UsdVnd == nil || *res.FX.UsdVnd != fx || *a.VND.Value != 45100 || a.RevenueVND != 249000 || a.MarginPct.Value == nil || *a.MarginPct.Value != 81.89 {
 		t.Fatalf("with fx: %+v", a)
 	}
 	// t2 has no avatar evidence: unknown, not zero.

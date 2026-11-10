@@ -1,5 +1,5 @@
 {
-  "version": "2026-11-10.1-lemonslice-plan",
+  "version": "2026-11-10.2-lemonslice-plan",
   "llm": [
     {
       "provider": "openai_compatible",
@@ -8,6 +8,7 @@
       "output_per_1m_usd": 0.13
     }
   ],
+  "usd_vnd": 27500,
   "tts": [],
   "avatar": [
     {

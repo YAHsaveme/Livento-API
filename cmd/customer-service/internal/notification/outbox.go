@@ -41,7 +41,8 @@ func (n *OutboxNotifier) PaymentSettled(ctx context.Context, tx pgx.Tx, order do
 	if order.PaidAt != nil {
 		payload["paid_at"] = order.PaidAt.UTC().Format("2006-01-02T15:04:05Z07:00")
 	}
-	return n.enqueueForTenant(ctx, tx, order.TenantID, domain.TemplatePaymentReceived, payload, "payment_received", order.ID)
+	_, err := n.enqueueForTenant(ctx, tx, order.TenantID, domain.TemplatePaymentReceived, payload, "payment_received", order.ID)
+	return err
 }
 
 // CreditGranted queues the credit_granted message with the frozen grant amount.
@@ -58,7 +59,8 @@ func (n *OutboxNotifier) CreditGranted(ctx context.Context, tx pgx.Tx, order dom
 	if order.CreditGrantedAt != nil {
 		payload["granted_at"] = order.CreditGrantedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
 	}
-	return n.enqueueForTenant(ctx, tx, order.TenantID, domain.TemplateCreditGranted, payload, "credit_granted", order.ID)
+	_, err := n.enqueueForTenant(ctx, tx, order.TenantID, domain.TemplateCreditGranted, payload, "credit_granted", order.ID)
+	return err
 }
 
 // planLabel is the name the customer knows the product by; the code is only a fallback.
@@ -73,19 +75,21 @@ func planLabel(order domain.PaymentOrder) string {
 //
 // The dedupe key is event + template + recipient, so the same event replayed queues nothing new and
 // two recipients of one event produce two independent messages. A key is derived from ids only, never
-// from the payload, so a replay can never queue the same key with different content.
+// from the payload, so a replay can never queue the same key with different content. It returns how many recipients now have
+// a message queued (a dedupe conflict counts: it is already queued); 0 means nobody was or will be told.
 func (n *OutboxNotifier) enqueueForTenant(
 	ctx context.Context, tx pgx.Tx, tenantID, template string, payload map[string]any, event, orderID string,
-) error {
+) (int, error) {
 	recipients, err := n.outbox.LookupRecipients(ctx, tx, tenantID, n.includeAdmins)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	handled := 0
 	for _, recipient := range recipients {
 		if event == "session_ended" {
 			tag, err := tx.Exec(ctx, `INSERT INTO session_email_receipts(tenant_id,session_id,recipient_user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, tenantID, orderID, recipient.UserID)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			if tag.RowsAffected() == 0 {
 				continue
@@ -100,19 +104,21 @@ func (n *OutboxNotifier) enqueueForTenant(
 			DedupeKey:       fmt.Sprintf("%s:%s:%s", event, orderID, recipient.UserID),
 		})
 		if err != nil {
-			return err
+			return 0, err
 		}
+		handled++
 	}
-	return nil
+	return handled, nil
 }
 
 // WalletExpiring queues the expiry reminder for the tenant's recipients. The dedupe key is tenant + day + recipient, so a
 // workspace gets at most one reminder email per day (the store also records each lot once).
-func (n *OutboxNotifier) WalletExpiring(ctx context.Context, tx pgx.Tx, tenantID, day string, payload map[string]any) error {
+func (n *OutboxNotifier) WalletExpiring(ctx context.Context, tx pgx.Tx, tenantID, day string, payload map[string]any) (int, error) {
 	return n.enqueueForTenant(ctx, tx, tenantID, domain.TemplateWalletExpiring, payload, domain.TemplateWalletExpiring, tenantID+":"+day)
 }
 
 // MediaOrderEvent queues one manual photo/video order email for the tenant's recipients (repository.MediaOrderNotifier).
 func (n *OutboxNotifier) MediaOrderEvent(ctx context.Context, tx pgx.Tx, tenantID, template string, payload map[string]any, dedupe string) error {
-	return n.enqueueForTenant(ctx, tx, tenantID, template, payload, template, dedupe)
+	_, err := n.enqueueForTenant(ctx, tx, tenantID, template, payload, template, dedupe)
+	return err
 }

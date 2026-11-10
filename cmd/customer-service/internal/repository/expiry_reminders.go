@@ -2,12 +2,17 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
 )
+
+// ErrNoReminderRecipients is returned by the queue callback when nobody could be emailed; RecordExpiryReminder then rolls the
+// reminder rows back (so the next pass retries) and returns 0, nil.
+var ErrNoReminderRecipients = errors.New("no reminder recipients")
 
 // ExpiryReminderStore is the persistence of the wallet expiry reminder job.
 type ExpiryReminderStore interface {
@@ -74,6 +79,9 @@ func (r *PostgresRepository) RecordExpiryReminder(ctx context.Context, tenantID,
 		return 0, nil
 	}
 	if err := queue(ctx, tx, fresh); err != nil {
+		if errors.Is(err, ErrNoReminderRecipients) {
+			return 0, nil // deferred Rollback drops the reminder rows
+		}
 		return 0, err
 	}
 	return len(fresh), tx.Commit(ctx)

@@ -15,8 +15,9 @@ import (
 const ExpiryReminderWindow = 72 * time.Hour
 
 // ExpiryReminderQueue writes the reminder into the email outbox inside the caller's transaction (notification.OutboxNotifier).
+// It returns how many recipients have the message queued (already queued counts); 0 means nobody can be told.
 type ExpiryReminderQueue interface {
-	WalletExpiring(ctx context.Context, tx pgx.Tx, tenantID, day string, payload map[string]any) error
+	WalletExpiring(ctx context.Context, tx pgx.Tx, tenantID, day string, payload map[string]any) (int, error)
 }
 
 // ExpiryReminderJob emails each workspace at most once a day about lots that lapse within 72 hours. It is best-effort: a
@@ -91,7 +92,12 @@ func (j *ExpiryReminderJob) remindOne(ctx context.Context, tenantID, day string,
 		for _, l := range fresh {
 			items = append(items, map[string]any{"kind": l.Kind, "remaining": l.Remaining, "expires_at": l.ExpiresAt.UTC().Format(time.RFC3339)})
 		}
-		return j.queue.WalletExpiring(ctx, tx, tenantID, day, map[string]any{"lots": items})
+		recipients, err := j.queue.WalletExpiring(ctx, tx, tenantID, day, map[string]any{"lots": items})
+		if err == nil && recipients == 0 {
+			j.logger.Warn("expiry reminders: no recipient, will retry", "error_kind", "no_recipients")
+			return repository.ErrNoReminderRecipients
+		}
+		return err
 	})
 	if err != nil {
 		j.logger.Warn("expiry reminders: could not queue reminder", "error_kind", "record")

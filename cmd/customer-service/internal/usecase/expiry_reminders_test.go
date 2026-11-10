@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/livento/livento/cmd/customer-service/internal/domain"
+	"github.com/livento/livento/cmd/customer-service/internal/repository"
 )
 
 type memStore struct {
@@ -49,8 +50,17 @@ func (s *memStore) RecordExpiryReminder(ctx context.Context, tenant, day string,
 	if len(fresh) == 0 {
 		return 0, nil
 	}
+	if err := queue(ctx, nil, fresh); err != nil {
+		if errors.Is(err, repository.ErrNoReminderRecipients) {
+			for _, l := range fresh {
+				delete(s.reminded, tenant+"|"+l.Kind+"|"+l.ExpiresAt.String())
+			}
+			return 0, nil
+		}
+		return 0, err
+	}
 	s.days[tenant+"|"+day] = true
-	return len(fresh), queue(ctx, nil, fresh)
+	return len(fresh), nil
 }
 
 func (s *memStore) PurgeExpiryReminders(context.Context, time.Time) error { return nil }
@@ -68,14 +78,18 @@ func (w expiryWallet) WalletView(_ context.Context, tenant string) (domain.Walle
 }
 
 type expiryQueue struct {
-	calls   map[string]int
-	payload map[string]map[string]any
+	recipients *int // nil = 1
+	calls      map[string]int
+	payload    map[string]map[string]any
 }
 
-func (q *expiryQueue) WalletExpiring(_ context.Context, _ pgx.Tx, tenant, _ string, payload map[string]any) error {
+func (q *expiryQueue) WalletExpiring(_ context.Context, _ pgx.Tx, tenant, _ string, payload map[string]any) (int, error) {
 	q.calls[tenant]++
 	q.payload[tenant] = payload
-	return nil
+	if q.recipients != nil {
+		return *q.recipients, nil
+	}
+	return 1, nil
 }
 
 func at(now time.Time, d time.Duration) *time.Time { t := now.Add(d); return &t }
@@ -125,5 +139,23 @@ func TestExpiryReminderFailureIsolation(t *testing.T) {
 	job, q := newJob(now, store, expiryWallet{views: map[string]domain.WalletView{"b": soon, "c": soon}})
 	if n := job.RunOnce(context.Background()); n != 1 || q.calls["c"] != 1 || q.calls["a"] != 0 || q.calls["b"] != 0 {
 		t.Fatalf("one workspace failing must not stop the others: n=%d calls=%v", n, q.calls)
+	}
+}
+
+// Zero recipients must not leave the lots marked as reminded; once someone can be told, the next pass sends it.
+// Queued and "dedupe conflict = already queued" both report >0 recipients and commit.
+func TestExpiryReminderNoRecipientsKeepsNoRows(t *testing.T) {
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	soon := domain.WalletView{PhotoUnits: domain.WalletKindView{Lots: []domain.WalletLotView{{Remaining: 2, ExpiresAt: at(now, time.Hour)}}}}
+	store := &memStore{tenants: []string{"a"}, reminded: map[string]bool{}, days: map[string]bool{}}
+	job, q := newJob(now, store, expiryWallet{views: map[string]domain.WalletView{"a": soon}})
+	zero := 0
+	q.recipients = &zero
+	if n := job.RunOnce(context.Background()); n != 0 || len(store.reminded) != 0 || store.days["a|2026-11-10"] {
+		t.Fatalf("no recipients: queued=%d rows=%v days=%v", n, store.reminded, store.days)
+	}
+	q.recipients = nil
+	if n := job.RunOnce(context.Background()); n != 1 || len(store.reminded) != 1 {
+		t.Fatalf("retry: queued=%d rows=%v", n, store.reminded)
 	}
 }

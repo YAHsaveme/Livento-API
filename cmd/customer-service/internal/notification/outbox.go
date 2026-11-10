@@ -78,16 +78,18 @@ func (n *OutboxNotifier) addBalances(ctx context.Context, tx pgx.Tx, tenantID st
 	if tx == nil {
 		return
 	}
+	// The tenant setting goes on the outer tx, before the savepoint: a rollback of the savepoint would undo it, and
+	// LookupRecipients (RLS on tenant_members) then finds nobody for a non-owner role.
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenantID); err != nil {
+		return
+	}
 	sp, err := tx.Begin(ctx)
 	if err != nil {
 		return
 	}
 	defer sp.Rollback(ctx) //nolint:errcheck // no-op after Commit
-	if _, err = sp.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenantID); err != nil {
-		return
-	}
-	const live = `SELECT COALESCE(SUM(remaining_ms),0)::bigint FROM live_credit_lots WHERE tenant_id=$1::uuid AND available_at<=CURRENT_TIMESTAMP AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)`
-	const unit = `SELECT COALESCE(SUM(remaining),0)::bigint FROM unit_wallet_lots WHERE tenant_id=$1::uuid AND unit_kind=$2 AND available_at<=CURRENT_TIMESTAMP AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)`
+	const live = `SELECT COALESCE(SUM(remaining_ms),0)::bigint FROM live_credit_lots WHERE tenant_id=$1::uuid AND revoked_at IS NULL AND available_at<=CURRENT_TIMESTAMP AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)`
+	const unit = `SELECT COALESCE(SUM(remaining),0)::bigint FROM unit_wallet_lots WHERE tenant_id=$1::uuid AND unit_kind=$2 AND revoked_at IS NULL AND available_at<=CURRENT_TIMESTAMP AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)`
 	var liveMS, photo, video int64
 	if err = sp.QueryRow(ctx, live, tenantID).Scan(&liveMS); err != nil {
 		return

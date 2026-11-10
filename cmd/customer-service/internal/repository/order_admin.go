@@ -129,6 +129,10 @@ func refundRequestedDetail(in domain.OrderRefundInput) string {
 // of the grant was consumed. The media link is exact: a media order debits through its consume_key (media_orders.consume_key, or
 // the open intent that is about to become the order) and unit_wallet_allocations says which lot that debit came from; the lot is
 // this order's when its grant_key equals the order's grant_key. Minutes are not used by media orders.
+// refundUsedSQL: units of the order lots (grant_key as is) or its minutes lot (usage-service stores "grant:"+grantKey) were consumed.
+const refundUsedSQL = `SELECT EXISTS (SELECT 1 FROM unit_wallet_lots WHERE tenant_id = $1::uuid AND grant_key = $2 AND remaining < granted)
+		OR EXISTS (SELECT 1 FROM live_credit_lots WHERE tenant_id = $1::uuid AND grant_key = 'grant:' || $2 AND remaining_ms < granted_ms)`
+
 func guardRefundUse(ctx context.Context, tx pgx.Tx, tenant, grantKey string, acknowledged bool) error {
 	if grantKey == "" {
 		return nil
@@ -142,7 +146,7 @@ func guardRefundUse(ctx context.Context, tx pgx.Tx, tenant, grantKey string, ack
 			SELECT 1 FROM unit_wallet_allocations a JOIN unit_wallet_lots l ON l.id = a.lot_id
 			WHERE a.tenant_id = $1::uuid AND l.grant_key = $2 AND a.amount > a.refunded AND (
 				EXISTS (SELECT 1 FROM media_orders o WHERE o.tenant_id = a.tenant_id AND o.consume_key = a.consume_key
-					AND o.status NOT IN ('delivered', 'cancelled', 'refunded'))
+					AND (o.status NOT IN ('delivered', 'cancelled', 'refunded') OR o.refund_state = 'pending'))
 				OR EXISTS (SELECT 1 FROM media_order_intents i WHERE i.tenant_id = a.tenant_id AND i.consume_key = a.consume_key
 					AND i.state IN ('pending', 'consumed', 'refunding'))))`, tenant, grantKey).Scan(&mediaOpen); err != nil {
 		return err
@@ -153,8 +157,7 @@ func guardRefundUse(ctx context.Context, tx pgx.Tx, tenant, grantKey string, ack
 	if acknowledged {
 		return nil
 	}
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM unit_wallet_lots WHERE tenant_id = $1::uuid AND grant_key = $2 AND remaining < granted)
-		OR EXISTS (SELECT 1 FROM live_credit_lots WHERE tenant_id = $1::uuid AND grant_key = 'grant:' || $2 AND remaining_ms < granted_ms)`, tenant, grantKey).Scan(&used); err != nil {
+	if err := tx.QueryRow(ctx, refundUsedSQL, tenant, grantKey).Scan(&used); err != nil {
 		return err
 	}
 	if used {

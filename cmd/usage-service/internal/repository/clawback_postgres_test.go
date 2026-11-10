@@ -55,7 +55,7 @@ func countRows(t *testing.T, e *noticeEnv, sql string, args ...any) (n int64) {
 
 func TestMinuteClawbackRefusesAnActiveTenantThenTakesTheSettledRemainder(t *testing.T) {
 	e := newNoticeEnv(t, "")
-	now := time.Date(2026, 11, 8, 3, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second) // DB now() is the wall clock; never pin a calendar date
 	expiry := now.Add(24 * time.Hour).Format(time.RFC3339)
 	repo := NewPostgresLiveCreditRepository(e.pool)
 	grant := func(key string, ms int64, exp string) {
@@ -151,7 +151,7 @@ func TestMinuteClawbackRefusesAnActiveTenantThenTakesTheSettledRemainder(t *test
 // A settlement correction returns minutes to the lots a session had used; a revoked lot is skipped, so it never turns spendable again.
 func TestMinuteSettlementCorrectionNeverResurrectsARevokedLot(t *testing.T) {
 	e := newNoticeEnv(t, "")
-	now := time.Date(2026, 11, 8, 3, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second) // DB now() is the wall clock; never pin a calendar date
 	repo := NewPostgresLiveCreditRepository(e.pool)
 	err := repo.InTenantTx(context.Background(), e.tenant, func(tx usecase.LiveCreditTx) error {
 		_, err := tx.InsertEntry(context.Background(), e.tenant, usecase.LiveCreditEntry{Kind: "grant", Direction: "credit", AmountMS: 600000, ReasonCode: "order", ActorID: "system",

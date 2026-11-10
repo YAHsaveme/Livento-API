@@ -35,7 +35,7 @@ func grantLotMS(t *testing.T, e *noticeEnv, key string, ms int64, now time.Time)
 // A finalized session consumed 60 s from a purchased lot; the order is then refunded (lot emptied and revoked); late evidence corrects
 // the session's billable time. Settlement must succeed in every case and must never put minutes back into the revoked lot.
 func TestSettlementAgainstARevokedLotKeepsHistoryAndRestoresNothing(t *testing.T) {
-	now := time.Date(2026, 11, 8, 3, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second) // DB now() is the wall clock; never pin a calendar date
 	for _, tc := range []struct {
 		name     string
 		windowMS int64 // billable time after the correction
@@ -87,7 +87,7 @@ func TestSettlementAgainstARevokedLotKeepsHistoryAndRestoresNothing(t *testing.T
 // the revocation. While the clawback holds the lock the intake waits; it commits only afterwards.
 func TestIntakeWaitsForAClawbackThatAlreadyReadTheExposure(t *testing.T) {
 	e := newNoticeEnv(t, "")
-	now := time.Date(2026, 11, 8, 3, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second) // DB now() is the wall clock; never pin a calendar date
 	repo := NewPostgresLiveCreditRepository(e.pool)
 	grantLotMS(t, e, "order:cc", 600000, now)
 	id := domain.LiveCreditIdentity{TenantID: e.tenant, BusinessSessionID: "b", RuntimeSessionID: "r", Generation: "g"}

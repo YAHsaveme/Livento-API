@@ -255,7 +255,15 @@ func adminOverview(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminOvervi
 		return out, err
 	}
 	out.SignupPaymentFunnel, err = readSignupPayment(ctx, tx, q)
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	var live float64
+	if err = tx.QueryRow(ctx, `SELECT coalesce(sum(value),0) FROM public.platform_admin_snapshot_v1 WHERE metric_id='live_sessions_now'`).Scan(&live); err != nil {
+		return out, err
+	}
+	out.LiveSessionsNow = adminMeasuredValue{Availability: "available", Reason: "business_status_snapshot_not_provider_health", Value: &live}
+	return out, nil
 }
 
 const revenuePlanFilter = ` AND ($3='' OR r.plan_code=$3) AND ($4='' OR r.product_kind=$4) `

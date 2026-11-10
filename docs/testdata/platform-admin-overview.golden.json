@@ -126,5 +126,10 @@
         }
       }
     ]
+  },
+  "live_sessions_now": {
+    "availability": "available",
+    "reason": "business_status_snapshot_not_provider_health",
+    "value": 0
   }
 }

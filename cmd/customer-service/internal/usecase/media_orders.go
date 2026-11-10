@@ -179,7 +179,20 @@ func (m *MediaOrders) presign(ctx context.Context, tenant string, orderID *strin
 
 // PresignInput gives a customer a short-lived URL to upload one product photo before filing the order.
 func (m *MediaOrders) PresignInput(ctx context.Context, tenant, user, name, contentType string, size int64) (*UploadTicket, error) {
-	return m.presign(ctx, tenant, nil, domain.MediaRoleInput, "customer:"+user, name, contentType, size, domain.InputContentTypes, domain.MaxInputBytes)
+	return m.PresignInputKind(ctx, tenant, user, "product", name, contentType, size)
+}
+
+// PresignInputKind is PresignInput for one upload kind (product, reference, logo, reference_video; empty means product): the
+// kind sets the accepted content types and the size cap. It is not stored; the form slot that names the file carries the role.
+func (m *MediaOrders) PresignInputKind(ctx context.Context, tenant, user, kind, name, contentType string, size int64) (*UploadTicket, error) {
+	if kind == "" {
+		kind = "product"
+	}
+	k, ok := domain.UploadKinds[kind]
+	if !ok {
+		return nil, &domain.FieldError{Field: "kind", Reason: "must be product, reference, logo or reference_video"}
+	}
+	return m.presign(ctx, tenant, nil, domain.MediaRoleInput, "customer:"+user, name, contentType, size, k.ContentTypes, k.MaxBytes)
 }
 
 // Keys. Pending uploads (browser-writable until the presigned URL expires) live under <prefix>/pending/, so a bucket lifecycle
@@ -225,7 +238,7 @@ func (m *MediaOrders) seal(ctx context.Context, tenant, orderID, dir string, fil
 		m.cleanupFinals(tenant, proofs) // only what THIS operation created
 		return nil, nil, err
 	}
-	check := func(key, contentType string) (storage.ObjectInfo, error) {
+	check := func(key, contentType string, max int64) (storage.ObjectInfo, error) {
 		info, err := m.objects.HeadObject(ctx, key)
 		switch {
 		case err != nil && storage.IsNotFound(err):
@@ -244,7 +257,11 @@ func (m *MediaOrders) seal(ctx context.Context, tenant, orderID, dir string, fil
 		if !m.ownsFileKey(f) {
 			return fail(domain.ErrFileInvalid)
 		}
-		if _, err := check(f.ObjectKey, f.ContentType); err != nil {
+		limit := max
+		if _, isVideo := domain.ReferenceVideoContentTypes[f.ContentType]; isVideo {
+			limit = domain.MaxReferenceVideoBytes // only reachable when types admits video (a submit with a reference video)
+		}
+		if _, err := check(f.ObjectKey, f.ContentType, limit); err != nil {
 			return fail(err)
 		}
 		final := m.finalKey(tenant, orderID, dir, f.ID, path.Ext(f.ObjectKey))
@@ -252,7 +269,7 @@ func (m *MediaOrders) seal(ctx context.Context, tenant, orderID, dir string, fil
 		if err := m.objects.CopyObject(ctx, f.ObjectKey, final); err != nil {
 			return fail(fmt.Errorf("%w: %v", domain.ErrStorageUnavailable, err))
 		}
-		info, err := check(final, f.ContentType)
+		info, err := check(final, f.ContentType, limit)
 		if err != nil {
 			return fail(err)
 		}
@@ -321,7 +338,8 @@ func uniqueIDs(ids []string) ([]string, error) {
 }
 
 // sealInputs loads the caller's unattached uploads and seals them; every id must be found.
-func (m *MediaOrders) sealInputs(ctx context.Context, tenant, orderID string, ids []string) (map[string]domain.MediaFileProof, []string, error) {
+// With slots (a submit) the logo / reference video ids may be png / mp4,mov; without (a reply) only photos are accepted.
+func (m *MediaOrders) sealInputs(ctx context.Context, tenant, orderID string, ids []string, slots *domain.FileSlots) (map[string]domain.MediaFileProof, []string, error) {
 	if len(ids) == 0 {
 		return map[string]domain.MediaFileProof{}, nil, nil
 	}
@@ -332,7 +350,16 @@ func (m *MediaOrders) sealInputs(ctx context.Context, tenant, orderID string, id
 	if len(files) != len(ids) {
 		return nil, nil, domain.ErrFileInvalid
 	}
-	return m.seal(ctx, tenant, orderID, "in", files, domain.InputContentTypes, domain.MaxInputBytes)
+	types := domain.InputContentTypes
+	if slots != nil {
+		types = domain.AllInputContentTypes
+		for _, f := range files {
+			if !slots.SlotAccepts(f.ID, f.ContentType) {
+				return nil, nil, domain.ErrFileInvalid
+			}
+		}
+	}
+	return m.seal(ctx, tenant, orderID, "in", files, types, domain.MaxInputBytes)
 }
 
 type SubmitInput struct {
@@ -376,10 +403,11 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 	if len(ids) < 1 || len(ids) > domain.MediaMaxInputs(in.OrderType) {
 		return nil, false, &domain.FieldError{Field: "file_ids", Reason: fmt.Sprintf("between 1 and %d product photos are required", domain.MediaMaxInputs(in.OrderType))}
 	}
-	form, err := domain.ParseMediaForm(in.OrderType, in.Form)
+	form, err := domain.ParseMediaFormFor(in.OrderType, in.Form, in.Quantity, ids)
 	if err != nil {
 		return nil, false, err
 	}
+	slots := domain.FormFileSlots(form)
 	hash := requestHash(in, form, ids)
 	if existing, err := m.store.FindMediaOrderByKey(ctx, tenant, key); err == nil {
 		return replay(existing, hash)
@@ -388,7 +416,7 @@ func (m *MediaOrders) SubmitOrder(ctx context.Context, tenant, user, key string,
 	}
 	o := &domain.MediaOrder{ID: uuid.NewSHA1(mediaIDNamespace, []byte(tenant+":"+key)).String(), TenantID: tenant, CreatedBy: user,
 		OrderType: in.OrderType, Quantity: in.Quantity, UnitsCharged: in.Quantity, Form: form, IdempotencyKey: key, RequestHash: hash}
-	proofs, sources, err := m.sealInputs(ctx, tenant, o.ID, ids)
+	proofs, sources, err := m.sealInputs(ctx, tenant, o.ID, append(append([]string{}, ids...), slots.IDs()...), &slots)
 	if err != nil {
 		return nil, false, err
 	}
@@ -658,10 +686,10 @@ func (m *MediaOrders) Reply(ctx context.Context, tenant, user, id, message strin
 	if err != nil {
 		return nil, err
 	}
-	if have+len(ids) > domain.MediaMaxInputs(o.OrderType) {
-		return nil, &domain.FieldError{Field: "file_ids", Reason: fmt.Sprintf("an order holds at most %d photos", domain.MediaMaxInputs(o.OrderType))}
+	if limit := domain.MediaMaxInputs(o.OrderType) + domain.MaxExtraInputs; have+len(ids) > limit {
+		return nil, &domain.FieldError{Field: "file_ids", Reason: fmt.Sprintf("an order holds at most %d photos", limit)}
 	}
-	proofs, sources, err := m.sealInputs(ctx, tenant, id, ids)
+	proofs, sources, err := m.sealInputs(ctx, tenant, id, ids, nil)
 	if err != nil {
 		return nil, err
 	}

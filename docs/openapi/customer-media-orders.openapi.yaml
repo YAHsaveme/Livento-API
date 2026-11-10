@@ -227,14 +227,41 @@ components:
         input_content_types: { type: array, items: { type: string } }
         fix_window_days: { type: integer, example: 7 }
         retention_days: { type: integer, example: 30 }
+        form_version: { type: integer, enum: [2], description: 'The newest form version the server accepts; a client sends form.form_version=2 only when this is 2' }
+        categories: { type: array, items: { type: string }, description: The 9 product_type labels (stored as the label) }
+        fashion_categories: { type: array, items: { type: string }, description: Categories where mannequin, flat_lay and hanger are allowed }
+        aspect_defaults:
+          type: object
+          description: 'purpose -> order type -> ordered rows; the first row is the default placement. shopee and tiktok always use listing.'
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: array
+              items:
+                type: object
+                required: [placement, aspect_ratio]
+                properties: { placement: { type: string }, aspect_ratio: { type: string } }
+        units_per_item: { type: object, properties: { photo: { type: integer }, video: { type: integer } } }
+        script_min_chars: { type: integer, example: 20 }
+        script_max_chars: { type: integer, example: 250 }
+        max_extra_inputs: { type: integer, example: 5, description: 'Side files besides the product photos: 3 reference photos, 1 logo, 1 reference video' }
+        upload_kinds:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              content_types: { type: object, additionalProperties: { type: string }, description: content type to extension }
+              max_bytes: { type: integer }
+        options: { type: object, additionalProperties: { type: array, items: { type: string } }, description: 'Allowed codes of presentation_type, style_preset, video_type, opening_style, audio_mode, cta_type, voice, image_role, script_mode' }
     UploadRequest:
       type: object
       additionalProperties: false
       required: [file_name, content_type, size_bytes]
       properties:
         file_name: { type: string, maxLength: 200 }
-        content_type: { type: string, enum: [image/jpeg, image/png, image/webp] }
-        size_bytes: { type: integer, minimum: 1, maximum: 10485760 }
+        content_type: { type: string, enum: [image/jpeg, image/png, image/webp, video/mp4, video/quicktime], description: 'Must fit the kind: product and reference take jpeg/png/webp, logo takes png, reference_video takes mp4 or mov' }
+        size_bytes: { type: integer, minimum: 1, maximum: 104857600, description: 'Per kind: product and reference at most 10 MB, logo at most 5 MB, reference_video at most 100 MB' }
+        kind: { type: string, enum: [product, reference, logo, reference_video], default: product }
     UploadTicketEnvelope:
       allOf:
         - $ref: '#/components/schemas/Envelope'
@@ -256,17 +283,20 @@ components:
       required: [order_type, quantity, form, file_ids]
       properties:
         order_type: { type: string, enum: [photo, video] }
-        quantity: { type: integer, minimum: 1, maximum: 50, description: Photos or videos wanted; units charged = quantity (photo units for a photo order, video units for a video order) }
+        quantity: { type: integer, minimum: 1, maximum: 10, description: Photos or videos wanted; units charged = quantity (photo units for a photo order, video units for a video order) }
         form:
           oneOf:
             - $ref: '#/components/schemas/PhotoForm'
             - $ref: '#/components/schemas/VideoForm'
-        file_ids: { type: array, minItems: 1, maxItems: 10, items: { type: string, format: uuid }, description: Uploaded product photos (at most 5 for a video order) }
+            - $ref: '#/components/schemas/MediaFormV2'
+        file_ids: { type: array, minItems: 1, maxItems: 10, items: { type: string, format: uuid }, description: Uploaded product photos (at most 5 for a video order); the form names the side files (reference photos, logo, reference video) separately }
     PhotoForm:
       type: object
       additionalProperties: false
+      description: Form version 1 (no form_version, or 1); kept unchanged
       required: [product_name, product_type, purpose, aspect_ratio]
       properties:
+        form_version: { type: integer, enum: [1] }
         product_name: { type: string, maxLength: 200 }
         product_type: { type: string, maxLength: 100 }
         purpose: { type: string, enum: [shopee, tiktok, facebook, web, ads, other] }
@@ -290,8 +320,10 @@ components:
     VideoForm:
       type: object
       additionalProperties: false
+      description: Form version 1 (no form_version, or 1); kept unchanged
       required: [product_name, key_message]
       properties:
+        form_version: { type: integer, enum: [1] }
         product_name: { type: string, maxLength: 200 }
         key_message: { type: string, maxLength: 500 }
         style_notes: { type: string, maxLength: 2000 }
@@ -319,13 +351,76 @@ components:
         voice: { type: string, enum: [none, female, male, ai_choose] }
         subtitles: { type: string, enum: ['on', 'off'] }
         opening_scene: { type: string, maxLength: 300 }
+    MediaFormV2:
+      type: object
+      additionalProperties: false
+      required: [form_version, rights_confirmed, product_name, product_type, selling_points, colors_materials, purpose]
+      description: |
+        Form version 2 for photo and video orders. A field of the other order type, or one hidden by the answers
+        (see the contract), is dropped by the server, not refused. background, lighting, tone, model_type, key_message and
+        risk_flags are written by the server; must_keep_notes, must_avoid_notes, voiceover_or_text, input_angles and a
+        filled key_message/background/lighting/tone/model_type are refused.
+      properties:
+        form_version: { type: integer, enum: [2] }
+        rights_confirmed: { type: boolean, enum: [true] }
+        product_name: { type: string, minLength: 1, maxLength: 200 }
+        product_type: { type: string, description: 'One of config.categories' }
+        selling_points: { type: string, minLength: 5, maxLength: 500 }
+        colors_materials: { type: string, minLength: 2, maxLength: 300 }
+        product_size: { type: string, maxLength: 100 }
+        presentation_type: { type: string, enum: [product_only, hands, model_female, model_male, team_choice, mannequin, flat_lay, hanger], description: 'Required for fashion; mannequin, flat_lay and hanger only for fashion' }
+        purpose: { type: string, enum: [shopee, tiktok, facebook, web, ads, other] }
+        placement: { type: string, enum: [listing, feed, story, banner], description: 'Per config.aspect_defaults; empty = the default of the purpose; shopee and tiktok are always listing' }
+        aspect_ratio: { type: string, pattern: '^[1-9][0-9]?:[1-9][0-9]?$', description: 'W:H between 1:3 and 3:1; empty = the default of the placement' }
+        primary_file_id: { type: string, format: uuid, description: One of file_ids; set by the server when there is one product photo }
+        min_input_side_px: { type: integer, minimum: 1, maximum: 20000, description: Reported by the client, for the team only }
+        style_preset: { type: string, enum: [white_clean, bright_modern, warm_cozy, luxury_dark, pastel_cute, natural_outdoor, team_choice] }
+        reference_file_ids: { type: array, maxItems: 3, items: { type: string, format: uuid } }
+        reference_urls: { type: array, maxItems: 5, items: { type: string, maxLength: 500 } }
+        style_notes: { type: string, maxLength: 1000 }
+        overlay_text: { type: string, maxLength: 120 }
+        overlay_position: { type: string, enum: [top, center, bottom, ai_choose], description: Dropped when overlay_text is empty }
+        logo_mode: { type: string, enum: [none, keep_on_product, add_logo] }
+        logo_file_id: { type: string, format: uuid, description: 'Required when logo_mode is add_logo; a PNG uploaded with kind logo' }
+        avoid_options: { type: array, uniqueItems: true, items: { type: string, enum: [wrong_color, cut_logo, add_text, heavy_effects, change_shape, add_props, retouch_skin] } }
+        customer_notes: { type: string, maxLength: 1000 }
+        image_role: { type: string, enum: [cover, detail, lifestyle, mixed, banner], description: Photo only }
+        mix_allocation:
+          type: object
+          additionalProperties: false
+          description: 'Photo only, required for image_role mixed: counts add up to quantity with at least two kinds above 0'
+          properties: { cover: { type: integer, minimum: 0 }, detail: { type: integer, minimum: 0 }, lifestyle: { type: integer, minimum: 0 } }
+        duration_seconds: { type: integer, description: Video; ignored, the server sets 15 }
+        video_type: { type: string, enum: [intro, demo, creative_ad, closeup, team_choice] }
+        opening_style: { type: string, enum: [problem_solution, feature_first, before_after, unboxing_closeup, lifestyle_use, team_choice] }
+        opening_scene: { type: string, maxLength: 300 }
+        pace: { type: string, enum: [slow, medium, fast] }
+        audio_mode: { type: string, enum: [silent, music_only, voiceover_music, voiceover_only] }
+        music: { type: string, enum: [none, upbeat, calm, trendy, luxury, ai_choose] }
+        voice: { type: string, enum: [female_north, female_south, male_north, male_south, team_choice, none, female, male, ai_choose] }
+        script_mode: { type: string, enum: [team_writes, customer_provides] }
+        script_text: { type: string, maxLength: 250, description: 20 to 250 characters when script_mode is customer_provides }
+        subtitles: { type: string, enum: ['on', 'off'] }
+        cta_type: { type: string, enum: [buy_now, message_shop, follow_shop, see_more, promo, custom, none, team_choice] }
+        cta: { type: string, maxLength: 100, description: Required for cta_type promo or custom }
+        reference_video_file_id: { type: string, format: uuid, description: 'An mp4 or mov uploaded with kind reference_video (at most 100 MB)' }
+        risk_flags: { type: array, items: { type: string, enum: [demo_video, add_logo, overlay_text, fashion_on_model, low_res_input, reference_video, custom_script] }, description: Computed by the server; any value sent is replaced }
+        background: { type: string, description: Written by the server from style_preset }
+        lighting: { type: string, description: Written by the server from style_preset }
+        tone: { type: string, description: Written by the server from style_preset }
+        model_type: { type: string, description: Written by the server from presentation_type }
+        key_message: { type: string, description: Video; written by the server from selling_points }
+        must_keep_notes: { type: string, description: Refused in version 2 }
+        must_avoid_notes: { type: string, description: Refused in version 2 }
+        voiceover_or_text: { type: string, description: Refused in version 2 }
+        input_angles: { type: array, items: { type: string }, description: Refused in version 2 }
     ReplyRequest:
       type: object
       additionalProperties: false
       required: [message]
       properties:
         message: { type: string, minLength: 1, maxLength: 2000 }
-        file_ids: { type: array, items: { type: string, format: uuid }, description: More uploaded photos; an order holds at most 10 (video 5) }
+        file_ids: { type: array, items: { type: string, format: uuid }, description: 'More uploaded photos; an order holds at most 15 files (video 10), its product photos plus up to 5 side files' }
     FixRequest:
       type: object
       additionalProperties: false

@@ -40,3 +40,35 @@ func TestParseMediaFormBriefFields(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaBriefReferenceURLsAndControlChars(t *testing.T) {
+	base := `"product_name":"a","product_type":"b","purpose":"web","aspect_ratio":"1:1"`
+	six := `["https://a.vn/1","https://a.vn/2","https://a.vn/3","https://a.vn/4","https://a.vn/5","https://a.vn/6"]`
+	for name, urls := range map[string]string{
+		"javascript": `["javascript:alert(1)"]`, "data": `["data:text/html,x"]`, "userinfo": `["https://u:p@a.vn/x"]`,
+		"six links": six, "empty link": `[""]`, "empty host": `["https:///x"]`,
+		"too long": `["https://a.vn/` + strings.Repeat("x", 500) + `"]`,
+	} {
+		if _, err := ParseMediaForm(MediaTypePhoto, []byte(`{`+base+`,"reference_urls":`+urls+`}`)); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("photo %s: want ErrInvalidInput, got %v", name, err)
+		}
+		if _, err := ParseMediaForm(MediaTypeVideo, []byte(`{"product_name":"a","key_message":"b","reference_urls":`+urls+`}`)); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("video %s: want ErrInvalidInput, got %v", name, err)
+		}
+	}
+	if _, err := ParseMediaForm(MediaTypePhoto, []byte(`{`+base+`,"reference_urls":["https://a.vn/x","http://b.vn/y"]}`)); err != nil {
+		t.Errorf("valid links rejected: %v", err)
+	}
+	for _, field := range []string{"selling_points", "colors_materials", "overlay_text"} {
+		if _, err := ParseMediaForm(MediaTypePhoto, []byte(`{`+base+`,"`+field+`":"a\u0000b"}`)); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("%s control char: want ErrInvalidInput, got %v", field, err)
+		}
+	}
+}
+
+func TestPhotoPurposeErrorListsEveryCode(t *testing.T) {
+	_, err := ParseMediaForm(MediaTypePhoto, []byte(`{"product_name":"a","product_type":"b","purpose":"x","aspect_ratio":"1:1"}`))
+	if err == nil || !strings.Contains(err.Error(), "ads") {
+		t.Fatalf("purpose error must list ads: %v", err)
+	}
+}

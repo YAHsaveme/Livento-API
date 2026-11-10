@@ -258,19 +258,24 @@ func (h *Handler) mediaConfig(w http.ResponseWriter, r *http.Request) {
 		response.JSON(w, r, http.StatusOK, map[string]any{"enabled": false})
 		return
 	}
-	response.JSON(w, r, http.StatusOK, map[string]any{
+	cfg := domain.MediaFormConfig()
+	for k, v := range map[string]any{
 		"enabled":            h.media.Enabled(),
 		"max_photo_quantity": domain.MaxPhotoQuantity, "max_video_quantity": domain.MaxVideoQuantity,
 		"max_photo_inputs": domain.MaxPhotoInputs, "max_video_inputs": domain.MaxVideoInputs, "max_input_bytes": domain.MaxInputBytes,
 		"input_content_types": []string{"image/jpeg", "image/png", "image/webp"},
 		"fix_window_days":     int(h.media.FixWindow().Hours() / 24), "retention_days": h.media.RetentionDays(),
-	})
+	} {
+		cfg[k] = v
+	}
+	response.JSON(w, r, http.StatusOK, cfg)
 }
 
 type mediaUploadRequest struct {
 	FileName    string `json:"file_name"`
 	ContentType string `json:"content_type"`
 	SizeBytes   int64  `json:"size_bytes"`
+	Kind        string `json:"kind,omitempty"` // product (default), reference, logo, reference_video
 }
 
 func (h *Handler) writeTicket(w http.ResponseWriter, r *http.Request, t *usecase.UploadTicket, err error) {
@@ -287,7 +292,7 @@ func (h *Handler) mediaUpload(w http.ResponseWriter, r *http.Request) {
 		h.mediaError(w, r, domain.ErrInvalidInput)
 		return
 	}
-	t, err := h.media.PresignInput(r.Context(), chi.URLParam(r, "tenantID"), middleware.GetUserID(r.Context()), in.FileName, in.ContentType, in.SizeBytes)
+	t, err := h.media.PresignInputKind(r.Context(), chi.URLParam(r, "tenantID"), middleware.GetUserID(r.Context()), in.Kind, in.FileName, in.ContentType, in.SizeBytes)
 	h.writeTicket(w, r, t, err)
 }
 

@@ -20,8 +20,8 @@ const (
 	MediaTypePhoto = "photo"
 	MediaTypeVideo = "video"
 
-	MaxPhotoQuantity = 50
-	MaxVideoQuantity = 50
+	MaxPhotoQuantity = 10 // app-level cap (was 50); the DB CHECK stays 1..50
+	MaxVideoQuantity = 10
 	MaxPhotoInputs   = 10
 	MaxVideoInputs   = 5
 	MaxInputBytes    = 10 << 20
@@ -166,6 +166,11 @@ var photoPurposes = map[string]bool{"shopee": true, "tiktok": true, "facebook": 
 // ParseMediaForm strictly decodes the form of the type (unknown fields are rejected), trims and validates it and returns
 // the normalized JSON that is stored and hashed.
 func ParseMediaForm(orderType string, raw json.RawMessage) (json.RawMessage, error) {
+	return ParseMediaFormFor(orderType, raw, 0, nil)
+}
+
+// parseMediaFormV1 is the unchanged pre-v2 path (form without form_version, or form_version 1).
+func parseMediaFormV1(orderType string, raw json.RawMessage) (json.RawMessage, error) {
 	var form any
 	switch orderType {
 	case MediaTypePhoto:

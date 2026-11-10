@@ -9,6 +9,7 @@ import (
 // `form` JSONB column, so no migration is needed. Every field is optional here: an old Web that does not send them still
 // works; the Web form is what makes the important ones required. Choice fields store a code, never a label.
 type MediaBrief struct {
+	FormVersion     int      `json:"form_version,omitempty"` // 1 or absent: this (v1) form
 	SellingPoints   string   `json:"selling_points,omitempty"`
 	ColorsMaterials string   `json:"colors_materials,omitempty"`
 	Background      string   `json:"background,omitempty"`
@@ -72,16 +73,8 @@ func (b *MediaBrief) validate() error {
 	if err := multiOf("form.avoid_options", &b.AvoidOptions, avoidChoices); err != nil {
 		return err
 	}
-	if len(b.ReferenceURLs) > 5 {
-		return fieldErr("form.reference_urls", "at most 5 links")
-	}
-	for i, raw := range b.ReferenceURLs {
-		raw = strings.TrimSpace(raw)
-		u, err := url.Parse(raw)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || len(raw) > 500 {
-			return fieldErr("form.reference_urls", "each link must be an http(s) URL of at most 500 characters")
-		}
-		b.ReferenceURLs[i] = raw
+	if err := validateURLs(b.ReferenceURLs); err != nil {
+		return err
 	}
 	return nil
 }
@@ -105,6 +98,22 @@ func multiOf(name string, v *[]string, allowed map[string]bool) error {
 	}
 	if len(*v) == 0 {
 		*v = nil
+	}
+	return nil
+}
+
+// validateURLs trims the links in place: at most 5, each an http(s) URL of at most 500 characters without credentials.
+func validateURLs(urls []string) error {
+	if len(urls) > 5 {
+		return fieldErr("form.reference_urls", "at most 5 links")
+	}
+	for i, raw := range urls {
+		raw = strings.TrimSpace(raw)
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || len(raw) > 500 {
+			return fieldErr("form.reference_urls", "each link must be an http(s) URL of at most 500 characters")
+		}
+		urls[i] = raw
 	}
 	return nil
 }

@@ -47,8 +47,8 @@ func (n *OutboxNotifier) PaymentSettled(ctx context.Context, tx pgx.Tx, order do
 
 // CreditGranted queues the credit_granted message with the frozen grant amount.
 func (n *OutboxNotifier) CreditGranted(ctx context.Context, tx pgx.Tx, order domain.PaymentOrder) error {
-	if order.CreditGrantMS == 0 {
-		return nil // units-only pack: payment_received already covers it; this template speaks of live minutes
+	if order.CreditGrantMS == 0 && order.PhotoUnits == 0 && order.VideoUnits == 0 {
+		return nil // nothing was granted
 	}
 	payload := map[string]any{
 		"credit_grant_ms": order.CreditGrantMS,
@@ -56,11 +56,52 @@ func (n *OutboxNotifier) CreditGranted(ctx context.Context, tx pgx.Tx, order dom
 		"plan_name":       planLabel(order),
 		"product_kind":    order.ProductKind,
 	}
+	if order.PhotoUnits > 0 {
+		payload["photo_units"] = order.PhotoUnits
+	}
+	if order.VideoUnits > 0 {
+		payload["video_units"] = order.VideoUnits
+	}
+	n.addBalances(ctx, tx, order.TenantID, payload)
 	if order.CreditGrantedAt != nil {
 		payload["granted_at"] = order.CreditGrantedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
 	}
 	_, err := n.enqueueForTenant(ctx, tx, order.TenantID, domain.TemplateCreditGranted, payload, "credit_granted", order.ID)
 	return err
+}
+
+// addBalances adds the tenant's spendable balances (live minutes in ms, photo and video units) as they stand once the grant
+// is in the ledger. The order row only carries what was granted, never the balance, so without this the email could not
+// show "Số dư". It reads inside a savepoint: if the read fails the email is still sent with the balance left out (it
+// renders as unknown) and the settlement transaction stays valid. A nil tx (unit tests) adds nothing.
+func (n *OutboxNotifier) addBalances(ctx context.Context, tx pgx.Tx, tenantID string, payload map[string]any) {
+	if tx == nil {
+		return
+	}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return
+	}
+	defer sp.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	if _, err = sp.Exec(ctx, `SELECT set_config('app.current_tenant', $1, true)`, tenantID); err != nil {
+		return
+	}
+	const live = `SELECT COALESCE(SUM(remaining_ms),0)::bigint FROM live_credit_lots WHERE tenant_id=$1::uuid AND available_at<=CURRENT_TIMESTAMP AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)`
+	const unit = `SELECT COALESCE(SUM(remaining),0)::bigint FROM unit_wallet_lots WHERE tenant_id=$1::uuid AND unit_kind=$2 AND available_at<=CURRENT_TIMESTAMP AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)`
+	var liveMS, photo, video int64
+	if err = sp.QueryRow(ctx, live, tenantID).Scan(&liveMS); err != nil {
+		return
+	}
+	if err = sp.QueryRow(ctx, unit, tenantID, "photo").Scan(&photo); err != nil {
+		return
+	}
+	if err = sp.QueryRow(ctx, unit, tenantID, "video").Scan(&video); err != nil {
+		return
+	}
+	if sp.Commit(ctx) != nil {
+		return
+	}
+	payload["balance_ms"], payload["photo_balance"], payload["video_balance"] = max(liveMS, 0), max(photo, 0), max(video, 0)
 }
 
 // planLabel is the name the customer knows the product by; the code is only a fallback.

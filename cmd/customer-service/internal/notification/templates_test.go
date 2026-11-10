@@ -224,3 +224,27 @@ func TestRenderTimesAreVietnamTimeWithoutAZoneSuffix(t *testing.T) {
 		}
 	}
 }
+
+// The grant email shows the balance of every kind the plan added, and a balance nobody read is unknown, never zero.
+func TestCreditGrantedShowsBalancesOfEveryGrantedKind(t *testing.T) {
+	subject, body, err := Render(domain.TemplateCreditGranted, map[string]any{
+		"credit_grant_ms": int64(60 * 60000), "balance_ms": int64(150 * 60000),
+		"photo_units": 20, "photo_balance": int64(35), "video_units": 5, "video_balance": int64(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subject != "[Livento] Đã cộng 60 phút, 20 lượt ảnh, 5 lượt video vào tài khoản" {
+		t.Fatalf("subject: %q", subject)
+	}
+	for _, want := range []string{"Số dư phút live", "150 phút", "Số dư lượt ảnh", "35", "Số dư lượt video", "Lượt video được cộng"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q:\n%s", want, body)
+		}
+	}
+	// units-only plan: no minute rows; balance not read: unknown, not 0
+	_, body, _ = Render(domain.TemplateCreditGranted, map[string]any{"photo_units": 20})
+	if strings.Contains(body, "Phút live được cộng") || !strings.Contains(body, domain.UnknownValue) {
+		t.Fatalf("units-only grant with unread balance:\n%s", body)
+	}
+}

@@ -70,7 +70,7 @@ func (u *authUsecase) sendWelcome(email, fullName string) {
 			emailkit.Facts(
 				"Bước 1", "Kết nối Page Facebook của bạn",
 				"Bước 2", "Thêm sản phẩm bạn muốn giới thiệu",
-				"Bước 3", "Chọn KOL AI, duyệt kịch bản và phát live",
+				"Bước 3", "Chọn người dẫn AI, duyệt kịch bản và phát live",
 			),
 		},
 		Button: &emailkit.Button{Label: "Mở Studio", URL: brand.StudioURL()},

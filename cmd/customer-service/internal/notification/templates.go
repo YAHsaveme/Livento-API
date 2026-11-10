@@ -107,7 +107,7 @@ func renderPaymentReceived(payload map[string]any, brand emailkit.Brand) (string
 	}
 	return subject, emailkit.Message{
 		Title:     "Đã nhận thanh toán",
-		Preheader: "Cảm ơn bạn đã tin dùng Livento. " + plan + ", " + amount + ".",
+		Preheader: "Cảm ơn bạn đã tin dùng Livento. Chúng tôi đã nhận được thanh toán của bạn.",
 		Blocks: []emailkit.Block{
 			emailkit.Paragraph("Cảm ơn bạn đã tin dùng Livento. Chúng tôi đã nhận được thanh toán của bạn."),
 			emailkit.Facts(
@@ -125,25 +125,48 @@ func renderPaymentReceived(payload map[string]any, brand emailkit.Brand) (string
 
 func renderCreditGranted(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
 	minutes := duration(payload, "credit_grant_ms", "credit_minutes")
-	balance := duration(payload, "balance_ms", "balance_minutes")
+	photo, video := units(payload, "photo_units", ""), units(payload, "video_units", "")
+	// What the plan added, in the customer's words: live minutes, plus photo and video units when the plan has them.
+	// An unmeasured minute grant still gets its row (as unknown) unless the plan is units-only.
+	granted, facts := []string{}, []string{}
+	if known(minutes) || (photo == "" && video == "") {
+		facts = append(facts, "Phút live được cộng", minutes, "Số dư phút live", duration(payload, "balance_ms", "balance_minutes"))
+		if known(minutes) {
+			granted = append(granted, minutes)
+		}
+	}
+	// A balance that could not be read renders as unknown, never as 0.
+	if photo != "" {
+		granted = append(granted, photo+" lượt ảnh")
+		facts = append(facts, "Lượt ảnh được cộng", photo, "Số dư lượt ảnh", units(payload, "photo_balance", domain.UnknownValue))
+	}
+	if video != "" {
+		granted = append(granted, video+" lượt video")
+		facts = append(facts, "Lượt video được cộng", video, "Số dư lượt video", units(payload, "video_balance", domain.UnknownValue))
+	}
+	facts = append(facts, "Thời điểm", timeText(payload, "granted_at"))
 	subject := "[Livento] Đã cộng phút live vào tài khoản"
-	if known(minutes) {
-		subject = "[Livento] Đã cộng " + minutes + " vào tài khoản"
+	if len(granted) > 0 {
+		subject = "[Livento] Đã cộng " + strings.Join(granted, ", ") + " vào tài khoản"
 	}
 	return subject, emailkit.Message{
-		Title:     "Đã cộng phút live",
-		Preheader: "Tài khoản Livento của bạn vừa được cộng thêm phút live.",
+		Title:     "Đã cộng vào tài khoản",
+		Preheader: "Tài khoản Livento của bạn vừa được cộng thêm số dư từ gói đã mua.",
 		Blocks: []emailkit.Block{
-			emailkit.Paragraph("Tài khoản Livento của bạn vừa được cộng thêm phút live. Bạn có thể dùng ngay cho phiên live tiếp theo."),
-			emailkit.Facts(
-				"Phút live được cộng", minutes,
-				"Số dư hiện tại", balance,
-				"Thời điểm", timeText(payload, "granted_at"),
-			),
-			emailkit.Callout("Phút live có hạn sử dụng theo từng gói; phút sắp hết hạn được dùng trước."),
+			emailkit.Paragraph("Tài khoản Livento của bạn vừa được cộng thêm số dư từ gói đã mua. Bạn có thể dùng ngay."),
+			emailkit.Facts(facts...),
+			emailkit.Callout("Số dư có hạn sử dụng theo từng gói; phần sắp hết hạn được dùng trước."),
 		},
-		Button: openStudio(brand, "Bắt đầu phiên live"),
+		Button: openStudio(brand, "Mở Studio"),
 	}
+}
+
+// units renders a whole-number count (photo or video units), or fallback when the key is absent or negative.
+func units(payload map[string]any, key, fallback string) string {
+	if value, ok := number(payload, key); ok && value >= 0 {
+		return groupDigits(fmt.Sprintf("%d", value))
+	}
+	return fallback
 }
 
 func renderBalanceLow(payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {

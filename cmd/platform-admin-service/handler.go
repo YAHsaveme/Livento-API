@@ -23,6 +23,10 @@ import (
 
 const adminPrefix = "/api/v1/platform-admin/"
 
+// adminRateLimitPerMinute caps requests per operator per minute. The Tổng quan page fires 7-8 routes at once, so 30 was
+// exhausted by a few page loads; 120 still stops a runaway client.
+const adminRateLimitPerMinute = 120
+
 type query struct {
 	From                time.Time `json:"from"`
 	To                  time.Time `json:"to"`
@@ -277,7 +281,7 @@ func (h *handler) allowed(subject string, now time.Time) bool {
 	}
 	// Only allowlisted administrators reach this map, so its size is <=100.
 	h.rates[subject]++
-	return h.rates[subject] <= 30
+	return h.rates[subject] <= adminRateLimitPerMinute
 }
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/healthz" {

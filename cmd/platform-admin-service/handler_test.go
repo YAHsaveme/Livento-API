@@ -270,13 +270,13 @@ func TestA4RateLimit(t *testing.T) {
 	s := &stubRepository{}
 	h := newHandler(c, s, time.Now)
 	token := adminToken(t, c)
-	for i := 0; i < 30; i++ {
+	for i := 0; i < adminRateLimitPerMinute; i++ {
 		if w := request(h, "GET", adminPrefix+a4Routes[i%5], token); w.Code != 200 {
 			t.Fatalf("read %d: %d", i, w.Code)
 		}
 	}
 	w := request(h, "GET", adminPrefix+"users", token)
-	if w.Code != 429 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Retry-After") != "60" || s.reads != 30 || s.audits[30].Route != "users" || s.audits[30].Outcome != "rate_limited" {
+	if w.Code != 429 || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Retry-After") != "60" || s.reads != adminRateLimitPerMinute || s.audits[adminRateLimitPerMinute].Route != "users" || s.audits[adminRateLimitPerMinute].Outcome != "rate_limited" {
 		t.Fatalf("rate limit: %d %+v", w.Code, s.audits)
 	}
 }
@@ -425,7 +425,7 @@ func TestPlatformAdminBoundedQueriesAndRate(t *testing.T) {
 	store := &stubRepository{}
 	h := newHandler(c, store, func() time.Time { return now })
 	token := adminToken(t, c)
-	for i := 0; i < 30; i++ {
+	for i := 0; i < adminRateLimitPerMinute; i++ {
 		if w := request(h, "GET", adminPrefix+"dashboard", token); w.Code != 200 {
 			t.Fatal(w.Code)
 		}
@@ -433,7 +433,7 @@ func TestPlatformAdminBoundedQueriesAndRate(t *testing.T) {
 	if w := request(h, "GET", adminPrefix+"dashboard", token); w.Code != 429 || w.Header().Get("Retry-After") == "" {
 		t.Fatal("rate limit missing")
 	}
-	if len(h.rates) != 1 || store.reads != 30 || store.audits[len(store.audits)-1].Outcome != "rate_limited" {
+	if len(h.rates) != 1 || store.reads != adminRateLimitPerMinute || store.audits[len(store.audits)-1].Outcome != "rate_limited" {
 		t.Fatal("rate map/audit invariants failed")
 	}
 }

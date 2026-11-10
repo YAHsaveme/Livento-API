@@ -1,6 +1,8 @@
 package notification
 
 import (
+	"unicode"
+
 	"github.com/livento/livento/pkg/emailkit"
 )
 
@@ -12,7 +14,7 @@ func renderMediaOrder(template string, payload map[string]any, brand emailkit.Br
 		kind = "video"
 	}
 	code := text(payload, "order_code")
-	facts := emailkit.Facts("Mã đơn", code, "Loại", kind, "Số lượng", text(payload, "quantity"))
+	facts := emailkit.Facts("Mã đơn", code, "Loại", capitalize(kind), "Số lượng", text(payload, "quantity"))
 	button := openStudio(brand, "Xem đơn hàng")
 	switch template {
 	case "media_order_received":
@@ -55,4 +57,13 @@ func unitLabel(payload map[string]any) string {
 		return "Lượt tạo video đã dùng"
 	}
 	return "Lượt tạo ảnh đã dùng"
+}
+
+// capitalize upper-cases the first letter of a label that is written lower-case inside a sentence.
+func capitalize(s string) string {
+	r := []rune(s)
+	if len(r) == 0 {
+		return s
+	}
+	return string(unicode.ToUpper(r[0])) + string(r[1:])
 }

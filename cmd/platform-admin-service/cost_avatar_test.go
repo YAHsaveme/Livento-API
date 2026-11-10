@@ -15,19 +15,19 @@ func TestTenantAvatarCostVNDRevenueMargin(t *testing.T) {
 		{TenantID: "t1", PlanCode: &plan, Sessions: 1, EndedSessions: 1, LiveSeconds: 600, Groups: []costGroup{av}, RevenueVND: 249000},
 		{TenantID: "t2", PlanCode: &plan, Sessions: 1, EndedSessions: 1, LiveSeconds: 60, Groups: nil},
 	}}
-	per, fx := 0.19, 26000.0
+	per, fx := 0.164, 26000.0
 	card := &rateCard{Version: "v", Avatar: []avatarRate{{Provider: "lemonslice", PerMinuteUSD: &per}}}
-	// No FX: USD is priced (10 min x 0.19), VND and margin stay unknown with a reason, never 0.
+	// No FX: USD is priced (10 min x 0.164), VND and margin stay unknown with a reason, never 0.
 	res := computeTenantCosts(data, card, q)
 	a := res.Tenants[0].Avatar
-	if res.FX.Status != "not_configured" || a.Minutes == nil || *a.Minutes != 10 || *a.USD.Value != 1.9 ||
+	if res.FX.Status != "not_configured" || a.Minutes == nil || *a.Minutes != 10 || *a.USD.Value != 1.64 ||
 		a.VND.Availability != "unknown" || a.VND.Reason != "fx_rate_not_configured" || a.MarginPct.Availability != "unknown" {
 		t.Fatalf("no fx: %+v %+v", res.FX, a)
 	}
 	card.UsdVnd = &fx
 	res = computeTenantCosts(data, card, q)
-	a = res.Tenants[0].Avatar // 1.9 USD x 26000 = 49400 VND; (249000-49400)/249000 = 80.16 %
-	if res.FX.UsdVnd == nil || *res.FX.UsdVnd != fx || *a.VND.Value != 49400 || a.RevenueVND != 249000 || a.MarginPct.Value == nil || *a.MarginPct.Value != 80.16 {
+	a = res.Tenants[0].Avatar // 1.64 USD x 26000 = 42640 VND; (249000-42640)/249000 = 82.88 %
+	if res.FX.UsdVnd == nil || *res.FX.UsdVnd != fx || *a.VND.Value != 42640 || a.RevenueVND != 249000 || a.MarginPct.Value == nil || *a.MarginPct.Value != 82.88 {
 		t.Fatalf("with fx: %+v", a)
 	}
 	// t2 has no avatar evidence: unknown, not zero.
@@ -36,7 +36,7 @@ func TestTenantAvatarCostVNDRevenueMargin(t *testing.T) {
 	}
 	// Plan: one tenant without evidence makes USD partial, so VND and margin stay unknown; known minutes and revenue still sum.
 	p := res.ByPlan[0].Avatar
-	if p.USD.Availability != "partial" || p.KnownUSD == nil || *p.KnownUSD != 1.9 || p.VND.Value != nil || p.RevenueVND != 249000 || *p.Minutes != 10 {
+	if p.USD.Availability != "partial" || p.KnownUSD == nil || *p.KnownUSD != 1.64 || p.VND.Value != nil || p.RevenueVND != 249000 || *p.Minutes != 10 {
 		t.Fatalf("plan: %+v", p)
 	}
 }

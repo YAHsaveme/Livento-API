@@ -166,6 +166,23 @@ func TestGroup3BTenantCostsAndRateUsage(t *testing.T) {
 	}
 	a := seed(from.Add(2*time.Hour), true, true)
 	b := seed(from.Add(3*time.Hour), false, false)
+	// Revenue basis of the avatar margin: paid in window counts, a completed refund is netted, unpaid and out-of-window orders are ignored.
+	revOrder := func(f fx, amount int64, status string, paid time.Time) string {
+		id := uuid.NewString()
+		var paidAt any
+		if status == "paid" {
+			paidAt = paid
+		}
+		exec(`INSERT INTO payment_orders(id,tenant_id,user_id,plan_id,provider,provider_order_id,idempotency_key,amount_vnd,status,expires_at,created_at,paid_at,product_kind)
+			VALUES($1::uuid,$2,$3,$4,'payos',$1::text,$1::text,$5,$6,$7,$8,$9,'plan')`, id, f.tenant, user, plan, amount, status, paid.Add(time.Hour), paid.Add(-time.Minute), paidAt)
+		return id
+	}
+	revOrder(a, 200000, "paid", from.Add(time.Hour))
+	refunded := revOrder(a, 80000, "paid", from.Add(2*time.Hour))
+	exec(`INSERT INTO payment_order_refunds(order_id,tenant_id,amount_vnd,reason,operator,state,minutes_granted_ms,minutes_recovered_ms,photo_units_granted,video_units_granted,photo_units_recovered,video_units_recovered,completed_at)
+		VALUES($1,$2,80000,'r','op','refunded',600000,0,0,0,0,0,$3)`, refunded, a.tenant, time.Now())
+	revOrder(a, 50000, "pending", from.Add(3*time.Hour))
+	revOrder(a, 70000, "paid", to.Add(time.Hour))
 	ev := func(f fx, kind, key, provider, model string, in, out any, seconds any) {
 		exec(`INSERT INTO session_cost_events(tenant_id,stream_session_id,runtime_session_id,generation,event_id,cost_kind,cost_key,provider,model,usage_source,input_tokens,output_tokens,seconds,occurred_at,content_hash)
 			VALUES($1,$2,$3,'g1',$4,$5,$6,$7,$8,'provider',$9,$10,$11,$12,repeat('e',64))`, f.tenant, f.stream, f.runtime, "uk:"+uuid.NewString(), kind, key, provider, model, in, out, seconds, from.Add(5*time.Hour))
@@ -198,6 +215,10 @@ func TestGroup3BTenantCostsAndRateUsage(t *testing.T) {
 	}
 	if tb.PlanCode != nil || tb.LiveSeconds.Availability != "unknown" || tb.TotalUSD.Availability != "partial" {
 		t.Fatalf("tenant b (no plan, session not ended): %+v", tb)
+	}
+	// a: 200000 paid + (80000 paid - 80000 refunded) in window; the 100000 order 48 h earlier, the pending and the future order do not count.
+	if ta.Avatar.RevenueVND != 200000 || tb.Avatar.RevenueVND != 0 || ta.Avatar.Minutes == nil || *ta.Avatar.Minutes != 1 {
+		t.Fatalf("avatar revenue/minutes: a=%+v b=%+v", ta.Avatar, tb.Avatar)
 	}
 	if len(res.ByPlan) != 2 || res.Summary.KnownUSD == nil {
 		t.Fatalf("by plan: %+v", res.ByPlan)

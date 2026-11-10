@@ -1,0 +1,18 @@
+{
+  "version": "2026-11-10.1-lemonslice-plan",
+  "llm": [
+    {
+      "provider": "openai_compatible",
+      "model": "qwen3.7-flash",
+      "input_per_1m_usd": 0.03,
+      "output_per_1m_usd": 0.13
+    }
+  ],
+  "tts": [],
+  "avatar": [
+    {
+      "provider": "lemonslice",
+      "per_minute_usd": 0.164
+    }
+  ]
+}

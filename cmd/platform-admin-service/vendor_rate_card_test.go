@@ -66,3 +66,23 @@ func TestVendorRateCard20261022(t *testing.T) {
 		})
 	}
 }
+
+// The in-plan card: LemonSlice at the owner's effective in-plan rate (about $100 / 610 min), Qwen unchanged, no FX yet.
+func TestVendorRateCard20261110InPlan(t *testing.T) {
+	c, err := loadRateCard(filepath.Join("..", "..", "config", "cost-rates", "2026-11-10.lemonslice-plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Version != "2026-11-10.1-lemonslice-plan" || len(c.LLM) != 1 || len(c.TTS) != 0 || len(c.Avatar) != 1 || c.UsdVnd != nil {
+		t.Fatalf("unexpected card: %+v", c)
+	}
+	l, a := c.LLM[0], c.Avatar[0]
+	if l.Provider != "openai_compatible" || l.Model != "qwen3.7-flash" || *l.InputPer1MUSD != 0.03 || *l.OutputPer1MUSD != 0.13 ||
+		a.Provider != "lemonslice" || *a.PerMinuteUSD != 0.164 {
+		t.Fatalf("unexpected prices: %+v %+v", l, a)
+	}
+	av := costGroup{Kind: costKindAvatar, Provider: "lemonslice", UsageSource: "measured", Events: 1, SecondsN: 1, Seconds: 600}
+	if v, why := priceGroup(c, av); why != "" || usd(v) != 1.64 {
+		t.Fatalf("10 minutes at the in-plan rate: %v %q", v, why)
+	}
+}

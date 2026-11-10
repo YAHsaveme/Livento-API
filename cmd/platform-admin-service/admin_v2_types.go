@@ -116,6 +116,8 @@ type AdminOverviewResult struct {
 	ObservedAt             time.Time                `json:"observed_at"`
 	AccountStateSemantics  string                   `json:"account_state_semantics"`
 	SignupPaymentFunnel    AdminSignupPaymentFunnel `json:"signup_payment_funnel"`
+	// LiveSessionsNow is a bare count of business-status live sessions; never rows or tenant ids.
+	LiveSessionsNow adminMeasuredValue `json:"live_sessions_now"`
 }
 type AdminRevenueBucket struct {
 	At         time.Time `json:"at"`

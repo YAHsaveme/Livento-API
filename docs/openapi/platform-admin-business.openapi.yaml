@@ -630,6 +630,9 @@ components:
         customers_with_phone: {type: integer, format: int64, minimum: 0}
         survey_email_eligible: {type: integer, format: int64, minimum: 0}
         survey_phone_eligible: {type: integer, format: int64, minimum: 0}
+        live_sessions_now:
+          allOf: [{$ref: '#/components/schemas/Measured'}]
+          description: Count of sessions whose business status is live now (not provider health). Count only, no records.
         signup_series:
           type: array
           maxItems: 367

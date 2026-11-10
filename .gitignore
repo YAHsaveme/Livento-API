@@ -79,3 +79,9 @@ test-results/
 .acceptance-cache*/
 .acceptance-runs/
 __pycache__/
+
+# Compiled service binaries and scratch dir (must not be committed)
+/cmd/audit-service/audit-service
+/cmd/platform-admin-service/platform-admin-service
+/cmd/ai-publisher-agent/ai-publisher-agent
+/.gotmp/

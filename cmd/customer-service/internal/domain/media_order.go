@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -128,14 +127,16 @@ var FixReasons = map[string]bool{"product_shape_or_color": true, "text_logo_wron
 
 // PhotoForm and VideoForm are the validated form of an order, stored as JSON. This is the one place the field list lives.
 type PhotoForm struct {
-	ProductName   string   `json:"product_name"`
-	ProductType   string   `json:"product_type"`
-	Purpose       string   `json:"purpose"`
-	AspectRatio   string   `json:"aspect_ratio"`
-	StyleNotes    string   `json:"style_notes"`
-	MustKeepNotes string   `json:"must_keep_notes"`
-	MustAvoid     string   `json:"must_avoid_notes"`
-	ReferenceURLs []string `json:"reference_urls,omitempty"`
+	ProductName   string `json:"product_name"`
+	ProductType   string `json:"product_type"`
+	Purpose       string `json:"purpose"`
+	AspectRatio   string `json:"aspect_ratio"`
+	StyleNotes    string `json:"style_notes"`
+	MustKeepNotes string `json:"must_keep_notes"`
+	MustAvoid     string `json:"must_avoid_notes"`
+	MediaBrief
+	ImageRole   string   `json:"image_role,omitempty"`
+	InputAngles []string `json:"input_angles,omitempty"`
 }
 
 type VideoForm struct {
@@ -147,10 +148,19 @@ type VideoForm struct {
 	AspectRatio     string `json:"aspect_ratio"`
 	MustKeepNotes   string `json:"must_keep_notes"`
 	MustAvoid       string `json:"must_avoid_notes"`
+	MediaBrief
+	ProductType     string `json:"product_type,omitempty"`
+	Purpose         string `json:"purpose,omitempty"`
+	DurationSeconds int    `json:"duration_seconds,omitempty"`
+	Pace            string `json:"pace,omitempty"`
+	Music           string `json:"music,omitempty"`
+	Voice           string `json:"voice,omitempty"`
+	Subtitles       string `json:"subtitles,omitempty"`
+	OpeningScene    string `json:"opening_scene,omitempty"`
 }
 
 var aspectRatioPattern = regexp.MustCompile(`^[1-9][0-9]?:[1-9][0-9]?$`)
-var photoPurposes = map[string]bool{"shopee": true, "tiktok": true, "facebook": true, "web": true, "other": true}
+var photoPurposes = map[string]bool{"shopee": true, "tiktok": true, "facebook": true, "web": true, "ads": true, "other": true}
 
 // ParseMediaForm strictly decodes the form of the type (unknown fields are rejected), trims and validates it and returns
 // the normalized JSON that is stored and hashed.
@@ -206,21 +216,33 @@ func (f *PhotoForm) validate() error {
 	if !aspectRatioPattern.MatchString(f.AspectRatio) {
 		return fieldErr("form.aspect_ratio", "must look like 1:1, 4:5 or 9:16")
 	}
-	if len(f.ReferenceURLs) > 5 {
-		return fieldErr("form.reference_urls", "at most 5 links")
+	if err := f.MediaBrief.validate(); err != nil {
+		return err
 	}
-	for i, raw := range f.ReferenceURLs {
-		raw = strings.TrimSpace(raw)
-		u, err := url.Parse(raw)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || len(raw) > 500 {
-			return fieldErr("form.reference_urls", "each link must be an http(s) URL of at most 500 characters")
-		}
-		f.ReferenceURLs[i] = raw
+	if err := choiceOf("form.image_role", f.ImageRole, imageRoles); err != nil {
+		return err
 	}
-	return nil
+	return multiOf("form.input_angles", &f.InputAngles, inputAngles)
 }
 
 func (f *VideoForm) validate() error {
+	if err := f.MediaBrief.validate(); err != nil {
+		return err
+	}
+	if f.DurationSeconds != 0 && !videoDurations[f.DurationSeconds] {
+		return fieldErr("form.duration_seconds", "must be one of 10, 15, 20, 30, 45, 60")
+	}
+	for _, e := range []struct {
+		name, v string
+		allowed map[string]bool
+	}{
+		{"form.purpose", f.Purpose, photoPurposes}, {"form.pace", f.Pace, videoPaces}, {"form.music", f.Music, videoMusic},
+		{"form.voice", f.Voice, videoVoices}, {"form.subtitles", f.Subtitles, onOff},
+	} {
+		if err := choiceOf(e.name, e.v, e.allowed); err != nil {
+			return err
+		}
+	}
 	for _, field := range []struct {
 		name string
 		v    *string
@@ -230,6 +252,7 @@ func (f *VideoForm) validate() error {
 		{"form.product_name", &f.ProductName, 200, true}, {"form.key_message", &f.KeyMessage, 500, true},
 		{"form.style_notes", &f.StyleNotes, 2000, false}, {"form.voiceover_or_text", &f.VoiceoverOrText, 2000, false},
 		{"form.cta", &f.CTA, 200, false}, {"form.aspect_ratio", &f.AspectRatio, 7, true},
+		{"form.product_type", &f.ProductType, 100, false}, {"form.opening_scene", &f.OpeningScene, 300, false},
 		{"form.must_keep_notes", &f.MustKeepNotes, 2000, false}, {"form.must_avoid_notes", &f.MustAvoid, 2000, false},
 	} {
 		if err := text(field.name, field.v, field.max, field.req); err != nil {

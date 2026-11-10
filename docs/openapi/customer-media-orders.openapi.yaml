@@ -269,12 +269,24 @@ components:
       properties:
         product_name: { type: string, maxLength: 200 }
         product_type: { type: string, maxLength: 100 }
-        purpose: { type: string, enum: [shopee, tiktok, facebook, web, other] }
+        purpose: { type: string, enum: [shopee, tiktok, facebook, web, ads, other] }
         aspect_ratio: { type: string, example: '1:1', pattern: '^[1-9][0-9]?:[1-9][0-9]?$' }
         style_notes: { type: string, maxLength: 2000 }
         must_keep_notes: { type: string, maxLength: 2000, description: Text, logo or details that must stay unchanged }
         must_avoid_notes: { type: string, maxLength: 2000 }
         reference_urls: { type: array, maxItems: 5, items: { type: string, maxLength: 500 } }
+        selling_points: { type: string, maxLength: 500 }
+        colors_materials: { type: string, maxLength: 300, description: True colors and materials of the product }
+        background: { type: string, enum: [white, solid_color, indoor, outdoor, luxury, ai_choose] }
+        lighting: { type: string, enum: [soft_natural, bright_studio, warm, dramatic, ai_choose] }
+        tone: { type: string, enum: [bright_fresh, warm, cool, pastel, dark_luxury, ai_choose] }
+        model_type: { type: string, enum: [none, hands_only, female, male, ai_choose] }
+        overlay_text: { type: string, maxLength: 300, description: Exact text to put on the result; empty = no text }
+        overlay_position: { type: string, enum: [top, center, bottom, ai_choose] }
+        logo_mode: { type: string, enum: [none, keep_on_product, add_logo] }
+        avoid_options: { type: array, uniqueItems: true, items: { type: string, enum: [wrong_color, cut_logo, add_text, heavy_effects, change_shape, add_props, retouch_skin] } }
+        image_role: { type: string, enum: [cover, detail, lifestyle, banner, mixed] }
+        input_angles: { type: array, uniqueItems: true, items: { type: string, enum: [front, back, side, top, detail, in_use, packaging] } }
     VideoForm:
       type: object
       additionalProperties: false
@@ -288,6 +300,25 @@ components:
         aspect_ratio: { type: string, default: '9:16', pattern: '^[1-9][0-9]?:[1-9][0-9]?$' }
         must_keep_notes: { type: string, maxLength: 2000 }
         must_avoid_notes: { type: string, maxLength: 2000 }
+        selling_points: { type: string, maxLength: 500 }
+        colors_materials: { type: string, maxLength: 300, description: True colors and materials of the product }
+        background: { type: string, enum: [white, solid_color, indoor, outdoor, luxury, ai_choose] }
+        lighting: { type: string, enum: [soft_natural, bright_studio, warm, dramatic, ai_choose] }
+        tone: { type: string, enum: [bright_fresh, warm, cool, pastel, dark_luxury, ai_choose] }
+        model_type: { type: string, enum: [none, hands_only, female, male, ai_choose] }
+        overlay_text: { type: string, maxLength: 300, description: Exact text to put on the result; empty = no text }
+        overlay_position: { type: string, enum: [top, center, bottom, ai_choose] }
+        logo_mode: { type: string, enum: [none, keep_on_product, add_logo] }
+        avoid_options: { type: array, uniqueItems: true, items: { type: string, enum: [wrong_color, cut_logo, add_text, heavy_effects, change_shape, add_props, retouch_skin] } }
+        product_type: { type: string, maxLength: 100 }
+        purpose: { type: string, enum: [shopee, tiktok, facebook, web, ads, other] }
+        reference_urls: { type: array, maxItems: 5, items: { type: string, maxLength: 500 } }
+        duration_seconds: { type: integer, enum: [10, 15, 20, 30, 45, 60] }
+        pace: { type: string, enum: [slow, medium, fast] }
+        music: { type: string, enum: [none, upbeat, calm, trendy, luxury, ai_choose] }
+        voice: { type: string, enum: [none, female, male, ai_choose] }
+        subtitles: { type: string, enum: ['on', 'off'] }
+        opening_scene: { type: string, maxLength: 300 }
     ReplyRequest:
       type: object
       additionalProperties: false

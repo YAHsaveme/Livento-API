@@ -7,15 +7,15 @@ import (
 	"github.com/livento/livento/pkg/emailkit"
 )
 
-// expiryKindLabel names a balance in the customer's words.
+// expiryKindLabel names a balance in the customer's words; it is a row label of the facts table, so it starts with a capital.
 func expiryKindLabel(kind string) string {
 	switch kind {
 	case "photo":
-		return "lượt ảnh"
+		return "Lượt ảnh"
 	case "video":
-		return "lượt video"
+		return "Lượt video"
 	default:
-		return "phút live"
+		return "Phút live"
 	}
 }
 

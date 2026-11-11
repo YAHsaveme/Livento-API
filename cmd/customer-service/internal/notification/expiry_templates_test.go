@@ -15,7 +15,7 @@ func TestWalletExpiringRendersVietnameseWithoutCredit(t *testing.T) {
 	if err != nil || plain == "" {
 		t.Fatalf("render: %v", err)
 	}
-	for _, want := range []string{"lượt ảnh", "lượt video", "phút live", "09:00 ngày 11/11/2026", "3 ngày"} {
+	for _, want := range []string{"lượt ảnh", "lượt video", "phút live", "Lượt ảnh", "Lượt video", "Phút live", "09:00 ngày 11/11/2026", "3 ngày"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body misses %q", want)
 		}

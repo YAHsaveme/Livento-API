@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -226,10 +227,29 @@ func (r *postgresTenantRepo) UpdateMemberRole(ctx context.Context, tenantID, use
 
 func (r *postgresTenantRepo) RemoveMember(ctx context.Context, tenantID, userID string) error {
 	query := `DELETE FROM tenant_members WHERE tenant_id = $1 AND user_id = $2`
-	return r.audited(ctx, func(q queryer) error {
+	if err := r.audited(ctx, func(q queryer) error {
 		tag, err := q.Exec(ctx, query, tenantID, userID)
 		return noEffectIfNoRows(tag, err)
-	})
+	}); err != nil {
+		return err
+	}
+	// Best-effort early cleanup: the removal is already committed, so a failure here must not fail it
+	// (the send-time IsClaimValid check in customer-service still drops these emails).
+	if err := r.cancelPendingEmails(ctx, tenantID, userID); err != nil {
+		slog.Warn("cancel pending member emails failed", "tenant_id", tenantID, "user_id", userID, "error", err)
+	}
+	return nil
+}
+
+// cancelPendingEmails cancels still-pending emails of this user for THIS tenant only. Rows without a tenant
+// (password reset, verification), other tenants' rows, sent/sending rows and media_team_ emails are left alone.
+func (r *postgresTenantRepo) cancelPendingEmails(ctx context.Context, tenantID, userID string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE email_outbox
+		SET status = 'cancelled'
+		WHERE status = 'pending' AND tenant_id = $1 AND recipient_user_id = $2
+		  AND template NOT LIKE 'media\_team\_%'`, tenantID, userID)
+	return err
 }
 
 func (r *postgresTenantRepo) GetUserByEmail(ctx context.Context, email string) (*domain.DirectoryUser, error) {

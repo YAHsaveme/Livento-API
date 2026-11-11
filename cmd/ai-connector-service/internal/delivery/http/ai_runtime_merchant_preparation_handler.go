@@ -231,6 +231,8 @@ func (h *AIRuntimeHandler) writeGenerationError(w http.ResponseWriter, r *http.R
 		response.Error(w, r, http.StatusTooManyRequests, "SCRIPT_GENERATION_LIMIT", "Phiên này đã hết lượt AI soạn kịch bản. Kịch bản đã tạo vẫn được giữ để bạn xem, chỉnh sửa và sử dụng.")
 	case errors.Is(err, domain.ErrMerchantPartGenerationLimit):
 		response.Error(w, r, http.StatusTooManyRequests, "SCRIPT_PART_GENERATION_LIMIT", "Phiên này đã hết lượt AI soạn lại từng phần. Nội dung đang có vẫn được giữ để bạn xem, chỉnh sửa và sử dụng.")
+	case errors.Is(err, domain.ErrMerchantPartFailureLimit):
+		response.Error(w, r, http.StatusTooManyRequests, "SCRIPT_PART_FAILURE_LIMIT", "Phần này đã thử viết lại nhiều lần nhưng chưa được. Các lần thất bại không bị tính lượt; nội dung đang có vẫn được giữ để bạn xem, chỉnh sửa và sử dụng.")
 	case errors.Is(err, domain.ErrValidation), errors.Is(err, domain.ErrAIRuntimeInvalidTransition),
 		errors.Is(err, domain.ErrAIRuntimeSessionNotFound), errors.Is(err, domain.ErrAIRuntimeUnavailable):
 		h.writeError(w, r, err)

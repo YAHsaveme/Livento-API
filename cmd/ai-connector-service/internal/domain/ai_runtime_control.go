@@ -152,6 +152,7 @@ type MerchantGenerationBudget interface {
 
 var ErrMerchantGenerationLimit = errors.New("merchant_generation_limit")
 var ErrMerchantPartGenerationLimit = errors.New("merchant_part_generation_limit")
+var ErrMerchantPartFailureLimit = errors.New("merchant_part_failure_limit")
 
 type AIRuntimeSessionRepository interface {
 	GetStreamBinding(ctx context.Context, tenantID, streamSessionID string) (*AIRuntimeStreamBinding, error)

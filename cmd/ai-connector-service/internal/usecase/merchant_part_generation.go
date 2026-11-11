@@ -45,6 +45,43 @@ type merchantPartAuthoringClient interface {
 }
 type merchantPartBudget interface {
 	ReserveMerchantPartGeneration(context.Context, string, string, string, string, int) (bool, error)
+	// BindMerchantPartWorkflow remembers which click key a Runtime workflow
+	// belongs to, so a later failed poll can refund that key.
+	BindMerchantPartWorkflow(ctx context.Context, tenantID, sessionID, workflowID, key string) error
+	// RefundMerchantPartGeneration gives the allowance of key back exactly once
+	// (conditional UPDATE) and counts one failure. false = nothing to refund.
+	RefundMerchantPartGeneration(ctx context.Context, tenantID, sessionID, key string) (bool, error)
+}
+
+// maxPartFailures caps system-side failed regenerations per session. Refunded
+// attempts do not use the allowance, so this is what bounds LLM spend.
+const maxPartFailures = 10
+
+const partNotChargedMessage = "Chưa viết lại được phần này, bạn không bị tính lượt."
+
+func budgetField(rec map[string]any, field, k string) (any, bool) {
+	switch m := rec[field].(type) {
+	case map[string]any:
+		v, ok := m[k]
+		return v, ok
+	case map[string]bool:
+		v, ok := m[k]
+		return v, ok
+	case map[string]string:
+		v, ok := m[k]
+		return v, ok
+	}
+	return nil, false
+}
+
+func partBudgetFailed(rec map[string]any) int {
+	switch v := rec["failed"].(type) {
+	case int:
+		return v
+	case float64:
+		return int(v)
+	}
+	return 0
 }
 
 func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantID, sessionID string, req MerchantPartRequest) (map[string]any, error) {
@@ -100,7 +137,13 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	// after it committed. Runtime validates its original source/index; an
 	// unknown stale operation still fails before any provider dispatch.
 	if known {
-		return client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, body)
+		out, err := client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, body)
+		if budget, ok := m.sessions.(merchantPartBudget); err == nil && ok {
+			if wf, _ := out["workflow_id"].(string); wf != "" {
+				_ = budget.BindMerchantPartWorkflow(ctx, tenantID, sessionID, wf, key) // self-heals a lost binding
+			}
+		}
+		return out, err
 	}
 	items, _ := set["items"].(map[string]any)
 	item, _ := items[req.ProductID].(map[string]any)
@@ -143,6 +186,9 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	if !ok {
 		return nil, domain.ErrAIRuntimeUnavailable
 	}
+	if partBudgetFailed(record) >= maxPartFailures {
+		return nil, domain.ErrMerchantPartFailureLimit
+	}
 	reserved, err := budget.ReserveMerchantPartGeneration(ctx, tenantID, sessionID, setID, key, policy.PartRuns)
 	if err != nil {
 		return nil, err
@@ -158,7 +204,16 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 		}
 		return nil, domain.ErrMerchantPartGenerationLimit
 	}
-	return client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, body)
+	out, err := client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, body)
+	if err != nil {
+		// Runtime never accepted the job: the click must not cost an allowance.
+		_, _ = budget.RefundMerchantPartGeneration(ctx, tenantID, sessionID, key)
+		return nil, err
+	}
+	if wf, _ := out["workflow_id"].(string); wf != "" {
+		_ = budget.BindMerchantPartWorkflow(ctx, tenantID, sessionID, wf, key)
+	}
+	return out, nil
 }
 
 func (m *merchantPreparationManager) GetPartWorkflow(ctx context.Context, tenantID, sessionID, productID, workflowID string) (map[string]any, error) {
@@ -177,5 +232,36 @@ func (m *merchantPreparationManager) GetPartWorkflow(ctx context.Context, tenant
 	if !ok {
 		return nil, domain.ErrAIRuntimeUnavailable
 	}
-	return client.GetMerchantPartWorkflow(ctx, setID, productID, workflowID)
+	out, err := client.GetMerchantPartWorkflow(ctx, setID, productID, workflowID)
+	if err != nil {
+		return nil, err
+	}
+	if status, _ := out["status"].(string); status == "failed" || status == "cancelled" {
+		m.refundFailedPart(ctx, tenantID, sessionID, workflowID, out)
+	}
+	return out, nil
+}
+
+// refundFailedPart returns the allowance of a workflow Runtime finished without
+// changing the part (e.g. part_content_rejected). Idempotent: the SQL refunds a
+// key only once, so repeated polls never refund twice.
+func (m *merchantPreparationManager) refundFailedPart(ctx context.Context, tenantID, sessionID, workflowID string, out map[string]any) {
+	budget, ok := m.sessions.(merchantPartBudget)
+	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	if !ok || err != nil {
+		return
+	}
+	rec, _ := meta["merchant_part_generation_budget"].(map[string]any)
+	v, bound := budgetField(rec, "workflows", workflowID)
+	key, _ := v.(string)
+	if !bound || key == "" {
+		return
+	}
+	if _, done := budgetField(rec, "refunded", key); !done {
+		if _, err := budget.RefundMerchantPartGeneration(ctx, tenantID, sessionID, key); err != nil {
+			return
+		}
+	}
+	out["quota_refunded"] = true
+	out["message"] = partNotChargedMessage
 }

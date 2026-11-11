@@ -70,3 +70,97 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 		t.Fatal("new set reset part budget")
 	}
 }
+
+func TestPartRefundAtomicIdempotentAndBounded(t *testing.T) {
+	repo, admin, _ := ownerSessionsRepo(t)
+	ctx := context.Background()
+	s := seedTerminalSession(t, admin)
+	if _, err := admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata=metadata || '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "k1", 10); err != nil || !ok {
+		t.Fatal("reserve")
+	}
+	if err := repo.BindMerchantPartWorkflow(ctx, s.TenantID, s.BusinessSessionID, "wf1", "k1"); err != nil {
+		t.Fatal(err)
+	}
+	var refunded atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, err := repo.RefundMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "k1"); err != nil {
+				t.Error(err)
+			} else if ok {
+				refunded.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if refunded.Load() != 1 {
+		t.Fatalf("refunded %d times", refunded.Load())
+	}
+	if ok, _ := repo.RefundMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "never-reserved"); ok {
+		t.Fatal("refunded an unknown key")
+	}
+	var used, failed int
+	var wf string
+	if err := admin.QueryRow(ctx, `SELECT (metadata #>> '{merchant_part_generation_budget,used}')::int,(metadata #>> '{merchant_part_generation_budget,failed}')::int,metadata #>> '{merchant_part_generation_budget,workflows,wf1}' FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used, &failed, &wf); err != nil || used != 0 || failed != 1 || wf != "k1" {
+		t.Fatalf("used=%d failed=%d wf=%q err=%v", used, failed, wf, err)
+	}
+	if ok, err := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "k1", 10); err != nil || !ok {
+		t.Fatal("replay")
+	}
+	if err := admin.QueryRow(ctx, `SELECT (metadata #>> '{merchant_part_generation_budget,used}')::int FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used); err != nil || used != 0 {
+		t.Fatalf("replay re-charged: %d", used)
+	}
+}
+
+func TestPartReserveKeepsRefundBookkeeping(t *testing.T) {
+	repo, admin, _ := ownerSessionsRepo(t)
+	ctx := context.Background()
+	s := seedTerminalSession(t, admin)
+	if _, err := admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata=metadata || '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID); err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(key string) {
+		t.Helper()
+		if ok, err := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", key, 10); err != nil || !ok {
+			t.Fatalf("reserve %s: %v", key, err)
+		}
+	}
+	state := func() (used, failed int, wf1, wf2 string, refunded bool) {
+		t.Helper()
+		if err := admin.QueryRow(ctx, `SELECT (metadata #>> '{merchant_part_generation_budget,used}')::int,
+ COALESCE((metadata #>> '{merchant_part_generation_budget,failed}')::int,0),
+ COALESCE(metadata #>> '{merchant_part_generation_budget,workflows,wf1}',''),
+ COALESCE(metadata #>> '{merchant_part_generation_budget,workflows,wf2}',''),
+ COALESCE(metadata #> '{merchant_part_generation_budget,refunded}' ? 'k1',false)
+ FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used, &failed, &wf1, &wf2, &refunded); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	reserve("k1")
+	if err := repo.BindMerchantPartWorkflow(ctx, s.TenantID, s.BusinessSessionID, "wf1", "k1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := repo.RefundMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "k1"); err != nil || !ok {
+		t.Fatal("refund")
+	}
+	reserve("k2") // a different key must not wipe failed/refunded/workflows
+	if err := repo.BindMerchantPartWorkflow(ctx, s.TenantID, s.BusinessSessionID, "wf2", "k2"); err != nil {
+		t.Fatal(err)
+	}
+	if used, failed, wf1, wf2, refunded := state(); used != 1 || failed != 1 || wf1 != "k1" || wf2 != "k2" || !refunded {
+		t.Fatalf("bookkeeping lost: used=%d failed=%d wf1=%q wf2=%q refunded=%v", used, failed, wf1, wf2, refunded)
+	}
+	reserve("k1") // clicking the old key again: no charge, no second refund
+	if ok, _ := repo.RefundMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "k1"); ok {
+		t.Fatal("old key refunded twice")
+	}
+	if used, failed, _, _, _ := state(); used != 1 || failed != 1 {
+		t.Fatalf("old key replay changed budget: used=%d failed=%d", used, failed)
+	}
+}

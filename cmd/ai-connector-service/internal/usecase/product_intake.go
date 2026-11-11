@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -35,12 +36,21 @@ type ProductIntakeFact struct {
 type ProductIntakeDropped struct {
 	Reason string `json:"reason"`
 	Count  int    `json:"count"`
+	Label  string `json:"label,omitempty"` // Vietnamese reason from the newer Runtime (absent on an older one)
+}
+
+// ProductIntakeWarning is a do-not-block note from the Runtime (e.g. policy_period_conflict). Facts are indexes into Facts.
+type ProductIntakeWarning struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Facts   []int  `json:"facts"`
 }
 
 type ProductIntakeExtractResult struct {
 	Facts        []ProductIntakeFact    `json:"facts"`
 	DroppedCount int                    `json:"dropped_count"`
 	Dropped      []ProductIntakeDropped `json:"dropped"`
+	Warnings     []ProductIntakeWarning `json:"warnings"`
 }
 
 // ProductIntakeExtractor is the Runtime call (implemented by HTTPAIRuntimeClient).
@@ -74,6 +84,9 @@ const (
 	intakeMaxEvidenceRunes   = 1000
 	intakeMaxDroppedEntries  = 20
 	intakeMaxDroppedReasonLn = 60
+	intakeMaxDroppedLabelLn  = 120
+	intakeMaxWarnings        = 10
+	intakeMaxWarningMessage  = 300
 )
 
 var (
@@ -242,9 +255,20 @@ func truncateRunesTo(s string, max int) string {
 	return string([]rune(s)[:max])
 }
 
+// cleanIntakeLine drops control characters and collapses whitespace (Runtime text shown to the merchant).
+func cleanIntakeLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // cleanIntakeResult is a defensive pass over the Runtime answer: only known types and sane text reach the Web, indexes are 0-based.
 func cleanIntakeResult(in *ProductIntakeExtractResult) *ProductIntakeExtractResult {
-	out := &ProductIntakeExtractResult{Facts: []ProductIntakeFact{}, Dropped: []ProductIntakeDropped{}}
+	out := &ProductIntakeExtractResult{Facts: []ProductIntakeFact{}, Dropped: []ProductIntakeDropped{}, Warnings: []ProductIntakeWarning{}}
 	if in == nil {
 		return out
 	}
@@ -253,10 +277,12 @@ func cleanIntakeResult(in *ProductIntakeExtractResult) *ProductIntakeExtractResu
 		if len(out.Dropped) >= intakeMaxDroppedEntries {
 			break
 		}
-		out.Dropped = append(out.Dropped, ProductIntakeDropped{Reason: truncateRunesTo(strings.TrimSpace(d.Reason), intakeMaxDroppedReasonLn), Count: d.Count})
+		out.Dropped = append(out.Dropped, ProductIntakeDropped{Reason: truncateRunesTo(strings.TrimSpace(d.Reason), intakeMaxDroppedReasonLn), Count: d.Count,
+			Label: truncateRunesTo(cleanIntakeLine(d.Label), intakeMaxDroppedLabelLn)})
 	}
 	rejected := 0
-	for _, f := range in.Facts {
+	remap := map[int]int{} // Runtime fact position -> index once the rejected facts are removed
+	for pos, f := range in.Facts {
 		text, ok := claimText(f.Text, domain.IntakeMinClaimRunes, domain.IntakeMaxClaimRunes)
 		if !ok || !domain.IntakeClaimTypes[f.Type] || len(out.Facts) >= domain.IntakeMaxCommitFacts {
 			rejected++
@@ -269,7 +295,21 @@ func cleanIntakeResult(in *ProductIntakeExtractResult) *ProductIntakeExtractResu
 			}
 		}
 		evidence := truncateRunesTo(strings.TrimSpace(f.Evidence), intakeMaxEvidenceRunes)
+		remap[pos] = len(out.Facts)
 		out.Facts = append(out.Facts, ProductIntakeFact{Index: len(out.Facts), Type: f.Type, Text: text, Evidence: evidence, Flags: flags})
+	}
+	for _, w := range in.Warnings {
+		code, msg := strings.TrimSpace(w.Code), cleanIntakeLine(w.Message)
+		if len(out.Warnings) >= intakeMaxWarnings || !intakeFlagPattern.MatchString(code) || msg == "" {
+			continue
+		}
+		idx := []int{}
+		for _, i := range w.Facts {
+			if n, ok := remap[i]; ok {
+				idx = append(idx, n)
+			}
+		}
+		out.Warnings = append(out.Warnings, ProductIntakeWarning{Code: code, Message: truncateRunesTo(msg, intakeMaxWarningMessage), Facts: idx})
 	}
 	if rejected > 0 {
 		out.DroppedCount += rejected

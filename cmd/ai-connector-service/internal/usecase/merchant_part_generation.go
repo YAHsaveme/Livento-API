@@ -137,7 +137,13 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	// after it committed. Runtime validates its original source/index; an
 	// unknown stale operation still fails before any provider dispatch.
 	if known {
-		return client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, body)
+		out, err := client.RegenerateMerchantPart(ctx, setID, req.ProductID, req.SegmentIndex, body)
+		if budget, ok := m.sessions.(merchantPartBudget); err == nil && ok {
+			if wf, _ := out["workflow_id"].(string); wf != "" {
+				_ = budget.BindMerchantPartWorkflow(ctx, tenantID, sessionID, wf, key) // self-heals a lost binding
+			}
+		}
+		return out, err
 	}
 	items, _ := set["items"].(map[string]any)
 	item, _ := items[req.ProductID].(map[string]any)

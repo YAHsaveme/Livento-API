@@ -7,7 +7,7 @@ func (r *postgresAIRuntimeControlRepository) ReserveMerchantPartGeneration(ctx c
 		return false, nil
 	}
 	tag, err := r.db.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata = metadata ||
- jsonb_build_object('merchant_part_generation_budget',jsonb_build_object(
+ jsonb_build_object('merchant_part_generation_budget',COALESCE(metadata #> '{merchant_part_generation_budget}','{}'::jsonb) || jsonb_build_object(
   'used',COALESCE((metadata #>> '{merchant_part_generation_budget,used}')::int,0)
     + CASE WHEN COALESCE(metadata #> '{merchant_part_generation_budget,keys}','{}'::jsonb) ? $4::text THEN 0 ELSE 1 END,
   'keys',COALESCE(metadata #> '{merchant_part_generation_budget,keys}','{}'::jsonb) || jsonb_build_object($4::text,true)))

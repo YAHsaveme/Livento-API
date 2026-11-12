@@ -14,17 +14,20 @@ type User struct {
 	PasswordHash    string     `json:"-"`
 	GoogleID        *string    `json:"google_id,omitempty"`
 	FullName        string     `json:"full_name,omitempty"`
-	IsActive        bool       `json:"is_active"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	// PendingWorkspaceName is the first workspace name typed at sign-up, kept so e-mail verification can finish in another browser.
+	PendingWorkspaceName string    `json:"-"`
+	IsActive             bool      `json:"is_active"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 // RegisterRequest is the payload for user registration.
 type RegisterRequest struct {
-	LegalVersion string `json:"legal_version"`
-	Email        string `json:"email"`
-	Password     string `json:"password"`
-	FullName     string `json:"full_name,omitempty"`
+	LegalVersion  string `json:"legal_version"`
+	Email         string `json:"email"`
+	Password      string `json:"password"`
+	FullName      string `json:"full_name,omitempty"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
 }
 
 // OAuthGoogleRequest is the payload for Google OAuth callback.
@@ -113,6 +116,7 @@ type MeResponse struct {
 	ID                   string    `json:"id"`
 	Email                string    `json:"email"`
 	FullName             string    `json:"full_name"`
+	PendingWorkspaceName string    `json:"pending_workspace_name,omitempty"`
 	HasPassword          bool      `json:"has_password"`
 	CreatedAt            time.Time `json:"created_at"`
 }

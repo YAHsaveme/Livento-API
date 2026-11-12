@@ -121,6 +121,40 @@ func TestCleanupUnknownBackoffRetainsPendingGaugeAndLaterRecovery(t *testing.T) 
 	}
 }
 
+// A first cleanup-mirror failure (startup race) is not stuck; a repeated one still is.
+func TestCleanupMirrorStuckOnlyAfterRepeatedFailure(t *testing.T) {
+	r := newSupRig(t)
+	session := r.sessions.sessions[supStream]
+	session.Status = domain.AIRuntimeSessionStatusStopped
+	record := executioncontract.BuildSupervisorTerminal(executioncontract.SupervisorFault{Identity: r.id, Class: executioncontract.FailureRuntimeLost, DetectedAt: r.clock.now()})
+	r.terminals.records[tkey(supTenant, supStream, supGen)] = &domain.StoredTerminal{TerminalRecord: record}
+	media := &countingCleanupMedia{} // Cleanup == nil: unknown on every read
+	r.deps.CleanupSessions = &cleanupPage{session: session}
+	r.deps.CleanupTerminals = &cleanupWrites{}
+	r.deps.Media = media
+	r.build()
+	stuck := func() bool {
+		r.sup.stuckMu.Lock()
+		defer r.sup.stuckMu.Unlock()
+		_, ok := r.sup.stuckLast[session.ID]
+		return ok
+	}
+	for i := 1; i <= cleanupStuckAfterAttempts; i++ {
+		for range 2 { // the fake pager returns the row, then an empty page that resets its cursor
+			if err := r.sup.scanCleanup(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, want := stuck(), i >= cleanupStuckAfterAttempts; got != want {
+			t.Fatalf("attempt %d: stuck=%v want %v", i, got, want)
+		}
+		if r.sup.Health().CleanupPending != 1 {
+			t.Fatalf("attempt %d: pending gauge lost", i)
+		}
+		r.clock.advance(10 * time.Minute)
+	}
+}
+
 type absentCleanupMedia struct{ calls int }
 
 func (m *absentCleanupMedia) MediaHealth(context.Context, executioncontract.Identity) (MediaHealth, error) {

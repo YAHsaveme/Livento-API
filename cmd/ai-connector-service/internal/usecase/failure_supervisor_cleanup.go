@@ -19,6 +19,9 @@ type SupervisorCleanupTerminals interface {
 	MergeTerminalCleanup(context.Context, executioncontract.Identity, executioncontract.Cleanup) (bool, error)
 }
 
+// cleanupStuckAfterAttempts is the consecutive cleanup-mirror failures before the ERROR/stuck gauge (about 15s of backoff).
+const cleanupStuckAfterAttempts = 3
+
 type cleanupMirrorRetry struct {
 	attempts int
 	next     time.Time
@@ -119,7 +122,11 @@ func (s *FailureSupervisor) mirrorCleanup(ctx context.Context, session *domain.A
 		if fault == "cleanup_unknown" {
 			s.counters.cleanupErrors.Add(1)
 		}
-		s.markStuck(session, "cleanup_mirror", attempts)
+		// A first failure is usually a startup race (peer service or key not ready yet: on one restart every old
+		// session reported "stuck" at attempts=1, then recovered on the next backoff). Only repeats are stuck.
+		if attempts >= cleanupStuckAfterAttempts {
+			s.markStuck(session, "cleanup_mirror", attempts)
+		}
 	}
 	s.counters.cleanupChecked.Add(1)
 	terminal, err := s.deps.Terminals.GetTerminal(ctx, id.TenantID, id.BusinessSessionID, id.Generation)

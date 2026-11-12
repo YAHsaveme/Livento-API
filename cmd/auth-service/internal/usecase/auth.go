@@ -22,6 +22,9 @@ import (
 	"github.com/livento/livento/pkg/mailer"
 )
 
+// pendingWorkspaceNameTTL: how long the sign-up workspace name is remembered for verification in another browser.
+const pendingWorkspaceNameTTL = 30 * 24 * time.Hour
+
 var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrEmailAlreadyExists = errors.New("email already registered")
@@ -90,16 +93,19 @@ func (u *authUsecase) Register(ctx context.Context, req *domain.RegisterRequest)
 		PasswordHash: string(hashed),
 		FullName:     req.FullName,
 	}
-	// Kept so verification can finish in another browser; too long to be a real name -> dropped, first-run screen asks again.
-	if name := strings.TrimSpace(req.WorkspaceName); utf8.RuneCountInString(name) <= 120 {
-		user.PendingWorkspaceName = name
-	}
 
 	if err := u.userRepo.CreateUser(ctx, user); err != nil {
 		if strings.Contains(err.Error(), "duplicate key value") || strings.Contains(err.Error(), "23505") {
 			return nil, ErrEmailAlreadyExists
 		}
 		return nil, err
+	}
+
+	// Best effort: a lost name only means the first-run screen asks again. Over-long input is not a real name.
+	if name := strings.TrimSpace(req.WorkspaceName); name != "" && utf8.RuneCountInString(name) <= 120 {
+		if err := u.tokenRepo.StorePendingWorkspaceName(ctx, user.ID, name, pendingWorkspaceNameTTL); err != nil {
+			slog.Warn("store pending workspace name failed", "error", err)
+		}
 	}
 
 	u.async(func() {
@@ -610,7 +616,7 @@ func meOf(user *domain.User) *domain.MeResponse {
 	return &domain.MeResponse{
 		ID: user.ID, Email: user.Email, FullName: user.FullName,
 		EmailVerified: user.EmailVerifiedAt != nil, LegalVersion: user.LegalVersion, RequiredLegalVersion: CurrentLegalVersion,
-		HasPassword: user.PasswordHash != "", CreatedAt: user.CreatedAt, PendingWorkspaceName: user.PendingWorkspaceName,
+		HasPassword: user.PasswordHash != "", CreatedAt: user.CreatedAt,
 	}
 }
 
@@ -619,7 +625,11 @@ func (u *authUsecase) GetMe(ctx context.Context, accessToken string) (*domain.Me
 	if err != nil {
 		return nil, err
 	}
-	return meOf(user), nil
+	me := meOf(user)
+	if name, err := u.tokenRepo.PendingWorkspaceName(ctx, user.ID); err == nil {
+		me.PendingWorkspaceName = name
+	}
+	return me, nil
 }
 
 func (u *authUsecase) UpdateMe(ctx context.Context, accessToken string, req *domain.UpdateMeRequest) (*domain.MeResponse, error) {

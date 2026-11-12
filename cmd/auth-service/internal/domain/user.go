@@ -14,19 +14,18 @@ type User struct {
 	PasswordHash    string     `json:"-"`
 	GoogleID        *string    `json:"google_id,omitempty"`
 	FullName        string     `json:"full_name,omitempty"`
-	// PendingWorkspaceName is the first workspace name typed at sign-up, kept so e-mail verification can finish in another browser.
-	PendingWorkspaceName string    `json:"-"`
-	IsActive             bool      `json:"is_active"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	IsActive        bool       `json:"is_active"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // RegisterRequest is the payload for user registration.
 type RegisterRequest struct {
-	LegalVersion  string `json:"legal_version"`
-	Email         string `json:"email"`
-	Password      string `json:"password"`
-	FullName      string `json:"full_name,omitempty"`
+	LegalVersion string `json:"legal_version"`
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	FullName     string `json:"full_name,omitempty"`
+	// WorkspaceName is the first workspace name typed at sign-up (kept briefly so verification can finish in another browser).
 	WorkspaceName string `json:"workspace_name,omitempty"`
 }
 
@@ -106,6 +105,11 @@ type TokenRepository interface {
 	// SetTokensValidAfter makes every refresh token issued before `after` unusable (all sessions of the user).
 	SetTokensValidAfter(ctx context.Context, userID string, after time.Time, ttl time.Duration) error
 	TokensValidAfter(ctx context.Context, userID string) (time.Time, error)
+
+	// StorePendingWorkspaceName keeps the sign-up workspace name for ttl (best effort; no schema).
+	StorePendingWorkspaceName(ctx context.Context, userID, name string, ttl time.Duration) error
+	// PendingWorkspaceName returns it, or "" when none/expired.
+	PendingWorkspaceName(ctx context.Context, userID string) (string, error)
 }
 
 // MeResponse is the signed-in user's own account.

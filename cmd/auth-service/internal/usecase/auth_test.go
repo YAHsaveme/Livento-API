@@ -20,6 +20,8 @@ type fakeAuthRepo struct {
 	otpAttempts     map[string]int
 	validAfter      map[string]time.Time
 	workspaceAccess map[string][]domain.WorkspaceAccess
+	pendingNames    map[string]string
+	pendingNameErr  error
 
 	createErr            error
 	getByEmailErr        error

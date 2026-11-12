@@ -92,6 +92,22 @@ func (r *redisTokenRepo) ConsumeOTP(ctx context.Context, email string, otpHash s
 	return n == 1, nil
 }
 
+func pendingWorkspaceNameKey(userID string) string {
+	return fmt.Sprintf("pending_workspace_name:%s", userID)
+}
+
+func (r *redisTokenRepo) StorePendingWorkspaceName(ctx context.Context, userID, name string, ttl time.Duration) error {
+	return r.client.Set(ctx, pendingWorkspaceNameKey(userID), name, ttl).Err()
+}
+
+func (r *redisTokenRepo) PendingWorkspaceName(ctx context.Context, userID string) (string, error) {
+	name, err := r.client.Get(ctx, pendingWorkspaceNameKey(userID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	return name, err
+}
+
 func tokensValidAfterKey(userID string) string { return fmt.Sprintf("tokens_valid_after:%s", userID) }
 
 // setValidAfterScript only ever moves the cutoff forward: a slow request holding an older instant cannot lower it

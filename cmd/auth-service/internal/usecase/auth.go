@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -88,6 +89,10 @@ func (u *authUsecase) Register(ctx context.Context, req *domain.RegisterRequest)
 		LegalVersion: req.LegalVersion,
 		PasswordHash: string(hashed),
 		FullName:     req.FullName,
+	}
+	// Kept so verification can finish in another browser; too long to be a real name -> dropped, first-run screen asks again.
+	if name := strings.TrimSpace(req.WorkspaceName); utf8.RuneCountInString(name) <= 120 {
+		user.PendingWorkspaceName = name
 	}
 
 	if err := u.userRepo.CreateUser(ctx, user); err != nil {
@@ -605,7 +610,7 @@ func meOf(user *domain.User) *domain.MeResponse {
 	return &domain.MeResponse{
 		ID: user.ID, Email: user.Email, FullName: user.FullName,
 		EmailVerified: user.EmailVerifiedAt != nil, LegalVersion: user.LegalVersion, RequiredLegalVersion: CurrentLegalVersion,
-		HasPassword: user.PasswordHash != "", CreatedAt: user.CreatedAt,
+		HasPassword: user.PasswordHash != "", CreatedAt: user.CreatedAt, PendingWorkspaceName: user.PendingWorkspaceName,
 	}
 }
 

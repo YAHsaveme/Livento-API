@@ -47,6 +47,8 @@ func RenderMessage(template string, payload map[string]any) (subject, body, plai
 		subject, msg = renderMediaOrder(template, payload, brand)
 	case "media_team_new_order", "media_team_info_replied", "media_team_fix_requested":
 		subject, msg = renderMediaTeam(template, payload, brand)
+	case "feedback_team_new":
+		subject, msg = renderFeedbackTeam(template, payload, brand)
 	default:
 		return "", "", "", fmt.Errorf("%w: %q", domain.ErrUnknownTemplate, template)
 	}

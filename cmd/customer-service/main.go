@@ -125,6 +125,15 @@ func main() {
 			repo.WithMediaTeamNotifier(tn)
 		}
 	}
+	// Internal (team) email of NEW customer feedback: same shape as media orders — OFF unless the flag is on AND a valid
+	// address list is set. A bad list is logged and ignored; it never blocks startup or a submission.
+	if config.GetEnvBool("FEEDBACK_TEAM_NOTIFY_ENABLED", false) {
+		if emails, perr := notification.ParseTeamEmails(config.GetEnv("FEEDBACK_TEAM_NOTIFY_EMAILS", "")); perr != nil {
+			logger.Error("feedback team notify disabled: invalid FEEDBACK_TEAM_NOTIFY_EMAILS")
+		} else if tn := notification.NewTeamNotifier(repo, emails, config.GetEnv("FEEDBACK_TEAM_NOTIFY_ADMIN_URL", "")); tn != nil {
+			repo.WithFeedbackTeamNotifier(tn)
+		}
+	}
 	mediaOrders, err := setupMediaOrders(rootCtx, repo, usageCredits, logger)
 	if err != nil {
 		logger.Error("invalid media orders configuration", "error", err)

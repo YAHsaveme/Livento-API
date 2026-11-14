@@ -67,6 +67,12 @@ func NewTeamNotifier(outbox repository.EmailOutbox, emails []string, adminURL st
 // MediaTeamEvent queues one message per address. The key is template + order/version + a hash of the address, so a retry
 // queues nothing new and the address itself never lands in the key.
 func (n *TeamNotifier) MediaTeamEvent(ctx context.Context, tx pgx.Tx, tenantID, template string, payload map[string]any, dedupe string) error {
+	return n.TeamEvent(ctx, tx, tenantID, template, payload, dedupe)
+}
+
+// TeamEvent is the generic form of MediaTeamEvent (new customer feedback uses it too): one message per address, keyed by
+// template + event + a hash of the address, so a retry queues nothing new and the address itself never lands in the key.
+func (n *TeamNotifier) TeamEvent(ctx context.Context, tx pgx.Tx, tenantID, template string, payload map[string]any, dedupe string) error {
 	if n.adminURL != "" {
 		payload["admin_url"] = n.adminURL
 	}
@@ -106,4 +112,63 @@ func renderMediaTeam(template string, payload map[string]any, _ emailkit.Brand) 
 		msg.Button = &emailkit.Button{Label: "Mở hàng đợi", URL: u}
 	}
 	return subject, msg
+}
+
+// renderFeedbackTeam renders the new-feedback notice. It shows exactly what the admin Feedback page shows (category,
+// rating, a bounded excerpt, workspace, time, follow-up consent) and nothing more — no contact details. The workspace
+// name and the excerpt are customer-typed text and are escaped by emailkit (and kept out of the subject).
+func renderFeedbackTeam(_ string, payload map[string]any, _ emailkit.Brand) (string, emailkit.Message) {
+	intro := "Một khách hàng vừa gửi một góp ý mới từ Studio."
+	msg := emailkit.Message{Title: "Có góp ý mới", Preheader: intro, Blocks: []emailkit.Block{
+		emailkit.Paragraph(intro),
+		emailkit.Facts(
+			"Loại góp ý", feedbackCategory(text(payload, "category")),
+			"Số sao", feedbackStars(payload),
+			"Nội dung", text(payload, "message_excerpt"),
+			"Không gian làm việc", text(payload, "workspace_name"),
+			"Thời điểm", timeText(payload, "created_at"),
+			"Đồng ý liên hệ lại", feedbackFollowUp(payload),
+		)}}
+	if u := text(payload, "admin_url"); strings.HasPrefix(u, "https://") {
+		msg.Button = &emailkit.Button{Label: "Mở trang Góp ý", URL: u}
+	}
+	return "[Livento] Góp ý mới", msg
+}
+
+// feedbackCategory renders the closed category set of customer_feedback in Vietnamese; anything outside the set stays unknown.
+func feedbackCategory(code string) string {
+	switch code {
+	case "product":
+		return "Sản phẩm"
+	case "livestream":
+		return "Livestream"
+	case "ai_quality":
+		return "Chất lượng AI"
+	case "billing":
+		return "Thanh toán"
+	case "usability":
+		return "Tiện dụng"
+	case "support":
+		return "Hỗ trợ"
+	case "other":
+		return "Khác"
+	}
+	return domain.UnknownValue
+}
+
+// feedbackStars renders an optional 1–5 rating. No rating is the customer's choice, not a measurement gap, so it never
+// shows the unknown marker and never shows 0.
+func feedbackStars(payload map[string]any) string {
+	if stars, ok := number(payload, "rating"); ok && stars >= 1 && stars <= 5 {
+		return fmt.Sprintf("%d/5 sao", stars)
+	}
+	return "Không đánh giá sao"
+}
+
+// feedbackFollowUp renders whether the customer allows a follow-up contact.
+func feedbackFollowUp(payload map[string]any) string {
+	if payload["allow_follow_up"] == true {
+		return "Có"
+	}
+	return "Không"
 }

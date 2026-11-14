@@ -148,7 +148,7 @@ func (r *PostgresRepository) IsClaimValid(ctx context.Context, id string, claimT
 	var exists bool
 	err := r.db.QueryRow(ctx, `
 		WITH eligibility AS (
-			SELECT e.id, (e.tenant_id IS NULL OR (e.recipient_user_id IS NULL AND left(e.template,11)='media_team_') OR EXISTS (
+			SELECT e.id, (e.tenant_id IS NULL OR (e.recipient_user_id IS NULL AND (left(e.template,11)='media_team_' OR left(e.template,14)='feedback_team_')) OR EXISTS (
 				SELECT 1 FROM tenant_members m JOIN users u ON u.id=m.user_id
 				WHERE m.tenant_id=e.tenant_id AND m.user_id=e.recipient_user_id
 				AND m.role IN ('owner','admin') AND u.is_active

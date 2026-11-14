@@ -50,5 +50,7 @@ func (r *PostgresRepository) SubmitFeedback(ctx context.Context, tenant, user, k
 	if err != nil {
 		return nil, false, err
 	}
+	// Only a NEW submission notifies the team; an idempotent replay returned above and queues nothing.
+	r.feedbackTeamMail(ctx, tx, tenant, out)
 	return out, true, tx.Commit(ctx)
 }

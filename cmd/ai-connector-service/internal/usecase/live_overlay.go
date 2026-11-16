@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/livento/livento/pkg/ttlflight"
+	"github.com/livento/livento/cmd/ai-connector-service/internal/ttlflight"
 )
 
 // overlayCacheTTL bounds the load of one poller per egress page: one settings read and one Runtime read per

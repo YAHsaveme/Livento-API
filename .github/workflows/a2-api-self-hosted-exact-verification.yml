@@ -165,8 +165,8 @@ jobs:
           git --redact --no-banner /repo
 
 
-  customer-service-test:
-    name: Test (customer-service)
+  stream-service-test:
+    name: Test (stream-service)
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
@@ -193,8 +193,8 @@ jobs:
             pkg/go.sum
             cmd/*/go.sum
 
-      - name: Vet customer-service
-        working-directory: cmd/customer-service
+      - name: Vet stream-service
+        working-directory: cmd/stream-service
         run: go vet ./...
 
       - name: Scan reachable Go vulnerabilities
@@ -202,20 +202,72 @@ jobs:
         with:
           repo-checkout: false
           go-version-file: go.work
-          work-dir: cmd/customer-service
+          work-dir: cmd/stream-service
           go-package: ./...
 
-      - name: Linux customer-service tests with race detector
-        working-directory: cmd/customer-service
+      - name: Linux stream-service tests with race detector
+        working-directory: cmd/stream-service
         run: go test -race -count=1 -cover ./...
 
-      - name: Build Linux customer-service binary
-        working-directory: cmd/customer-service
+      - name: Build Linux stream-service binary
+        working-directory: cmd/stream-service
         shell: bash
         run: |
           set -euo pipefail
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/customer-service .
-          test -s /tmp/customer-service
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/stream-service .
+          test -s /tmp/stream-service
+
+  ai-connector-service-test:
+    name: Test (ai-connector-service)
+    runs-on: [self-hosted, linux, x64]
+    needs: format-and-contracts
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision and record runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
+            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache: false
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Vet ai-connector-service
+        working-directory: cmd/ai-connector-service
+        run: go vet ./...
+
+      - name: Scan reachable Go vulnerabilities
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          go-version-file: go.work
+          work-dir: cmd/ai-connector-service
+          go-package: ./...
+
+      - name: Linux ai-connector-service tests with race detector
+        working-directory: cmd/ai-connector-service
+        run: go test -race -count=1 -cover ./...
+
+      - name: Build Linux ai-connector-service binary
+        working-directory: cmd/ai-connector-service
+        shell: bash
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/ai-connector-service .
+          test -s /tmp/ai-connector-service
 
   pkg-test:
     name: Test (pkg incl. safeerr)

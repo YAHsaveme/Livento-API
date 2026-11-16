@@ -43,7 +43,7 @@ func (u *liveKitRuntimeUsecase) signStudioLayoutToken(claims studioLayoutTokenCl
 	return base64.RawURLEncoding.EncodeToString(sealed), nil
 }
 
-func (u *liveKitRuntimeUsecase) verifyStudioLayoutToken(token string) (studioLayoutTokenClaims, error) {
+func (u *liveKitRuntimeUsecase) verifyStudioLayoutToken(token, scope string) (studioLayoutTokenClaims, error) {
 	var claims studioLayoutTokenClaims
 	if len(u.studioLayoutSigningSecret) < 32 {
 		return claims, domain.ErrStudioLayoutTokenInvalid
@@ -62,7 +62,7 @@ func (u *liveKitRuntimeUsecase) verifyStudioLayoutToken(token string) (studioLay
 		return claims, domain.ErrStudioLayoutTokenInvalid
 	}
 	payload, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
-	if err != nil || json.Unmarshal(payload, &claims) != nil || claims.TenantID == "" || claims.StreamSessionID == "" || claims.ExpiresAt <= u.clock.Now().Unix() {
+	if err != nil || json.Unmarshal(payload, &claims) != nil || claims.TenantID == "" || claims.StreamSessionID == "" || claims.ExpiresAt <= u.clock.Now().Unix() || claims.Scope != scope {
 		return studioLayoutTokenClaims{}, domain.ErrStudioLayoutTokenInvalid
 	}
 	return claims, nil

@@ -1,6 +1,7 @@
 package httpdelivery
 
 import (
+	"encoding/json"
 	"errors"
 	"github.com/livento/livento/pkg/safeerr"
 	"net/http"
@@ -57,6 +58,7 @@ func (h *LiveKitRuntimeHandler) CreateOBSBrowserSource(w http.ResponseWriter, r 
 // accept a workspace ID or normal browser JWT.
 func (h *LiveKitRuntimeHandler) RegisterPublicRoutes(r chi.Router) {
 	r.Get("/studio-layout/{token}", h.GetStudioLayoutManifest)
+	r.Get("/studio-layout/{token}/overlay", h.GetStudioOverlay)
 }
 
 func (h *LiveKitRuntimeHandler) GetStudioLayoutManifest(w http.ResponseWriter, r *http.Request) {
@@ -233,4 +235,17 @@ func providerClass(err error) string {
 		return "unknown"
 	}
 	return c
+}
+
+// GetStudioOverlay answers the egress page's order-code poll with the bare contract object. A bad, expired or
+// wrong-scope token is a plain 404; the body never says which.
+func (h *LiveKitRuntimeHandler) GetStudioOverlay(w http.ResponseWriter, r *http.Request) {
+	overlay, err := h.usecase.GetStudioOverlay(r.Context(), chi.URLParam(r, "token"))
+	if err != nil {
+		response.Error(w, r, http.StatusNotFound, "NOT_FOUND", "Studio layout not found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(overlay)
 }

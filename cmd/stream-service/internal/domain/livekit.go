@@ -220,6 +220,10 @@ type StudioLayoutManifest struct {
 	Cast            []StudioLayoutCastMember  `json:"cast,omitempty"`
 	Assets          []StudioLayoutAsset       `json:"assets,omitempty"`
 	MediaSources    []StudioLayoutMediaSource `json:"media_sources,omitempty"`
+	// Minimal drops brand background, title and LIVE label so the picture matches the default grid; OverlayToken is
+	// "" when the order-code overlay does not apply to this session.
+	Minimal      bool   `json:"minimal"`
+	OverlayToken string `json:"overlay_token"`
 }
 
 type StudioLayoutMediaSource struct {
@@ -270,6 +274,7 @@ type LiveKitRuntimeUsecase interface {
 	UpdateEgressStream(ctx context.Context, tenantID, sessionID, actorID, egressID string, req LiveKitUpdateStreamRequest) (*LiveKitEgressInfo, error)
 	CreateOBSBrowserSource(ctx context.Context, tenantID, sessionID, actorID string) (*OBSBrowserSource, error)
 	GetStudioLayoutManifest(ctx context.Context, signedToken string) (*StudioLayoutManifest, error)
+	GetStudioOverlay(ctx context.Context, signedToken string) (*StudioOverlay, error)
 	ReconcilePendingRecordings(ctx context.Context, limit int) error
 }
 
@@ -328,4 +333,24 @@ type SessionEgressLocker interface {
 // transaction-scoped advisory lock while operation runs.
 type LiveKitEgressStartLocker interface {
 	WithEgressStartLock(ctx context.Context, tenantID, sessionID string, operation func() (*LiveKitEgressInfo, error)) (*LiveKitEgressInfo, error)
+}
+
+// AIRuntimeOverlayResolver reads the order-code overlay state of one session from ai-connector. Enabled is the
+// session's "chot qua comment" switch; Code is "" whenever the card must be hidden.
+type AIRuntimeOverlayResolver interface {
+	ResolveOverlay(ctx context.Context, tenantID, streamSessionID string) (StudioOverlayState, error)
+}
+
+type StudioOverlayState struct {
+	Enabled bool
+	Code    string
+	Seq     int64
+}
+
+// StudioOverlay is the public, token-scoped answer polled by the egress page. It never carries a product name,
+// price, person or order figure; Code is nil when the card is hidden.
+type StudioOverlay struct {
+	V    int     `json:"v"`
+	Code *string `json:"code"`
+	Seq  int64   `json:"seq"`
 }

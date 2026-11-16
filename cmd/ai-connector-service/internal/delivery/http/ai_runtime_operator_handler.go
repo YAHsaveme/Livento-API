@@ -21,6 +21,7 @@ type AIRuntimeOperatorHandler struct {
 	control     domain.AIRuntimeControlUsecase
 	secret      string
 	mediaSecret string
+	overlay     overlayReader
 }
 
 func NewAIRuntimeOperatorHandler(provider usecase.AIRuntimeProviderClient, control domain.AIRuntimeControlUsecase, secret, mediaSecret string) *AIRuntimeOperatorHandler {
@@ -41,6 +42,7 @@ func (h *AIRuntimeOperatorHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/health", h.AdminHealth)
 	})
 	r.With(h.authorizeMedia).Get("/sessions/{tenantID}/{sessionID}/media-sources", h.MediaSources)
+	r.With(h.authorizeMedia).Get("/sessions/{tenantID}/{sessionID}/overlay", h.Overlay)
 	h.registerMediaEvidenceRoutes(r)
 	r.With(h.authorizeMedia).Post("/sessions/{tenantID}/{sessionID}/execution-probe", h.ExecutionProbe)
 }

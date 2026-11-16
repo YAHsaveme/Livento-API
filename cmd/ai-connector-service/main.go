@@ -284,6 +284,9 @@ func main() {
 		os.Getenv("AI_RUNTIME_OPERATOR_SECRET"),
 		aiRuntimeMediaSecret(),
 	)
+	if follow, ok := runtimeControlUsecase.(usecase.OverlayLiveFollow); ok && orderRepo != nil {
+		runtimeOperatorHandler.SetOverlay(usecase.NewOverlayService(orderRepo, follow))
+	}
 	ttsVoiceReconciliationHandler := aihttp.NewTTSVoiceReconciliationHandler(
 		ttsVoiceReconciler,
 		os.Getenv("AI_RUNTIME_OPERATOR_SECRET"),

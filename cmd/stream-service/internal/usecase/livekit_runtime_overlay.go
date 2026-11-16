@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
-	"github.com/livento/livento/pkg/ttlflight"
+	"github.com/livento/livento/cmd/stream-service/internal/ttlflight"
 )
 
 const (

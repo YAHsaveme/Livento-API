@@ -192,9 +192,18 @@ func main() {
 		LayoutStorage:             layoutStorage,
 		StudioLayoutBaseURL:       config.GetEnv("STUDIO_EGRESS_LAYOUT_URL", ""),
 		StudioLayoutSigningSecret: config.GetEnv("STUDIO_LAYOUT_SIGNING_SECRET", ""),
-		P0Sessions:                mediaRepo,
-		MediaBinder:               mediaPlatform,
-		P0Profile:                 p0EgressProfile(),
+		// Order-code overlay: default OFF. When on, only sessions with "chot qua comment" enabled (and, if the allowlist
+		// is set, only those tenants) use the custom layout page.
+		StudioOverlayEnabled:         config.GetEnvBool("LIVENTO_STUDIO_OVERLAY_ENABLED", false),
+		StudioOverlayTenantAllowlist: strings.Split(config.GetEnv("LIVENTO_STUDIO_OVERLAY_TENANT_ALLOWLIST", ""), ","),
+		OverlayResolver: usecase.NewAIRuntimeOverlayClient(
+			config.GetEnv("AI_CONNECTOR_INTERNAL_URL", "http://ai-connector-service:8006"),
+			aiConnectorInternalSecret,
+			config.GetEnvDuration("AI_CONNECTOR_INTERNAL_TIMEOUT", 5*time.Second),
+		),
+		P0Sessions:  mediaRepo,
+		MediaBinder: mediaPlatform,
+		P0Profile:   p0EgressProfile(),
 	})
 	if p0MediaJoin != nil {
 		starter, ok := liveKitRuntimeUsecase.(usecase.MediaEgressStarter)

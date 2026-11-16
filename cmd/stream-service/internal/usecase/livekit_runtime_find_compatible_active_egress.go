@@ -69,6 +69,8 @@ type studioLayoutTokenClaims struct {
 	TenantID        string `json:"tenant_id"`
 	StreamSessionID string `json:"stream_session_id"`
 	ExpiresAt       int64  `json:"expires_at"`
+	// Scope is "" for the manifest token and "overlay" for the overlay-poll token; neither opens the other route.
+	Scope string `json:"scope,omitempty"`
 }
 
 func (u *liveKitRuntimeUsecase) managedStudioLayoutURL(ctx context.Context, session *domain.StreamSession) (string, error) {
@@ -197,7 +199,7 @@ func (u *liveKitRuntimeUsecase) GetStudioLayoutManifest(ctx context.Context, sig
 	if u.assets == nil || u.layoutStorage == nil {
 		return nil, domain.ErrStudioLayoutUnavailable
 	}
-	claims, err := u.verifyStudioLayoutToken(strings.TrimSpace(signedToken))
+	claims, err := u.verifyStudioLayoutToken(strings.TrimSpace(signedToken), "")
 	if err != nil {
 		return nil, err
 	}
@@ -256,6 +258,15 @@ func (u *liveKitRuntimeUsecase) GetStudioLayoutManifest(ctx context.Context, sig
 			Playback:    playback,
 			DisplayName: studioAssetDisplayName(attachment.Artifact),
 		})
+	}
+	if !hasStudioCompositionAsset(attachments) && u.overlayApplies(ctx, session) {
+		// A signing failure just leaves the overlay off: the picture stays valid without the card.
+		if token, signErr := u.signStudioLayoutToken(studioLayoutTokenClaims{
+			TenantID: session.TenantID, StreamSessionID: session.ID,
+			ExpiresAt: u.clock.Now().Add(studioOverlayTokenTTL).Unix(), Scope: studioOverlayScope,
+		}); signErr == nil {
+			manifest.OverlayToken, manifest.Minimal = token, true
+		}
 	}
 	return manifest, nil
 }

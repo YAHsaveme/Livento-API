@@ -8,6 +8,7 @@ import (
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 	liventoLiveKit "github.com/livento/livento/pkg/livekit"
 	storagepkg "github.com/livento/livento/pkg/storage"
+	"github.com/livento/livento/pkg/ttlflight"
 	"strings"
 	"time"
 )
@@ -41,6 +42,10 @@ type LiveKitRuntimeOptions struct {
 	LayoutStorage             storagepkg.Client
 	StudioLayoutBaseURL       string
 	StudioLayoutSigningSecret string
+	// Order-code overlay (default off): see overlayApplies.
+	StudioOverlayEnabled         bool
+	StudioOverlayTenantAllowlist []string
+	OverlayResolver              domain.AIRuntimeOverlayResolver
 	// P0-FB-010: sessions classified Facebook P0 accept egress only from the
 	// server-orchestrated media join, and only to the session's own binding.
 	P0Sessions  p0SessionChecker
@@ -61,6 +66,10 @@ type liveKitRuntimeUsecase struct {
 	layoutStorage             storagepkg.Client
 	studioLayoutBaseURL       string
 	studioLayoutSigningSecret []byte
+	studioOverlayEnabled      bool
+	overlayTenantAllowlist    map[string]struct{}
+	overlayResolver           domain.AIRuntimeOverlayResolver
+	overlayCache              *ttlflight.Group[domain.StudioOverlayState]
 	afterStartRecheck         func() // test hook: runs after the post-start session re-check
 	p0Sessions                p0SessionChecker
 	mediaBinder               MediaPlatformClient
@@ -84,6 +93,10 @@ func NewLiveKitRuntimeUsecase(sessions domain.StreamRepository, client liveKitRu
 		layoutStorage:             opts.LayoutStorage,
 		studioLayoutBaseURL:       strings.TrimSpace(opts.StudioLayoutBaseURL),
 		studioLayoutSigningSecret: []byte(strings.TrimSpace(opts.StudioLayoutSigningSecret)),
+		studioOverlayEnabled:      opts.StudioOverlayEnabled,
+		overlayTenantAllowlist:    overlayAllowlist(opts.StudioOverlayTenantAllowlist),
+		overlayResolver:           opts.OverlayResolver,
+		overlayCache:              newOverlayCache(),
 		p0Sessions:                opts.P0Sessions,
 		mediaBinder:               opts.MediaBinder,
 		p0Profile:                 opts.P0Profile.withDefaults(),
@@ -281,6 +294,14 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 			return nil, err
 		}
 	}
+	// Order-code overlay: the custom layout page is the only place the card can be drawn. It is optional, so
+	// any failure to prepare it keeps the default grid instead of failing the live.
+	overlayLayout := false
+	if customBaseURL == "" && u.overlayLayoutApplies(ctx, session) {
+		if overlayURL, overlayErr := u.buildStudioLayoutURL(ctx, session, studioLayoutTokenTTL, true); overlayErr == nil && overlayURL != "" {
+			customBaseURL, overlayLayout = overlayURL, true
+		}
+	}
 	options := liventoLiveKit.EgressOptions{
 		RoomName:      roomName,
 		Layout:        defaultLiveKitString(req.Layout, "grid"),
@@ -304,6 +325,12 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 		return nil, err
 	}
 	info, err := u.runtimeClient().StartRoomCompositeEgress(ctx, options)
+	if err != nil && overlayLayout && egressStartDefinitelyFailed(err) {
+		// LiveKit rejected the custom layout: start the same egress on the default grid. An ambiguous failure
+		// (timeout, lost response) is NOT retried here, since an egress may already exist.
+		options.CustomBaseURL = ""
+		info, err = u.runtimeClient().StartRoomCompositeEgress(ctx, options)
+	}
 	if err != nil {
 		// LiveKit can accept an operation even when the response is lost. Re-read
 		// the room under the same distributed lock before allowing a retry.

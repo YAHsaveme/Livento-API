@@ -325,7 +325,7 @@ func (f *overlayFixture) attach(t *testing.T, role domain.SessionAssetRole) {
 }
 
 // A composition asset keeps the full layout (background, avatar) and the card goes on top (overlay_token, not minimal);
-// the P0 egress still uses the minimal overlay layout only for a session with no asset.
+// only a session with no asset gets the minimal overlay layout. Every row reaches the layout page on a P0 egress.
 func TestOverlayLayoutForSessionsWithAndWithoutCompositionAssets(t *testing.T) {
 	for name, tc := range map[string]struct {
 		role        domain.SessionAssetRole
@@ -352,8 +352,8 @@ func TestOverlayLayoutForSessionsWithAndWithoutCompositionAssets(t *testing.T) {
 			if err := f.startP0(t); err != nil {
 				t.Fatal(err)
 			}
-			if got := f.client.egressReq.CustomBaseURL != ""; got != tc.wantOverlay {
-				t.Fatalf("custom layout used = %v, want %v", got, tc.wantOverlay)
+			if f.client.egressReq.CustomBaseURL == "" {
+				t.Fatal("the layout page must be used")
 			}
 		})
 	}

@@ -329,7 +329,8 @@ func main() {
 	}
 	chatConsumers := startChatConsumers(ctx, liveChatUsecase, logger)
 	defer closeChatConsumers(chatConsumers, logger)
-	runtimeLifecycleConsumers := startRuntimeLifecycleConsumers(ctx, runtimeControlUsecase, runtimeCatalogPreparer, aiRuntimeRepo, streamServiceURL, logger)
+	scriptBinder, _ := merchantPreparation.(usecase.MerchantScriptBinder)
+	runtimeLifecycleConsumers := startRuntimeLifecycleConsumers(ctx, runtimeControlUsecase, runtimeCatalogPreparer, scriptBinder, aiRuntimeRepo, streamServiceURL, logger)
 	defer closeChatConsumers(runtimeLifecycleConsumers, logger)
 
 	// 6. Setup Router
@@ -994,6 +995,7 @@ func startRuntimeLifecycleConsumers(
 	ctx context.Context,
 	control domain.AIRuntimeControlUsecase,
 	catalogPreparer usecase.RuntimeCatalogPreparer,
+	scriptBinder usecase.MerchantScriptBinder,
 	sessions domain.AIRuntimeSessionRepository,
 	streamServiceURL string,
 	logger *slog.Logger,
@@ -1019,6 +1021,7 @@ func startRuntimeLifecycleConsumers(
 		CatalogPreparer: catalogPreparer,
 		Sessions:        sessions,
 		Logger:          logger,
+		Binder:          scriptBinder,
 
 		ConsumeEmergencyStopped: getEnvBool("LIVENTO_P0_BUSINESS_CONVERGENCE_ENABLED", false),
 	})

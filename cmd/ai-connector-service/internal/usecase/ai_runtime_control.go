@@ -252,18 +252,8 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		if req.ExecutionContract != executioncontract.Version {
 			return nil, fmt.Errorf("%w: unsupported execution contract", domain.ErrAIRuntimeInvalidTransition)
 		}
-		readiness, err := u.runtime().Readiness(ctx)
-		if err != nil {
+		if err := u.requireP0Runtime(ctx); err != nil {
 			return nil, err
-		}
-		capabilities := executioncontract.Capabilities{Version: readiness.Capabilities.Version, Available: readiness.Capabilities.Available}
-		if !readiness.OK || !capabilities.Supports("comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1") {
-			return nil, fmt.Errorf("%w: incompatible runtime capabilities", domain.ErrAIRuntimeUnavailable)
-		}
-		if _, ok := u.runtime().(interface {
-			StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
-		}); !ok {
-			return nil, fmt.Errorf("%w: execution identity transport unavailable", domain.ErrAIRuntimeUnavailable)
 		}
 	}
 
@@ -277,16 +267,7 @@ func (u *aiRuntimeControlUsecase) StartSession(
 	if req.IsSandbox != nil {
 		isSandbox = *req.IsSandbox
 	}
-	cast := binding.Cast
-	if len(cast) == 0 {
-		cast = []domain.AIRuntimeCastMember{{
-			HostName:       binding.HostName,
-			AIHostID:       binding.AIHostID,
-			AIHostConfigID: binding.AIHostConfigID,
-			Role:           "primary",
-			Position:       0,
-		}}
-	}
+	cast := bindingCast(binding)
 	memberSpecs, err := u.resolveRuntimeCast(ctx, tenantID, binding, cast, req.AvatarID)
 	if err != nil {
 		return nil, err
@@ -402,20 +383,9 @@ func (u *aiRuntimeControlUsecase) StartSession(
 
 	// A workspace's own avatar needs its connection alive. Refuse before the budget and any provider call (a replay of an
 	// already running session returned above and is unaffected).
-	for _, spec := range memberSpecs {
-		if spec.AvatarCatalog == nil || spec.AvatarCatalog.ConnectionID == "" {
-			continue
-		}
-		var verifyErr error
-		if u.credentials == nil {
-			verifyErr = domain.ErrAvatarConnectionUnavailable
-		} else {
-			verifyErr = u.credentials.Verify(ctx, tenantID, spec.AvatarCatalog.ConnectionID)
-		}
-		if verifyErr != nil {
-			u.markStartFailed(ctx, tenantID, streamSessionID, verifyErr)
-			return nil, verifyErr
-		}
+	if verifyErr := u.verifyCastConnections(ctx, tenantID, memberSpecs); verifyErr != nil {
+		u.markStartFailed(ctx, tenantID, streamSessionID, verifyErr)
+		return nil, verifyErr
 	}
 	budgetRequestID := "ai-runtime-session:" + record.ID
 	// The claimed row owns the identity. Replays/legacy retries never read a
@@ -576,6 +546,55 @@ func (u *aiRuntimeControlUsecase) StartSession(
 		LiveKitClientToken: primaryToken,
 		MediaSources:       mediaSources,
 	}, nil
+}
+
+// requireP0Runtime checks the Runtime can run a P0 execution: ready, advertising every capability the P0 flow
+// needs, and reachable through the identity-carrying start transport.
+func (u *aiRuntimeControlUsecase) requireP0Runtime(ctx context.Context) error {
+	readiness, err := u.runtime().Readiness(ctx)
+	if err != nil {
+		return err
+	}
+	capabilities := executioncontract.Capabilities{Version: readiness.Capabilities.Version, Available: readiness.Capabilities.Available}
+	if !readiness.OK || !capabilities.Supports("comment.p0.v1", "execution.evidence.v1", "execution.command_result.v1", "content.approved_speech.v1") {
+		return fmt.Errorf("%w: incompatible runtime capabilities", domain.ErrAIRuntimeUnavailable)
+	}
+	if _, ok := u.runtime().(interface {
+		StartRuntimeExecution(context.Context, string, bool, executioncontract.Identity, bool) (AIRuntimeProviderSessionStart, error)
+	}); !ok {
+		return fmt.Errorf("%w: execution identity transport unavailable", domain.ErrAIRuntimeUnavailable)
+	}
+	return nil
+}
+
+// bindingCast is the stream's cast, or its single primary host when no cast rows exist.
+func bindingCast(binding *domain.AIRuntimeStreamBinding) []domain.AIRuntimeCastMember {
+	if len(binding.Cast) > 0 {
+		return binding.Cast
+	}
+	return []domain.AIRuntimeCastMember{{
+		HostName:       binding.HostName,
+		AIHostID:       binding.AIHostID,
+		AIHostConfigID: binding.AIHostConfigID,
+		Role:           "primary",
+		Position:       0,
+	}}
+}
+
+// verifyCastConnections refuses a workspace's own avatar whose connection is not alive.
+func (u *aiRuntimeControlUsecase) verifyCastConnections(ctx context.Context, tenantID string, specs []runtimeMemberStartSpec) error {
+	for _, spec := range specs {
+		if spec.AvatarCatalog == nil || spec.AvatarCatalog.ConnectionID == "" {
+			continue
+		}
+		if u.credentials == nil {
+			return domain.ErrAvatarConnectionUnavailable
+		}
+		if err := u.credentials.Verify(ctx, tenantID, spec.AvatarCatalog.ConnectionID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (u *aiRuntimeControlUsecase) GetSession(ctx context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeSession, error) {

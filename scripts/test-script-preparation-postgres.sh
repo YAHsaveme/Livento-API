@@ -2,7 +2,7 @@
 # Disposable proof of the script preparation store (migration 000117, ai-connector-service) on real PostgreSQL:
 # atomic generation (3) and part (10) budgets under 20 parallel requests, replay without re-spending, tenant scoping,
 # adopt-on-read from the legacy ai_runtime_sessions.metadata keys, RLS with a NOSUPERUSER NOBYPASSRLS non-owner role,
-# and a 000117 down/up round trip that keeps existing rows.
+# a 000117 down/up round trip that keeps existing rows, and script-first authoring (a draft stream with no ai_runtime_sessions row).
 # Never touches existing databases or containers. Requires Docker, Go 1.26.7 and openssl.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -59,6 +59,11 @@ GRANT USAGE ON SCHEMA public TO sp_owner, sp_app;
 ALTER TABLE ai_runtime_sessions OWNER TO sp_owner;
 ALTER TABLE session_script_preparation OWNER TO sp_owner;
 GRANT SELECT, INSERT, UPDATE ON session_script_preparation TO sp_app;
+-- Script-first authoring reads the stream (status, host, config, cast) as the service role, which owns those tables in production too.
+ALTER TABLE stream_sessions OWNER TO sp_owner;
+ALTER TABLE ai_hosts OWNER TO sp_owner;
+ALTER TABLE ai_host_configs OWNER TO sp_owner;
+ALTER TABLE stream_session_cast_members OWNER TO sp_owner;
 SQL
 # Nothing is open to PUBLIC.
 test "$(psqlv "SELECT has_table_privilege('public', 'session_script_preparation', 'SELECT')")" = f
@@ -67,7 +72,7 @@ export LIVENTO_019_TEST_OWNER_DATABASE_URL="$(dsn sp_owner)"
 export LIVENTO_019_TEST_APP_DATABASE_URL="$(dsn sp_app)"
 (cd cmd/ai-connector-service && go test -race -count=1 -v -run '^(TestScriptPreparationPostgres|TestAuthoringBudgetsAtomicAndScoped|TestPartRefundAtomicIdempotentAndBounded|TestPartReserveKeepsRefundBookkeeping|TestMergeMerchantGenerationIfIsCompareAndSet)' ./internal/repository) | tee "$log"
 # Every test of the new suite is required, never silently filtered out.
-required=$(grep -ho '^func TestScriptPreparationPostgres[A-Za-z0-9]*' cmd/ai-connector-service/internal/repository/postgres_script_preparation_integration_test.go | awk '{print $2}')
+required=$(grep -ho '^func TestScriptPreparationPostgres[A-Za-z0-9]*' cmd/ai-connector-service/internal/repository/postgres_script_preparation_integration_test.go cmd/ai-connector-service/internal/repository/postgres_script_first_integration_test.go | awk '{print $2}')
 test -n "$required"
 for t in $required TestAuthoringBudgetsAtomicAndScoped TestPartRefundAtomicIdempotentAndBounded TestPartReserveKeepsRefundBookkeeping \
   TestMergeMerchantGenerationIfIsCompareAndSet; do

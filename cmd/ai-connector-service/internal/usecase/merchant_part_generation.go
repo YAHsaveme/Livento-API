@@ -95,6 +95,9 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	if req.PartID != "" && !validRuntimeID(req.PartID) {
 		return nil, fmt.Errorf("%w: invalid part_id", domain.ErrValidation)
 	}
+	if err := m.requireAuthorable(ctx, tenantID, sessionID); err != nil {
+		return nil, err
+	}
 	set, err := m.Get(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err

@@ -22,16 +22,23 @@ CREATE TABLE IF NOT EXISTS session_script_preparation (
     CONSTRAINT session_script_preparation_state_object CHECK (jsonb_typeof(state) = 'object')
 );
 
-DROP TRIGGER IF EXISTS trg_session_script_preparation_updated_at ON session_script_preparation;
-CREATE TRIGGER trg_session_script_preparation_updated_at
-BEFORE UPDATE ON session_script_preparation
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- Trigger and policy are created only when absent, so this file also applies over a table kept by the down migration.
+DO $mig$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.session_script_preparation'::regclass
+                   AND tgname = 'trg_session_script_preparation_updated_at' AND NOT tgisinternal) THEN
+        CREATE TRIGGER trg_session_script_preparation_updated_at
+        BEFORE UPDATE ON session_script_preparation
+        FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = 'public.session_script_preparation'::regclass
+                   AND polname = 'session_script_preparation_tenant_isolation') THEN
+        CREATE POLICY session_script_preparation_tenant_isolation ON session_script_preparation
+            USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
+            WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
+    END IF;
+END $mig$;
 
 ALTER TABLE session_script_preparation ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS session_script_preparation_tenant_isolation ON session_script_preparation;
-CREATE POLICY session_script_preparation_tenant_isolation ON session_script_preparation
-    USING (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid)
-    WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant', true), '')::uuid);
 
 REVOKE ALL ON session_script_preparation FROM PUBLIC;

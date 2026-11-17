@@ -79,6 +79,7 @@ func (r *postgresOrderTrackingRepo) LoadOrderIngestConfig(ctx context.Context, t
 }
 
 // parseLevelStatus maps a stored status back to what the parser said, to tell a redelivery from a conflict.
+// needs_review/quantity_changed is what rows written before "latest quantity wins" look like.
 func parseLevelStatus(status, reason string) domain.OrderIntentStatus {
 	s := domain.OrderIntentStatus(status)
 	if s == domain.OrderIntentRepeat || (s == domain.OrderIntentNeedsReview && reason == "quantity_changed") {
@@ -88,8 +89,9 @@ func parseLevelStatus(status, reason string) domain.OrderIntentStatus {
 }
 
 // RecordOrderIntent is the single ingest transaction: lock the session settings, dedupe by source, decide
-// recorded/repeat/needs_review through the person claim, insert the result, update stats, bump the watermark and
-// purge claims of this tenant's sessions that ended more than 24 h ago.
+// recorded/repeat through the person claim (another quantity from the same person replaces the old one), insert
+// the result, update stats, bump the watermark and purge claims of this tenant's sessions that ended more than
+// 24 h ago.
 func (r *postgresOrderTrackingRepo) RecordOrderIntent(ctx context.Context, rec domain.OrderIntentRecord) (domain.OrderIntentOutcome, error) {
 	now := time.Now().UTC()
 	tx, err := r.beginTenant(ctx, rec.TenantID)
@@ -163,6 +165,7 @@ func (r *postgresOrderTrackingRepo) RecordOrderIntent(ctx context.Context, rec d
 		quantity = 0
 	}
 	newCodePerson, newSessionPerson := false, false
+	quantityDelta := quantity // what this comment adds to recorded_quantity; negative when the person lowers their number
 	if status == domain.OrderIntentRecorded && !rec.Hidden {
 		key := domain.OrderActorKey(secret, rec.Platform, rec.AccountID, rec.AuthorID)
 		var claimed int
@@ -173,8 +176,14 @@ func (r *postgresOrderTrackingRepo) RecordOrderIntent(ctx context.Context, rec d
 		case err == nil && claimed == quantity:
 			status, reason = domain.OrderIntentRepeat, "repeat"
 		case err == nil:
-			// MVP has no change/cancel: another quantity from the same person goes to review.
-			status, reason, quantity = domain.OrderIntentNeedsReview, "quantity_changed", 0
+			// Latest quantity wins. The settings row lock above serializes the session, so no other comment can
+			// move this claim between the read and the update.
+			if _, err := tx.Exec(ctx, `UPDATE order_intent_claims SET quantity = $5
+				WHERE tenant_id = $1::uuid AND session_id = $2::uuid AND actor_key = $3 AND code_id = $4::uuid`,
+				rec.TenantID, rec.SessionID, key, rec.CodeID, quantity); err != nil {
+				return domain.OrderIntentOutcome{}, fmt.Errorf("order intent claim update: %w", err)
+			}
+			reason, quantityDelta = "quantity_updated", quantity-claimed
 		case errors.Is(err, pgx.ErrNoRows):
 			var seen bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM order_intent_claims
@@ -207,7 +216,7 @@ func (r *postgresOrderTrackingRepo) RecordOrderIntent(ctx context.Context, rec d
 	var d struct{ comments, qty, people, sessionPeople, hidden, info, review int }
 	switch status {
 	case domain.OrderIntentRecorded:
-		d.comments, d.qty = 1, quantity
+		d.comments, d.qty = 1, quantityDelta
 		if newCodePerson {
 			d.people = 1
 		}
@@ -226,10 +235,10 @@ func (r *postgresOrderTrackingRepo) RecordOrderIntent(ctx context.Context, rec d
 		if rec.CodeID != "" {
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO order_intent_stats (tenant_id, session_id, code_id, recorded_comments, recorded_quantity, known_people, hidden_comments, needs_info, needs_review)
-				VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)
+				VALUES ($1::uuid, $2::uuid, $3::uuid, $4, GREATEST($5::int, 0), $6, $7, $8, $9)
 				ON CONFLICT (tenant_id, session_id, code_id) WHERE code_id IS NOT NULL DO UPDATE SET
 					recorded_comments = order_intent_stats.recorded_comments + EXCLUDED.recorded_comments,
-					recorded_quantity = order_intent_stats.recorded_quantity + EXCLUDED.recorded_quantity,
+					recorded_quantity = order_intent_stats.recorded_quantity + $5::int,
 					known_people = order_intent_stats.known_people + EXCLUDED.known_people,
 					hidden_comments = order_intent_stats.hidden_comments + EXCLUDED.hidden_comments,
 					needs_info = order_intent_stats.needs_info + EXCLUDED.needs_info,
@@ -241,10 +250,10 @@ func (r *postgresOrderTrackingRepo) RecordOrderIntent(ctx context.Context, rec d
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO order_intent_stats (tenant_id, session_id, code_id, recorded_comments, recorded_quantity, known_people, hidden_comments, needs_info, needs_review)
-			VALUES ($1::uuid, $2::uuid, NULL, $3, $4, $5, $6, $7, $8)
+			VALUES ($1::uuid, $2::uuid, NULL, $3, GREATEST($4::int, 0), $5, $6, $7, $8)
 			ON CONFLICT (tenant_id, session_id) WHERE code_id IS NULL DO UPDATE SET
 				recorded_comments = order_intent_stats.recorded_comments + EXCLUDED.recorded_comments,
-				recorded_quantity = order_intent_stats.recorded_quantity + EXCLUDED.recorded_quantity,
+				recorded_quantity = order_intent_stats.recorded_quantity + $4::int,
 				known_people = order_intent_stats.known_people + EXCLUDED.known_people,
 				hidden_comments = order_intent_stats.hidden_comments + EXCLUDED.hidden_comments,
 				needs_info = order_intent_stats.needs_info + EXCLUDED.needs_info,

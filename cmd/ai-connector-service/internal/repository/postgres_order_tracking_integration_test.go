@@ -256,7 +256,7 @@ func TestOrderTrackingPostgresPeopleRepeatAndQuantityChange(t *testing.T) {
 	}{
 		{orderRecord(f, ids["A01"], "s1", "viewer-1", 2), domain.OrderIntentRecorded},
 		{orderRecord(f, ids["A01"], "s2", "viewer-1", 2), domain.OrderIntentRepeat},
-		{orderRecord(f, ids["A01"], "s3", "viewer-1", 3), domain.OrderIntentNeedsReview},
+		{orderRecord(f, ids["A01"], "s3", "viewer-1", 3), domain.OrderIntentRecorded},
 		{orderRecord(f, ids["B02"], "s4", "viewer-1", 1), domain.OrderIntentRecorded},
 		{orderRecord(f, ids["A01"], "s5", "viewer-2", 1), domain.OrderIntentRecorded},
 	}
@@ -278,12 +278,12 @@ func TestOrderTrackingPostgresPeopleRepeatAndQuantityChange(t *testing.T) {
 		}
 	}
 	snap := readOrders(t, repo, f)
-	if snap.Session.KnownPeople != 2 || snap.Session.RecordedComments != 3 || snap.Session.RecordedQuantity != 4 ||
-		snap.Session.NeedsReview != 1 || snap.Session.NeedsInfo != 1 || snap.Session.HiddenComments != 0 || snap.Watermark != 6 {
+	if snap.Session.KnownPeople != 2 || snap.Session.RecordedComments != 4 || snap.Session.RecordedQuantity != 5 ||
+		snap.Session.NeedsReview != 0 || snap.Session.NeedsInfo != 1 || snap.Session.HiddenComments != 0 || snap.Watermark != 6 {
 		t.Fatalf("session stats: %+v watermark=%d", snap.Session, snap.Watermark)
 	}
-	if len(snap.PerCode) != 2 || snap.PerCode[0].Code != "A01" || snap.PerCode[0].KnownPeople != 2 || snap.PerCode[0].RecordedQuantity != 3 ||
-		snap.PerCode[0].NeedsReview != 1 || snap.PerCode[1].KnownPeople != 1 || snap.PerCode[1].RecordedQuantity != 1 {
+	if len(snap.PerCode) != 2 || snap.PerCode[0].Code != "A01" || snap.PerCode[0].KnownPeople != 2 || snap.PerCode[0].RecordedQuantity != 4 ||
+		snap.PerCode[0].NeedsReview != 0 || snap.PerCode[1].KnownPeople != 1 || snap.PerCode[1].RecordedQuantity != 1 {
 		t.Fatalf("per code: %+v", snap.PerCode)
 	}
 	// Privacy: the tables hold no author id, name or text, and the person key is a 32-byte HMAC.
@@ -291,6 +291,151 @@ func TestOrderTrackingPostgresPeopleRepeatAndQuantityChange(t *testing.T) {
 	if err := admin.QueryRow(context.Background(), `SELECT count(*) FROM order_intent_claims WHERE session_id = $1 AND (position('viewer'::bytea in actor_key) > 0 OR octet_length(actor_key) <> 32)`, f.session).Scan(&leaked); err != nil || leaked != 0 {
 		t.Fatalf("actor keys must be opaque: leaked=%d err=%v", leaked, err)
 	}
+}
+
+// latestQuantitySetup is a live session with codes A01/B02 enabled; the tests below record into it.
+func latestQuantitySetup(t *testing.T) (domain.OrderTrackingRepository, orderFixture, map[string]string) {
+	t.Helper()
+	admin, repo := orderSetup(t)
+	f := seedOrderSession(t, admin, "")
+	ids := enableOrders(t, repo, f)
+	setOrderSessionStatus(t, admin, f, "live", 0)
+	return repo, f, ids
+}
+
+func requireInt(t *testing.T, what string, got, want int) {
+	t.Helper()
+	if got != want {
+		t.Fatalf("%s = %d, want %d", what, got, want)
+	}
+}
+
+func TestOrderTrackingPostgresRaisingTheQuantityKeepsTheLatest(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 5))
+	requireInt(t, "recorded_quantity", readOrders(t, repo, f).Session.RecordedQuantity, 5)
+}
+
+func TestOrderTrackingPostgresLoweringTheQuantityKeepsTheLatest(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 5))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 2))
+	requireInt(t, "recorded_quantity", readOrders(t, repo, f).Session.RecordedQuantity, 2)
+}
+
+func TestOrderTrackingPostgresLoweringTheQuantityUpdatesThePerCodeTotal(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 5))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 2))
+	requireInt(t, "A01 recorded_quantity", readOrders(t, repo, f).PerCode[0].RecordedQuantity, 2)
+}
+
+func TestOrderTrackingPostgresChangedQuantityIsRecordedNotSentToReview(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	out := mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 5))
+	if out.Status != domain.OrderIntentRecorded {
+		t.Fatalf("status = %s, want recorded", out.Status)
+	}
+}
+
+func TestOrderTrackingPostgresChangedQuantityLeavesNeedsReviewEmpty(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 5))
+	requireInt(t, "needs_review", readOrders(t, repo, f).Session.NeedsReview, 0)
+}
+
+func TestOrderTrackingPostgresChangedQuantityDoesNotCountThePersonTwice(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 5))
+	requireInt(t, "known_people", readOrders(t, repo, f).Session.KnownPeople, 1)
+}
+
+func TestOrderTrackingPostgresSameQuantityAgainIsARepeat(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	out := mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 2))
+	if out.Status != domain.OrderIntentRepeat {
+		t.Fatalf("status = %s, want repeat", out.Status)
+	}
+}
+
+func TestOrderTrackingPostgresSameQuantityAgainChangesNoTotal(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 2))
+	requireInt(t, "recorded_quantity", readOrders(t, repo, f).Session.RecordedQuantity, 2)
+}
+
+func TestOrderTrackingPostgresOnePersonChangingTheQuantityLeavesAnotherPersonsIntact(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "a1", "viewer-1", 2))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "b1", "viewer-2", 3))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "a2", "viewer-1", 4))
+	requireInt(t, "recorded_quantity", readOrders(t, repo, f).Session.RecordedQuantity, 7)
+}
+
+func TestOrderTrackingPostgresRedeliveryOfTheUpdatingCommentIsNotCountedAgain(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	update := orderRecord(f, ids["A01"], "c2", "viewer-1", 5)
+	mustRecord(t, repo, update)
+	mustRecord(t, repo, update)
+	requireInt(t, "recorded_quantity", readOrders(t, repo, f).Session.RecordedQuantity, 5)
+}
+
+func TestOrderTrackingPostgresRedeliveryOfTheUpdatingCommentIsADuplicate(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	update := orderRecord(f, ids["A01"], "c2", "viewer-1", 5)
+	mustRecord(t, repo, update)
+	if out := mustRecord(t, repo, update); !out.Duplicate {
+		t.Fatalf("redelivery must be a duplicate: %+v", out)
+	}
+}
+
+func TestOrderTrackingPostgresRedeliveryOfTheSupersededCommentDoesNotRevertTheQuantity(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	first := orderRecord(f, ids["A01"], "c1", "viewer-1", 2)
+	mustRecord(t, repo, first)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 5))
+	mustRecord(t, repo, first)
+	requireInt(t, "recorded_quantity", readOrders(t, repo, f).Session.RecordedQuantity, 5)
+}
+
+func TestOrderTrackingPostgresChangingTheQuantityTwiceKeepsTheLastOne(t *testing.T) {
+	repo, f, ids := latestQuantitySetup(t)
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c1", "viewer-1", 2))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c2", "viewer-1", 9))
+	mustRecord(t, repo, orderRecord(f, ids["A01"], "c3", "viewer-1", 4))
+	requireInt(t, "recorded_quantity", readOrders(t, repo, f).Session.RecordedQuantity, 4)
+}
+
+func TestOrderTrackingPostgresParallelQuantityChangesKeepTheTotalEqualToTheClaim(t *testing.T) {
+	admin, repo := orderSetup(t)
+	f := seedOrderSession(t, admin, "")
+	ids := enableOrders(t, repo, f)
+	setOrderSessionStatus(t, admin, f, "live", 0)
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := repo.RecordOrderIntent(context.Background(), orderRecord(f, ids["A01"], fmt.Sprintf("p-%d", i), "viewer-1", i%10+1))
+			if err != nil {
+				t.Errorf("parallel record: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	var claimed int
+	if err := admin.QueryRow(context.Background(), `SELECT quantity FROM order_intent_claims WHERE session_id = $1`, f.session).Scan(&claimed); err != nil {
+		t.Fatal(err)
+	}
+	requireInt(t, "recorded_quantity", readOrders(t, repo, f).Session.RecordedQuantity, claimed)
 }
 
 func TestOrderTrackingPostgresHiddenAuthorCountsComments(t *testing.T) {

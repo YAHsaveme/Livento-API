@@ -21,7 +21,7 @@ stock, reservation or revenue; the Studio always labels it "Chưa xác nhận b�
 prefilter (`chot` after normalisation), then the session config, the pure parser
 (`usecase/order_intent_parser.go`, golden table in its test) and ONE transaction
 (`repository/postgres_order_tracking.go`): lock the session settings row, dedupe by
-`source_hash = sha256(tenant, session, platform:comment id)`, person claim (recorded / repeat / needs_review),
+`source_hash = sha256(tenant, session, platform:comment id)`, person claim (recorded / repeat; a new quantity from the same person for the same code replaces the old one, latest wins),
 result insert, stats update, watermark +1, purge of person keys of this tenant's sessions ended > 24 h ago.
 The comment always continues to normal Q&A. A database error is logged and returned only after the Q&A step, so
 the broker redelivers; both steps are idempotent (source hash / AI request claim).

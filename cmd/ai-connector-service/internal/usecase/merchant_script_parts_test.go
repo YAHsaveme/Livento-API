@@ -402,7 +402,7 @@ func TestRegenerateForwardsPartIDAndIntentAndRejectsBadIntent(t *testing.T) {
 			t.Fatalf("accepted %+v: %v", bad, err)
 		}
 	}
-	if len(a.bodies) != 1 || repo.session.Metadata["merchant_part_generation_budget"].(map[string]any)["used"] != 1 {
+	if len(a.bodies) != 1 || repo.script["merchant_part_generation_budget"].(map[string]any)["used"] != 1 {
 		t.Fatal("invalid request reached Runtime or spent quota")
 	}
 	// same key, other intent: same Runtime key reaches Runtime, which reports the conflict.

@@ -59,6 +59,31 @@ down migration 000053 removes policy/history and is unsuitable while new connect
 code is running. It retains role membership and the expanded audit route constraint
 so existing access/audit evidence remains compatible.
 
+## Script preparation store (migration 000117)
+
+The four script pointers of a session (`merchant_preparation`, `merchant_generation`,
+`merchant_generation_budget`, `merchant_part_generation_budget`) live in
+`session_script_preparation`, keyed by `(tenant_id, session_id)` with a foreign key to
+`stream_sessions`, instead of `ai_runtime_sessions.metadata`. The approved binding
+(`merchant_binding`) stays on the runtime row. The migration is additive and issues no
+grants; RLS is ENABLE (not FORCE) like `ai_runtime_sessions`, so the owning service role
+needs nothing. If ai-connector-service ever runs as a non-owner role, grant (as the owner):
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON session_script_preparation TO livento_app;
+```
+
+(that role also needs the existing `ai_runtime_sessions` access and `app.current_tenant`
+set by the caller, as for the runtime rows.)
+
+A session that predates the table is adopted on first read: the four keys are copied once
+from the old metadata (`INSERT ... ON CONFLICT DO NOTHING`), so allowances already spent
+are never reset. The old keys are neither modified nor removed. After the copy only the
+new table is written. Rollback: restore the previous binary and leave the table in place
+(the down migration keeps it while it has rows). The previous binary reads the old metadata
+keys, so allowances spent after the migration are not visible to it. Proof on a disposable
+database: `scripts/test-script-preparation-postgres.sh`.
+
 ## Verification and customer-facing errors
 
 `scripts/test-platform-admin-postgres.sh` runs all migrations, down/up of the admin

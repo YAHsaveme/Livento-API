@@ -266,27 +266,43 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 		return nil, err
 	}
 	if m.sessions != nil {
-		if _, err := m.sessions.MergeRuntimeSessionMetadata(ctx, tenantID, sessionID, map[string]any{
-			"merchant_preparation": map[string]any{"script_set_id": created["id"], "tenant_id": tenantID, "business_session_id": sessionID},
-		}); err != nil {
+		if err := m.persistPreparation(ctx, tenantID, sessionID, created["id"]); err != nil {
 			return nil, fmt.Errorf("persist merchant preparation: %w", err)
 		}
 	}
 	return created, nil
 }
 
+// persistPreparation still needs the runtime row (authoring before connect is a later change). It adopts a legacy
+// session first: the upsert must not create a row that hides the budgets spent in the old metadata.
+func (m *merchantPreparationManager) persistPreparation(ctx context.Context, tenantID, sessionID string, scriptSetID any) error {
+	if _, err := m.runtimeSession(ctx, tenantID, sessionID); err != nil {
+		return err
+	}
+	store, err := m.scriptStore()
+	if err != nil {
+		return err
+	}
+	if _, err := store.AdoptLegacyScriptPreparation(ctx, tenantID, sessionID); err != nil {
+		return err
+	}
+	return store.MergeScriptPreparation(ctx, tenantID, sessionID, map[string]any{
+		"merchant_preparation": map[string]any{"script_set_id": scriptSetID, "tenant_id": tenantID, "business_session_id": sessionID},
+	})
+}
+
 func (m *merchantPreparationManager) Get(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
 	if err := m.ready(); err != nil {
 		return nil, err
 	}
-	if m.sessions == nil {
-		return nil, fmt.Errorf("%w: runtime session metadata unavailable", domain.ErrAIRuntimeUnavailable)
+	if _, err := m.runtimeSession(ctx, tenantID, sessionID); err != nil {
+		return nil, err
 	}
-	session, err := m.sessions.GetRuntimeSession(ctx, tenantID, sessionID)
+	state, _, err := m.scriptState(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	preparation, ok := session.Metadata["merchant_preparation"].(map[string]any)
+	preparation, ok := state["merchant_preparation"].(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("%w: merchant preparation was not created", domain.ErrAIRuntimeSessionNotFound)
 	}

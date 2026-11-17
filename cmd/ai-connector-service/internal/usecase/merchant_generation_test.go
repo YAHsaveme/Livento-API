@@ -62,7 +62,7 @@ func TestGenerationRetryPinsReservedTargetAcrossPolicyChange(t *testing.T) {
 	if len(auth.starts) != 2 || auth.starts[1]["target_duration_s"] != 360 || auth.starts[0]["idempotency_key"] != auth.starts[1]["idempotency_key"] {
 		t.Fatal("ambiguous retry changed request payload")
 	}
-	if generationBudgetUsed(repo.session.Metadata) != 1 {
+	if generationBudgetUsed(repo.script) != 1 {
 		t.Fatal("retry spent twice")
 	}
 	view, err := m.GetGeneration(context.Background(), "t1", "s1")
@@ -108,9 +108,10 @@ func newGenerationManager(t *testing.T, products []domain.AIProductContext) (*me
 			"zeta": map[string]any{"current_version_id": "v1"},
 		},
 	}}
-	repo := &memoryRuntimeControlRepo{session: &domain.AIRuntimeSession{Metadata: map[string]any{
-		"merchant_preparation": map[string]any{"script_set_id": "set-1"},
-	}}}
+	repo := &memoryRuntimeControlRepo{
+		session: &domain.AIRuntimeSession{Metadata: map[string]any{}},
+		script:  map[string]any{"merchant_preparation": map[string]any{"script_set_id": "set-1"}},
+	}
 	manager := NewMerchantPreparationManager(&fakeAIContextRepository{products: products}, &runtimeCatalogControlStub{}, repo, auth, MerchantPreparationOptions{})
 	return manager.(*merchantPreparationManager), auth, repo
 }
@@ -174,7 +175,7 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 }
 
 func (r *memoryRuntimeControlRepo) ReserveMerchantGeneration(_ context.Context, _, _, setID, prev, key string, limit, targetSeconds int) (bool, error) {
-	meta := r.session.Metadata
+	meta := r.script
 	prep, _ := meta["merchant_preparation"].(map[string]any)
 	if prep["script_set_id"] != setID || storedBatchID(meta, setID) != prev {
 		return false, nil
@@ -199,7 +200,7 @@ func TestGenerationBudgetSurvivesSetReplacementAndBlocksBeforeProvider(t *testin
 		}
 		auth.batchStat = "succeeded"
 	}
-	delete(repo.session.Metadata, merchantGenerationKey) // a fresh preparation cannot reset the budget
+	delete(repo.script, merchantGenerationKey) // a fresh preparation cannot reset the budget
 	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); !errors.Is(err, domain.ErrMerchantGenerationLimit) {
 		t.Fatalf("err=%v", err)
 	}
@@ -210,7 +211,7 @@ func TestGenerationBudgetSurvivesSetReplacementAndBlocksBeforeProvider(t *testin
 
 func TestMerchantGenerationIgnoresRecordOfOtherSet(t *testing.T) {
 	m, _, repo := newGenerationManager(t, nil)
-	repo.session.Metadata[merchantGenerationKey] = map[string]any{"script_set_id": "old-set", "batch_id": "b"}
+	repo.script[merchantGenerationKey] = map[string]any{"script_set_id": "old-set", "batch_id": "b"}
 	view, err := m.GetGeneration(context.Background(), "t1", "s1")
 	if err != nil || view["status"] != "idle" {
 		t.Fatalf("view = %v, %v", view, err)
@@ -223,7 +224,7 @@ func TestMerchantGenerationIgnoresRecordOfOtherSet(t *testing.T) {
 func TestMerchantGenerationPriorBatchGoneStartsFresh(t *testing.T) {
 	ctx := context.Background()
 	m, auth, repo := newGenerationManager(t, nil)
-	repo.session.Metadata[merchantGenerationKey] = map[string]any{"script_set_id": "set-1", "batch_id": "gone"}
+	repo.script[merchantGenerationKey] = map[string]any{"script_set_id": "set-1", "batch_id": "gone"}
 	auth.getErr = &AIRuntimeHTTPError{StatusCode: 404}
 	view, err := m.GetGeneration(ctx, "t1", "s1")
 	if err != nil || view["status"] != "idle" {
@@ -292,7 +293,7 @@ func TestMerchantGenerationConcurrentStartsCreateOneBatch(t *testing.T) {
 	if len(auth.starts) != 1 {
 		t.Fatalf("runtime starts = %d, want 1", len(auth.starts))
 	}
-	if rec := repo.session.Metadata[merchantGenerationKey].(map[string]any); rec["batch_id"] != "batch-1" {
+	if rec := repo.script[merchantGenerationKey].(map[string]any); rec["batch_id"] != "batch-1" {
 		t.Fatalf("record = %v", rec)
 	}
 }
@@ -342,7 +343,7 @@ func TestGenerationViewDoneCountsFailedToo(t *testing.T) {
 
 // MergeMerchantGenerationIf mirrors the Postgres compare-and-set for the in-memory fake.
 func (r *memoryRuntimeControlRepo) MergeMerchantGenerationIf(_ context.Context, _, _, setID, prev, batchID string) (bool, error) {
-	meta := r.session.Metadata
+	meta := r.script
 	prep, _ := meta["merchant_preparation"].(map[string]any)
 	if s, _ := prep["script_set_id"].(string); s != setID {
 		return false, nil
@@ -362,7 +363,7 @@ func TestMerchantGenerationStartRefusesWhenPreparationReplaced(t *testing.T) {
 	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); !errors.Is(err, domain.ErrAIRuntimeInvalidTransition) {
 		t.Fatalf("err = %v, want invalid transition", err)
 	}
-	if _, ok := repo.session.Metadata[merchantGenerationKey]; ok {
+	if _, ok := repo.script[merchantGenerationKey]; ok {
 		t.Fatal("record must not be written for a replaced preparation")
 	}
 }
@@ -374,7 +375,7 @@ type swapOnStart struct {
 
 func (s *swapOnStart) StartMerchantGeneration(ctx context.Context, setID string, req map[string]any) (map[string]any, error) {
 	out, err := s.generationAuthoring.StartMerchantGeneration(ctx, setID, req)
-	s.repo.session.Metadata["merchant_preparation"] = map[string]any{"script_set_id": "set-2"}
+	s.repo.script["merchant_preparation"] = map[string]any{"script_set_id": "set-2"}
 	return out, err
 }
 

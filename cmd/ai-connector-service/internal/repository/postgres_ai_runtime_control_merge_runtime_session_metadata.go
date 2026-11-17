@@ -51,15 +51,15 @@ func (r *postgresAIRuntimeControlRepository) MergeMerchantGenerationIf(
 	batchID string,
 ) (bool, error) {
 	tag, err := r.db.Exec(ctx, `
-		UPDATE ai_runtime_sessions
-		SET metadata = metadata || jsonb_build_object(
+		UPDATE session_script_preparation
+		SET state = state || jsonb_build_object(
 			'merchant_generation',
 			jsonb_build_object('script_set_id', $3::text, 'batch_id', $5::text))
 		WHERE tenant_id = $1
-		  AND stream_session_id = $2
-		  AND metadata #>> '{merchant_preparation,script_set_id}' = $3::text
-		  AND (CASE WHEN metadata #>> '{merchant_generation,script_set_id}' = $3::text
-		            THEN metadata #>> '{merchant_generation,batch_id}' END)
+		  AND session_id = $2
+		  AND state #>> '{merchant_preparation,script_set_id}' = $3::text
+		  AND (CASE WHEN state #>> '{merchant_generation,script_set_id}' = $3::text
+		            THEN state #>> '{merchant_generation,batch_id}' END)
 		      IS NOT DISTINCT FROM NULLIF($4::text, '')`,
 		tenantID, streamSessionID, scriptSetID, previousBatchID, batchID)
 	if err != nil {

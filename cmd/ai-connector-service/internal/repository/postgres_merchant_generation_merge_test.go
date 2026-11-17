@@ -20,7 +20,7 @@ func TestMergeMerchantGenerationIfIsCompareAndSet(t *testing.T) {
 	}
 	batch := func() *string {
 		var b *string
-		if err := admin.QueryRow(ctx, `SELECT metadata #>> '{merchant_generation,batch_id}' FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, tenant, session).Scan(&b); err != nil {
+		if err := admin.QueryRow(ctx, `SELECT state #>> '{merchant_generation,batch_id}' FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`, tenant, session).Scan(&b); err != nil {
 			t.Fatal(err)
 		}
 		return b
@@ -37,7 +37,7 @@ func TestMergeMerchantGenerationIfIsCompareAndSet(t *testing.T) {
 	if put("set-A", "", "b1") {
 		t.Fatal("no stored preparation: must not write")
 	}
-	exec(`UPDATE ai_runtime_sessions SET metadata = metadata || '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, tenant, session)
+	exec(`INSERT INTO session_script_preparation (tenant_id, session_id, state) VALUES ($1, $2, '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb) ON CONFLICT (tenant_id, session_id) DO UPDATE SET state = session_script_preparation.state || EXCLUDED.state`, tenant, session)
 	if put("set-B", "", "b1") {
 		t.Fatal("another set than the stored preparation must not write")
 	}
@@ -51,7 +51,7 @@ func TestMergeMerchantGenerationIfIsCompareAndSet(t *testing.T) {
 		t.Fatal("matching predecessor must write")
 	}
 	// preparation replaced by set B: a record of set A counts as "no batch" for B
-	exec(`UPDATE ai_runtime_sessions SET metadata = metadata || '{"merchant_preparation":{"script_set_id":"set-B"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, tenant, session)
+	exec(`INSERT INTO session_script_preparation (tenant_id, session_id, state) VALUES ($1, $2, '{"merchant_preparation":{"script_set_id":"set-B"}}'::jsonb) ON CONFLICT (tenant_id, session_id) DO UPDATE SET state = session_script_preparation.state || EXCLUDED.state`, tenant, session)
 	if put("set-A", "b2", "b3") {
 		t.Fatal("a Start that began with the old set must not write")
 	}

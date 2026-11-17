@@ -20,7 +20,7 @@ func (a *partAuthoring) GetMerchantPartWorkflow(context.Context, string, string,
 	return map[string]any{"status": "completed"}, nil
 }
 func (r *memoryRuntimeControlRepo) ReserveMerchantPartGeneration(_ context.Context, _, _, setID, key string, limit int) (bool, error) {
-	meta := r.session.Metadata
+	meta := r.script
 	prep, _ := meta["merchant_preparation"].(map[string]any)
 	if prep["script_set_id"] != setID {
 		return false, nil
@@ -51,7 +51,7 @@ func TestPartRepairValidatesSourceBeforeSpendingAndReusesRequest(t *testing.T) {
 	if _, err := m.RegeneratePart(ctx, "t1", "s1", req); !errors.Is(err, domain.ErrValidation) || a.calls != 0 {
 		t.Fatalf("invalid part reached provider: %v", err)
 	}
-	if repo.session.Metadata["merchant_part_generation_budget"] != nil {
+	if repo.script["merchant_part_generation_budget"] != nil {
 		t.Fatal("invalid part spent a quota")
 	}
 	req.SegmentIndex = 1
@@ -60,7 +60,7 @@ func TestPartRepairValidatesSourceBeforeSpendingAndReusesRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rec := repo.session.Metadata["merchant_part_generation_budget"].(map[string]any)
+	rec := repo.script["merchant_part_generation_budget"].(map[string]any)
 	if rec["used"] != 1 {
 		t.Fatal("repeated click spent another allowance")
 	}
@@ -83,14 +83,14 @@ func TestPartRepairValidatesSourceBeforeSpendingAndReusesRequest(t *testing.T) {
 }
 func TestManualPreparationStillWorksAfterAIQuotaExhausted(t *testing.T) {
 	m, _, repo := newGenerationManager(t, []domain.AIProductContext{{ID: "zeta", Name: "Z"}})
-	repo.session.Metadata["merchant_generation_budget"] = map[string]any{"used": 3}
+	repo.script["merchant_generation_budget"] = map[string]any{"used": 3}
 	if _, err := m.Create(context.Background(), "t1", "s1"); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func (r *memoryRuntimeControlRepo) BindMerchantPartWorkflow(_ context.Context, _, _, wf, key string) error {
-	rec, _ := r.session.Metadata["merchant_part_generation_budget"].(map[string]any)
+	rec, _ := r.script["merchant_part_generation_budget"].(map[string]any)
 	ws, _ := rec["workflows"].(map[string]any)
 	if ws == nil {
 		ws = map[string]any{}
@@ -100,7 +100,7 @@ func (r *memoryRuntimeControlRepo) BindMerchantPartWorkflow(_ context.Context, _
 	return nil
 }
 func (r *memoryRuntimeControlRepo) RefundMerchantPartGeneration(_ context.Context, _, _, key string) (bool, error) {
-	rec, _ := r.session.Metadata["merchant_part_generation_budget"].(map[string]any)
+	rec, _ := r.script["merchant_part_generation_budget"].(map[string]any)
 	keys, _ := rec["keys"].(map[string]bool)
 	done, _ := rec["refunded"].(map[string]any)
 	if !keys[key] || done[key] != nil {
@@ -150,7 +150,7 @@ func TestFailedPartIsRefundedOnceAndNeverNegative(t *testing.T) {
 	if _, err := m.RegeneratePart(ctx, "t1", "s1", req); err != nil {
 		t.Fatal(err)
 	}
-	rec := repo.session.Metadata["merchant_part_generation_budget"].(map[string]any)
+	rec := repo.script["merchant_part_generation_budget"].(map[string]any)
 	if rec["used"] != 1 {
 		t.Fatalf("reserve should hold one allowance, used=%v", rec["used"])
 	}
@@ -178,7 +178,7 @@ func TestCompletedPartKeepsAllowance(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, _ := m.GetPartWorkflow(ctx, "t1", "s1", "zeta", "part-job")
-	if out["quota_refunded"] != nil || repo.session.Metadata["merchant_part_generation_budget"].(map[string]any)["used"] != 1 {
+	if out["quota_refunded"] != nil || repo.script["merchant_part_generation_budget"].(map[string]any)["used"] != 1 {
 		t.Fatal("successful regeneration must stay charged")
 	}
 }
@@ -191,7 +191,7 @@ func TestRuntimeRejectRefundsAndFailureCeilingStopsSpam(t *testing.T) {
 	if _, err := m.RegeneratePart(ctx, "t1", "s1", req); err == nil {
 		t.Fatal("want runtime error")
 	}
-	rec := repo.session.Metadata["merchant_part_generation_budget"].(map[string]any)
+	rec := repo.script["merchant_part_generation_budget"].(map[string]any)
 	if rec["used"] != 0 {
 		t.Fatalf("rejected dispatch still charged: %v", rec["used"])
 	}

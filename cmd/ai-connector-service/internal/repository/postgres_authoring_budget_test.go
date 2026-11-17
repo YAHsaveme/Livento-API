@@ -12,7 +12,7 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 	repo, admin, _ := ownerSessionsRepo(t)
 	ctx := context.Background()
 	s := seedTerminalSession(t, admin)
-	if _, err := admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata=metadata || '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID); err != nil {
+	if _, err := admin.Exec(ctx, `INSERT INTO session_script_preparation (tenant_id, session_id, state) VALUES ($1, $2, '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb) ON CONFLICT (tenant_id, session_id) DO UPDATE SET state = session_script_preparation.state || EXCLUDED.state`, s.TenantID, s.BusinessSessionID); err != nil {
 		t.Fatal(err)
 	}
 	race := func(run func(int) (bool, error), want int32) {
@@ -44,14 +44,14 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 		return repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", fmt.Sprint("part-", i), 10)
 	}, 10)
 	var fullKey, partKey string
-	if err := admin.QueryRow(ctx, `SELECT metadata #>> '{merchant_generation_budget,request_key}', (SELECT key FROM jsonb_object_keys(metadata #> '{merchant_part_generation_budget,keys}') AS key LIMIT 1) FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&fullKey, &partKey); err != nil {
+	if err := admin.QueryRow(ctx, `SELECT state #>> '{merchant_generation_budget,request_key}', (SELECT key FROM jsonb_object_keys(state #> '{merchant_part_generation_budget,keys}') AS key LIMIT 1) FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&fullKey, &partKey); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fullKey, 3, 420); err != nil || !ok {
 		t.Fatal("full replay lost")
 	}
 	var target int
-	if err := admin.QueryRow(ctx, `SELECT (metadata #>> '{merchant_generation_budget,target_seconds}')::int FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&target); err != nil || target != 360 {
+	if err := admin.QueryRow(ctx, `SELECT (state #>> '{merchant_generation_budget,target_seconds}')::int FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&target); err != nil || target != 360 {
 		t.Fatal("replay changed reserved duration")
 	}
 	if ok, err := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", partKey, 10); err != nil || !ok {
@@ -60,7 +60,7 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 	if ok, _ := repo.ReserveMerchantPartGeneration(ctx, "other-tenant", s.BusinessSessionID, "set-A", partKey, 10); ok {
 		t.Fatal("cross-tenant quota reached")
 	}
-	if _, err := admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata=metadata || '{"merchant_preparation":{"script_set_id":"set-B"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID); err != nil {
+	if _, err := admin.Exec(ctx, `INSERT INTO session_script_preparation (tenant_id, session_id, state) VALUES ($1, $2, '{"merchant_preparation":{"script_set_id":"set-B"}}'::jsonb) ON CONFLICT (tenant_id, session_id) DO UPDATE SET state = session_script_preparation.state || EXCLUDED.state`, s.TenantID, s.BusinessSessionID); err != nil {
 		t.Fatal(err)
 	}
 	if ok, _ := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-B", "", "new-set", 3, 360); ok {
@@ -75,7 +75,7 @@ func TestPartRefundAtomicIdempotentAndBounded(t *testing.T) {
 	repo, admin, _ := ownerSessionsRepo(t)
 	ctx := context.Background()
 	s := seedTerminalSession(t, admin)
-	if _, err := admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata=metadata || '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID); err != nil {
+	if _, err := admin.Exec(ctx, `INSERT INTO session_script_preparation (tenant_id, session_id, state) VALUES ($1, $2, '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb) ON CONFLICT (tenant_id, session_id) DO UPDATE SET state = session_script_preparation.state || EXCLUDED.state`, s.TenantID, s.BusinessSessionID); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "k1", 10); err != nil || !ok {
@@ -106,13 +106,13 @@ func TestPartRefundAtomicIdempotentAndBounded(t *testing.T) {
 	}
 	var used, failed int
 	var wf string
-	if err := admin.QueryRow(ctx, `SELECT (metadata #>> '{merchant_part_generation_budget,used}')::int,(metadata #>> '{merchant_part_generation_budget,failed}')::int,metadata #>> '{merchant_part_generation_budget,workflows,wf1}' FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used, &failed, &wf); err != nil || used != 0 || failed != 1 || wf != "k1" {
+	if err := admin.QueryRow(ctx, `SELECT (state #>> '{merchant_part_generation_budget,used}')::int,(state #>> '{merchant_part_generation_budget,failed}')::int,state #>> '{merchant_part_generation_budget,workflows,wf1}' FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used, &failed, &wf); err != nil || used != 0 || failed != 1 || wf != "k1" {
 		t.Fatalf("used=%d failed=%d wf=%q err=%v", used, failed, wf, err)
 	}
 	if ok, err := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "k1", 10); err != nil || !ok {
 		t.Fatal("replay")
 	}
-	if err := admin.QueryRow(ctx, `SELECT (metadata #>> '{merchant_part_generation_budget,used}')::int FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used); err != nil || used != 0 {
+	if err := admin.QueryRow(ctx, `SELECT (state #>> '{merchant_part_generation_budget,used}')::int FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used); err != nil || used != 0 {
 		t.Fatalf("replay re-charged: %d", used)
 	}
 }
@@ -121,7 +121,7 @@ func TestPartReserveKeepsRefundBookkeeping(t *testing.T) {
 	repo, admin, _ := ownerSessionsRepo(t)
 	ctx := context.Background()
 	s := seedTerminalSession(t, admin)
-	if _, err := admin.Exec(ctx, `UPDATE ai_runtime_sessions SET metadata=metadata || '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID); err != nil {
+	if _, err := admin.Exec(ctx, `INSERT INTO session_script_preparation (tenant_id, session_id, state) VALUES ($1, $2, '{"merchant_preparation":{"script_set_id":"set-A"}}'::jsonb) ON CONFLICT (tenant_id, session_id) DO UPDATE SET state = session_script_preparation.state || EXCLUDED.state`, s.TenantID, s.BusinessSessionID); err != nil {
 		t.Fatal(err)
 	}
 	reserve := func(key string) {
@@ -132,12 +132,12 @@ func TestPartReserveKeepsRefundBookkeeping(t *testing.T) {
 	}
 	state := func() (used, failed int, wf1, wf2 string, refunded bool) {
 		t.Helper()
-		if err := admin.QueryRow(ctx, `SELECT (metadata #>> '{merchant_part_generation_budget,used}')::int,
- COALESCE((metadata #>> '{merchant_part_generation_budget,failed}')::int,0),
- COALESCE(metadata #>> '{merchant_part_generation_budget,workflows,wf1}',''),
- COALESCE(metadata #>> '{merchant_part_generation_budget,workflows,wf2}',''),
- COALESCE(metadata #> '{merchant_part_generation_budget,refunded}' ? 'k1',false)
- FROM ai_runtime_sessions WHERE tenant_id=$1 AND stream_session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used, &failed, &wf1, &wf2, &refunded); err != nil {
+		if err := admin.QueryRow(ctx, `SELECT (state #>> '{merchant_part_generation_budget,used}')::int,
+ COALESCE((state #>> '{merchant_part_generation_budget,failed}')::int,0),
+ COALESCE(state #>> '{merchant_part_generation_budget,workflows,wf1}',''),
+ COALESCE(state #>> '{merchant_part_generation_budget,workflows,wf2}',''),
+ COALESCE(state #> '{merchant_part_generation_budget,refunded}' ? 'k1',false)
+ FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&used, &failed, &wf1, &wf2, &refunded); err != nil {
 			t.Fatal(err)
 		}
 		return

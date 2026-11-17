@@ -220,7 +220,7 @@ func (e *serviceEnv) event(kind, id, stream string) eventbus.Event {
 func (e *serviceEnv) bind(stream string) error {
 	setID := "set-" + stream
 	serviceScopes.set(setID, e.tenant, stream)
-	if _, err := e.repo.MergeRuntimeSessionMetadata(e.t.Context(), e.tenant, stream, map[string]any{"merchant_preparation": map[string]any{"script_set_id": setID}}); err != nil {
+	if err := e.repo.(domain.ScriptPreparationStore).MergeScriptPreparation(e.t.Context(), e.tenant, stream, map[string]any{"merchant_preparation": map[string]any{"script_set_id": setID}}); err != nil {
 		return err
 	}
 	_, err := e.manager.Bind(e.t.Context(), e.tenant, stream)

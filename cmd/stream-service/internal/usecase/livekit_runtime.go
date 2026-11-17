@@ -46,6 +46,8 @@ type LiveKitRuntimeOptions struct {
 	StudioOverlayEnabled         bool
 	StudioOverlayTenantAllowlist []string
 	OverlayResolver              domain.AIRuntimeOverlayResolver
+	// AvatarChroma (optional): green-screen key of the session's lone avatar, see studioChromaKey.
+	AvatarChroma domain.AvatarChromaResolver
 	// P0-FB-010: sessions classified Facebook P0 accept egress only from the
 	// server-orchestrated media join, and only to the session's own binding.
 	P0Sessions  p0SessionChecker
@@ -70,6 +72,7 @@ type liveKitRuntimeUsecase struct {
 	overlayTenantAllowlist    map[string]struct{}
 	overlayResolver           domain.AIRuntimeOverlayResolver
 	overlayCache              *ttlflight.Group[domain.StudioOverlayState]
+	avatarChroma              domain.AvatarChromaResolver
 	afterStartRecheck         func() // test hook: runs after the post-start session re-check
 	p0Sessions                p0SessionChecker
 	mediaBinder               MediaPlatformClient
@@ -97,6 +100,7 @@ func NewLiveKitRuntimeUsecase(sessions domain.StreamRepository, client liveKitRu
 		overlayTenantAllowlist:    overlayAllowlist(opts.StudioOverlayTenantAllowlist),
 		overlayResolver:           opts.OverlayResolver,
 		overlayCache:              newOverlayCache(),
+		avatarChroma:              opts.AvatarChroma,
 		p0Sessions:                opts.P0Sessions,
 		mediaBinder:               opts.MediaBinder,
 		p0Profile:                 opts.P0Profile.withDefaults(),
@@ -294,10 +298,11 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 			return nil, err
 		}
 	}
-	// Order-code overlay: the custom layout page is the only place the card can be drawn. It is optional, so
-	// any failure to prepare it keeps the default grid instead of failing the live.
+	// Order-code overlay and green-screen avatar: the custom layout page is the only place the card can be drawn or the
+	// background keyed out. Both are optional, so any failure to prepare it keeps the default grid instead of failing the
+	// live. (A P0 session skips the managed layout above, so it only reaches the page here.)
 	overlayLayout := false
-	if customBaseURL == "" && u.overlayLayoutApplies(ctx, session) {
+	if customBaseURL == "" && (u.overlayLayoutApplies(ctx, session) || u.studioChromaKey(ctx, session) != "") {
 		if overlayURL, overlayErr := u.buildStudioLayoutURL(ctx, session, studioLayoutTokenTTL, true); overlayErr == nil && overlayURL != "" {
 			customBaseURL, overlayLayout = overlayURL, true
 		}

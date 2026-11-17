@@ -69,7 +69,7 @@ func newBindFixture(t *testing.T) *bindFixture {
 	if err := f.consumer.Handle(context.Background(), prepareEvent("event-1")); err != nil {
 		t.Fatal(err)
 	}
-	f.repo.session.Metadata["merchant_preparation"] = map[string]any{"script_set_id": "set-1"}
+	f.repo.script = map[string]any{"merchant_preparation": map[string]any{"script_set_id": "set-1"}}
 	bindings := &lifecycleNotifierStub{}
 	manager := NewMerchantPreparationManager(f.products, f.control, f.repo, find1Authoring{}, MerchantPreparationOptions{Readiness: bindings})
 	return &bindFixture{find1Fixture: f, runtime: runtime, manager: manager, bindings: bindings}

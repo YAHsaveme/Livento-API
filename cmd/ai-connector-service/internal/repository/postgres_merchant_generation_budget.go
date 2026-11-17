@@ -12,21 +12,21 @@ func (r *postgresAIRuntimeControlRepository) ReserveMerchantGeneration(ctx conte
 		return false, fmt.Errorf("invalid generation budget")
 	}
 	tag, err := r.db.Exec(ctx, `
- UPDATE ai_runtime_sessions
- SET metadata = metadata || jsonb_build_object('merchant_generation_budget',
+ UPDATE session_script_preparation
+ SET state = state || jsonb_build_object('merchant_generation_budget',
    jsonb_build_object('request_key', $5::text, 'target_seconds',
-     CASE WHEN metadata #>> '{merchant_generation_budget,request_key}' = $5::text
-       THEN COALESCE((metadata #>> '{merchant_generation_budget,target_seconds}')::int,$7::int)
+     CASE WHEN state #>> '{merchant_generation_budget,request_key}' = $5::text
+       THEN COALESCE((state #>> '{merchant_generation_budget,target_seconds}')::int,$7::int)
        ELSE $7::int END, 'used',
-     COALESCE((metadata #>> '{merchant_generation_budget,used}')::int, 0)
-       + CASE WHEN metadata #>> '{merchant_generation_budget,request_key}' = $5::text THEN 0 ELSE 1 END))
- WHERE tenant_id = $1 AND stream_session_id = $2
-   AND metadata #>> '{merchant_preparation,script_set_id}' = $3::text
-   AND (CASE WHEN metadata #>> '{merchant_generation,script_set_id}' = $3::text
-             THEN metadata #>> '{merchant_generation,batch_id}' END)
+     COALESCE((state #>> '{merchant_generation_budget,used}')::int, 0)
+       + CASE WHEN state #>> '{merchant_generation_budget,request_key}' = $5::text THEN 0 ELSE 1 END))
+ WHERE tenant_id = $1 AND session_id = $2
+   AND state #>> '{merchant_preparation,script_set_id}' = $3::text
+   AND (CASE WHEN state #>> '{merchant_generation,script_set_id}' = $3::text
+             THEN state #>> '{merchant_generation,batch_id}' END)
        IS NOT DISTINCT FROM NULLIF($4::text, '')
-   AND (metadata #>> '{merchant_generation_budget,request_key}' = $5::text
-        OR COALESCE((metadata #>> '{merchant_generation_budget,used}')::int, 0) < $6)`,
+   AND (state #>> '{merchant_generation_budget,request_key}' = $5::text
+        OR COALESCE((state #>> '{merchant_generation_budget,used}')::int, 0) < $6)`,
 		tenantID, sessionID, setID, previousBatchID, requestKey, limit, targetSeconds)
 	if err != nil {
 		return false, fmt.Errorf("reserve generation budget: %w", err)

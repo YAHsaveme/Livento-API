@@ -15,8 +15,8 @@ import (
 	"github.com/livento/livento/pkg/executioncontract"
 )
 
-// merchantGenerationKey is a separate top-level session metadata key:
-// MergeRuntimeSessionMetadata replaces top-level keys, so storing it inside
+// merchantGenerationKey is a separate top-level script preparation key:
+// MergeScriptPreparation replaces top-level keys, so storing it inside
 // "merchant_preparation" would be clobbered by Create (and vice versa).
 const merchantGenerationKey = "merchant_generation"
 
@@ -108,7 +108,7 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if len(order) == 0 {
 		return nil, fmt.Errorf("%w: preparation has no products", domain.ErrValidation)
 	}
-	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	meta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if !reserved {
 		return nil, domain.ErrMerchantGenerationLimit
 	}
-	reservedMeta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	reservedMeta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,7 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	}
 	view := generationView(set, nil, "running")
 	view["batch_id"] = batchID
-	currentMeta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	currentMeta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +233,7 @@ func (m *merchantPreparationManager) GetGeneration(ctx context.Context, tenantID
 	if err != nil {
 		return nil, err
 	}
-	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	meta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +273,7 @@ func (m *merchantPreparationManager) cancelLocked(ctx context.Context, tenantID,
 	if err != nil {
 		return err
 	}
-	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	meta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
 		return err
 	}
@@ -312,9 +312,9 @@ func (m *merchantPreparationManager) priorBatch(ctx context.Context, setID, batc
 	return snap, err
 }
 
-// sessionMetadata reads the session metadata; read errors propagate (only a
-// genuinely absent record means "no batch" / "not bound").
-func (m *merchantPreparationManager) sessionMetadata(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+// runtimeSession is the runtime row every merchant call still requires; read
+// errors propagate (only a genuinely absent row is ErrAIRuntimeSessionNotFound).
+func (m *merchantPreparationManager) runtimeSession(ctx context.Context, tenantID, sessionID string) (*domain.AIRuntimeSession, error) {
 	if m.sessions == nil {
 		return nil, fmt.Errorf("%w: runtime session metadata unavailable", domain.ErrAIRuntimeUnavailable)
 	}
@@ -325,7 +325,55 @@ func (m *merchantPreparationManager) sessionMetadata(ctx context.Context, tenant
 	if session == nil {
 		return nil, domain.ErrAIRuntimeSessionNotFound
 	}
-	return session.Metadata, nil
+	return session, nil
+}
+
+func (m *merchantPreparationManager) scriptStore() (domain.ScriptPreparationStore, error) {
+	store, ok := m.sessions.(domain.ScriptPreparationStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: script preparation store unavailable", domain.ErrAIRuntimeUnavailable)
+	}
+	return store, nil
+}
+
+// scriptState reads the stored script pointers. A session that predates the
+// store is adopted from its runtime metadata first, so budgets already spent
+// there are never reset; found is false when neither place has them.
+func (m *merchantPreparationManager) scriptState(ctx context.Context, tenantID, sessionID string) (map[string]any, bool, error) {
+	store, err := m.scriptStore()
+	if err != nil {
+		return nil, false, err
+	}
+	state, found, err := store.GetScriptPreparation(ctx, tenantID, sessionID)
+	if err != nil || found {
+		return state, found, err
+	}
+	if _, err := store.AdoptLegacyScriptPreparation(ctx, tenantID, sessionID); err != nil {
+		return nil, false, err
+	}
+	return store.GetScriptPreparation(ctx, tenantID, sessionID)
+}
+
+// scriptMeta is what the generation logic reads: the four script keys from the
+// store plus the approved binding, which stays on the runtime row. Read errors
+// propagate (only a genuinely absent record means "no batch" / "not bound").
+func (m *merchantPreparationManager) scriptMeta(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+	session, err := m.runtimeSession(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	state, _, err := m.scriptState(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	meta := make(map[string]any, len(state)+1)
+	for key, value := range state {
+		meta[key] = value
+	}
+	if binding, ok := session.Metadata[executioncontract.MerchantBindingKey]; ok {
+		meta[executioncontract.MerchantBindingKey] = binding
+	}
+	return meta, nil
 }
 
 // scriptSetLocked reports an approved item (wire state APPROVED) or a recorded

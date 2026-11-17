@@ -28,7 +28,7 @@ type MerchantAuthoringPolicyManager interface {
 }
 
 func (m *merchantPreparationManager) GetAuthoringPolicy(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
-	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	meta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +106,7 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 	if _, ok := scriptSetProducts(set)[req.ProductID]; !ok {
 		return nil, domain.ErrValidation
 	}
-	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	meta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +194,7 @@ func (m *merchantPreparationManager) RegeneratePart(ctx context.Context, tenantI
 		return nil, err
 	}
 	if !reserved {
-		current, err := m.sessionMetadata(ctx, tenantID, sessionID)
+		current, err := m.scriptMeta(ctx, tenantID, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +247,7 @@ func (m *merchantPreparationManager) GetPartWorkflow(ctx context.Context, tenant
 // key only once, so repeated polls never refund twice.
 func (m *merchantPreparationManager) refundFailedPart(ctx context.Context, tenantID, sessionID, workflowID string, out map[string]any) {
 	budget, ok := m.sessions.(merchantPartBudget)
-	meta, err := m.sessionMetadata(ctx, tenantID, sessionID)
+	meta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if !ok || err != nil {
 		return
 	}

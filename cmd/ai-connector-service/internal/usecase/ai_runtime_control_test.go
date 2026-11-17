@@ -18,6 +18,42 @@ type memoryRuntimeControlRepo struct {
 	binding *domain.AIRuntimeStreamBinding
 	session *domain.AIRuntimeSession
 	avatars map[string]*domain.AIRuntimeAvatar
+	// script is the session_script_preparation row; nil = no row yet.
+	script map[string]any
+}
+
+var legacyScriptKeys = []string{"merchant_preparation", "merchant_generation", "merchant_generation_budget", "merchant_part_generation_budget"}
+
+func (r *memoryRuntimeControlRepo) GetScriptPreparation(context.Context, string, string) (map[string]any, bool, error) {
+	return r.script, r.script != nil, nil
+}
+
+func (r *memoryRuntimeControlRepo) MergeScriptPreparation(_ context.Context, _, _ string, patch map[string]any) error {
+	if r.script == nil {
+		r.script = map[string]any{}
+	}
+	for key, value := range patch {
+		r.script[key] = value
+	}
+	return nil
+}
+
+// AdoptLegacyScriptPreparation mirrors the Postgres INSERT ... SELECT ... ON CONFLICT DO NOTHING.
+func (r *memoryRuntimeControlRepo) AdoptLegacyScriptPreparation(context.Context, string, string) (bool, error) {
+	if r.script != nil || r.session == nil {
+		return false, nil
+	}
+	adopted := map[string]any{}
+	for _, key := range legacyScriptKeys {
+		if value, ok := r.session.Metadata[key]; ok {
+			adopted[key] = value
+		}
+	}
+	if len(adopted) == 0 {
+		return false, nil
+	}
+	r.script = adopted
+	return true, nil
 }
 
 func (r *memoryRuntimeControlRepo) GetStreamBinding(_ context.Context, tenantID, streamSessionID string) (*domain.AIRuntimeStreamBinding, error) {

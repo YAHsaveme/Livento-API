@@ -150,6 +150,22 @@ type MerchantGenerationBudget interface {
 	ReserveMerchantGeneration(ctx context.Context, tenantID, sessionID, setID, previousBatchID, requestKey string, limit, targetSeconds int) (bool, error)
 }
 
+// ScriptPreparationStore keeps the four script pointers of a stream session (merchant_preparation, merchant_generation,
+// merchant_generation_budget, merchant_part_generation_budget) in session_script_preparation, so they no longer
+// depend on an ai_runtime_sessions row. The Reserve*/MergeMerchantGenerationIf writes above operate on the same row.
+// Optional like the budget interfaces above.
+type ScriptPreparationStore interface {
+	// GetScriptPreparation returns the stored state; found is false when the session has no row yet.
+	GetScriptPreparation(ctx context.Context, tenantID, streamSessionID string) (state map[string]any, found bool, err error)
+	// MergeScriptPreparation upserts: patch replaces top-level keys of the stored state, like a JSONB `||`.
+	// ErrAIRuntimeSessionNotFound when the stream session does not exist for the tenant.
+	MergeScriptPreparation(ctx context.Context, tenantID, streamSessionID string, patch map[string]any) error
+	// AdoptLegacyScriptPreparation copies the four keys from ai_runtime_sessions.metadata of a session that predates the
+	// store. It never overwrites an existing row and never touches the old metadata; adopted is false when nothing
+	// was copied (row already present, or no legacy keys).
+	AdoptLegacyScriptPreparation(ctx context.Context, tenantID, streamSessionID string) (adopted bool, err error)
+}
+
 var ErrMerchantGenerationLimit = errors.New("merchant_generation_limit")
 var ErrMerchantPartGenerationLimit = errors.New("merchant_part_generation_limit")
 var ErrMerchantPartFailureLimit = errors.New("merchant_part_failure_limit")

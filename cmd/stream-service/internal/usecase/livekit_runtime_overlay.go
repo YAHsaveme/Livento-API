@@ -93,6 +93,16 @@ func hasStudioCompositionAsset(attachments []*domain.SessionAssetAttachment) boo
 	return false
 }
 
+// hasCompositionAssets reports whether the session has a background/overlay/video asset to draw. If the assets cannot
+// be read the answer is "no": the optional layout page is skipped and the live keeps the default grid.
+func (u *liveKitRuntimeUsecase) hasCompositionAssets(ctx context.Context, session *domain.StreamSession) bool {
+	if session == nil || u.assets == nil {
+		return false
+	}
+	attachments, err := u.assets.ListSessionAssets(ctx, session.TenantID, session.ID)
+	return err == nil && hasStudioCompositionAsset(attachments)
+}
+
 // overlayLayoutApplies is overlayApplies restricted to sessions with no composition asset. If the assets cannot
 // be read the answer is "no": the session keeps today's behaviour.
 func (u *liveKitRuntimeUsecase) overlayLayoutApplies(ctx context.Context, session *domain.StreamSession) bool {

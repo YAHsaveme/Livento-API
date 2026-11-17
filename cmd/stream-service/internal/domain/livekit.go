@@ -220,10 +220,17 @@ type StudioLayoutManifest struct {
 	Cast            []StudioLayoutCastMember  `json:"cast,omitempty"`
 	Assets          []StudioLayoutAsset       `json:"assets,omitempty"`
 	MediaSources    []StudioLayoutMediaSource `json:"media_sources,omitempty"`
+	// Chroma asks the page to remove a solid background colour from the avatar video; set only for a lone cast member
+	// whose catalog avatar has a key.
+	Chroma *StudioLayoutChroma `json:"chroma,omitempty"`
 	// Minimal drops brand background, title and LIVE label so the picture matches the default grid; OverlayToken is
 	// "" when the order-code overlay does not apply to this session.
 	Minimal      bool   `json:"minimal"`
 	OverlayToken string `json:"overlay_token"`
+}
+
+type StudioLayoutChroma struct {
+	Key string `json:"key"`
 }
 
 type StudioLayoutMediaSource struct {
@@ -339,6 +346,11 @@ type LiveKitEgressStartLocker interface {
 // session's "chot qua comment" switch; Code is "" whenever the card must be hidden.
 type AIRuntimeOverlayResolver interface {
 	ResolveOverlay(ctx context.Context, tenantID, streamSessionID string) (StudioOverlayState, error)
+}
+
+// AvatarChromaResolver returns the green-screen key (#RRGGBB) of a catalog avatar the tenant may use, "" when it has none.
+type AvatarChromaResolver interface {
+	ChromaKey(ctx context.Context, tenantID, avatarCatalogID string) (string, error)
 }
 
 type StudioOverlayState struct {

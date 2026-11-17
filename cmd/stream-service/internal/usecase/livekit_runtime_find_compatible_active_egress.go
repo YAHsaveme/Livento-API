@@ -98,8 +98,14 @@ func (u *liveKitRuntimeUsecase) buildStudioLayoutURL(ctx context.Context, sessio
 			break
 		}
 	}
+	// A green-screen avatar needs the page to key the video even with no asset. That reason alone is cosmetic, so an
+	// unusable page falls back to the plain video instead of failing the live.
+	unavailable := func() (string, error) { return "", domain.ErrStudioLayoutUnavailable }
 	if !hasComposition {
-		return "", nil
+		if u.studioChromaKey(ctx, session) == "" {
+			return "", nil
+		}
+		unavailable = func() (string, error) { return "", nil }
 	}
 	if len(session.Cast) > 1 {
 		if u.mediaSourceResolver == nil {
@@ -110,7 +116,7 @@ func (u *liveKitRuntimeUsecase) buildStudioLayoutURL(ctx context.Context, sessio
 		}
 	}
 	if u.studioLayoutBaseURL == "" || len(u.studioLayoutSigningSecret) < 32 || u.layoutStorage == nil {
-		return "", domain.ErrStudioLayoutUnavailable
+		return unavailable()
 	}
 	token, err := u.signStudioLayoutToken(studioLayoutTokenClaims{
 		TenantID: session.TenantID, StreamSessionID: session.ID,
@@ -121,7 +127,7 @@ func (u *liveKitRuntimeUsecase) buildStudioLayoutURL(ctx context.Context, sessio
 	}
 	baseURL, err := url.Parse(u.studioLayoutBaseURL)
 	if err != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") || baseURL.Host == "" {
-		return "", domain.ErrStudioLayoutUnavailable
+		return unavailable()
 	}
 	query := baseURL.Query()
 	query.Set("manifest", "/api/v1/studio-layout/"+url.PathEscape(token))
@@ -226,6 +232,9 @@ func (u *liveKitRuntimeUsecase) GetStudioLayoutManifest(ctx context.Context, sig
 			AIHostID: member.AIHostID, Role: member.Role, Position: member.Position,
 		})
 	}
+	if key := u.studioChromaKey(ctx, session); key != "" {
+		manifest.Chroma = &domain.StudioLayoutChroma{Key: key}
+	}
 	if len(session.Cast) > 1 {
 		sources, resolveErr := u.resolveSecondaryStudioSources(ctx, session)
 		if resolveErr != nil {
@@ -259,13 +268,15 @@ func (u *liveKitRuntimeUsecase) GetStudioLayoutManifest(ctx context.Context, sig
 			DisplayName: studioAssetDisplayName(attachment.Artifact),
 		})
 	}
-	if !hasStudioCompositionAsset(attachments) && u.overlayApplies(ctx, session) {
+	if u.overlayApplies(ctx, session) {
 		// A signing failure just leaves the overlay off: the picture stays valid without the card.
 		if token, signErr := u.signStudioLayoutToken(studioLayoutTokenClaims{
 			TenantID: session.TenantID, StreamSessionID: session.ID,
 			ExpiresAt: u.clock.Now().Add(studioOverlayTokenTTL).Unix(), Scope: studioOverlayScope,
 		}); signErr == nil {
-			manifest.OverlayToken, manifest.Minimal = token, true
+			// With assets or a keyed avatar the page keeps its background and avatar and draws the card on top; only a
+			// session with neither collapses to the minimal layout that matches the default grid.
+			manifest.OverlayToken, manifest.Minimal = token, !hasStudioCompositionAsset(attachments) && manifest.Chroma == nil
 		}
 	}
 	return manifest, nil

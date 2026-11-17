@@ -201,9 +201,10 @@ func main() {
 			aiConnectorInternalSecret,
 			config.GetEnvDuration("AI_CONNECTOR_INTERNAL_TIMEOUT", 5*time.Second),
 		),
-		P0Sessions:  mediaRepo,
-		MediaBinder: mediaPlatform,
-		P0Profile:   p0EgressProfile(),
+		AvatarChroma: repository.NewPostgresAvatarChromaResolver(dbPool),
+		P0Sessions:   mediaRepo,
+		MediaBinder:  mediaPlatform,
+		P0Profile:    p0EgressProfile(),
 	})
 	if p0MediaJoin != nil {
 		starter, ok := liveKitRuntimeUsecase.(usecase.MediaEgressStarter)

@@ -66,7 +66,7 @@ sự được migrate và `SELECT version, dirty FROM schema_migrations` (mong �
   - `FACEBOOK_COMMENT_COLLECTOR_ENABLED=true`.
   - `FACEBOOK_LIVE_RTMP_ENABLED=false`: egress Livento tắt.
   - `FACEBOOK_COMMENT_COLLECTOR_INITIAL_HISTORY_GRACE`: mặc định 10 giây.
-- `stream-service`: `STREAM_PREPARATION_TIMEOUT`, mặc định 10 phút. Session P0 ở `preparing` đến khi có merchant binding hoặc hết hạn.
+- `stream-service`: `STREAM_PREPARATION_TIMEOUT`, mặc định 10 phút. Session P0 ở `preparing` đến khi có merchant binding hoặc hết hạn. Kịch bản đã duyệt từ `draft` được gắn ngay khi avatar `active`, nên thường không chờ đến timeout; kịch bản chưa duyệt đủ vẫn chờ như cũ.
 - `stream-service`: `STREAM_READY_TIMEOUT`, mặc định 20 phút (0 = tắt). Session `ready` mà chưa `go-live` quá hạn bị chuyển `failed` (`ready_timeout`), Runtime bị dừng và egress đến Facebook được dọn; một session bị bỏ quên ở `ready` giữ egress chạy liên tục.
 - Topology, cần quyết định trước (Report #45 §6-6):
   - (i) chạy ai-connector với Runtime thật;
@@ -102,8 +102,9 @@ Base URL gateway là `/api/v1/workspaces/{t}`. Route 009 thuộc
 |---|---|---|
 | 1 | Owner đăng nhập, kết nối Page qua OAuth, xác nhận connection `active`. Đặt allowlist, restart `platform-connector-service` | Connection `active`, đúng Page |
 | 2 | `POST /streams/` với `platform=facebook`, `platform_connection_id`, `platform_account_id` = Page ID, `auto_start=false` | `201`, status `draft`/`scheduled`; `stream_session_status_events` có dòng `reason = facebook_session_provisioned` |
+| 2a | Soạn và duyệt kịch bản ngay ở `draft`/`scheduled`, chưa có avatar (script-first): `POST /ai-runtime/sessions/{s}/merchant-preparation`, rồi `POST …/merchant-preparation/generate` hoặc `PUT …/drafts`, `POST …/submit`, `POST …/approve` cho mọi sản phẩm. Kiểm tra trước khi kết nối: `GET /ai-runtime/sessions/{s}/prepare-check` (không ghi gì, không tốn credit) | Script set `APPROVED` cho mọi sản phẩm; stream vẫn `draft`/`scheduled`, chưa có dòng `ai_runtime_sessions`; `prepare-check` `ok=true`. Stream đã `ended`/`canceled`/`failed` thì tạo/soạn lại bị `409 AI_RUNTIME_INVALID_STATE` |
 | 3 | `POST /platforms/facebook/sessions/{s}/live/binding` với `{platform_connection_id, page_id, title}`, không gửi `existing_live_id` | `201`, `state=bound`. `GET /streams/{s}/` có `external_session_id = L` |
-| 4 | `POST /streams/{s}/start` (C1) | `202`, status `preparing`. Report #45 ghi `200`, route thực tế trả `202`. `GET /streams/{s}/readiness`: `platform.live_bound=true`, `media_ready=false`, `viewer_ready=false`, blockers có `media_capability_unavailable`. Collector tạo binding cho `L` trong một chu kỳ quét |
+| 4 | `POST /streams/{s}/start` (C1) | `202`, status `preparing`. Report #45 ghi `200`, route thực tế trả `202`. `GET /streams/{s}/readiness`: `platform.live_bound=true`, `media_ready=false`, `viewer_ready=false`, blockers có `media_capability_unavailable`. Collector tạo binding cho `L` trong một chu kỳ quét. Binding Live Facebook (bước 3) vẫn tạo trước `/start`. Khi avatar `active`, ai-connector tự gắn kịch bản đã duyệt ở bước 2a (không cần bấm bind) rồi stream-service xác minh READY; chưa duyệt đủ thì stream ở lại `preparing` và owner gọi `POST …/merchant-preparation/bind` sau khi duyệt. Giá/claim/danh sách sản phẩm đổi sau khi soạn thì bind bị `409 MERCHANT_FACTS_CHANGED` |
 | 5 | Operator lấy key của `L` qua công cụ Meta, chạy OBS, chờ ingest ổn định. `POST /platforms/facebook/sessions/{s}/live/binding/publish` | `200`, binding `published`, provider `LIVE`/`LIVE_NOW` |
 | 6 | Người xem bên ngoài thấy Live và gửi bình luận marker | Có bản ghi màn hình phía người xem và giờ đồng hồ thực |
 | 7 | Để collector chạy thêm ít nhất 3 lần poll. Tùy chọn restart `platform-connector-service` một lần rồi poll tiếp | Inbox vẫn đúng 1 dòng cho comment đó |

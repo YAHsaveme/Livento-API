@@ -20,6 +20,19 @@ type memoryRuntimeControlRepo struct {
 	avatars map[string]*domain.AIRuntimeAvatar
 	// script is the session_script_preparation row; nil = no row yet.
 	script map[string]any
+	// streamStatus is the business status GetStreamStatus reports; "" reads as draft, where script-first authoring starts.
+	streamStatus    string
+	streamStatusErr error
+}
+
+func (r *memoryRuntimeControlRepo) GetStreamStatus(context.Context, string, string) (string, error) {
+	if r.streamStatusErr != nil {
+		return "", r.streamStatusErr
+	}
+	if r.streamStatus == "" {
+		return "draft", nil
+	}
+	return r.streamStatus, nil
 }
 
 var legacyScriptKeys = []string{"merchant_preparation", "merchant_generation", "merchant_generation_budget", "merchant_part_generation_budget"}

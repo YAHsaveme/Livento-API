@@ -92,6 +92,9 @@ func (m *merchantPreparationManager) generationBudgetView(view, meta map[string]
 // this session's own script set. Ids never come from the client.
 func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
 	defer m.lockGeneration(tenantID, sessionID)()
+	if err := m.requireAuthorable(ctx, tenantID, sessionID); err != nil {
+		return nil, err
+	}
 	policy, err := m.authoringPolicy(ctx)
 	if err != nil {
 		return nil, err
@@ -312,20 +315,17 @@ func (m *merchantPreparationManager) priorBatch(ctx context.Context, setID, batc
 	return snap, err
 }
 
-// runtimeSession is the runtime row every merchant call still requires; read
-// errors propagate (only a genuinely absent row is ErrAIRuntimeSessionNotFound).
-func (m *merchantPreparationManager) runtimeSession(ctx context.Context, tenantID, sessionID string) (*domain.AIRuntimeSession, error) {
+// runtimeSessionIfAny returns the runtime row, or nil before the avatar has been connected: script authoring happens
+// at draft, so the row is optional. Only a genuinely absent row is nil; read errors propagate.
+func (m *merchantPreparationManager) runtimeSessionIfAny(ctx context.Context, tenantID, sessionID string) (*domain.AIRuntimeSession, error) {
 	if m.sessions == nil {
 		return nil, fmt.Errorf("%w: runtime session metadata unavailable", domain.ErrAIRuntimeUnavailable)
 	}
 	session, err := m.sessions.GetRuntimeSession(ctx, tenantID, sessionID)
-	if err != nil {
-		return nil, err
+	if errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
+		return nil, nil
 	}
-	if session == nil {
-		return nil, domain.ErrAIRuntimeSessionNotFound
-	}
-	return session, nil
+	return session, err
 }
 
 func (m *merchantPreparationManager) scriptStore() (domain.ScriptPreparationStore, error) {
@@ -354,11 +354,12 @@ func (m *merchantPreparationManager) scriptState(ctx context.Context, tenantID, 
 	return store.GetScriptPreparation(ctx, tenantID, sessionID)
 }
 
-// scriptMeta is what the generation logic reads: the four script keys from the
-// store plus the approved binding, which stays on the runtime row. Read errors
-// propagate (only a genuinely absent record means "no batch" / "not bound").
+// scriptMeta is what the generation logic reads: the script keys from the
+// store plus the approved binding, which stays on the runtime row (absent while
+// there is no row: nothing is bound yet). Read errors propagate (only a
+// genuinely absent record means "no batch" / "not bound").
 func (m *merchantPreparationManager) scriptMeta(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
-	session, err := m.runtimeSession(ctx, tenantID, sessionID)
+	session, err := m.runtimeSessionIfAny(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -370,8 +371,10 @@ func (m *merchantPreparationManager) scriptMeta(ctx context.Context, tenantID, s
 	for key, value := range state {
 		meta[key] = value
 	}
-	if binding, ok := session.Metadata[executioncontract.MerchantBindingKey]; ok {
-		meta[executioncontract.MerchantBindingKey] = binding
+	if session != nil {
+		if binding, ok := session.Metadata[executioncontract.MerchantBindingKey]; ok {
+			meta[executioncontract.MerchantBindingKey] = binding
+		}
 	}
 	return meta, nil
 }

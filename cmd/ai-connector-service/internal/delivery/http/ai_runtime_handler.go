@@ -87,6 +87,7 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/", h.GetSession)
 		r.Get("/execution", h.GetExecution)
 		r.Get("/live-follow", h.GetLiveFollow)
+		r.With(requireAIRuntimeOperator).Get("/prepare-check", h.GetPrepareCheck)
 		r.Get("/execution/commands/{commandID}", h.GetMerchantCommand)
 		r.Get("/outcomes", h.GetMerchantOutcomes)
 		r.Get("/order-tracking", h.GetOrderTracking)
@@ -593,6 +594,8 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		response.Error(w, r, http.StatusConflict, "AI_RUNTIME_OPERATION_PENDING", err.Error())
 	case errors.Is(err, domain.ErrMerchantGenerationLimit):
 		response.Error(w, r, http.StatusTooManyRequests, "SCRIPT_GENERATION_LIMIT", "Phiên này đã hết lượt AI soạn toàn bộ. Kịch bản hiện tại vẫn được giữ; bạn có thể soạn lại riêng phần cần sửa nếu còn lượt.")
+	case errors.Is(err, domain.ErrMerchantFactsChanged):
+		response.Error(w, r, http.StatusConflict, "MERCHANT_FACTS_CHANGED", "Danh sách sản phẩm, giá hoặc thông tin sản phẩm đã đổi sau khi soạn kịch bản. Hãy soạn lại kịch bản.")
 	case errors.Is(err, domain.ErrAIRuntimeInvalidTransition):
 		response.Error(w, r, http.StatusConflict, "AI_RUNTIME_INVALID_STATE", err.Error())
 	case errors.Is(err, domain.ErrEntitlementExhausted):

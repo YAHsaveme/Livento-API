@@ -68,6 +68,9 @@ type RuntimeLifecycleOptions struct {
 	// emergency path (including a P0 stream whose execution is dead); before this flag nothing stopped
 	// its Runtime. Legacy sessions are never affected. Off, the event is ignored exactly as before.
 	ConsumeEmergencyStopped bool
+	// Binder, when set, binds the owner's already-approved script as soon as the avatar is active
+	// (script-first authoring). Nil keeps the manual bind button as the only way to bind.
+	Binder MerchantScriptBinder
 }
 
 type RuntimeCatalogPreparer interface {
@@ -158,7 +161,12 @@ func (c *RuntimeLifecycleConsumer) handlePrepare(ctx context.Context, event even
 	if errors.Is(err, domain.ErrMerchantPreparationRequired) {
 		// P0: the runtime stays up and the stream stays preparing until an
 		// approved merchant binding is recorded for this generation (or the
-		// preparation timeout fails the stream and stops the runtime).
+		// preparation timeout fails the stream and stops the runtime). A script the
+		// owner approved before connecting is bound first; that records the evidence
+		// and asks stream-service for READY itself.
+		if bindErr := c.bindApprovedScript(ctx, event); bindErr != nil {
+			return bindErr
+		}
 		return confirmMerchantReadiness(ctx, c.notifier, session)
 	}
 	if c.notifier == nil {
@@ -185,6 +193,44 @@ func (c *RuntimeLifecycleConsumer) handlePrepare(ctx context.Context, event even
 		return stopErr
 	}
 	return err
+}
+
+// bindApprovedScript returns an error only for a transient failure, so the broker redelivers the event (safe: the
+// start replays and BindIfApproved skips a script already bound to this generation). A permanent refusal is logged
+// and acknowledged: retrying it cannot succeed, the stream stays preparing and the owner can still bind by hand.
+func (c *RuntimeLifecycleConsumer) bindApprovedScript(ctx context.Context, event eventbus.Event) error {
+	if c.opts.Binder == nil {
+		return nil
+	}
+	err := c.opts.Binder.BindIfApproved(ctx, event.TenantID, event.SessionID)
+	if err == nil || !transientBindFailure(err) {
+		if err != nil {
+			c.opts.Logger.WarnContext(ctx, "approved script was not bound automatically; the stream stays preparing",
+				"stream_session_id", event.SessionID, "error", sanitizeRuntimeError(err))
+		}
+		return nil
+	}
+	return err
+}
+
+// transientBindFailure is true for anything except a known permanent refusal: a validation, scope, state or
+// facts-changed refusal, a Runtime 4xx (other than timeout and rate limit), or a missing session. Unknown errors are
+// retried; the consumer bounds the attempts and dead-letters the event.
+func transientBindFailure(err error) bool {
+	var httpErr *AIRuntimeHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode >= http.StatusInternalServerError ||
+			httpErr.StatusCode == http.StatusRequestTimeout || httpErr.StatusCode == http.StatusTooManyRequests
+	}
+	for _, permanent := range []error{
+		domain.ErrValidation, domain.ErrAIRuntimeInvalidTransition, domain.ErrAIRuntimeSessionNotFound,
+		domain.ErrMerchantFactsChanged,
+	} {
+		if errors.Is(err, permanent) {
+			return false
+		}
+	}
+	return true
 }
 
 // reportFailed records a truthful runtime failure on the stream. A rejected

@@ -413,12 +413,57 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "503":
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/prepare-check:
+    get:
+      tags: [AI Runtime Sessions]
+      operationId: getAIRuntimePrepareCheck
+      summary: Check, without side effects, whether preparing this stream would succeed now
+      description: |
+        Owner/admin only. Reads only: it starts no avatar, writes nothing and spends no credit. Call it while the
+        stream is still draft or scheduled, before asking stream-service to prepare it: a P0 stream can only fail
+        from preparing and cannot return to draft, so a start refused after that point fails the stream and loses
+        the script.
+
+        The report lists one verdict per check: stream_status, runtime_ready (P0 only), prepare_allowed (daily cap
+        of prepares that never went live, then the live-minute balance; skipped once a runtime row exists),
+        runtime_session (only when a runtime row exists), avatar or avatar_connection (host, avatar, voice and the
+        workspace's own avatar connection), and for a merchant-preparation stream script_approved and
+        merchant_facts. "ok" is true only when every check passes. A passing check may carry a "code" and
+        "message" as a warning (merchant_facts_updated: only stock or secondary product info changed).
+
+        Check codes: stream_not_preparable, runtime_unavailable, prepare_limit_reached, entitlement_exhausted,
+        live_credit_unavailable, operation_pending, runtime_session_unusable, host_config_inactive,
+        host_config_invalid, avatar_not_ready, avatar_not_found, avatar_plan_required,
+        avatar_provider_unavailable, avatar_connection_unavailable, script_missing, script_not_approved,
+        merchant_facts_changed, merchant_facts_updated (warning), check_unavailable (could not be evaluated, treated
+        as not ok). Messages are Vietnamese and safe to show the owner. 404 only when the stream does not exist
+        for this workspace.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+      responses:
+        "200":
+          description: The report; a failing check is a normal 200 answer
+          headers:
+            Cache-Control:
+              schema: { type: string, example: "private, no-store" }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrepareCheckEnvelope"
+        "403": { $ref: "#/components/responses/ErrorResponse" }
+        "404": { $ref: "#/components/responses/ErrorResponse" }
+        "501": { $ref: "#/components/responses/ErrorResponse" }
+        "503": { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/merchant-preparation:
     get:
       tags: [AI Runtime Sessions]
       operationId: getMerchantPreparation
       summary: Read the tenant-session scoped merchant review state
-      description: Owner/admin only. Returns only the prepared script set for this exact Livento tenant and business session.
+      description: |
+        Owner/admin only. Returns only the prepared script set for this exact Livento tenant and business session.
+        Needs no avatar: the script is stored per stream session, so it is readable while the stream is draft or
+        scheduled. 404 when no script was created for this workspace's session (or the stream does not exist).
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -434,12 +479,20 @@ paths:
         currency. Preserves Livento internal product identity, source versions,
         unknown inventory, and promotion expiry. This endpoint does not speak,
         generate, or approve content.
+
+        Script-first: allowed while the stream is draft, scheduled, preparing, ready, live or paused, and needs no
+        avatar. 409 AI_RUNTIME_INVALID_STATE when the stream is ending, ended, canceled or failed. 404 when the stream
+        does not exist for this workspace. The product facts the script is written from (ordered product ids, prices,
+        discounts, claims) are fingerprinted here; see bind. The same status gate applies to starting a generation
+        and to regenerating one part (the calls that spend AI quota). Saving drafts, submitting and approving are not
+        gated by status and need no avatar.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
       responses:
         "201": { $ref: "#/components/responses/MerchantPreparationResponse" }
         "400": { $ref: "#/components/responses/ErrorResponse" }
+        "404": { $ref: "#/components/responses/ErrorResponse" }
         "409": { $ref: "#/components/responses/ErrorResponse" }
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/merchant-preparation/drafts:
     put:
@@ -536,6 +589,14 @@ paths:
       tags: [AI Runtime Sessions]
       operationId: bindMerchantPreparation
       summary: Bind exactly the approved merchant script set to this session
+      description: |
+        Needs the avatar to be active for the current execution generation. The backend also binds an already
+        approved script by itself right after the avatar becomes active (no call needed); this route stays for the
+        owner to bind by hand when that did not happen, for example while some product was not yet approved.
+
+        409 MERCHANT_FACTS_CHANGED when the ordered product ids, a price, a discount or a claim changed after the
+        script was created: the approved text no longer matches the catalog and must be re-created. A change of
+        stock or secondary product info does not block. A script created before this check existed is not judged.
       parameters:
         - $ref: "#/components/parameters/TenantID"
         - $ref: "#/components/parameters/StreamSessionID"
@@ -1252,6 +1313,38 @@ components:
           minimum: 0
         plan:
           $ref: "#/components/schemas/RunPlan"
+    PrepareCheck:
+      type: object
+      required: [id, ok]
+      properties:
+        id: { type: string, example: prepare_allowed }
+        ok: { type: boolean }
+        code:
+          type: string
+          description: Stable machine code; on a passing check it marks a warning.
+          example: entitlement_exhausted
+        message:
+          type: string
+          description: Vietnamese, safe to show the owner.
+    PrepareCheckReport:
+      type: object
+      required: [ok, checks]
+      properties:
+        ok:
+          type: boolean
+          description: True only when every check passes.
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/PrepareCheck"
+    PrepareCheckEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        data:
+          $ref: "#/components/schemas/PrepareCheckReport"
+        request_id: { type: string }
     MerchantProductsRequest:
       type: object
       required: [product_ids]

@@ -312,18 +312,18 @@ func (r *failingMetaRepo) GetRuntimeSession(ctx context.Context, t, s string) (*
 }
 
 func TestMerchantGenerationMetadataReadErrorsPropagate(t *testing.T) {
-	for _, failAt := range []int{2} { // 2 = initial metadata read
+	for _, failAt := range []int{1} { // 1 = initial metadata read (only scriptMeta reads the runtime row now)
 		m, auth, repo := newGenerationManager(t, nil)
 		m.sessions = &failingMetaRepo{memoryRuntimeControlRepo: repo, failAt: failAt}
 		if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err == nil {
 			t.Fatalf("failAt=%d: read error was swallowed", failAt)
 		}
-		if failAt == 2 && len(auth.starts) != 0 {
+		if failAt == 1 && len(auth.starts) != 0 {
 			t.Fatal("start must not reach Runtime when the metadata read failed")
 		}
 	}
 	m, _, repo := newGenerationManager(t, nil)
-	m.sessions = &failingMetaRepo{memoryRuntimeControlRepo: repo, failAt: 2}
+	m.sessions = &failingMetaRepo{memoryRuntimeControlRepo: repo, failAt: 1}
 	if _, err := m.GetGeneration(context.Background(), "t1", "s1"); err == nil {
 		t.Fatal("get swallowed a metadata read error")
 	}

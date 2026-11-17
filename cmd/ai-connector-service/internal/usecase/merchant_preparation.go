@@ -234,6 +234,9 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 			return nil, fmt.Errorf("%w: product %s uses unsupported currency %q", domain.ErrValidation, product.ID, product.CurrentPrice.Currency)
 		}
 	}
+	if err := m.requireAuthorable(ctx, tenantID, sessionID); err != nil {
+		return nil, err
+	}
 	facts, factsVersion, promotionVersion, validUntil, err := merchantFacts(products, m.opts.Clock())
 	if err != nil {
 		return nil, err
@@ -266,19 +269,17 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 		return nil, err
 	}
 	if m.sessions != nil {
-		if err := m.persistPreparation(ctx, tenantID, sessionID, created["id"]); err != nil {
+		if err := m.persistPreparation(ctx, tenantID, sessionID, created["id"], merchantFactsFingerprint(productIDs, facts, factsVersion)); err != nil {
 			return nil, fmt.Errorf("persist merchant preparation: %w", err)
 		}
 	}
 	return created, nil
 }
 
-// persistPreparation still needs the runtime row (authoring before connect is a later change). It adopts a legacy
-// session first: the upsert must not create a row that hides the budgets spent in the old metadata.
-func (m *merchantPreparationManager) persistPreparation(ctx context.Context, tenantID, sessionID string, scriptSetID any) error {
-	if _, err := m.runtimeSession(ctx, tenantID, sessionID); err != nil {
-		return err
-	}
+// persistPreparation needs only the stream session (the store row references it), not the runtime row. It adopts a
+// legacy session first: the upsert must not create a row that hides the budgets spent in the old metadata. The facts
+// fingerprint rides in the same upsert as the pointer, so a new script set never keeps the previous one's fingerprint.
+func (m *merchantPreparationManager) persistPreparation(ctx context.Context, tenantID, sessionID string, scriptSetID any, fingerprint map[string]any) error {
 	store, err := m.scriptStore()
 	if err != nil {
 		return err
@@ -287,37 +288,43 @@ func (m *merchantPreparationManager) persistPreparation(ctx context.Context, ten
 		return err
 	}
 	return store.MergeScriptPreparation(ctx, tenantID, sessionID, map[string]any{
-		"merchant_preparation": map[string]any{"script_set_id": scriptSetID, "tenant_id": tenantID, "business_session_id": sessionID},
+		"merchant_preparation":      map[string]any{"script_set_id": scriptSetID, "tenant_id": tenantID, "business_session_id": sessionID},
+		merchantFactsFingerprintKey: fingerprint,
 	})
 }
 
+// Get needs no runtime row: the script lives in the per-session store, so it is readable at draft. A stream that does
+// not exist (or belongs to another tenant) has no store row either and answers ErrAIRuntimeSessionNotFound.
 func (m *merchantPreparationManager) Get(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+	set, _, err := m.getWithState(ctx, tenantID, sessionID)
+	return set, err
+}
+
+// getWithState also returns the stored script state, for callers that read the facts fingerprint.
+func (m *merchantPreparationManager) getWithState(ctx context.Context, tenantID, sessionID string) (map[string]any, map[string]any, error) {
 	if err := m.ready(); err != nil {
-		return nil, err
-	}
-	if _, err := m.runtimeSession(ctx, tenantID, sessionID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	state, _, err := m.scriptState(ctx, tenantID, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	preparation, ok := state["merchant_preparation"].(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%w: merchant preparation was not created", domain.ErrAIRuntimeSessionNotFound)
+		return nil, nil, fmt.Errorf("%w: merchant preparation was not created", domain.ErrAIRuntimeSessionNotFound)
 	}
 	scriptSetID, _ := preparation["script_set_id"].(string)
 	if strings.TrimSpace(scriptSetID) == "" {
-		return nil, fmt.Errorf("%w: merchant preparation script set is missing", domain.ErrAIRuntimeSessionNotFound)
+		return nil, nil, fmt.Errorf("%w: merchant preparation script set is missing", domain.ErrAIRuntimeSessionNotFound)
 	}
 	set, err := m.authoring.GetMerchantScriptSet(ctx, scriptSetID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := verifyMerchantScope(set, tenantID, sessionID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return set, nil
+	return set, state, nil
 }
 
 func (m *merchantPreparationManager) SaveDrafts(ctx context.Context, tenantID, sessionID string, drafts []MerchantDraft) (map[string]any, error) {
@@ -436,8 +443,16 @@ func (m *merchantPreparationManager) Approve(ctx context.Context, tenantID, sess
 }
 
 func (m *merchantPreparationManager) Bind(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
-	set, err := m.Get(ctx, tenantID, sessionID)
+	set, state, err := m.getWithState(ctx, tenantID, sessionID)
 	if err != nil {
+		return nil, err
+	}
+	return m.bindSet(ctx, tenantID, sessionID, set, state)
+}
+
+// bindSet refuses a script whose product facts changed since it was created, then binds it to the active generation.
+func (m *merchantPreparationManager) bindSet(ctx context.Context, tenantID, sessionID string, set, state map[string]any) (map[string]any, error) {
+	if err := m.requireFactsUnchanged(ctx, tenantID, sessionID, state); err != nil {
 		return nil, err
 	}
 	result, err := m.control.BindScriptSet(ctx, tenantID, sessionID, domain.AIRuntimeScriptSetBindingRequest{

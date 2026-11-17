@@ -84,6 +84,36 @@ new table is written. Rollback: restore the previous binary and leave the table 
 keys, so allowances spent after the migration are not visible to it. Proof on a disposable
 database: `scripts/test-script-preparation-postgres.sh`.
 
+## Script first, avatar later
+
+The owner composes and approves the script while the stream is still `draft`/`scheduled`; the avatar
+(`ai_runtime_sessions` row) comes later, when the stream moves to `preparing`. Create, read, generate, cancel,
+regenerate a part, save, submit, approve and the policy read therefore need only the stream session and the store
+row; the stream and tenant are the only identity they use. Only `merchant_binding` is still read from the runtime row,
+and is empty while there is none.
+
+- Create, start a generation and regenerate a part (the calls that spend AI quota) are refused with `409
+  AI_RUNTIME_INVALID_STATE` when the stream is `ending`, `ended`, `canceled` or `failed`; they are allowed in `draft`,
+  `scheduled`, `preparing`, `ready`, `live` and `paused`. Save, submit and approve are not gated by status. The status is
+  read from `stream_sessions` only, and an unreadable status refuses (fail closed).
+- Once the avatar is active, ai-connector binds a fully approved script by itself on the prepare event, before it asks
+  stream-service for READY. Nothing is bound when there is no script or some product is not approved: the stream stays
+  `preparing` and the owner binds by hand (`POST .../merchant-preparation/bind`). The bind runs the same current-generation
+  check as the manual bind and is skipped when the script is already bound to this generation. A transient failure
+  (Runtime 5xx, 408, 429, transport) makes the broker redeliver the event; a permanent refusal (4xx, invalid state, facts
+  changed) is logged and acknowledged.
+- `Create` stores a facts fingerprint next to the script pointer: "stable" (ordered product ids, prices, discounts,
+  claims) and the whole facts version. A change of "stable" blocks every bind with `409 MERCHANT_FACTS_CHANGED` and fails
+  the prepare check; a change of the whole facts version only (stock, secondary product info) is a warning. A script created
+  before the fingerprint existed is not judged. An order-code change never moves it. A promotion that expires after
+  the script was written changes the discounts, so it blocks too and the script has to be re-created.
+- `GET .../prepare-check` answers, without writing or spending anything, whether preparing the stream would succeed now
+  (stream status, Runtime readiness, daily cap and minute balance, host/avatar/voice and the workspace's own avatar
+  connection, script approved, facts unchanged). Call it before moving the stream to `preparing`: a P0 stream can only fail
+  from `preparing`, so a start refused after that point would fail the stream and lose the script.
+- Daily cap and preparing timeout are unchanged: the cap counts `ai_runtime_sessions` rows, which exist only from the
+  start, and the timeout only claims `preparing` streams.
+
 ## Verification and customer-facing errors
 
 `scripts/test-platform-admin-postgres.sh` runs all migrations, down/up of the admin

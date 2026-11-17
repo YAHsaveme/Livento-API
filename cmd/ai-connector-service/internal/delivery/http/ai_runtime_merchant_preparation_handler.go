@@ -150,6 +150,30 @@ func (h *AIRuntimeHandler) BindMerchantPreparation(w http.ResponseWriter, r *htt
 	response.JSON(w, r, http.StatusOK, result)
 }
 
+// GetPrepareCheck reports, without side effects, whether preparing the stream would succeed now.
+func (h *AIRuntimeHandler) GetPrepareCheck(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, _, ok := runtimeIdentity(w, r)
+	if !ok {
+		return
+	}
+	if h.merchantPreparation == nil {
+		response.Error(w, r, http.StatusServiceUnavailable, "MERCHANT_PREPARATION_DISABLED", "merchant preparation is not configured")
+		return
+	}
+	checker, supported := h.merchantPreparation.(usecase.MerchantPrepareChecker)
+	if !supported {
+		response.Error(w, r, http.StatusNotImplemented, "UNSUPPORTED_CAPABILITY", "prepare check unavailable")
+		return
+	}
+	report, err := checker.PrepareCheck(r.Context(), tenantID, sessionID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	response.JSON(w, r, http.StatusOK, report)
+}
+
 // scriptRuntimeCodes are Runtime authoring outcomes that must reach the client
 // with their own code instead of a generic upstream error.
 var scriptRuntimeCodes = map[string]struct {

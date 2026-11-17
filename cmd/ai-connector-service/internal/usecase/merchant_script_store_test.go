@@ -60,11 +60,13 @@ func TestScriptMetaWithoutStoreRowOrLegacyKeysHasNoScriptKeys(t *testing.T) {
 	}
 }
 
-func TestScriptMetaStillNeedsTheRuntimeRow(t *testing.T) {
+func TestScriptMetaWithoutARuntimeRowReadsTheStoreAndHasNoBinding(t *testing.T) {
 	m, _, repo := newGenerationManager(t, nil)
 	repo.session = nil
-	if _, err := m.scriptMeta(context.Background(), "t1", "s1"); !errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
-		t.Fatalf("err = %v", err)
+	meta, err := m.scriptMeta(context.Background(), "t1", "s1")
+	want := map[string]any{"merchant_preparation": map[string]any{"script_set_id": "set-1"}}
+	if err != nil || !reflect.DeepEqual(meta, want) {
+		t.Fatalf("meta = %#v, err = %v", meta, err)
 	}
 }
 
@@ -121,12 +123,38 @@ func TestGetWithoutStoreRowOrLegacyKeysIsNotFound(t *testing.T) {
 	}
 }
 
-func TestGetWithoutRuntimeRowIsNotFoundEvenWhenTheStoreHasARow(t *testing.T) {
+func TestGetWithoutARuntimeRowReturnsTheSetOfTheStore(t *testing.T) {
 	m, _, repo := newGenerationManager(t, nil)
 	repo.session = nil
+	set, err := m.Get(context.Background(), "t1", "s1")
+	if err != nil || set["id"] != "set-1" {
+		t.Fatalf("set = %v, err = %v", set["id"], err)
+	}
+}
+
+func TestGetWithoutARuntimeRowOrStoreRowIsNotFound(t *testing.T) {
+	m, _, repo := newGenerationManager(t, nil)
+	repo.session, repo.script = nil, nil
 	if _, err := m.Get(context.Background(), "t1", "s1"); !errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+func TestScriptMetaPropagatesARuntimeRowReadError(t *testing.T) {
+	m, _, repo := newGenerationManager(t, nil)
+	m.sessions = failingRuntimeRowRepo{repo}
+	if _, err := m.scriptMeta(context.Background(), "t1", "s1"); !errors.Is(err, errRuntimeRowDown) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+var errRuntimeRowDown = errors.New("runtime row read failed")
+
+// failingRuntimeRowRepo is a store that works while the runtime row cannot be read.
+type failingRuntimeRowRepo struct{ *memoryRuntimeControlRepo }
+
+func (failingRuntimeRowRepo) GetRuntimeSession(context.Context, string, string) (*domain.AIRuntimeSession, error) {
+	return nil, errRuntimeRowDown
 }
 
 func TestGetWithoutScriptStoreIsUnavailable(t *testing.T) {
@@ -170,11 +198,14 @@ func TestCreateAdoptsLegacyBudgetBeforeItWritesTheStore(t *testing.T) {
 	}
 }
 
-func TestCreateStillNeedsTheRuntimeRow(t *testing.T) {
+func TestCreateWithoutARuntimeRowWritesTheStore(t *testing.T) {
 	m, _, repo := newGenerationManager(t, []domain.AIProductContext{{ID: "zeta", Name: "Z"}})
-	repo.session = nil
-	if _, err := m.Create(context.Background(), "t1", "s1"); !errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
-		t.Fatalf("err = %v", err)
+	repo.session, repo.script = nil, nil
+	if _, err := m.Create(context.Background(), "t1", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if preparationSetID(repo.script) != "set-1" {
+		t.Fatalf("store = %#v", repo.script)
 	}
 }
 

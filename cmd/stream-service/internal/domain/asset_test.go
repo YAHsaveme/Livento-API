@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -58,3 +59,27 @@ func TestPlaybackConfigJSONPreservesDisabledLoopAndAutoplay(t *testing.T) {
 }
 
 type Role = SessionAssetRole
+
+func TestPlaybackConfigLayoutSurvivesStrictRequestDecoding(t *testing.T) {
+	body := `{"artifact_id":"a","role":"overlay","playback_config":{"layout":{"kind":"sticker","x_pct":10,"y_pct":20,"w_pct":30,"rotation_deg":-5,"z":3}}}`
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var req AttachAssetRequest
+	if err := decoder.Decode(&req); err != nil {
+		t.Fatalf("strict decode: %v", err)
+	}
+	want := StageObject{Kind: "sticker", XPct: 10, YPct: 20, WPct: 30, RotationDeg: -5, Z: 3}
+	if got := req.PlaybackConfig.Layout; got == nil || *got != want {
+		t.Fatalf("layout = %+v, want %+v", got, want)
+	}
+}
+
+func TestPlaybackConfigWithoutLayoutOmitsTheKey(t *testing.T) {
+	payload, err := json.Marshal(PlaybackConfig{Autoplay: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), "layout") {
+		t.Fatalf("payload = %s, want no layout key", payload)
+	}
+}

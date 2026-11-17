@@ -65,6 +65,21 @@ type PlaybackConfig struct {
 	DuckingEnabled bool    `json:"ducking_enabled"`
 	DuckingLevel   float64 `json:"ducking_level"`
 	FadeMS         int     `json:"fade_ms"`
+	// Layout places an overlay/sticker/image asset on the stage; nil keeps the page's default placement. It must stay a
+	// pointer: marshalPlaybackConfig compares PlaybackConfig with ==.
+	Layout *StageObject `json:"layout,omitempty"`
+}
+
+// StageObject is one draggable object on the live canvas. Units are percent of the frame, so the placement is
+// independent of the output resolution: X/Y are the centre, W the width, Z the stacking order. Kind is only used by
+// assets (overlay, sticker, image) and is empty for the avatar and the order tag.
+type StageObject struct {
+	Kind        string  `json:"kind,omitempty"`
+	XPct        float64 `json:"x_pct"`
+	YPct        float64 `json:"y_pct"`
+	WPct        float64 `json:"w_pct"`
+	RotationDeg float64 `json:"rotation_deg"`
+	Z           int     `json:"z"`
 }
 
 type GenerationArtifact struct {

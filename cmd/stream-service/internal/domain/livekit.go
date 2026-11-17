@@ -227,6 +227,15 @@ type StudioLayoutManifest struct {
 	// "" when the order-code overlay does not apply to this session.
 	Minimal      bool   `json:"minimal"`
 	OverlayToken string `json:"overlay_token"`
+	// Layout is the owner's placement of the avatar and the order tag (session metadata studio_layout); nil when the
+	// owner placed neither. Asset placement travels inside each asset's Playback.Layout.
+	Layout *StudioLayout `json:"layout,omitempty"`
+}
+
+// StudioLayout is the stored and served shape of session metadata studio_layout.
+type StudioLayout struct {
+	Avatar   *StageObject `json:"avatar,omitempty"`
+	OrderTag *StageObject `json:"order_tag,omitempty"`
 }
 
 type StudioLayoutChroma struct {

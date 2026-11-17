@@ -539,6 +539,16 @@ paths:
                     ducking_enabled: { type: boolean, description: Automatically reduce this track while a KOL participant is speaking }
                     ducking_level: { type: number, minimum: 0, maximum: 1, description: Fraction of base volume retained during speech }
                     fade_ms: { type: integer, minimum: 0, maximum: 5000, description: Smooth volume transition duration }
+                    layout:
+                      type: object
+                      description: Drag-and-drop placement of an overlay, sticker or image on the live canvas. Percent of the frame, independent of output resolution
+                      properties:
+                        kind: { type: string, enum: [overlay, sticker, image], description: Empty means overlay }
+                        x_pct: { type: number, minimum: -20, maximum: 120, description: Horizontal centre }
+                        y_pct: { type: number, minimum: -20, maximum: 120, description: Vertical centre }
+                        w_pct: { type: number, minimum: 2, maximum: 200, description: Width as percent of the frame }
+                        rotation_deg: { type: number, minimum: -180, maximum: 180 }
+                        z: { type: integer, minimum: 0, maximum: 99, description: Stacking order }
       responses:
         "201": { description: Attached timeline item }
         "403": { description: Owner/admin role required }
@@ -575,6 +585,16 @@ paths:
                     ducking_enabled: { type: boolean, description: Automatically reduce this track while a KOL participant is speaking }
                     ducking_level: { type: number, minimum: 0, maximum: 1, description: Fraction of base volume retained during speech }
                     fade_ms: { type: integer, minimum: 0, maximum: 5000, description: Smooth volume transition duration }
+                    layout:
+                      type: object
+                      description: Drag-and-drop placement of an overlay, sticker or image on the live canvas. Percent of the frame, independent of output resolution
+                      properties:
+                        kind: { type: string, enum: [overlay, sticker, image], description: Empty means overlay }
+                        x_pct: { type: number, minimum: -20, maximum: 120, description: Horizontal centre }
+                        y_pct: { type: number, minimum: -20, maximum: 120, description: Vertical centre }
+                        w_pct: { type: number, minimum: 2, maximum: 200, description: Width as percent of the frame }
+                        rotation_deg: { type: number, minimum: -180, maximum: 180 }
+                        z: { type: integer, minimum: 0, maximum: 99, description: Stacking order }
       responses:
         "200": { description: Updated timeline item }
     delete:

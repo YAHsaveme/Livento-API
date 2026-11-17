@@ -277,7 +277,7 @@ func (u *streamUsecase) validateSession(session *domain.StreamSession, now time.
 	if len(session.Cast) == 0 {
 		return fmt.Errorf("%w: at least one cast member is required", domain.ErrValidation)
 	}
-	return nil
+	return validateStudioLayoutMetadata(session.Metadata)
 }
 
 func (u *streamUsecase) validateRunnable(session *domain.StreamSession) error {

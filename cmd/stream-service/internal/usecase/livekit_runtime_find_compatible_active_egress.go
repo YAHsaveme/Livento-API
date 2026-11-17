@@ -98,11 +98,11 @@ func (u *liveKitRuntimeUsecase) buildStudioLayoutURL(ctx context.Context, sessio
 			break
 		}
 	}
-	// A green-screen avatar needs the page to key the video even with no asset. That reason alone is cosmetic, so an
-	// unusable page falls back to the plain video instead of failing the live.
+	// A green-screen avatar, or an owner-placed avatar / order tag, needs the page even with no asset. Those reasons alone
+	// are cosmetic, so an unusable page falls back to the plain video instead of failing the live.
 	unavailable := func() (string, error) { return "", domain.ErrStudioLayoutUnavailable }
 	if !hasComposition {
-		if u.studioChromaKey(ctx, session) == "" {
+		if u.studioChromaKey(ctx, session) == "" && !hasStudioLayout(session.Metadata) {
 			return "", nil
 		}
 		unavailable = func() (string, error) { return "", nil }
@@ -226,6 +226,7 @@ func (u *liveKitRuntimeUsecase) GetStudioLayoutManifest(ctx context.Context, sig
 		CanvasFormat:    studioCanvasFormat(session.Metadata),
 		Cast:            make([]domain.StudioLayoutCastMember, 0, len(session.Cast)),
 		Assets:          make([]domain.StudioLayoutAsset, 0, len(attachments)),
+		Layout:          studioLayoutFromMetadata(session.Metadata),
 	}
 	for _, member := range session.Cast {
 		manifest.Cast = append(manifest.Cast, domain.StudioLayoutCastMember{
@@ -276,7 +277,9 @@ func (u *liveKitRuntimeUsecase) GetStudioLayoutManifest(ctx context.Context, sig
 		}); signErr == nil {
 			// With assets or a keyed avatar the page keeps its background and avatar and draws the card on top; only a
 			// session with neither collapses to the minimal layout that matches the default grid.
-			manifest.OverlayToken, manifest.Minimal = token, !hasStudioCompositionAsset(attachments) && manifest.Chroma == nil
+			// An owner-placed avatar or tag also needs the full page, the one that honours the placement.
+			manifest.OverlayToken = token
+			manifest.Minimal = !hasStudioCompositionAsset(attachments) && manifest.Chroma == nil && manifest.Layout == nil
 		}
 	}
 	return manifest, nil

@@ -291,7 +291,7 @@ func validatePlaybackConfig(config domain.PlaybackConfig) error {
 	if config.FadeMS < 0 || config.FadeMS > 5000 {
 		return fmt.Errorf("%w: playback fade_ms must be between 0 and 5000", domain.ErrValidation)
 	}
-	return nil
+	return validateAssetLayout(config.Layout)
 }
 
 func (u *sessionAssetUsecase) publishAssetEvent(ctx context.Context, eventType, tenantID, sessionID, actorID string, payload map[string]any) {

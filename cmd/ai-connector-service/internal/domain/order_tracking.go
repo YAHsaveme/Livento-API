@@ -62,6 +62,8 @@ type OrderIntentRecord struct {
 	// hides the commenter or sends no permalink. Never needed for counting.
 	AuthorName string
 	CommentURL string
+	// CommentText is what the viewer wrote, shown next to the closer row (000119); never needed for counting.
+	CommentText string
 }
 
 // OrderIntentOutcome reports what the transaction did; Duplicate/Conflict mean nothing was counted.
@@ -163,6 +165,7 @@ type OrderCloser struct {
 	Quantity     int       `json:"quantity"`
 	ClosedAt     time.Time `json:"closed_at"`
 	CommentURL   *string   `json:"comment_url"`
+	CommentText  *string   `json:"comment_text"`
 	ProfileURL   *string   `json:"profile_url"`
 }
 

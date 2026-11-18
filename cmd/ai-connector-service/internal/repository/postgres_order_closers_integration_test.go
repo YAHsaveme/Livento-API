@@ -33,6 +33,7 @@ func closerRecord(f orderFixture, codeID, source, author, name string, qty int) 
 	rec := orderRecord(f, codeID, source, author, qty)
 	rec.AuthorName = name
 	rec.CommentURL = "https://www.facebook.com/page/videos/1/?comment_id=" + source
+	rec.CommentText = "chốt " + source
 	return rec
 }
 
@@ -80,8 +81,8 @@ func TestOrderTrackingPostgresClosersIdempotentAndLatestQuantityWins(t *testing.
 		t.Fatalf("latest quantity wins (3 + 1), same person across two codes: %+v %+v", snap.Closers, snap.Summary)
 	}
 	for _, c := range snap.Closers {
-		if c.Code == "A01" && (c.Quantity != 3 || !strings.HasSuffix(derefStr(c.CommentURL), "comment_id=c3")) {
-			t.Fatalf("a changed quantity takes the newest comment link: %+v", c)
+		if c.Code == "A01" && (c.Quantity != 3 || !strings.HasSuffix(derefStr(c.CommentURL), "comment_id=c3") || derefStr(c.CommentText) != "chốt c3") {
+			t.Fatalf("a changed quantity takes the newest comment link and words: %+v", c)
 		}
 	}
 	// Counting is unchanged by the closer store.
@@ -98,10 +99,14 @@ func TestOrderTrackingPostgresClosersSanitizeAndNeverBlockCounting(t *testing.T)
 
 	rec := closerRecord(f, ids["A01"], "s1", "2002", strings.Repeat("Đ", 400), 1)
 	rec.CommentURL = "https://evil.example/phish"
+	rec.CommentText = "  chốt A01\n\n  hai  " + strings.Repeat("x", 600)
 	mustRecord(t, repo, rec)
 	snap := listClosers(t, repo, f)
 	if len(snap.Closers) != 1 || snap.Closers[0].CommentURL != nil || len([]rune(derefStr(snap.Closers[0].AuthorName))) != 256 {
 		t.Fatalf("foreign link dropped, name bounded to 256 runes: %+v", snap.Closers)
+	}
+	if text := derefStr(snap.Closers[0].CommentText); !strings.HasPrefix(text, "chốt A01 hai xxx") || len([]rune(text)) != 500 {
+		t.Fatalf("comment words are single-spaced and bounded to 500 runes: %q", text)
 	}
 	// A malformed author id is treated as hidden: nothing of it is stored.
 	bad := closerRecord(f, ids["A01"], "s2", "<script>", "X", 1)

@@ -124,20 +124,21 @@ func (s *OrderTrackingService) TrackComment(ctx context.Context, message domain.
 	author := strings.TrimSpace(message.UserID)
 	hidden := author == "" || strings.HasPrefix(author, orderHiddenAuthorPrefix) || metadataBool(message.Metadata, "facebook_author_hidden")
 	outcome, err := s.repo.RecordOrderIntent(ctx, domain.OrderIntentRecord{
-		TenantID:   message.TenantID,
-		SessionID:  message.SessionID,
-		SourceHash: domain.OrderSourceHash(message.TenantID, message.SessionID, message.Platform+":"+sourceID),
-		Status:     parsed.Status,
-		CodeID:     ids[parsed.Code],
-		Quantity:   parsed.Quantity,
-		Reason:     parsed.Reason,
-		Hidden:     hidden,
-		Platform:   message.Platform,
-		AccountID:  accountID,
-		AuthorID:   author,
-		OccurredAt: message.ReceivedAt,
-		AuthorName: message.UserName,
-		CommentURL: metadataString(message.Metadata, orderCommentURLMetadataKey),
+		TenantID:    message.TenantID,
+		SessionID:   message.SessionID,
+		SourceHash:  domain.OrderSourceHash(message.TenantID, message.SessionID, message.Platform+":"+sourceID),
+		Status:      parsed.Status,
+		CodeID:      ids[parsed.Code],
+		Quantity:    parsed.Quantity,
+		Reason:      parsed.Reason,
+		Hidden:      hidden,
+		Platform:    message.Platform,
+		AccountID:   accountID,
+		AuthorID:    author,
+		OccurredAt:  message.ReceivedAt,
+		AuthorName:  message.UserName,
+		CommentURL:  metadataString(message.Metadata, orderCommentURLMetadataKey),
+		CommentText: message.Message,
 	})
 	if err != nil {
 		return err

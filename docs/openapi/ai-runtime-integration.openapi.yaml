@@ -136,7 +136,9 @@ paths:
         the commenter, author_id and author_name are null, author_hidden is true and the row is one comment (not
         one person). Response `{closers[], summary{closings, hidden, distinct_people, quantity_total, hidden_rate},
         truncated, retention_days, read_at}`; each closer has `id, platform, author_id, author_name, author_hidden,
-        code, product_name, quantity, closed_at, comment_url, profile_url`. profile_url
+        code, product_name, quantity, closed_at, comment_url, comment_text, profile_url`. comment_text
+        is the words the viewer wrote, single-spaced and cut at 500 characters (null for rows written before migration
+        000119). profile_url
         (https://www.facebook.com/{author_id}) is a best-effort "try open" link: an app-scoped Facebook id often
         does not resolve to a profile. A known person has one row per code with the latest quantity. Rows are
         deleted 90 days after the closing was first recorded. `limit` defaults to 200, max 500; summary always

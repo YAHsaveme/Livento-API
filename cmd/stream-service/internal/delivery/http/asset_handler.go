@@ -29,16 +29,21 @@ func (h *SessionAssetHandler) RegisterRoutes(r chi.Router) {
 		// signed AI Runtime webhooks; stream-service only reads and attaches them.
 		r.Get("/generation-artifacts/{artifactID}", h.GetArtifact)
 		r.Get("/generation-jobs/{jobID}/artifacts", h.ListArtifactsByJob)
+	})
 
-		r.Route("/streams/{sessionID}/assets", func(r chi.Router) {
-			r.Get("/", h.ListSessionAssets)
-			r.Group(func(r chi.Router) {
-				r.Use(middleware.RequireRole("owner", "admin"))
-				r.Post("/", h.AttachAsset)
-				r.Post("/bulk", h.BulkAttachAssets)
-				r.Patch("/{attachmentID}", h.UpdateSessionAsset)
-				r.Delete("/{attachmentID}", h.DetachSessionAsset)
-			})
+	// Mounted on its own full path: the StreamHandler owns /workspaces/{tenantID}/streams/*, so a
+	// nested route under the tenant mount above is never reached (404 from the router).
+	r.Route("/workspaces/{tenantID}/streams/{sessionID}/assets", func(r chi.Router) {
+		r.Use(middleware.Auth(h.jwtCfg))
+		r.Use(middleware.WorkspaceContext)
+
+		r.Get("/", h.ListSessionAssets)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.RequireRole("owner", "admin"))
+			r.Post("/", h.AttachAsset)
+			r.Post("/bulk", h.BulkAttachAssets)
+			r.Patch("/{attachmentID}", h.UpdateSessionAsset)
+			r.Delete("/{attachmentID}", h.DetachSessionAsset)
 		})
 	})
 }

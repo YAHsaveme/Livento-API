@@ -305,7 +305,7 @@ func TestOrderTrackingPassesCloserIdentityAndNeverFailsOnItsStore(t *testing.T) 
 		t.Fatalf("a closer store failure must not fail or retry the event: result=%+v err=%v", result, err)
 	}
 	if len(repo.records) != 1 || repo.records[0].AuthorName != "Người xem" ||
-		repo.records[0].CommentURL != "https://www.facebook.com/page/posts/1?comment_id=2" {
+		repo.records[0].CommentURL != "https://www.facebook.com/page/posts/1?comment_id=2" || repo.records[0].CommentText != "Chốt A01 2" {
 		t.Fatalf("closer identity must reach the store: %+v", repo.records)
 	}
 }

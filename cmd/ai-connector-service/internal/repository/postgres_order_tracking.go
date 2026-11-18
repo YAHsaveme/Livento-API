@@ -57,10 +57,26 @@ func orderCloserIdentity(rec domain.OrderIntentRecord) (authorID, authorName, co
 	return authorID, authorName, commentURL
 }
 
-// upsertOrderCloser runs in a savepoint: a failure here (for example the 000118 table not migrated yet) rolls back
-// only the closer row, never the count.
+const orderCloserTextMax = 500
+
+// orderCloserText is the viewer's comment as shown next to a closer row: valid UTF-8, whitespace collapsed to
+// single spaces, capped at the column size. Nil when nothing is left.
+func orderCloserText(raw string) *string {
+	text := strings.Join(strings.Fields(strings.ToValidUTF8(raw, "")), " ")
+	if r := []rune(text); len(r) > orderCloserTextMax {
+		text = string(r[:orderCloserTextMax])
+	}
+	if text == "" {
+		return nil
+	}
+	return &text
+}
+
+// upsertOrderCloser runs in a savepoint: a failure here (for example the 000118/000119 columns not migrated yet) rolls
+// back only the closer row, never the count.
 func upsertOrderCloser(ctx context.Context, tx pgx.Tx, rec domain.OrderIntentRecord, quantity int, expiresAt time.Time) error {
 	authorID, authorName, commentURL := orderCloserIdentity(rec)
+	commentText := orderCloserText(rec.CommentText)
 	key := "s:" + rec.SourceHash
 	if authorID != nil {
 		key = "a:" + *authorID
@@ -71,15 +87,16 @@ func upsertOrderCloser(ctx context.Context, tx pgx.Tx, rec domain.OrderIntentRec
 	}
 	_, err = sp.Exec(ctx, `
 		INSERT INTO order_intent_closers (tenant_id, session_id, code_id, closer_key, platform, author_id, author_name,
-			author_hidden, quantity, comment_url, closed_at, expires_at)
-		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			author_hidden, quantity, comment_url, comment_text, closed_at, expires_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (tenant_id, session_id, code_id, closer_key) DO UPDATE SET
 			quantity = EXCLUDED.quantity,
 			author_name = COALESCE(EXCLUDED.author_name, order_intent_closers.author_name),
 			comment_url = COALESCE(EXCLUDED.comment_url, order_intent_closers.comment_url),
+			comment_text = COALESCE(EXCLUDED.comment_text, order_intent_closers.comment_text),
 			closed_at = EXCLUDED.closed_at, updated_at = now()`,
 		rec.TenantID, rec.SessionID, rec.CodeID, key, rec.Platform, authorID, authorName, authorID == nil, quantity,
-		commentURL, rec.OccurredAt, expiresAt)
+		commentURL, commentText, rec.OccurredAt, expiresAt)
 	if err != nil {
 		_ = sp.Rollback(ctx)
 		return err
@@ -668,7 +685,7 @@ func (r *postgresOrderTrackingRepo) ListOrderClosers(ctx context.Context, tenant
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT cl.id::text, cl.platform, cl.author_id, cl.author_name, cl.author_hidden, c.code, p.name, cl.quantity,
-			cl.closed_at, cl.comment_url
+			cl.closed_at, cl.comment_url, cl.comment_text
 		FROM order_intent_closers cl
 		JOIN session_order_codes c ON c.tenant_id = cl.tenant_id AND c.id = cl.code_id
 		JOIN product_catalog_items p ON p.tenant_id = c.tenant_id AND p.id = c.product_id
@@ -682,7 +699,7 @@ func (r *postgresOrderTrackingRepo) ListOrderClosers(ctx context.Context, tenant
 	for rows.Next() {
 		var c domain.OrderCloser
 		if err := rows.Scan(&c.ID, &c.Platform, &c.AuthorID, &c.AuthorName, &c.AuthorHidden, &c.Code, &c.ProductName,
-			&c.Quantity, &c.ClosedAt, &c.CommentURL); err != nil {
+			&c.Quantity, &c.ClosedAt, &c.CommentURL, &c.CommentText); err != nil {
 			return snap, fmt.Errorf("order closers list: %w", err)
 		}
 		snap.Closers = append(snap.Closers, c)

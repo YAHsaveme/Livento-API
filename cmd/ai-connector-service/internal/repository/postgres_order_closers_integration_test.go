@@ -91,6 +91,40 @@ func TestOrderTrackingPostgresClosersIdempotentAndLatestQuantityWins(t *testing.
 	}
 }
 
+func TestOrderTrackingPostgresClosersKeepTheVideoOffsetOfTheNewestComment(t *testing.T) {
+	admin, repo := closerSetup(t)
+	f := seedOrderSession(t, admin, "")
+	ids := enableOrders(t, repo, f)
+	setOrderSessionStatus(t, admin, f, "live", 0)
+
+	first, later, outOfRange := 24, 90, 172801
+	rec := closerRecord(f, ids["A01"], "v1", "3001", "Lan", 2)
+	rec.VideoOffsetSeconds = &first
+	mustRecord(t, repo, rec)
+	if got := listClosers(t, repo, f).Closers[0].VideoOffsetSeconds; got == nil || *got != 24 {
+		t.Fatalf("the video time of the closing comment is stored: %v", got)
+	}
+
+	rec = closerRecord(f, ids["A01"], "v2", "3001", "Lan", 3)
+	rec.VideoOffsetSeconds = &later
+	mustRecord(t, repo, rec)
+	if got := listClosers(t, repo, f).Closers[0].VideoOffsetSeconds; got == nil || *got != 90 {
+		t.Fatalf("a changed quantity takes the newest comment's video time with its words: %v", got)
+	}
+
+	bad := closerRecord(f, ids["B02"], "v3", "3002", "Minh", 1)
+	bad.VideoOffsetSeconds = &outOfRange
+	mustRecord(t, repo, bad)
+	for _, c := range listClosers(t, repo, f).Closers {
+		if c.Code == "B02" && c.VideoOffsetSeconds != nil {
+			t.Fatalf("an out-of-range time is stored as NULL, never rejected: %v", *c.VideoOffsetSeconds)
+		}
+	}
+	if got := readOrders(t, repo, f); got.Session.KnownPeople != 2 {
+		t.Fatalf("a bad video time must not stop the order being counted: %+v", got.Session)
+	}
+}
+
 func TestOrderTrackingPostgresClosersSanitizeAndNeverBlockCounting(t *testing.T) {
 	admin, repo := closerSetup(t)
 	f := seedOrderSession(t, admin, "")

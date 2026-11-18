@@ -64,6 +64,8 @@ type OrderIntentRecord struct {
 	CommentURL string
 	// CommentText is what the viewer wrote, shown next to the closer row (000119); never needed for counting.
 	CommentText string
+	// VideoOffsetSeconds is where in the Facebook video the comment was written (000120); nil when unknown.
+	VideoOffsetSeconds *int
 }
 
 // OrderIntentOutcome reports what the transaction did; Duplicate/Conflict mean nothing was counted.
@@ -166,7 +168,9 @@ type OrderCloser struct {
 	ClosedAt     time.Time `json:"closed_at"`
 	CommentURL   *string   `json:"comment_url"`
 	CommentText  *string   `json:"comment_text"`
-	ProfileURL   *string   `json:"profile_url"`
+	// VideoOffsetSeconds is the "0:24" Facebook shows next to the comment on the replay; nil when unknown.
+	VideoOffsetSeconds *int    `json:"video_offset_seconds"`
+	ProfileURL         *string `json:"profile_url"`
 }
 
 // OrderClosersSummary counts every unexpired row of the session, not only the returned page.

@@ -40,8 +40,9 @@ recorded comment switches the session to `count_mode = comments` ("lượt chố
 - Comments are counted only between `tracking_started_at` and the session end, and only delivered within 24 h of
   the end (drain window).
 - Claims and the secret are also deleted once retention expired (`expires_at`), even if the session never ended.
-- Who closed (A8, migrations 000118 + 000119, `order_intent_closers`): per closing claim the commenter's name, platform author id
-  (Facebook ASID), comment permalink, the words the viewer wrote (`comment_text`, up to 500 characters), quantity and time, readable only by owner/admin/operator through
+- Who closed (A8, migrations 000118 + 000119 + 000120, `order_intent_closers`): per closing claim the commenter's name, platform author id
+  (Facebook ASID), comment permalink, the words the viewer wrote (`comment_text`, up to 500 characters), the time in the Facebook video
+  (`video_offset_seconds`, Graph `live_broadcast_timestamp`; the collector retries without that field once if Graph rejects it), quantity and time, readable only by owner/admin/operator through
   `GET .../order-tracking/closers`; erased on request by `DELETE` (owner/admin) and 90 days after the closing was
   first recorded by the hourly sweeper (bounded batches; a plain delete, no EXECUTE grant needed). Best effort:
   when Facebook hides the commenter the row has no id/name and `author_hidden = true` (see `summary.hidden_rate`).

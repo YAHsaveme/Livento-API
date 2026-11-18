@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -378,7 +379,7 @@ func buildStudioStorage(ctx context.Context, logger *slog.Logger, internalPresig
 	}
 	publicEndpoint := normalizedEndpoint(firstNonEmptyEnv("S3_PUBLIC_ENDPOINT", "MINIO_PUBLIC_ENDPOINT"))
 	if internalPresign {
-		publicEndpoint = endpoint
+		publicEndpoint = layoutPresignEndpoint(endpoint, publicEndpoint)
 	}
 	cfg := storagepkg.Config{
 		Endpoint:        endpoint,
@@ -406,6 +407,21 @@ func buildStudioStorage(ctx context.Context, logger *slog.Logger, internalPresig
 	}
 	logger.Info("studio object storage initialized", "bucket", cfg.Bucket, "internal_presign", internalPresign)
 	return client
+}
+
+// layoutPresignEndpoint picks the host baked into the signed URLs the egress renderer fetches. A renderer inside the
+// compose network can use the internal endpoint; a hosted one (LiveKit Cloud) cannot reach http://minio:9000, so a
+// public endpoint it can reach wins. Loopback addresses are the local-development default and stay internal.
+func layoutPresignEndpoint(internal, public string) string {
+	parsed, err := url.Parse(public)
+	if err != nil || parsed.Host == "" {
+		return internal
+	}
+	switch strings.ToLower(parsed.Hostname()) {
+	case "localhost", "127.0.0.1", "::1", "0.0.0.0":
+		return internal
+	}
+	return public
 }
 
 func normalizedEndpoint(value string) string {

@@ -115,3 +115,20 @@ func clearRecordingStorageEnvironment(t *testing.T) {
 		t.Setenv(key, "")
 	}
 }
+
+func TestLayoutPresignEndpoint(t *testing.T) {
+	const internal = "http://minio:9000"
+	cases := []struct{ name, public, want string }{
+		{"loopback default stays internal", "http://localhost:9000", internal},
+		{"127.0.0.1 stays internal", "http://127.0.0.1:9000", internal},
+		{"empty stays internal", "", internal},
+		{"public https host is used so a hosted renderer can reach it", "https://api.livento.id.vn", "https://api.livento.id.vn"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := layoutPresignEndpoint(internal, tc.public); got != tc.want {
+				t.Fatalf("layoutPresignEndpoint(%q) = %q, want %q", tc.public, got, tc.want)
+			}
+		})
+	}
+}

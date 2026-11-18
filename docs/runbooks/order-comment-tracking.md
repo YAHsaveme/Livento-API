@@ -31,7 +31,7 @@ recorded comment switches the session to `count_mode = comments` ("lượt chố
 
 ## Privacy and retention
 
-- No comment text, name, author id, phone or link is stored, returned or logged; results keep code, quantity,
+- No comment text or phone is stored, and no name, author id or link is logged; results keep code, quantity,
   time, identity mode (`known`/`hidden`) and a fixed reason code.
 - `order_intent_claims.actor_key` = HMAC-SHA256(per-session 32-byte secret, platform, account, author id). Claims
   and the secret are deleted 24 h after the session ended; the distinct people count stays frozen in
@@ -40,6 +40,12 @@ recorded comment switches the session to `count_mode = comments` ("lượt chố
 - Comments are counted only between `tracking_started_at` and the session end, and only delivered within 24 h of
   the end (drain window).
 - Claims and the secret are also deleted once retention expired (`expires_at`), even if the session never ended.
+- Who closed (A8, migration 000118, `order_intent_closers`): per closing claim the commenter's name, platform author id
+  (Facebook ASID), comment permalink, quantity and time, readable only by owner/admin/operator through
+  `GET .../order-tracking/closers`; erased on request by `DELETE` (owner/admin) and 90 days after the closing was
+  first recorded by the hourly sweeper (bounded batches; a plain delete, no EXECUTE grant needed). Best effort:
+  when Facebook hides the commenter the row has no id/name and `author_hidden = true` (see `summary.hidden_rate`).
+  Never logged. A failure to store it never fails or retries order counting (`order closer identity not stored`).
 - The hourly sweeper calls `order_tracking_sweep_v1(now)`, a narrow `SECURITY DEFINER` function owned by the
   migrator (pinned `search_path`, EXECUTE revoked from PUBLIC), so it purges across tenants for the owning role and
   for a non-owner role granted EXECUTE. Each run logs `order tracking retention sweep` with `claims_deleted`,
@@ -53,7 +59,7 @@ The migration issues no grants. If ai-connector-service ever runs as a non-owner
 ```sql
 GRANT SELECT ON stream_sessions, stream_session_products, product_catalog_items TO livento_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON session_order_settings, session_order_codes, order_intent_results,
-    order_intent_claims, order_intent_stats TO livento_app;
+    order_intent_claims, order_intent_stats, order_intent_closers TO livento_app;
 GRANT EXECUTE ON FUNCTION order_tracking_sweep_v1(timestamptz) TO livento_app;
 ```
 

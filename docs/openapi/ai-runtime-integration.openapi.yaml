@@ -126,6 +126,69 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "503":
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/order-tracking/closers:
+    get:
+      tags: [AI Runtime Sessions]
+      operationId: getAIRuntimeOrderClosers
+      summary: List who closed an order by comment (name, author id, comment link), newest first
+      description: >-
+        Owner, admin or operator of the workspace; every other role gets 403. Best effort: when the platform hides
+        the commenter, author_id and author_name are null, author_hidden is true and the row is one comment (not
+        one person). Response `{closers[], summary{closings, hidden, distinct_people, quantity_total, hidden_rate},
+        truncated, retention_days, read_at}`; each closer has `id, platform, author_id, author_name, author_hidden,
+        code, product_name, quantity, closed_at, comment_url, profile_url`. profile_url
+        (https://www.facebook.com/{author_id}) is a best-effort "try open" link: an app-scoped Facebook id often
+        does not resolve to a profile. A known person has one row per code with the latest quantity. Rows are
+        deleted 90 days after the closing was first recorded. `limit` defaults to 200, max 500; summary always
+        covers every unexpired closing. 404 ORDER_TRACKING_DISABLED when LIVENTO_ORDER_TRACKING_ENABLED is off.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [AI Runtime Sessions]
+      operationId: deleteAIRuntimeOrderClosers
+      summary: Erase closer identities of a session on request (counts stay)
+      description: >-
+        Owner or admin only. Deletes the stored name, author id and comment link of this session's closers: only the
+        rows of `author_id` when given, otherwise all of the session. Returns `{deleted: n}`. The aggregate counts
+        of GET /order-tracking are not touched.
+      parameters:
+        - $ref: "#/components/parameters/TenantID"
+        - $ref: "#/components/parameters/StreamSessionID"
+        - name: author_id
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+      responses:
+        "200":
+          $ref: "#/components/responses/ObjectResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/workspaces/{tenantID}/ai-runtime/sessions/{streamSessionID}/execution/commands:
     post:
       tags: [AI Runtime Sessions]

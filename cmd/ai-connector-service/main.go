@@ -1086,11 +1086,40 @@ func runOrderTrackingSweep(ctx context.Context, repo domain.OrderTrackingReposit
 			logger.Info("order tracking retention sweep", "claims_deleted", counts.ClaimsDeleted,
 				"secrets_cleared", counts.SecretsCleared, "results_deleted", counts.ResultsDeleted)
 		}
+		if closers, ok := repo.(domain.OrderCloserRepository); ok {
+			purgeExpiredOrderClosers(ctx, closers, time.Now(), logger)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+const (
+	orderCloserPurgeBatch      = 1000
+	orderCloserPurgeMaxBatches = 20 // per tick; a larger backlog drains over the next hourly ticks
+)
+
+// purgeExpiredOrderClosers deletes closer identities 90 days after they were first recorded, in bounded batches.
+func purgeExpiredOrderClosers(ctx context.Context, closers domain.OrderCloserRepository, now time.Time, logger *slog.Logger) {
+	var total int64
+	for range orderCloserPurgeMaxBatches {
+		n, err := closers.SweepOrderClosers(ctx, now, orderCloserPurgeBatch)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Warn("order closer retention purge failed", "error", err)
+			}
+			return
+		}
+		total += n
+		if n < orderCloserPurgeBatch {
+			break
+		}
+	}
+	if total > 0 {
+		logger.Info("order closer retention purge", "deleted", total)
 	}
 }
 

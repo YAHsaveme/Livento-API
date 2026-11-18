@@ -10,7 +10,8 @@ import (
 )
 
 // "Chốt qua comment" (closed intent from live comments). Never a sale: no stock, reservation or revenue.
-// No viewer text, name, author id or phone crosses these types into storage or the API.
+// No viewer text or phone crosses these types into storage or the API. Since A8 the commenter's name, author id and
+// comment link are stored for the shop team, per closing claim, only in order_intent_closers (000118, 90 days).
 
 var (
 	ErrOrderTrackingSessionNotFound = errors.New("order tracking: session not found")
@@ -57,6 +58,10 @@ type OrderIntentRecord struct {
 	AccountID  string
 	AuthorID   string
 	OccurredAt time.Time
+	// Best-effort closer identity (A8), stored only in order_intent_closers: either may be empty when the platform
+	// hides the commenter or sends no permalink. Never needed for counting.
+	AuthorName string
+	CommentURL string
 }
 
 // OrderIntentOutcome reports what the transaction did; Duplicate/Conflict mean nothing was counted.
@@ -65,6 +70,8 @@ type OrderIntentOutcome struct {
 	Duplicate bool
 	Conflict  bool
 	Skipped   string // non-empty: tracking not active for this comment (reason code)
+	// CloserErr is set when the closer identity could not be stored; the count was still recorded.
+	CloserErr error
 }
 
 type OrderCodeInput struct {
@@ -141,6 +148,46 @@ type OrderTrackingRepository interface {
 	SweepOrderTracking(ctx context.Context, now time.Time) (OrderSweepCounts, error)
 	// CanSweepOrderTracking reports whether the connected role may run the cross-tenant sweep.
 	CanSweepOrderTracking(ctx context.Context) (bool, error)
+}
+
+// OrderCloser is one closing claim with who made it: one row per person per code, or one per comment when the
+// platform hid the commenter.
+type OrderCloser struct {
+	ID           string    `json:"id"`
+	Platform     string    `json:"platform"`
+	AuthorID     *string   `json:"author_id"`
+	AuthorName   *string   `json:"author_name"`
+	AuthorHidden bool      `json:"author_hidden"`
+	Code         string    `json:"code"`
+	ProductName  string    `json:"product_name"`
+	Quantity     int       `json:"quantity"`
+	ClosedAt     time.Time `json:"closed_at"`
+	CommentURL   *string   `json:"comment_url"`
+	ProfileURL   *string   `json:"profile_url"`
+}
+
+// OrderClosersSummary counts every unexpired row of the session, not only the returned page.
+type OrderClosersSummary struct {
+	Closings       int     `json:"closings"`
+	Hidden         int     `json:"hidden"`
+	DistinctPeople int     `json:"distinct_people"`
+	QuantityTotal  int     `json:"quantity_total"`
+	HiddenRate     float64 `json:"hidden_rate"`
+}
+
+type OrderClosersSnapshot struct {
+	Closers []OrderCloser
+	Summary OrderClosersSummary
+}
+
+// OrderCloserRepository is the A8 store next to OrderTrackingRepository (same Postgres type); the ingest write
+// itself happens inside RecordOrderIntent.
+type OrderCloserRepository interface {
+	ListOrderClosers(ctx context.Context, tenantID, sessionID string, limit int, now time.Time) (OrderClosersSnapshot, error)
+	// DeleteOrderClosers erases the session's closer rows; authorID "" erases all of them. Returns the row count.
+	DeleteOrderClosers(ctx context.Context, tenantID, sessionID, authorID string) (int64, error)
+	// SweepOrderClosers deletes at most batch rows past their 90-day expiry, across tenants.
+	SweepOrderClosers(ctx context.Context, now time.Time, batch int) (int64, error)
 }
 
 type OrderSweepCounts struct {

@@ -2,6 +2,7 @@ package usecase
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -15,6 +16,7 @@ import (
 // when the flag is on; a nil service means the feature does not exist. Nothing here is a sale.
 type OrderTrackingService struct {
 	repo   domain.OrderTrackingRepository
+	closer domain.OrderCloserRepository // nil when repo has no closer store (A8 routes then answer unavailable)
 	logger *slog.Logger
 	clock  func() time.Time
 }
@@ -23,10 +25,69 @@ func NewOrderTrackingService(repo domain.OrderTrackingRepository, logger *slog.L
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &OrderTrackingService{repo: repo, logger: logger, clock: func() time.Time { return time.Now().UTC() }}
+	closer, _ := repo.(domain.OrderCloserRepository)
+	return &OrderTrackingService{repo: repo, closer: closer, logger: logger, clock: func() time.Time { return time.Now().UTC() }}
 }
 
-const orderHiddenAuthorPrefix = "facebook-hidden:"
+const (
+	orderClosersDefaultLimit = 200
+	orderClosersMaxLimit     = 500
+)
+
+// OrderClosersView is the GET /order-tracking/closers contract: who closed, newest first, plus counts over all
+// unexpired closings (summary.hidden_rate = share of closings whose commenter the platform hid).
+type OrderClosersView struct {
+	Closers       []domain.OrderCloser       `json:"closers"`
+	Summary       domain.OrderClosersSummary `json:"summary"`
+	Truncated     bool                       `json:"truncated"`
+	RetentionDays int                        `json:"retention_days"`
+	ReadAt        time.Time                  `json:"read_at"`
+}
+
+func (s *OrderTrackingService) ListClosers(ctx context.Context, tenantID, sessionID string, limit int) (*OrderClosersView, error) {
+	if err := validOrderIDs(tenantID, sessionID); err != nil {
+		return nil, err
+	}
+	if s.closer == nil {
+		return nil, errors.New("order closers: store not available")
+	}
+	if limit <= 0 {
+		limit = orderClosersDefaultLimit
+	}
+	limit = min(limit, orderClosersMaxLimit)
+	now := s.clock()
+	snap, err := s.closer.ListOrderClosers(ctx, tenantID, sessionID, limit, now)
+	if err != nil {
+		return nil, err
+	}
+	for i := range snap.Closers {
+		c := &snap.Closers[i]
+		// Best-effort "try open" link: an app-scoped id usually does not resolve on facebook.com.
+		if strings.EqualFold(c.Platform, "facebook") && c.AuthorID != nil {
+			profile := "https://www.facebook.com/" + *c.AuthorID
+			c.ProfileURL = &profile
+		}
+	}
+	return &OrderClosersView{Closers: snap.Closers, Summary: snap.Summary, Truncated: snap.Summary.Closings > len(snap.Closers),
+		RetentionDays: 90, ReadAt: now}, nil
+}
+
+// DeleteClosers erases the session's closer identities on request (authorID "" = all of them).
+func (s *OrderTrackingService) DeleteClosers(ctx context.Context, tenantID, sessionID, authorID string) (int64, error) {
+	if err := validOrderIDs(tenantID, sessionID); err != nil {
+		return 0, err
+	}
+	if s.closer == nil {
+		return 0, errors.New("order closers: store not available")
+	}
+	return s.closer.DeleteOrderClosers(ctx, tenantID, sessionID, strings.TrimSpace(authorID))
+}
+
+const (
+	orderHiddenAuthorPrefix = "facebook-hidden:"
+	// Set by platform-connector-service's Facebook comment collector from Graph `permalink_url`.
+	orderCommentURLMetadataKey = "facebook_comment_permalink_url"
+)
 
 // TrackComment runs on an approved comment after provenance/moderation and before Q&A. It never decides whether
 // the comment reaches Q&A; an error means the store failed and the event must be redelivered (retryable).
@@ -75,9 +136,15 @@ func (s *OrderTrackingService) TrackComment(ctx context.Context, message domain.
 		AccountID:  accountID,
 		AuthorID:   author,
 		OccurredAt: message.ReceivedAt,
+		AuthorName: message.UserName,
+		CommentURL: metadataString(message.Metadata, orderCommentURLMetadataKey),
 	})
 	if err != nil {
 		return err
+	}
+	if outcome.CloserErr != nil {
+		// The count is already recorded; only who closed is missing. Not retryable, never fails the event.
+		s.logger.Warn("order closer identity not stored", "tenant_id", message.TenantID, "session_id", message.SessionID, "error", outcome.CloserErr)
 	}
 	// Privacy: no text, name or author id in the log either.
 	s.logger.Info("order intent processed", "tenant_id", message.TenantID, "session_id", message.SessionID,

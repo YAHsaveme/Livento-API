@@ -25,17 +25,25 @@ psqlq() { docker exec -i "$container" psql -X -U postgres -v ON_ERROR_STOP=1 --s
 for migration in migrations/*.up.sql; do
   psqlq -d "$db" < "$migration"
 done
-# 000097 must survive a down/up cycle (development rollback path) and stay additive; up is re-runnable.
+# 000118 (who closed) depends on the 000097 tables, so it rolls back first and comes back last. Its down keeps rows and drops
+# an empty table; its up is re-runnable. 000097 must survive a down/up cycle too (development rollback path) and stay additive.
+psqlq -d "$db" < migrations/000118_order_closer_identity.down.sql
+test "$(docker exec "$container" psql -X -U postgres -d "$db" -Atc "SELECT to_regclass('public.order_intent_closers') IS NULL")" = t
+psqlq -d "$db" < migrations/000118_order_closer_identity.up.sql
+psqlq -d "$db" < migrations/000118_order_closer_identity.down.sql
+# 000097 round trip (000118 is down, see above).
 psqlq -d "$db" < migrations/000097_order_comment_tracking.down.sql
 test "$(docker exec "$container" psql -X -U postgres -d "$db" -Atc "SELECT to_regclass('public.order_intent_results') IS NULL")" = t
 psqlq -d "$db" < migrations/000097_order_comment_tracking.up.sql
 psqlq -d "$db" < migrations/000097_order_comment_tracking.up.sql
+psqlq -d "$db" < migrations/000118_order_closer_identity.up.sql
+psqlq -d "$db" < migrations/000118_order_closer_identity.up.sql
 # The application login is neither superuser, BYPASSRLS nor table owner: every statement must pass RLS.
 docker exec -i "$container" psql -X -U postgres -d "$db" -v ON_ERROR_STOP=1 >/dev/null <<SQL
 CREATE ROLE order_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$password';
 GRANT USAGE ON SCHEMA public TO order_app;
 GRANT SELECT ON stream_sessions, stream_session_products, product_catalog_items TO order_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON session_order_settings, session_order_codes, order_intent_results, order_intent_claims, order_intent_stats TO order_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON session_order_settings, session_order_codes, order_intent_results, order_intent_claims, order_intent_stats, order_intent_closers TO order_app;
 GRANT EXECUTE ON FUNCTION order_tracking_sweep_v1(timestamptz) TO order_app;
 SQL
 # EXECUTE is not open to PUBLIC.
@@ -45,7 +53,10 @@ export LIVENTO_ORDER_TEST_APP_DATABASE_URL="postgres://order_app:$password@127.0
 (cd cmd/ai-connector-service && go test -race -count=1 -v -run '^TestOrderTrackingPostgres' ./internal/repository) | tee "$log"
 for t in TestOrderTrackingPostgresSettingsLifecycle TestOrderTrackingPostgresDedupeUnderParallelRequests \
   TestOrderTrackingPostgresPeopleRepeatAndQuantityChange TestOrderTrackingPostgresHiddenAuthorCountsComments \
-  TestOrderTrackingPostgresRowLevelSecurityIsolatesTenants TestOrderTrackingPostgresWindowTTLAndRetention; do
+  TestOrderTrackingPostgresRowLevelSecurityIsolatesTenants TestOrderTrackingPostgresWindowTTLAndRetention \
+  TestOrderTrackingPostgresClosersIdempotentAndLatestQuantityWins TestOrderTrackingPostgresClosersSanitizeAndNeverBlockCounting \
+  TestOrderTrackingPostgresClosersHiddenAuthorAndRate TestOrderTrackingPostgresClosersRowLevelSecurityIsolatesTenants \
+  TestOrderTrackingPostgresClosersRetentionPurgeAndDeletion; do
   grep -q "^--- PASS: $t " "$log"
 done
 # Pure parser golden table, ingest hook and HTTP contract are required too, never silently filtered out.
@@ -53,8 +64,9 @@ done
 for t in TestOrderCommentParserGolden TestOrderTextNormalization TestOrderTrackingHookRecordsAndTheCommentStillReachesQA \
   TestOrderTrackingStoreErrorIsRetryableButNeverBlocksQA TestOrderTrackingHiddenAuthorIsNotAPerson TestOrderTrackingCheapPrefilterAndOffSwitches \
   TestOrderTrackingViewCountModeAndPrivacy TestOrderTrackingSettingsValidation TestOrderTrackingHangOrPanicNeverBlocksQA TestOrderTrackingRoutesDisabledByDefault \
-  TestOrderTrackingRolesAndTenantMembership TestOrderTrackingErrorMapping; do
+  TestOrderTrackingRolesAndTenantMembership TestOrderTrackingErrorMapping TestOrderTrackingClosersRolesAndDelete \
+  TestOrderTrackingPassesCloserIdentityAndNeverFailsOnItsStore TestOrderTrackingClosersViewProfileLinkAndTruncation; do
   grep -q "^--- PASS: $t " "$log"
 done
 if grep -q -- '--- SKIP:' "$log"; then echo 'order tracking proof must not skip tests' >&2; exit 1; fi
-echo 'PASS: real PostgreSQL order tracking - source dedupe under parallel delivery, people/repeat/review, hidden authors as comments, RLS with a restricted non-owner role, TTL and retention purge, 000097 down/up'
+echo 'PASS: real PostgreSQL order tracking - who-closed identity (idempotent, hidden, RLS, 90-day purge, 000118 down/up), source dedupe under parallel delivery, people/repeat/review, hidden authors as comments, RLS with a restricted non-owner role, TTL and retention purge, 000097 down/up'

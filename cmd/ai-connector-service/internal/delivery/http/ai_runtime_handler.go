@@ -91,6 +91,8 @@ func (h *AIRuntimeHandler) RegisterRoutes(r chi.Router) {
 		r.Get("/execution/commands/{commandID}", h.GetMerchantCommand)
 		r.Get("/outcomes", h.GetMerchantOutcomes)
 		r.Get("/order-tracking", h.GetOrderTracking)
+		r.Get("/order-tracking/closers", h.GetOrderClosers)
+		r.Delete("/order-tracking/closers", h.DeleteOrderClosers)
 		r.Get("/order-tracking/settings", h.GetOrderTrackingSettings)
 		r.Put("/order-tracking/settings", h.PutOrderTrackingSettings)
 		r.With(requireAIRuntimeOperator).Post("/execution/commands", h.RequestExecutionCommand)

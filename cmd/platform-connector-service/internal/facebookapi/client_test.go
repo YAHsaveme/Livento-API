@@ -17,11 +17,14 @@ func TestListLiveVideoCommentsUsesServerOwnedLiveIDAndCursor(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer page-token" {
 			t.Fatalf("Authorization = %q", r.Header.Get("Authorization"))
 		}
+		if !strings.Contains(r.URL.Query().Get("fields"), "permalink_url") {
+			t.Fatalf("fields must request permalink_url, got %q", r.URL.Query().Get("fields"))
+		}
 		if r.URL.Query().Get("after") != "cursor-1" || r.URL.Query().Get("order") != "chronological" {
 			t.Fatalf("query = %s", r.URL.RawQuery)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"comment-1","from":{"id":"viewer-1","name":"Mai"},"message":"Giá bao nhiêu?","created_time":"2026-08-27T05:00:00Z"}],"paging":{"cursors":{"after":"cursor-2"}}}`))
+		_, _ = w.Write([]byte(`{"data":[{"id":"comment-1","from":{"id":"viewer-1","name":"Mai"},"message":"Giá bao nhiêu?","created_time":"2026-08-27T05:00:00Z","permalink_url":"https://www.facebook.com/page/videos/1/?comment_id=9"}],"paging":{"cursors":{"after":"cursor-2"}}}`))
 	}))
 	defer server.Close()
 
@@ -43,6 +46,9 @@ func TestListLiveVideoCommentsUsesServerOwnedLiveIDAndCursor(t *testing.T) {
 	if !comment.CreatedTime.Equal(time.Date(2026, time.August, 27, 5, 0, 0, 0, time.UTC)) {
 		t.Fatalf("created_time = %s", comment.CreatedTime)
 	}
+	if comment.PermalinkURL != "https://www.facebook.com/page/videos/1/?comment_id=9" || comment.AuthorName != "Mai" {
+		t.Fatalf("author and permalink must be exposed: %+v", comment)
+	}
 	if comment.CreatedTimeRaw != "2026-08-27T05:00:00Z" {
 		t.Fatalf("created_time raw = %q", comment.CreatedTimeRaw)
 	}
@@ -53,7 +59,8 @@ func TestListLiveVideoCommentsRetainsMissingAndMalformedProviderTimesForQuaranti
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"data":[
 			{"id":"missing","from":{"id":"viewer-1"},"message":"missing time"},
-			{"id":"malformed","from":{"id":"viewer-2"},"message":"bad time","created_time":"not-a-facebook-time"}
+			{"id":"malformed","from":{"id":"viewer-2"},"message":"bad time","created_time":"not-a-facebook-time"},
+			{"id":"hidden","message":"no from, no permalink","created_time":"2026-08-27T05:00:00Z"}
 		]}`))
 	}))
 	defer server.Close()
@@ -66,7 +73,7 @@ func TestListLiveVideoCommentsRetainsMissingAndMalformedProviderTimesForQuaranti
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Comments) != 2 {
+	if len(page.Comments) != 3 {
 		t.Fatalf("comments = %#v", page.Comments)
 	}
 	if !page.Comments[0].CreatedTime.IsZero() || page.Comments[0].CreatedTimeRaw != "" {
@@ -74,6 +81,9 @@ func TestListLiveVideoCommentsRetainsMissingAndMalformedProviderTimesForQuaranti
 	}
 	if !page.Comments[1].CreatedTime.IsZero() || page.Comments[1].CreatedTimeRaw != "not-a-facebook-time" {
 		t.Fatalf("malformed provider time was altered: %#v", page.Comments[1])
+	}
+	if hidden := page.Comments[2]; hidden.AuthorID != "" || hidden.AuthorName != "" || hidden.PermalinkURL != "" {
+		t.Fatalf("a hidden commenter must decode to empty author fields: %#v", hidden)
 	}
 }
 

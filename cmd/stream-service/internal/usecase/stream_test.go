@@ -98,6 +98,32 @@ func (r *memoryRepo) UpdateSession(_ context.Context, session *domain.StreamSess
 	return nil
 }
 
+func (r *memoryRepo) PatchSessionStudioLayout(_ context.Context, tenantID, sessionID, actorID string, layout any, at time.Time) (*domain.StreamSession, error) {
+	session, ok := r.sessions[sessionID]
+	if !ok || session.TenantID != tenantID {
+		return nil, domain.ErrSessionNotFound
+	}
+	if !domain.SessionAllowsAssetChanges(session.Status) {
+		return nil, domain.ErrInvalidStatusTransition
+	}
+	metadata := cloneMetadataForTest(session.Metadata)
+	if layout == nil {
+		delete(metadata, "studio_layout")
+	} else {
+		metadata["studio_layout"] = layout
+	}
+	session.Metadata, session.UpdatedBy, session.UpdatedAt = metadata, actorID, at
+	return cloneSession(session), nil
+}
+
+func cloneMetadataForTest(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in)+1)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
 func (r *memoryRepo) TransitionSession(_ context.Context, tenantID, sessionID string, allowedFrom []domain.StreamStatus, to domain.StreamStatus, patch domain.StatusPatch) (*domain.StreamSession, error) {
 	session, ok := r.sessions[sessionID]
 	if !ok || session.TenantID != tenantID {

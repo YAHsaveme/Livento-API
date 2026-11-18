@@ -303,7 +303,7 @@ func (u *liveKitRuntimeUsecase) startEgressLocked(ctx context.Context, tenantID,
 	// out. All are optional, so any failure to prepare it keeps the default grid instead of failing the live. (A P0 session
 	// skips the managed layout above, so it only reaches the page here.)
 	overlayLayout := false
-	if customBaseURL == "" && (u.overlayLayoutApplies(ctx, session) || u.studioChromaKey(ctx, session) != "" || hasStudioLayout(session.Metadata) || (p0 != nil && u.hasCompositionAssets(ctx, session))) {
+	if customBaseURL == "" && (u.overlayLayoutApplies(ctx, session) || u.studioChromaKey(ctx, session) != "" || hasStudioLayout(session.Metadata) || (p0 != nil && (u.studioOverlayEnabled || u.hasCompositionAssets(ctx, session)))) {
 		if overlayURL, overlayErr := u.buildStudioLayoutURL(ctx, session, studioLayoutTokenTTL, true); overlayErr == nil && overlayURL != "" {
 			customBaseURL, overlayLayout = overlayURL, true
 		}

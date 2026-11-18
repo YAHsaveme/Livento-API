@@ -255,6 +255,10 @@ type StreamRepository interface {
 	GetSession(ctx context.Context, tenantID, sessionID string) (*StreamSession, error)
 	ListSessions(ctx context.Context, filter ListSessionsFilter) ([]*StreamSession, error)
 	UpdateSession(ctx context.Context, session *StreamSession) error
+	// PatchSessionStudioLayout sets (or, with a nil layout, clears) metadata.studio_layout under the session row lock and
+	// leaves every other metadata key untouched, so a live edit cannot overwrite server-owned runtime state. It answers
+	// ErrInvalidStatusTransition once the session no longer allows studio changes.
+	PatchSessionStudioLayout(ctx context.Context, tenantID, sessionID, actorID string, layout any, at time.Time) (*StreamSession, error)
 	TransitionSession(ctx context.Context, tenantID, sessionID string, allowedFrom []StreamStatus, to StreamStatus, patch StatusPatch) (*StreamSession, error)
 	// TransitionWithRuntimeReadiness applies a transition only if check accepts
 	// the server-owned readiness read under the same stream row lock.

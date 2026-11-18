@@ -282,6 +282,13 @@ func (u *liveKitRuntimeUsecase) GetStudioLayoutManifest(ctx context.Context, sig
 			manifest.Minimal = !hasStudioCompositionAsset(attachments) && manifest.Chroma == nil && manifest.Layout == nil
 		}
 	}
+	// A P0 live always runs on the layout page when the studio feature is on, so an empty one (no asset, key, placement or
+	// card yet) must still look like the default grid until the owner edits it live.
+	if !manifest.Minimal && u.studioOverlayEnabled && manifest.Chroma == nil && manifest.Layout == nil && !hasStudioCompositionAsset(attachments) {
+		if p0, p0Err := u.isFacebookP0(ctx, session); p0Err == nil && p0 {
+			manifest.Minimal = true
+		}
+	}
 	return manifest, nil
 }
 

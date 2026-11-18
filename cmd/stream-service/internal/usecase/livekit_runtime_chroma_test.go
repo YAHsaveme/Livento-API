@@ -202,13 +202,13 @@ func TestOverlayTokenAlongsideBackgroundOrChromaKeepsTheFullLayout(t *testing.T)
 		wantToken   bool
 		wantMinimal bool
 	}{
-		"nothing special: minimal overlay as before": {avatar: "avatar-plain", wantToken: true, wantMinimal: true},
-		"background asset":                           {avatar: "avatar-plain", role: domain.RoleBackground, attach: true, wantToken: true},
-		"keyed avatar":                               {avatar: "avatar-green", wantToken: true},
-		"keyed avatar and background":                {avatar: "avatar-green", role: domain.RoleBackground, attach: true, wantToken: true},
-		"background, order tracking off":             {avatar: "avatar-plain", role: domain.RoleBackground, attach: true, trackingOff: true},
-		"keyed avatar, order tracking off":           {avatar: "avatar-green", trackingOff: true},
-		"plain, order tracking off":                  {avatar: "avatar-plain", trackingOff: true},
+		"nothing special: minimal overlay as before":                {avatar: "avatar-plain", wantToken: true, wantMinimal: true},
+		"background asset":                                          {avatar: "avatar-plain", role: domain.RoleBackground, attach: true, wantToken: true},
+		"keyed avatar":                                              {avatar: "avatar-green", wantToken: true},
+		"keyed avatar and background":                               {avatar: "avatar-green", role: domain.RoleBackground, attach: true, wantToken: true},
+		"background, order tracking off":                            {avatar: "avatar-plain", role: domain.RoleBackground, attach: true, trackingOff: true},
+		"keyed avatar, order tracking off":                          {avatar: "avatar-green", trackingOff: true},
+		"plain, order tracking off (P0 empty page stays grid-like)": {avatar: "avatar-plain", trackingOff: true, wantMinimal: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newOverlayFixture(t, withChroma(nil))

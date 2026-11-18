@@ -185,7 +185,7 @@ jobs:
 runner.arch=%s
 runner.name=%s
 checked_out_head=%s
-'             "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+' \n            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -232,7 +232,7 @@ checked_out_head=%s
 runner.arch=%s
 runner.name=%s
 checked_out_head=%s
-'             "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+' \n            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

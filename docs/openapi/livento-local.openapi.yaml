@@ -257,7 +257,7 @@ paths:
     patch:
       tags: [Stream Sessions]
       summary: Update editable Studio project metadata
-      description: Owner/admin only. Terminal sessions cannot be edited.
+      description: "Owner/admin only. Every field is editable while the session is draft or scheduled. From preparing through live and paused (the broadcast is running) only metadata.studio_layout (avatar / order_tag placement) can change; it is merged into the stored metadata, other metadata keys in the request are ignored, and null clears the placement. The egress layout page re-reads its manifest, so the change shows up without restarting the egress. Ending, ended, canceled and failed sessions cannot be edited."
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/TenantID"
@@ -552,11 +552,12 @@ paths:
       responses:
         "201": { description: Attached timeline item }
         "403": { description: Owner/admin role required }
-        "409": { description: Project lifecycle is not editable }
+        "409": { description: "Session is ending or finished (draft through paused, including live, accept the change)" }
   /api/v1/workspaces/{tenantID}/streams/{sessionID}/assets/{attachmentID}:
     patch:
       tags: [Studio Projects]
       summary: Change role, order, loop, volume or start offset of a timeline item
+      description: Allowed while the session is draft, scheduled, preparing, ready, live or paused (409 SESSION_NOT_EDITABLE otherwise). A running broadcast picks the change up on the next manifest poll, without an egress restart.
       security: [{ bearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/TenantID"

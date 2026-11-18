@@ -297,13 +297,13 @@ func TestOverlayEgressKeepsGridWhenTheLayoutUrlCannotBeBuilt(t *testing.T) {
 	}
 }
 
-func TestOverlaySessionWithoutTrackingKeepsGrid(t *testing.T) {
+func TestP0SessionWithoutTrackingStillUsesTheLayoutPage(t *testing.T) {
 	f := newOverlayFixture(t, func(_ *LiveKitRuntimeOptions, r *fakeOverlayResolver) { r.state.Enabled = false })
 	if err := f.startP0(t); err != nil {
 		t.Fatal(err)
 	}
-	if f.client.egressReq.CustomBaseURL != "" {
-		t.Fatalf("custom url %q for a session without order tracking", f.client.egressReq.CustomBaseURL)
+	if f.client.egressReq.CustomBaseURL == "" {
+		t.Fatal("a P0 live with the studio feature on must start on the layout page even without order tracking")
 	}
 }
 

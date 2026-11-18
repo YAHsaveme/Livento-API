@@ -125,6 +125,46 @@ func (r *postgresStreamRepo) UpdateSession(ctx context.Context, session *domain.
 	return tx.Commit(ctx)
 }
 
+func (r *postgresStreamRepo) PatchSessionStudioLayout(ctx context.Context, tenantID, sessionID, actorID string, layout any, at time.Time) (*domain.StreamSession, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	session, err := getSessionForUpdate(ctx, tx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if !domain.SessionAllowsAssetChanges(session.Status) {
+		return nil, fmt.Errorf("%w: studio layout cannot change while status=%s", domain.ErrInvalidStatusTransition, session.Status)
+	}
+	metadata := make(map[string]any, len(session.Metadata)+1)
+	for key, value := range session.Metadata {
+		metadata[key] = value
+	}
+	if layout == nil {
+		delete(metadata, "studio_layout")
+	} else {
+		metadata["studio_layout"] = layout
+	}
+	metadataJSON, err := marshalMetadata(metadata)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE stream_sessions SET metadata = $1, updated_by = $2, updated_at = $3
+		WHERE tenant_id = $4 AND id = $5`,
+		metadataJSON, nullableString(actorID), at, tenantID, sessionID,
+	); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.GetSession(ctx, tenantID, sessionID)
+}
+
 func (r *postgresStreamRepo) TransitionSession(ctx context.Context, tenantID, sessionID string, allowedFrom []domain.StreamStatus, to domain.StreamStatus, patch domain.StatusPatch) (*domain.StreamSession, error) {
 	tx, err := r.db.Begin(ctx)
 	if err != nil {

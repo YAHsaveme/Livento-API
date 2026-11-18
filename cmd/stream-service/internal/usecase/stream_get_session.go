@@ -34,7 +34,7 @@ func (u *streamUsecase) UpdateSession(ctx context.Context, tenantID, sessionID, 
 		return nil, err
 	}
 	if session.Status != domain.StatusDraft && session.Status != domain.StatusScheduled {
-		return nil, fmt.Errorf("%w: only draft and scheduled sessions can be edited", domain.ErrInvalidStatusTransition)
+		return u.updateStudioLayoutOnly(ctx, session, actorID, req)
 	}
 
 	startChanged := false
@@ -84,6 +84,30 @@ func (u *streamUsecase) UpdateSession(ctx context.Context, tenantID, sessionID, 
 		return nil, err
 	}
 	return session, nil
+}
+
+// updateStudioLayoutOnly is the edit left once a session is past scheduled and until it ends (preparing, ready, live,
+// paused): only metadata.studio_layout may change, merged into the stored metadata so runtime keys survive. The egress
+// layout page re-reads the manifest, so the change reaches a running broadcast without restarting it.
+func (u *streamUsecase) updateStudioLayoutOnly(ctx context.Context, session *domain.StreamSession, actorID string, req domain.UpdateSessionRequest) (*domain.StreamSession, error) {
+	if !domain.SessionAllowsAssetChanges(session.Status) {
+		return nil, fmt.Errorf("%w: only draft and scheduled sessions can be edited", domain.ErrInvalidStatusTransition)
+	}
+	if req.AIHostConfigID != nil || req.Title != nil || req.Description != nil || req.PlatformAccountID != nil ||
+		req.AutoStart != nil || req.Priority != nil || req.ScheduledStartAt != nil || req.ScheduledEndAt != nil {
+		return nil, fmt.Errorf("%w: once a session is past scheduled only studio_layout can be edited", domain.ErrInvalidStatusTransition)
+	}
+	raw, ok := req.Metadata[studioLayoutMetadataKey]
+	if !ok {
+		return session, nil
+	}
+	if err := validateStudioLayoutMetadata(map[string]any{studioLayoutMetadataKey: raw}); err != nil {
+		return nil, err
+	}
+	if layout, _ := decodeStudioLayout(raw, true); layout.Avatar == nil && layout.OrderTag == nil { // validated above
+		raw = nil // null or {} clears the owner's placement
+	}
+	return u.repo.PatchSessionStudioLayout(ctx, session.TenantID, session.ID, strings.TrimSpace(actorID), raw, u.clock.Now())
 }
 
 func (u *streamUsecase) ScheduleSession(ctx context.Context, tenantID, sessionID, actorID string, req domain.ScheduleSessionRequest) (*domain.StreamSession, error) {

@@ -47,7 +47,7 @@ jobs:
     needs: runner-preflight
     steps:
       - name: Checkout exact candidate with history
-        uses: actions/checkout@3d3c42e5aac5bcommenttext05825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
@@ -113,7 +113,7 @@ jobs:
     needs: runner-preflight
     steps:
       - name: Checkout exact candidate
-        uses: actions/checkout@3d3c42e5aac5bcommenttext05825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
@@ -143,7 +143,7 @@ jobs:
     needs: runner-preflight
     steps:
       - name: Checkout exact candidate with history
-        uses: actions/checkout@3d3c42e5aac5bcommenttext05825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
           fetch-depth: 0
@@ -161,17 +161,17 @@ jobs:
         run: >-
           docker run --rm --network none
           --volume "$PWD:/repo:ro"
-          zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeabcommenttext54
+          zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
           git --redact --no-banner /repo
 
 
-  customer-service-test:
-    name: Test (customer-service)
+  ai-connector-test:
+    name: Test (ai-connector-service)
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
       - name: Checkout exact candidate
-        uses: actions/checkout@3d3c42e5aac5bcommenttext05825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
@@ -181,8 +181,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
-          printf 'runner.os=%s\nrunner.arch=%s\nrunner.name=%s\nchecked_out_head=%s\n' \
-            "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
+          printf 'runner.os=%s
+runner.arch=%s
+runner.name=%s
+checked_out_head=%s
+'             "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -193,8 +196,8 @@ jobs:
             pkg/go.sum
             cmd/*/go.sum
 
-      - name: Vet customer-service
-        working-directory: cmd/customer-service
+      - name: Vet ai-connector-service
+        working-directory: cmd/ai-connector-service
         run: go vet ./...
 
       - name: Scan reachable Go vulnerabilities
@@ -202,28 +205,20 @@ jobs:
         with:
           repo-checkout: false
           go-version-file: go.work
-          work-dir: cmd/customer-service
+          work-dir: cmd/ai-connector-service
           go-package: ./...
 
-      - name: Linux customer-service tests with race detector
-        working-directory: cmd/customer-service
+      - name: ai-connector-service tests with race detector
+        working-directory: cmd/ai-connector-service
         run: go test -race -count=1 -cover ./...
 
-      - name: Build Linux customer-service binary
-        working-directory: cmd/customer-service
-        shell: bash
-        run: |
-          set -euo pipefail
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/customer-service .
-          test -s /tmp/customer-service
-
-  pkg-test:
-    name: Test (pkg incl. safeerr)
+  order-tracking-postgres-proof:
+    name: Order tracking on real PostgreSQL (migrations 000097, 000118, 000119)
     runs-on: [self-hosted, linux, x64]
     needs: format-and-contracts
     steps:
       - name: Checkout exact candidate
-        uses: actions/checkout@3d3c42e5aac5bcommenttext05825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.CANDIDATE_SHA }}
           persist-credentials: false
@@ -233,6 +228,11 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'runner.os=%s
+runner.arch=%s
+runner.name=%s
+checked_out_head=%s
+'             "$RUNNER_OS" "$RUNNER_ARCH" "$RUNNER_NAME" "$(git rev-parse HEAD)"
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -243,8 +243,5 @@ jobs:
             pkg/go.sum
             cmd/*/go.sum
 
-      - name: Vet and test pkg
-        working-directory: pkg
-        run: |
-          go vet ./...
-          go test -race -count=1 -cover ./...
+      - name: Disposable PostgreSQL proof
+        run: bash scripts/test-order-tracking-postgres.sh

@@ -18,15 +18,18 @@ const (
 )
 
 type fakeOrderRepo struct {
-	cfg     domain.OrderTrackingIngestConfig
-	loadErr error
-	recErr  error
-	loads   int
-	records []domain.OrderIntentRecord
-	puts    []domain.OrderSettingsInput
-	putErr  error
-	snap    domain.OrderTrackingSnapshot
-	readErr error
+	cfg       domain.OrderTrackingIngestConfig
+	loadErr   error
+	recErr    error
+	loads     int
+	records   []domain.OrderIntentRecord
+	puts      []domain.OrderSettingsInput
+	putErr    error
+	snap      domain.OrderTrackingSnapshot
+	readErr   error
+	closerErr error
+	closers   domain.OrderClosersSnapshot
+	deleted   []string
 }
 
 func (f *fakeOrderRepo) LoadOrderIngestConfig(context.Context, string, string) (domain.OrderTrackingIngestConfig, error) {
@@ -39,7 +42,7 @@ func (f *fakeOrderRepo) RecordOrderIntent(_ context.Context, rec domain.OrderInt
 		return domain.OrderIntentOutcome{}, f.recErr
 	}
 	f.records = append(f.records, rec)
-	return domain.OrderIntentOutcome{Status: rec.Status}, nil
+	return domain.OrderIntentOutcome{Status: rec.Status, CloserErr: f.closerErr}, nil
 }
 
 func (f *fakeOrderRepo) GetOrderSettings(context.Context, string, string, time.Time) (domain.OrderSettingsView, error) {
@@ -273,5 +276,63 @@ func TestOrderTrackingSettingsValidation(t *testing.T) {
 	}
 	if _, err := svc.GetSettings(context.Background(), orderTestTenant, "not-a-uuid"); !errors.Is(err, domain.ErrOrderTrackingSessionNotFound) {
 		t.Fatalf("a malformed session id is not found, got %v", err)
+	}
+}
+
+func (f *fakeOrderRepo) ListOrderClosers(_ context.Context, _, _ string, limit int, _ time.Time) (domain.OrderClosersSnapshot, error) {
+	snap := f.closers
+	if limit < len(snap.Closers) {
+		snap.Closers = snap.Closers[:limit]
+	}
+	return snap, f.readErr
+}
+
+func (f *fakeOrderRepo) DeleteOrderClosers(_ context.Context, _, _, authorID string) (int64, error) {
+	f.deleted = append(f.deleted, authorID)
+	return 3, nil
+}
+
+func (f *fakeOrderRepo) SweepOrderClosers(context.Context, time.Time, int) (int64, error) {
+	return 0, nil
+}
+
+func TestOrderTrackingPassesCloserIdentityAndNeverFailsOnItsStore(t *testing.T) {
+	repo := enabledOrderRepo()
+	repo.closerErr = errors.New("relation order_intent_closers does not exist")
+	meta := map[string]any{"facebook_comment_permalink_url": "https://www.facebook.com/page/posts/1?comment_id=2"}
+	result, err := orderUsecase(repo, &fakeLiveInputRuntime{}).HandleChatEvent(context.Background(), orderChatEvent("Chốt A01 2", "viewer-1", meta))
+	if err != nil || result.Status != "accepted" {
+		t.Fatalf("a closer store failure must not fail or retry the event: result=%+v err=%v", result, err)
+	}
+	if len(repo.records) != 1 || repo.records[0].AuthorName != "Người xem" ||
+		repo.records[0].CommentURL != "https://www.facebook.com/page/posts/1?comment_id=2" {
+		t.Fatalf("closer identity must reach the store: %+v", repo.records)
+	}
+}
+
+func TestOrderTrackingClosersViewProfileLinkAndTruncation(t *testing.T) {
+	id, name := "1234567890", "Nguyễn A"
+	repo := &fakeOrderRepo{closers: domain.OrderClosersSnapshot{
+		Closers: []domain.OrderCloser{
+			{ID: "1", Platform: "facebook", AuthorID: &id, AuthorName: &name, Code: "A01", Quantity: 2},
+			{ID: "2", Platform: "facebook", AuthorHidden: true, Code: "A01", Quantity: 1},
+		},
+		Summary: domain.OrderClosersSummary{Closings: 5, Hidden: 1, DistinctPeople: 3, QuantityTotal: 7, HiddenRate: 0.2},
+	}}
+	view, err := NewOrderTrackingService(repo, nil).ListClosers(context.Background(), orderTestTenant, orderTestSession, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Closers[0].ProfileURL == nil || *view.Closers[0].ProfileURL != "https://www.facebook.com/1234567890" {
+		t.Fatalf("known author needs a best-effort profile link: %+v", view.Closers[0])
+	}
+	if view.Closers[1].ProfileURL != nil || view.Closers[1].AuthorID != nil || !view.Closers[1].AuthorHidden {
+		t.Fatalf("hidden author must carry no id or link: %+v", view.Closers[1])
+	}
+	if !view.Truncated || view.Summary.HiddenRate != 0.2 || view.RetentionDays != 90 {
+		t.Fatalf("summary covers all rows and truncation is reported: %+v", view)
+	}
+	if _, err := NewOrderTrackingService(repo, nil).ListClosers(context.Background(), "not-a-uuid", orderTestSession, 0); !errors.Is(err, domain.ErrOrderTrackingSessionNotFound) {
+		t.Fatalf("bad tenant id must be not found, got %v", err)
 	}
 }

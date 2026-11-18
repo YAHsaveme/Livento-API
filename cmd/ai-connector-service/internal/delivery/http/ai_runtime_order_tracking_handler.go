@@ -3,6 +3,7 @@ package http
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -99,4 +100,42 @@ func writeOrderTrackingError(w http.ResponseWriter, r *http.Request, err error) 
 	default:
 		response.Error(w, r, http.StatusServiceUnavailable, "ORDER_TRACKING_UNAVAILABLE", "Chưa tải được dữ liệu chốt qua comment.")
 	}
+}
+
+// GetOrderClosers lists who closed (name, author id, comment link) for the shop team. Same roles as the counts.
+func (h *AIRuntimeHandler) GetOrderClosers(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, ok := h.orderGate(w, r, orderReadRoles)
+	if !ok {
+		return
+	}
+	limit := 0
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", "limit phải là số nguyên dương.")
+			return
+		}
+		limit = n
+	}
+	out, err := h.orders.ListClosers(r.Context(), tenantID, sessionID, limit)
+	if err != nil {
+		writeOrderTrackingError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, out)
+}
+
+// DeleteOrderClosers erases closer identities on request: one author (?author_id=) or, without it, the whole
+// session's. Counts stay. Owner/admin only.
+func (h *AIRuntimeHandler) DeleteOrderClosers(w http.ResponseWriter, r *http.Request) {
+	tenantID, sessionID, ok := h.orderGate(w, r, orderWriteRoles)
+	if !ok {
+		return
+	}
+	deleted, err := h.orders.DeleteClosers(r.Context(), tenantID, sessionID, r.URL.Query().Get("author_id"))
+	if err != nil {
+		writeOrderTrackingError(w, r, err)
+		return
+	}
+	response.JSON(w, r, http.StatusOK, map[string]int64{"deleted": deleted})
 }

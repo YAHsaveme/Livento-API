@@ -385,6 +385,10 @@ func facebookChatRequest(binding *domain.LiveCommentBinding, comment facebookapi
 		"facebook_live_video_id": binding.ExternalLiveID,
 		"facebook_created_time":  comment.CreatedTimeRaw,
 	}
+	if comment.PermalinkURL != "" {
+		// Consumed by ai-connector-service order tracking ("who closed"); it validates the host before storing.
+		metadata["facebook_comment_permalink_url"] = comment.PermalinkURL
+	}
 	if userID == "" {
 		// Facebook hides `from` for commenters it does not disclose to this app. Downstream P0
 		// provenance needs a non-empty viewer id, so the comment gets a per-comment pseudonymous

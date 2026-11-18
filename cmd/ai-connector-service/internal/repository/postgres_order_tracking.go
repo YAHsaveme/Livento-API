@@ -5,7 +5,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +32,59 @@ type postgresOrderTrackingRepo struct{ db *pgxpool.Pool }
 
 func NewPostgresOrderTrackingRepository(db *pgxpool.Pool) domain.OrderTrackingRepository {
 	return &postgresOrderTrackingRepo{db: db}
+}
+
+var orderAuthorIDShape = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// orderCloserIdentity cleans the best-effort identity to what order_intent_closers accepts. An id that is empty,
+// a pseudonym or malformed makes the closer "hidden": no id, no name is kept for it (DB check: hidden = no id).
+func orderCloserIdentity(rec domain.OrderIntentRecord) (authorID, authorName, commentURL *string) {
+	if !rec.Hidden && orderAuthorIDShape.MatchString(rec.AuthorID) {
+		authorID = &rec.AuthorID
+		name := strings.TrimSpace(strings.ToValidUTF8(rec.AuthorName, ""))
+		if r := []rune(name); len(r) > 256 {
+			name = string(r[:256])
+		}
+		if name != "" && utf8.ValidString(name) {
+			authorName = &name
+		}
+	}
+	if u, err := url.Parse(strings.TrimSpace(rec.CommentURL)); err == nil && u.Scheme == "https" && len(rec.CommentURL) <= 1024 &&
+		(u.Host == "www.facebook.com" || u.Host == "facebook.com") {
+		raw := u.String()
+		commentURL = &raw
+	}
+	return authorID, authorName, commentURL
+}
+
+// upsertOrderCloser runs in a savepoint: a failure here (for example the 000118 table not migrated yet) rolls back
+// only the closer row, never the count.
+func upsertOrderCloser(ctx context.Context, tx pgx.Tx, rec domain.OrderIntentRecord, quantity int, expiresAt time.Time) error {
+	authorID, authorName, commentURL := orderCloserIdentity(rec)
+	key := "s:" + rec.SourceHash
+	if authorID != nil {
+		key = "a:" + *authorID
+	}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = sp.Exec(ctx, `
+		INSERT INTO order_intent_closers (tenant_id, session_id, code_id, closer_key, platform, author_id, author_name,
+			author_hidden, quantity, comment_url, closed_at, expires_at)
+		VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		ON CONFLICT (tenant_id, session_id, code_id, closer_key) DO UPDATE SET
+			quantity = EXCLUDED.quantity,
+			author_name = COALESCE(EXCLUDED.author_name, order_intent_closers.author_name),
+			comment_url = COALESCE(EXCLUDED.comment_url, order_intent_closers.comment_url),
+			closed_at = EXCLUDED.closed_at, updated_at = now()`,
+		rec.TenantID, rec.SessionID, rec.CodeID, key, rec.Platform, authorID, authorName, authorID == nil, quantity,
+		commentURL, rec.OccurredAt, expiresAt)
+	if err != nil {
+		_ = sp.Rollback(ctx)
+		return err
+	}
+	return sp.Commit(ctx)
 }
 
 func (r *postgresOrderTrackingRepo) beginTenant(ctx context.Context, tenantID string) (pgx.Tx, error) {
@@ -212,6 +269,11 @@ func (r *postgresOrderTrackingRepo) RecordOrderIntent(ctx context.Context, rec d
 	if tag.RowsAffected() == 0 {
 		return domain.OrderIntentOutcome{Status: status, Duplicate: true}, nil
 	}
+	// A repeat (same person, same quantity) changes nothing; a new closing or a changed quantity records who.
+	var closerErr error
+	if status == domain.OrderIntentRecorded {
+		closerErr = upsertOrderCloser(ctx, tx, rec, quantity, now.Add(orderRetention))
+	}
 
 	var d struct{ comments, qty, people, sessionPeople, hidden, info, review int }
 	switch status {
@@ -281,7 +343,7 @@ func (r *postgresOrderTrackingRepo) RecordOrderIntent(ctx context.Context, rec d
 	if err := tx.Commit(ctx); err != nil {
 		return domain.OrderIntentOutcome{}, fmt.Errorf("order intent commit: %w", err)
 	}
-	return domain.OrderIntentOutcome{Status: status}, nil
+	return domain.OrderIntentOutcome{Status: status, CloserErr: closerErr}, nil
 }
 
 func (r *postgresOrderTrackingRepo) GetOrderSettings(ctx context.Context, tenantID, sessionID string, _ time.Time) (domain.OrderSettingsView, error) {
@@ -573,4 +635,90 @@ func (r *postgresOrderTrackingRepo) CanSweepOrderTracking(ctx context.Context) (
 	var ok bool
 	err := r.db.QueryRow(ctx, `SELECT has_function_privilege(current_user, 'public.order_tracking_sweep_v1(timestamptz)', 'EXECUTE')`).Scan(&ok)
 	return ok, err
+}
+
+// ListOrderClosers returns the newest unexpired closers of a session plus summary counts over all of them. The
+// explicit expires_at and tenant_id filters matter: the expired-rows policy of 000118 would otherwise let expired
+// rows of any tenant through.
+func (r *postgresOrderTrackingRepo) ListOrderClosers(ctx context.Context, tenantID, sessionID string, limit int, now time.Time) (domain.OrderClosersSnapshot, error) {
+	snap := domain.OrderClosersSnapshot{Closers: []domain.OrderCloser{}}
+	tx, err := r.beginTenant(ctx, tenantID)
+	if err != nil {
+		return snap, fmt.Errorf("order closers: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // read-only
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM stream_sessions WHERE tenant_id = $1::uuid AND id = $2::uuid)`,
+		tenantID, sessionID).Scan(&exists); err != nil {
+		return snap, fmt.Errorf("order closers session: %w", err)
+	}
+	if !exists {
+		return snap, domain.ErrOrderTrackingSessionNotFound
+	}
+	s := &snap.Summary
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER (WHERE author_hidden), count(DISTINCT author_id), COALESCE(sum(quantity), 0)
+		FROM order_intent_closers
+		WHERE tenant_id = $1::uuid AND session_id = $2::uuid AND expires_at > $3`, tenantID, sessionID, now.UTC()).
+		Scan(&s.Closings, &s.Hidden, &s.DistinctPeople, &s.QuantityTotal); err != nil {
+		return snap, fmt.Errorf("order closers summary: %w", err)
+	}
+	if s.Closings > 0 {
+		s.HiddenRate = float64(s.Hidden) / float64(s.Closings)
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT cl.id::text, cl.platform, cl.author_id, cl.author_name, cl.author_hidden, c.code, p.name, cl.quantity,
+			cl.closed_at, cl.comment_url
+		FROM order_intent_closers cl
+		JOIN session_order_codes c ON c.tenant_id = cl.tenant_id AND c.id = cl.code_id
+		JOIN product_catalog_items p ON p.tenant_id = c.tenant_id AND p.id = c.product_id
+		WHERE cl.tenant_id = $1::uuid AND cl.session_id = $2::uuid AND cl.expires_at > $3
+		ORDER BY cl.closed_at DESC, cl.id
+		LIMIT $4`, tenantID, sessionID, now.UTC(), limit)
+	if err != nil {
+		return snap, fmt.Errorf("order closers list: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c domain.OrderCloser
+		if err := rows.Scan(&c.ID, &c.Platform, &c.AuthorID, &c.AuthorName, &c.AuthorHidden, &c.Code, &c.ProductName,
+			&c.Quantity, &c.ClosedAt, &c.CommentURL); err != nil {
+			return snap, fmt.Errorf("order closers list: %w", err)
+		}
+		snap.Closers = append(snap.Closers, c)
+	}
+	if err := rows.Err(); err != nil {
+		return snap, fmt.Errorf("order closers list: %w", err)
+	}
+	return snap, nil
+}
+
+func (r *postgresOrderTrackingRepo) DeleteOrderClosers(ctx context.Context, tenantID, sessionID, authorID string) (int64, error) {
+	tx, err := r.beginTenant(ctx, tenantID)
+	if err != nil {
+		return 0, fmt.Errorf("order closers delete: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM order_intent_closers
+		WHERE tenant_id = $1::uuid AND session_id = $2::uuid AND ($3 = '' OR author_id = $3)`, tenantID, sessionID, authorID)
+	if err != nil {
+		return 0, fmt.Errorf("order closers delete: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("order closers delete: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// SweepOrderClosers is the 90-day retention purge: a plain bounded delete that works for any role because 000118
+// lets every role see and delete rows past expires_at (and nothing else without a tenant context).
+func (r *postgresOrderTrackingRepo) SweepOrderClosers(ctx context.Context, now time.Time, batch int) (int64, error) {
+	tag, err := r.db.Exec(ctx, `
+		DELETE FROM order_intent_closers WHERE id IN (
+			SELECT id FROM order_intent_closers WHERE expires_at < LEAST($1::timestamptz, now()) ORDER BY expires_at LIMIT $2)`, now.UTC(), batch)
+	if err != nil {
+		return 0, fmt.Errorf("order closers sweep: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }

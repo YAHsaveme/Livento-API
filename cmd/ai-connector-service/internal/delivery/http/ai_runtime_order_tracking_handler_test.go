@@ -24,6 +24,7 @@ type fakeOrderStore struct {
 	putErr  error
 	reads   int
 	puts    int
+	deleted []string
 }
 
 func (f *fakeOrderStore) LoadOrderIngestConfig(context.Context, string, string) (domain.OrderTrackingIngestConfig, error) {
@@ -155,5 +156,57 @@ func TestOrderTrackingErrorMapping(t *testing.T) {
 	rec := serveOrders(&fakeOrderStore{}, roles, http.MethodPut, orderHTTPTenant, "/order-tracking/settings", `{"enabled":true,"codes":[]}`)
 	if !strings.Contains(rec.Body.String(), "Hãy đặt ít nhất một mã chốt") || strings.Contains(rec.Body.String(), "order tracking: invalid settings") {
 		t.Fatalf("validation message must be the Vietnamese sentence only: %s", rec.Body.String())
+	}
+}
+
+func (f *fakeOrderStore) ListOrderClosers(context.Context, string, string, int, time.Time) (domain.OrderClosersSnapshot, error) {
+	f.reads++
+	return domain.OrderClosersSnapshot{Closers: []domain.OrderCloser{}}, f.readErr
+}
+
+func (f *fakeOrderStore) DeleteOrderClosers(_ context.Context, _, _, authorID string) (int64, error) {
+	f.deleted = append(f.deleted, authorID)
+	return 2, nil
+}
+
+func (f *fakeOrderStore) SweepOrderClosers(context.Context, time.Time, int) (int64, error) {
+	return 0, nil
+}
+
+func TestOrderTrackingClosersRolesAndDelete(t *testing.T) {
+	store := &fakeOrderStore{}
+	for _, tc := range []struct {
+		role, method, path string
+		want               int
+	}{
+		{"owner", http.MethodGet, "/order-tracking/closers", 200},
+		{"admin", http.MethodGet, "/order-tracking/closers?limit=50", 200},
+		{"operator", http.MethodGet, "/order-tracking/closers", 200},
+		{"member", http.MethodGet, "/order-tracking/closers", 403},
+		{"viewer", http.MethodDelete, "/order-tracking/closers", 403},
+		{"operator", http.MethodDelete, "/order-tracking/closers", 403},
+		{"owner", http.MethodGet, "/order-tracking/closers?limit=0", 400},
+		{"owner", http.MethodGet, "/order-tracking/closers?limit=abc", 400},
+		{"owner", http.MethodDelete, "/order-tracking/closers?author_id=123", 200},
+		{"admin", http.MethodDelete, "/order-tracking/closers", 200},
+	} {
+		rec := serveOrders(store, map[string]string{orderHTTPTenant: tc.role}, tc.method, orderHTTPTenant, tc.path, "")
+		if rec.Code != tc.want {
+			t.Errorf("%s %s %s: %d %s", tc.role, tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+		if tc.want == 200 && rec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Errorf("%s %s: closers must never be cached", tc.method, tc.path)
+		}
+	}
+	if len(store.deleted) != 2 || store.deleted[0] != "123" || store.deleted[1] != "" {
+		t.Fatalf("delete must pass the author filter through, got %q", store.deleted)
+	}
+	other := "99999999-9999-4999-8999-999999999999"
+	before := store.reads
+	if rec := serveOrders(store, map[string]string{other: "owner"}, http.MethodGet, orderHTTPTenant, "/order-tracking/closers", ""); rec.Code != http.StatusForbidden || store.reads != before {
+		t.Fatalf("cross-tenant read must be refused before the store: %d", rec.Code)
+	}
+	if rec := serveOrders(nil, map[string]string{orderHTTPTenant: "owner"}, http.MethodGet, orderHTTPTenant, "/order-tracking/closers", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("flag off must answer 404, got %d", rec.Code)
 	}
 }

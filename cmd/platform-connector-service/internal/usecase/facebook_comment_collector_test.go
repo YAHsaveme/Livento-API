@@ -94,6 +94,13 @@ func TestFacebookChatRequestGivesHiddenAuthorsAPseudonymousViewerID(t *testing.T
 		t.Fatalf("different comments must get different pseudonyms")
 	}
 	known := facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: "comment-8", AuthorID: "viewer-1", AuthorName: "Mai", Message: "Chào"})
+	linked := facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: "comment-7", Message: "Chốt A01", PermalinkURL: "https://www.facebook.com/p/posts/1"})
+	if linked.Metadata["facebook_comment_permalink_url"] != "https://www.facebook.com/p/posts/1" {
+		t.Fatalf("permalink must travel in metadata: %#v", linked.Metadata)
+	}
+	if _, set := known.Metadata["facebook_comment_permalink_url"]; set {
+		t.Fatalf("no permalink, no metadata key: %#v", known.Metadata)
+	}
 	if known.UserID != "viewer-1" || known.UserName != "Mai" {
 		t.Fatalf("known author request = %#v", known)
 	}

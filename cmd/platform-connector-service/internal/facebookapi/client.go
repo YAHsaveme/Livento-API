@@ -78,6 +78,9 @@ type LiveVideoComment struct {
 	Message        string
 	CreatedTime    time.Time
 	CreatedTimeRaw string
+	// PermalinkURL is Graph permalink_url of the comment; empty when Facebook omits it. AuthorID/AuthorName are empty
+	// when Facebook hides `from` for this commenter.
+	PermalinkURL string
 }
 
 // LiveVideo contains only provider state and identity. SecureStreamURL is
@@ -135,7 +138,7 @@ func (c *Client) ListLiveVideoComments(
 	endpoint := *c.baseURL
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + url.PathEscape(liveVideoID) + "/comments"
 	query := url.Values{
-		"fields": {"id,from{id,name},message,created_time"},
+		"fields": {"id,from{id,name},message,created_time,permalink_url"},
 		"limit":  {"100"},
 		"order":  {"chronological"},
 	}
@@ -175,8 +178,9 @@ func (c *Client) ListLiveVideoComments(
 				ID   string `json:"id"`
 				Name string `json:"name"`
 			} `json:"from"`
-			Message     string `json:"message"`
-			CreatedTime string `json:"created_time"`
+			Message      string `json:"message"`
+			PermalinkURL string `json:"permalink_url"`
+			CreatedTime  string `json:"created_time"`
 		} `json:"data"`
 		Paging struct {
 			Cursors struct {
@@ -198,6 +202,7 @@ func (c *Client) ListLiveVideoComments(
 			ID: strings.TrimSpace(item.ID), AuthorID: strings.TrimSpace(item.From.ID),
 			AuthorName: strings.TrimSpace(item.From.Name), Message: strings.TrimSpace(item.Message),
 			CreatedTime: parseTime(item.CreatedTime), CreatedTimeRaw: strings.TrimSpace(item.CreatedTime),
+			PermalinkURL: strings.TrimSpace(item.PermalinkURL),
 		}
 		if comment.ID == "" || comment.Message == "" {
 			continue

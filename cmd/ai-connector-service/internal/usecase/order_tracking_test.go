@@ -310,6 +310,38 @@ func TestOrderTrackingPassesCloserIdentityAndNeverFailsOnItsStore(t *testing.T) 
 	}
 }
 
+func TestOrderTrackingPassesTheVideoOffsetOnlyWhenItIsAUsableNumberOfSeconds(t *testing.T) {
+	cases := []struct {
+		name  string
+		value any
+		want  *int
+	}{
+		{"whole seconds from JSON", float64(24), intPtr(24)},
+		{"zero is the very start", float64(0), intPtr(0)},
+		{"int", 61, intPtr(61)},
+		{"negative", float64(-1), nil},
+		{"fractional", 24.5, nil},
+		{"over 48 hours", float64(172801), nil},
+		{"text", "24", nil},
+	}
+	for _, c := range cases {
+		repo := enabledOrderRepo()
+		meta := map[string]any{"facebook_live_offset_seconds": c.value}
+		if _, err := orderUsecase(repo, &fakeLiveInputRuntime{}).HandleChatEvent(context.Background(), orderChatEvent("Chốt A01 2", "viewer-1", meta)); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(repo.records) != 1 {
+			t.Fatalf("%s: a bad offset must never stop the order being counted: %+v", c.name, repo.records)
+		}
+		got := repo.records[0].VideoOffsetSeconds
+		if (got == nil) != (c.want == nil) || (got != nil && *got != *c.want) {
+			t.Fatalf("%s: offset = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
 func TestOrderTrackingClosersViewProfileLinkAndTruncation(t *testing.T) {
 	id, name := "1234567890", "Nguyễn A"
 	repo := &fakeOrderRepo{closers: domain.OrderClosersSnapshot{

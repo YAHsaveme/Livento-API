@@ -87,7 +87,38 @@ const (
 	orderHiddenAuthorPrefix = "facebook-hidden:"
 	// Set by platform-connector-service's Facebook comment collector from Graph `permalink_url`.
 	orderCommentURLMetadataKey = "facebook_comment_permalink_url"
+	// Set by the same collector from Graph `live_broadcast_timestamp`: seconds from the start of the Facebook video.
+	orderVideoOffsetMetadataKey = "facebook_live_offset_seconds"
+	// Same 48 h bound as migration 000120's check.
+	orderVideoOffsetMaxSeconds = 48 * 60 * 60
 )
+
+// metadataSeconds reads a whole number of seconds in [0, 48 h]; anything else (absent, negative, fractional, text) is
+// nil so a bad value never blocks counting the order.
+func metadataSeconds(metadata map[string]any, key string) *int {
+	value, ok := metadataValue(metadata, key)
+	if !ok {
+		return nil
+	}
+	var seconds int
+	switch v := value.(type) {
+	case float64: // JSON numbers decode as float64
+		if v != float64(int(v)) {
+			return nil
+		}
+		seconds = int(v)
+	case int:
+		seconds = v
+	case int64:
+		seconds = int(v)
+	default:
+		return nil
+	}
+	if seconds < 0 || seconds > orderVideoOffsetMaxSeconds {
+		return nil
+	}
+	return &seconds
+}
 
 // TrackComment runs on an approved comment after provenance/moderation and before Q&A. It never decides whether
 // the comment reaches Q&A; an error means the store failed and the event must be redelivered (retryable).
@@ -139,6 +170,8 @@ func (s *OrderTrackingService) TrackComment(ctx context.Context, message domain.
 		AuthorName:  message.UserName,
 		CommentURL:  metadataString(message.Metadata, orderCommentURLMetadataKey),
 		CommentText: message.Message,
+
+		VideoOffsetSeconds: metadataSeconds(message.Metadata, orderVideoOffsetMetadataKey),
 	})
 	if err != nil {
 		return err

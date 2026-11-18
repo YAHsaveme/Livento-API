@@ -101,6 +101,14 @@ func TestFacebookChatRequestGivesHiddenAuthorsAPseudonymousViewerID(t *testing.T
 	if _, set := known.Metadata["facebook_comment_permalink_url"]; set {
 		t.Fatalf("no permalink, no metadata key: %#v", known.Metadata)
 	}
+	offset := 24
+	timed := facebookChatRequest(binding, facebookapi.LiveVideoComment{ID: "comment-9", Message: "Chốt A01 5", BroadcastOffsetSeconds: &offset})
+	if timed.Metadata["facebook_live_offset_seconds"] != 24 {
+		t.Fatalf("video offset must travel in metadata: %#v", timed.Metadata)
+	}
+	if _, set := known.Metadata["facebook_live_offset_seconds"]; set {
+		t.Fatalf("no offset, no metadata key: %#v", known.Metadata)
+	}
 	if known.UserID != "viewer-1" || known.UserName != "Mai" {
 		t.Fatalf("known author request = %#v", known)
 	}

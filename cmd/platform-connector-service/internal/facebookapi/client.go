@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -48,6 +49,9 @@ type Client struct {
 	previewMu   sync.Mutex
 	previewSeen map[string]previewObservation
 	now         func() time.Time
+	// offsetFieldRejected is set once Graph accepted a comments request only after live_broadcast_timestamp was
+	// dropped, so a Graph version without that field costs one retry, not every poll.
+	offsetFieldRejected atomic.Bool
 }
 
 type APIError struct {
@@ -81,7 +85,14 @@ type LiveVideoComment struct {
 	// PermalinkURL is Graph permalink_url of the comment; empty when Facebook omits it. AuthorID/AuthorName are empty
 	// when Facebook hides `from` for this commenter.
 	PermalinkURL string
+	// BroadcastOffsetSeconds is Graph live_broadcast_timestamp: seconds from the start of the Facebook video to the
+	// comment, the 0:24 Facebook shows on a replay. Nil when Graph omits it or sends an unusable value.
+	BroadcastOffsetSeconds *int
 }
+
+// maxBroadcastOffsetSeconds bounds a plausible live: Facebook lives last at most 8 hours; 48 h leaves room for clock
+// oddities without storing garbage.
+const maxBroadcastOffsetSeconds = 48 * 60 * 60
 
 // LiveVideo contains only provider state and identity. SecureStreamURL is
 // deliberately not serializable; callers must persist it in the destination
@@ -126,6 +137,28 @@ func (c *Client) ListLiveVideoComments(
 	liveVideoID,
 	afterCursor string,
 ) (*LiveVideoCommentPage, error) {
+	withOffset := !c.offsetFieldRejected.Load()
+	page, err := c.listLiveVideoComments(ctx, accessToken, liveVideoID, afterCursor, withOffset)
+	var apiErr *APIError
+	if err != nil && withOffset && errors.As(err, &apiErr) && apiErr.Code == 100 {
+		// Code 100 is Graph's "invalid parameter", which an unknown field also produces. Collecting comments matters
+		// more than the video offset, so retry without it; only a success proves the field was the cause.
+		retried, retryErr := c.listLiveVideoComments(ctx, accessToken, liveVideoID, afterCursor, false)
+		if retryErr == nil {
+			c.offsetFieldRejected.Store(true)
+			return retried, nil
+		}
+	}
+	return page, err
+}
+
+func (c *Client) listLiveVideoComments(
+	ctx context.Context,
+	accessToken,
+	liveVideoID,
+	afterCursor string,
+	withOffset bool,
+) (*LiveVideoCommentPage, error) {
 	accessToken = strings.TrimSpace(accessToken)
 	if accessToken == "" {
 		return nil, ErrAccessTokenRequired
@@ -137,8 +170,12 @@ func (c *Client) ListLiveVideoComments(
 
 	endpoint := *c.baseURL
 	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + url.PathEscape(liveVideoID) + "/comments"
+	fields := "id,from{id,name},message,created_time,permalink_url"
+	if withOffset {
+		fields += ",live_broadcast_timestamp"
+	}
 	query := url.Values{
-		"fields": {"id,from{id,name},message,created_time,permalink_url"},
+		"fields": {fields},
 		"limit":  {"100"},
 		"order":  {"chronological"},
 	}
@@ -178,9 +215,10 @@ func (c *Client) ListLiveVideoComments(
 				ID   string `json:"id"`
 				Name string `json:"name"`
 			} `json:"from"`
-			Message      string `json:"message"`
-			PermalinkURL string `json:"permalink_url"`
-			CreatedTime  string `json:"created_time"`
+			Message                string   `json:"message"`
+			PermalinkURL           string   `json:"permalink_url"`
+			CreatedTime            string   `json:"created_time"`
+			LiveBroadcastTimestamp *float64 `json:"live_broadcast_timestamp"`
 		} `json:"data"`
 		Paging struct {
 			Cursors struct {
@@ -203,6 +241,10 @@ func (c *Client) ListLiveVideoComments(
 			AuthorName: strings.TrimSpace(item.From.Name), Message: strings.TrimSpace(item.Message),
 			CreatedTime: parseTime(item.CreatedTime), CreatedTimeRaw: strings.TrimSpace(item.CreatedTime),
 			PermalinkURL: strings.TrimSpace(item.PermalinkURL),
+		}
+		if offset := item.LiveBroadcastTimestamp; offset != nil && *offset >= 0 && *offset <= maxBroadcastOffsetSeconds {
+			seconds := int(*offset)
+			comment.BroadcastOffsetSeconds = &seconds
 		}
 		if comment.ID == "" || comment.Message == "" {
 			continue

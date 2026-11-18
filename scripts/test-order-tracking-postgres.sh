@@ -34,6 +34,15 @@ psqlq -d "$db" < migrations/000119_order_closer_comment_text.up.sql
 psqlq -d "$db" < migrations/000119_order_closer_comment_text.up.sql
 test "$(col)" = 1
 psqlq -d "$db" < migrations/000119_order_closer_comment_text.down.sql
+# 000120 (video offset column) is additive the same way.
+col120() { docker exec "$container" psql -X -U postgres -d "$db" -Atc "SELECT count(*) FROM information_schema.columns WHERE table_name='order_intent_closers' AND column_name='video_offset_seconds'"; }
+test "$(col120)" = 1
+psqlq -d "$db" < migrations/000120_order_closer_video_offset.down.sql
+test "$(col120)" = 0
+psqlq -d "$db" < migrations/000120_order_closer_video_offset.up.sql
+psqlq -d "$db" < migrations/000120_order_closer_video_offset.up.sql
+test "$(col120)" = 1
+psqlq -d "$db" < migrations/000120_order_closer_video_offset.down.sql
 # 000118 (who closed) depends on the 000097 tables, so it rolls back first and comes back last. Its down keeps rows and drops
 # an empty table; its up is re-runnable. 000097 must survive a down/up cycle too (development rollback path) and stay additive.
 psqlq -d "$db" < migrations/000118_order_closer_identity.down.sql
@@ -48,6 +57,7 @@ psqlq -d "$db" < migrations/000097_order_comment_tracking.up.sql
 psqlq -d "$db" < migrations/000118_order_closer_identity.up.sql
 psqlq -d "$db" < migrations/000118_order_closer_identity.up.sql
 psqlq -d "$db" < migrations/000119_order_closer_comment_text.up.sql
+psqlq -d "$db" < migrations/000120_order_closer_video_offset.up.sql
 # The application login is neither superuser, BYPASSRLS nor table owner: every statement must pass RLS.
 docker exec -i "$container" psql -X -U postgres -d "$db" -v ON_ERROR_STOP=1 >/dev/null <<SQL
 CREATE ROLE order_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$password';

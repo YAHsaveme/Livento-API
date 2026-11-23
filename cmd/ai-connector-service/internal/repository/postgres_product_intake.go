@@ -34,15 +34,26 @@ func (r *postgresProductIntakeRepo) beginTenant(ctx context.Context, tenantID st
 	return tx, nil
 }
 
-func (r *postgresProductIntakeRepo) ProductExists(ctx context.Context, tenantID, productID string) (bool, error) {
+// intakeProductPrice is the price of the product's default (first) variant, the one the product editor writes; NULL when none.
+const intakeProductPrice = `(SELECT price_amount FROM product_variants
+	  WHERE tenant_id = $1 AND product_id = $2 ORDER BY created_at ASC LIMIT 1)::bigint`
+
+func (r *postgresProductIntakeRepo) IntakeProduct(ctx context.Context, tenantID, productID string) (*domain.IntakeProduct, error) {
 	tx, err := r.beginTenant(ctx, tenantID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var ok bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM product_catalog_items WHERE tenant_id = $1 AND id = $2)`, tenantID, productID).Scan(&ok)
-	return ok, err
+	var p domain.IntakeProduct
+	err = tx.QueryRow(ctx, `SELECT COALESCE(name, ''), `+intakeProductPrice+`
+		FROM product_catalog_items WHERE tenant_id = $1 AND id = $2`, tenantID, productID).Scan(&p.Name, &p.PriceVND)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 // A runtime session freezes its products while it is active or starting/stopping (a start or stop that has not moved for 15
@@ -75,7 +86,9 @@ func (r *postgresProductIntakeRepo) CommitIntakeClaims(ctx context.Context, tena
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var id string
-	err = tx.QueryRow(ctx, `SELECT id::text FROM product_catalog_items WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, productID).Scan(&id)
+	var price *int64
+	err = tx.QueryRow(ctx, `SELECT id::text, `+intakeProductPrice+` FROM product_catalog_items WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+		tenantID, productID).Scan(&id, &price)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrIntakeProductNotFound
 	}
@@ -113,6 +126,9 @@ func (r *postgresProductIntakeRepo) CommitIntakeClaims(ctx context.Context, tena
 		return nil, err
 	}
 	result = &domain.IntakeCommitResult{Created: []domain.IntakeCreatedClaim{}, SkippedDuplicates: skipped}
+	if price != nil {
+		result.PriceVND = *price
+	}
 	for _, f := range fresh {
 		evidence, merr := json.Marshal(map[string]any{"source": "intake", "origin": f.Origin, "flags": f.Flags, "confirmed_risk": f.ConfirmedRisk})
 		if merr != nil {

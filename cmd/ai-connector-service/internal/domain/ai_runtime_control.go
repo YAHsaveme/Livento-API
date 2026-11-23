@@ -52,6 +52,9 @@ var (
 	// ErrMerchantFactsChanged: the product list, its order, or a price/discount/claim changed after the script set was
 	// created, so the approved text no longer matches the catalog. Binding it is refused; the owner re-creates the script.
 	ErrMerchantFactsChanged = errors.New("merchant_facts_changed")
+	// ErrNoSellableProducts: the session has no approved, on-sale product to write a script for (HTTP 422
+	// NO_SELLABLE_PRODUCTS). It is also an ErrValidation.
+	ErrNoSellableProducts = fmt.Errorf("%w: no sellable products in the session", ErrValidation)
 )
 
 // AIRuntimeStreamBinding is the Livento-owned source of truth used when a

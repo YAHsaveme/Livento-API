@@ -421,3 +421,45 @@ func (d *draftRecorder) SaveMerchantDraft(_ context.Context, _, _ string, body m
 	d.bodies = append(d.bodies, body)
 	return map[string]any{}, nil
 }
+
+func TestMerchantCreateWithoutSellableProductsIsNoSellableProducts(t *testing.T) {
+	m, auth, _ := newGenerationManager(t, nil)
+	_, err := m.Create(context.Background(), "t1", "s1")
+	if !errors.Is(err, domain.ErrNoSellableProducts) || !errors.Is(err, domain.ErrValidation) || auth.created != nil {
+		t.Fatalf("err = %v, created = %v", err, auth.created)
+	}
+}
+
+func TestGenerationWritesOnlyEmptyProductsWhenOthersHaveText(t *testing.T) {
+	m, auth, _ := newGenerationManager(t, nil)
+	auth.set["items"] = map[string]any{
+		"zeta":  map[string]any{"current_version_id": "v1", "state": "REVIEWABLE", "current_version": map[string]any{"display_text": "Lời đã soạn"}},
+		"alpha": map[string]any{"current_version_id": nil, "state": "EMPTY", "current_version": nil},
+		"mid":   map[string]any{"current_version_id": "v2", "current_version": map[string]any{"display_text": " ", "parts": []any{}}},
+	}
+	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	req := auth.starts[0]
+	if !reflect.DeepEqual(req["product_ids"], []string{"alpha", "mid"}) || req["replace_existing"] != false {
+		t.Fatalf("runtime request = %v", req)
+	}
+}
+
+func TestGenerationRewritesEverythingWhenAllOrNoneHaveText(t *testing.T) {
+	written := map[string]any{"current_version": map[string]any{"parts": []any{map[string]any{"display_text": "Phần một"}}}}
+	for name, items := range map[string]map[string]any{
+		"none": {},
+		"all":  {"zeta": written, "alpha": written, "mid": written},
+	} {
+		m, auth, _ := newGenerationManager(t, nil)
+		auth.set["items"] = items
+		if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err != nil {
+			t.Fatal(err)
+		}
+		req := auth.starts[0]
+		if !reflect.DeepEqual(req["product_ids"], []string{"zeta", "alpha", "mid"}) || req["replace_existing"] != true {
+			t.Fatalf("%s: runtime request = %v", name, req)
+		}
+	}
+}

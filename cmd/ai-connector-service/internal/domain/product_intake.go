@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/livento/livento/pkg/claimsafety"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -32,9 +33,20 @@ var IntakeClaimTypes = map[string]bool{
 // IntakeRiskFlags need an explicit owner confirmation. They are the exact flag names of the Runtime extractor
 // (product_intake/extractor.py _RISK_PATTERNS keys: health, certification, guarantee, superlative, discount, time_limited);
 // "health_claim" is accepted as an alias. "unknown_proper_name" and "edited" are informational only.
+// "other_product" (the fact seems to describe another product than the one being edited) is computed by the Runtime from
+// the source text and the product name; the API cannot recompute it at commit (the extract result is not stored), so it
+// trusts the Studio to send it back and only requires confirmed_risk when it is present.
+// Independently of these flags, Commit recomputes health/absolute wording itself (claimsafety.RiskyPhrases).
 var IntakeRiskFlags = map[string]bool{
 	"health": true, "health_claim": true, "certification": true, "guarantee": true,
-	"superlative": true, "discount": true, "time_limited": true,
+	"superlative": true, "discount": true, "time_limited": true, "other_product": true,
+}
+
+// IntakeProduct is what Extract tells the Runtime about the product being filled in (so it can drop facts about another
+// product and compare prices). PriceVND is nil when the product has no price yet.
+type IntakeProduct struct {
+	Name     string
+	PriceVND *int64
 }
 
 var (
@@ -62,11 +74,16 @@ type IntakeCreatedClaim struct {
 type IntakeCommitResult struct {
 	Created           []IntakeCreatedClaim `json:"created"`
 	SkippedDuplicates int                  `json:"skipped_duplicates"`
+	// Warnings never block the commit, e.g. a price in a claim that differs from the product's price.
+	Warnings []string `json:"warnings"`
+	// PriceVND is the product's price read under the commit's row lock (0 = none); used for Warnings, not returned.
+	PriceVND int64 `json:"-"`
 }
 
 type ProductIntakeRepository interface {
-	// ProductExists is a tenant-scoped existence check (a product of another workspace is "not found").
-	ProductExists(ctx context.Context, tenantID, productID string) (bool, error)
+	// IntakeProduct is a tenant-scoped read of the product's name and price; nil when it does not exist (a product of
+	// another workspace is "not found").
+	IntakeProduct(ctx context.Context, tenantID, productID string) (*IntakeProduct, error)
 	// CommitIntakeClaims inserts the facts as approved claims in ONE transaction under the product row lock: it refuses a
 	// product frozen by a running session (ErrIntakeProductInUse), skips facts whose normalised text already exists among the
 	// product's approved/draft claims or earlier in the batch, and returns ErrIntakeTooManyClaims when the product would end
@@ -98,11 +115,11 @@ func PlanIntakeCommit(existing []string, facts []IntakeCommitFact) (fresh []Inta
 	return fresh, skipped, nil
 }
 
-// CleanClaimText prepares a claim text that will later be SPOKEN: NFC, every run of whitespace (newline, CR, tab, U+2028/2029,
-// NBSP, other Unicode spaces) becomes one space, and any remaining control character (C0/C1, NUL included) or invalid UTF-8
-// rejects the text. ok is false for such text.
+// CleanClaimText prepares a claim text that will later be SPOKEN: HTML tags and emoji removed, NFC, every run of whitespace
+// (newline, CR, tab, U+2028/2029, NBSP, other Unicode spaces) becomes one space, and any remaining control character (C0/C1,
+// NUL included) or invalid UTF-8 rejects the text. ok is false for such text.
 func CleanClaimText(raw string) (string, bool) {
-	raw = norm.NFC.String(raw)
+	raw = norm.NFC.String(claimsafety.StripMarkup(raw))
 	var b strings.Builder
 	space := false
 	for _, r := range raw {

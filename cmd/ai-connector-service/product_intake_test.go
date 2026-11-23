@@ -10,14 +10,16 @@ import (
 
 type intakeRepoStub struct{}
 
-func (intakeRepoStub) ProductExists(context.Context, string, string) (bool, error) { return true, nil }
+func (intakeRepoStub) IntakeProduct(context.Context, string, string) (*domain.IntakeProduct, error) {
+	return &domain.IntakeProduct{}, nil
+}
 func (intakeRepoStub) CommitIntakeClaims(context.Context, string, string, string, []domain.IntakeCommitFact) (*domain.IntakeCommitResult, error) {
 	return &domain.IntakeCommitResult{}, nil
 }
 
 type intakeExtractorStub struct{}
 
-func (intakeExtractorStub) ExtractProductIntake(context.Context, string) (*usecase.ProductIntakeExtractResult, error) {
+func (intakeExtractorStub) ExtractProductIntake(context.Context, string, domain.IntakeProduct) (*usecase.ProductIntakeExtractResult, error) {
 	return nil, nil
 }
 

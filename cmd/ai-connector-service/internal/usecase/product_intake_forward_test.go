@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 )
 
 func TestCleanIntakeResultForwardsWarningsAndLabels(t *testing.T) {
@@ -64,7 +66,7 @@ func TestRuntimeSampleRoundTripKeepsWarningsAndLabels(t *testing.T) {
 			`"warnings":[{"code":"policy_period_conflict","kind":"return","facts":[0,1],"message":"Hai ý về đổi trả/bảo hành có thời hạn khác nhau, hãy kiểm tra trước khi dùng"}],` +
 			`"dropped_count":2,"dropped":[{"reason":"form_field_duplicate","count":2,"label":"trùng trường tên sản phẩm/ngành hàng của biểu mẫu"}]}`))
 	}, "internal-secret")
-	got, err := c.ExtractProductIntake(context.Background(), "x")
+	got, err := c.ExtractProductIntake(context.Background(), "x", domain.IntakeProduct{})
 	if err != nil {
 		t.Fatal(err)
 	}

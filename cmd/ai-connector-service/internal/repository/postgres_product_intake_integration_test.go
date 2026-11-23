@@ -93,11 +93,21 @@ func TestBYOKPostgresProductIntakeIsolatesTenants(t *testing.T) {
 	if n := countClaims(t, e, a, productA); n != 0 {
 		t.Fatalf("%d claims written across workspaces", n)
 	}
-	if ok, err := repo.ProductExists(context.Background(), b, productA); err != nil || ok {
-		t.Fatalf("ProductExists across workspaces: %v %v", ok, err)
+	if p, err := repo.IntakeProduct(context.Background(), b, productA); err != nil || p != nil {
+		t.Fatalf("IntakeProduct across workspaces: %+v %v", p, err)
 	}
-	if ok, err := repo.ProductExists(context.Background(), a, productA); err != nil || !ok {
-		t.Fatalf("ProductExists in its own workspace: %v %v", ok, err)
+	if p, err := repo.IntakeProduct(context.Background(), a, productA); err != nil || p == nil || p.Name != "Áo cotton" || p.PriceVND != nil {
+		t.Fatalf("IntakeProduct in its own workspace (no variant yet): %+v %v", p, err)
+	}
+	if _, err := e.admin.Exec(context.Background(), `INSERT INTO product_variants (tenant_id, product_id, name, price_amount, currency) VALUES ($1, $2, 'Mặc định', 199000, 'VND')`, a, productA); err != nil {
+		t.Fatalf("seed variant: %v", err)
+	}
+	if p, err := repo.IntakeProduct(context.Background(), a, productA); err != nil || p == nil || p.PriceVND == nil || *p.PriceVND != 199000 {
+		t.Fatalf("IntakeProduct price: %+v %v", p, err)
+	}
+	res, err := repo.CommitIntakeClaims(context.Background(), a, productA, intakeActor(t, e, a), intakeFacts("Giá chỉ 150k hôm nay"))
+	if err != nil || res.PriceVND != 199000 {
+		t.Fatalf("commit reads the price under the lock: %+v %v", res, err)
 	}
 }
 

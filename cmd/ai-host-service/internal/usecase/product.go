@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-host-service/internal/domain"
+	"github.com/livento/livento/pkg/claimsafety"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -213,6 +214,11 @@ func (u *productUsecase) GetProduct(ctx context.Context, tenantID, productID str
 }
 
 func claimText(in domain.ClaimInput, creating bool) (*string, error) {
+	if in.Text != nil {
+		// Spoken text: no HTML tags or emoji, one space between words.
+		stripped := strings.Join(strings.Fields(claimsafety.StripMarkup(*in.Text)), " ")
+		in.Text = &stripped
+	}
 	text, err := clean("claim_text", in.Text, 500, creating)
 	if err != nil {
 		return nil, err
@@ -238,7 +244,7 @@ func (u *productUsecase) CreateClaim(ctx context.Context, tenantID, productID, a
 	if !claimTypes[claimType] {
 		return nil, invalid("claim_type is not supported")
 	}
-	if err := checkClaimRules(*text); err != nil {
+	if err := checkClaim(*text, in.ConfirmedRisk); err != nil {
 		return nil, err
 	}
 	// A new claim is always a draft: the merchant approves it as a separate, explicit step.
@@ -281,8 +287,14 @@ func (u *productUsecase) UpdateClaim(ctx context.Context, tenantID, productID, c
 	if update.Status != nil && *update.Status == domain.ClaimStatusApproved && update.ExpectedText == nil {
 		return nil, invalid("expected_text is required to approve a claim")
 	}
-	if text != nil {
-		if err := checkClaimRules(*text); err != nil {
+	// Approving makes the wording speakable: check the text being saved, or the stored wording the approver read.
+	switch {
+	case text != nil:
+		if err := checkClaim(*text, in.ConfirmedRisk); err != nil {
+			return nil, err
+		}
+	case update.Status != nil && *update.Status == domain.ClaimStatusApproved:
+		if err := checkClaim(*update.ExpectedText, in.ConfirmedRisk); err != nil {
 			return nil, err
 		}
 	}

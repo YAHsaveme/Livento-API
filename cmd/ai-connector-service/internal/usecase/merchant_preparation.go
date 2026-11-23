@@ -227,7 +227,7 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 		return nil, err
 	}
 	if len(products) == 0 {
-		return nil, fmt.Errorf("%w: at least one approved product is required", domain.ErrValidation)
+		return nil, domain.ErrNoSellableProducts
 	}
 	for _, product := range products {
 		if product.CurrentPrice != nil && !isVNDCurrency(product.CurrentPrice.Currency) {

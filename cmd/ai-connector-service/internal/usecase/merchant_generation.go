@@ -154,11 +154,12 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if reservation["request_key"] != requestKey || target == 0 {
 		return nil, domain.ErrAIRuntimeInvalidTransition
 	}
+	productIDs, replace := generationScope(set, order)
 	started, err := m.authoring.StartMerchantGeneration(ctx, setID, map[string]any{
-		"product_ids":       order,
+		"product_ids":       productIDs,
 		"target_duration_s": target,
 		"ordered_units":     true,
-		"replace_existing":  true,
+		"replace_existing":  replace,
 		"idempotency_key":   requestKey,
 	})
 	if err != nil {
@@ -393,6 +394,45 @@ func scriptSetLocked(set, meta map[string]any, setID string) bool {
 	binding, _ := meta[executioncontract.MerchantBindingKey].(map[string]any)
 	bound, _ := binding["script_set_id"].(string)
 	return bound == setID
+}
+
+// generationScope picks what a full generation writes. When some products already have script text and others have none
+// (a product added to the session later, or one the owner never generated), only the empty products are written and the
+// existing text is kept (replace_existing false). Otherwise (all empty, or all written) every product is (re)written, as before.
+func generationScope(set map[string]any, order []string) ([]string, bool) {
+	empty := []string{}
+	for _, id := range order {
+		if !productHasScriptText(set, id) {
+			empty = append(empty, id)
+		}
+	}
+	if len(empty) > 0 && len(empty) < len(order) {
+		return empty, false
+	}
+	return order, true
+}
+
+// productHasScriptText reports a current version with spoken or display text, or a part with display text.
+func productHasScriptText(set map[string]any, productID string) bool {
+	items, _ := set["items"].(map[string]any)
+	item, _ := items[productID].(map[string]any)
+	version, _ := item["current_version"].(map[string]any)
+	if version == nil {
+		return false
+	}
+	for _, key := range []string{"display_text", "spoken_text"} {
+		if text, _ := version[key].(string); strings.TrimSpace(text) != "" {
+			return true
+		}
+	}
+	parts, _ := version["parts"].([]any)
+	for _, raw := range parts {
+		part, _ := raw.(map[string]any)
+		if text, _ := part["display_text"].(string); strings.TrimSpace(text) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func storedBatchID(meta map[string]any, setID string) string {

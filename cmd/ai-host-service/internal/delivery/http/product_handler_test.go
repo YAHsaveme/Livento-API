@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -117,6 +118,29 @@ func TestProductErrorMapping(t *testing.T) {
 		if rec := do(h, "POST", base+"/", body); rec.Code != 400 {
 			t.Errorf("body %q = %d, want 400", body, rec.Code)
 		}
+	}
+}
+
+func TestClaimSafetyErrorEnvelopes(t *testing.T) {
+	const path = "/workspaces/t1/products/11111111-1111-4111-8111-111111111111/claims/11111111-1111-4111-8111-111111111111"
+	body := `{"status":"approved","expected_text":"Tốt nhất","confirmed_risk":true}`
+	var out struct {
+		Success bool `json:"success"`
+		Error   struct {
+			Code    string   `json:"code"`
+			Message string   `json:"message"`
+			Phrases []string `json:"phrases"`
+		} `json:"error"`
+	}
+	rec := do(productRouter(&fakeProducts{err: &domain.ClaimRiskError{Phrases: []string{"Tốt nhất"}}}, "owner"), "PUT", path, body)
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusConflict || out.Success ||
+		out.Error.Code != "CLAIM_RISK_CONFIRMATION_REQUIRED" || len(out.Error.Phrases) != 1 || !strings.Contains(out.Error.Message, "«Tốt nhất»") {
+		t.Fatalf("risk = %d %s (%v)", rec.Code, rec.Body.String(), err)
+	}
+	rec = do(productRouter(&fakeProducts{err: &domain.ClaimTextError{Message: "Mức giảm phải dưới 100%."}}, "owner"), "PUT", path, body)
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusBadRequest ||
+		out.Error.Code != "CLAIM_TEXT_NOT_ALLOWED" || out.Error.Message != "Mức giảm phải dưới 100%." {
+		t.Fatalf("refusal = %d %s (%v)", rec.Code, rec.Body.String(), err)
 	}
 }
 

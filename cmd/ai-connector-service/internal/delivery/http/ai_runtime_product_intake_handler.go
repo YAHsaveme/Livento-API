@@ -131,7 +131,10 @@ func writeIntakeError(w http.ResponseWriter, r *http.Request, err error) {
 		detail["retry_after_s"] = secs
 	}
 	if len(ie.Indexes) > 0 {
-		detail["indexes"] = ie.Indexes // the facts the Studio must ask the owner to confirm
+		detail["indexes"] = ie.Indexes // the facts the Studio must ask the owner to confirm (or fix)
+	}
+	if len(ie.Phrases) > 0 {
+		detail["phrases"] = ie.Phrases
 	}
 	if len(detail) == 2 {
 		response.Error(w, r, ie.Status, ie.Code, ie.Message)

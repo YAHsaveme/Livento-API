@@ -52,7 +52,20 @@ func decodeBody(w http.ResponseWriter, r *http.Request, into any) bool {
 }
 
 func writeProductError(w http.ResponseWriter, r *http.Request, err error) {
+	var textErr *domain.ClaimTextError
+	var riskErr *domain.ClaimRiskError
 	switch {
+	case errors.As(err, &riskErr):
+		// Same envelope as response.Error plus the phrases the owner must confirm.
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success":    false,
+			"error":      map[string]any{"code": "CLAIM_RISK_CONFIRMATION_REQUIRED", "message": riskErr.Error(), "phrases": riskErr.Phrases},
+			"request_id": middleware.GetRequestID(r.Context()),
+		})
+	case errors.As(err, &textErr):
+		response.Error(w, r, http.StatusBadRequest, "CLAIM_TEXT_NOT_ALLOWED", textErr.Message)
 	case errors.Is(err, domain.ErrProductNotFound), errors.Is(err, domain.ErrClaimNotFound), errors.Is(err, domain.ErrSessionNotFound):
 		response.Error(w, r, http.StatusNotFound, "PRODUCT_NOT_FOUND", err.Error())
 	case errors.Is(err, domain.ErrSKUTaken):

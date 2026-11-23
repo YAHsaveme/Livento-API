@@ -771,3 +771,55 @@ func TestPrepareCheckWithAControlThatCannotCheckIsUnavailable(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// ---- Create: a script replaced before go-live must not leave the old one bound ----
+
+func createWithBinding(t *testing.T, status string) *memoryRuntimeControlRepo {
+	t.Helper()
+	m, _, repo := newGenerationManager(t, fingerprintProducts())
+	repo.streamStatus = status
+	repo.session.Metadata[executioncontract.MerchantBindingKey] = map[string]any{"script_set_id": "set-0"}
+	if _, err := m.Create(context.Background(), "t1", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	return repo
+}
+
+func TestCreateBeforeGoLiveDropsTheReplacedBinding(t *testing.T) {
+	for _, status := range []string{"preparing", "ready"} {
+		t.Run(status, func(t *testing.T) {
+			repo := createWithBinding(t, status)
+			if binding := repo.session.Metadata[executioncontract.MerchantBindingKey]; binding != nil {
+				t.Fatalf("binding kept = %#v", binding)
+			}
+		})
+	}
+}
+
+func TestCreateDuringTheLiveKeepsTheBindingItIsSpeaking(t *testing.T) {
+	for _, status := range []string{"live", "paused"} {
+		t.Run(status, func(t *testing.T) {
+			repo := createWithBinding(t, status)
+			if repo.session.Metadata[executioncontract.MerchantBindingKey] == nil {
+				t.Fatal("binding dropped during the live")
+			}
+		})
+	}
+}
+
+func TestGetTellsTheScreenWhenAPriceChangedAfterTheScriptWasMade(t *testing.T) {
+	m, products, _ := createdManager(t)
+	products.products[0].CurrentPrice = &domain.AIPriceContext{Amount: "149000", Currency: "VND"}
+	set, err := m.Get(context.Background(), "t1", "s1")
+	if err != nil || set["facts_changed"] != true {
+		t.Fatalf("set = %#v, err = %v", set, err)
+	}
+}
+
+func TestGetOfAnUnchangedCatalogSaysNothingChanged(t *testing.T) {
+	m, _, _ := createdManager(t)
+	set, err := m.Get(context.Background(), "t1", "s1")
+	if err != nil || set["facts_changed"] != nil {
+		t.Fatalf("set = %#v, err = %v", set, err)
+	}
+}

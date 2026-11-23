@@ -60,6 +60,36 @@ func (m *merchantPreparationManager) requireAuthorable(ctx context.Context, tena
 	return nil
 }
 
+// dropPreLiveBinding forgets the binding of the script being replaced while the stream has not gone live yet.
+// GoLive re-verifies the binding, so the stream cannot go live on the old text (an old price, after the owner
+// refreshed the script to new facts) until the new script is approved and bound. It runs before the new set is
+// created so a failed drop changes nothing; if creation then fails the stream stays unbound and the owner binds
+// again (the old set, if its facts are unchanged). A live or paused stream keeps its binding: it is what the
+// Runtime is speaking, and a re-bind swaps it.
+func (m *merchantPreparationManager) dropPreLiveBinding(ctx context.Context, tenantID, sessionID string) error {
+	reader, ok := m.sessions.(domain.StreamStatusReader)
+	if !ok {
+		return fmt.Errorf("%w: stream status unavailable", domain.ErrAIRuntimeUnavailable)
+	}
+	status, err := reader.GetStreamStatus(ctx, tenantID, sessionID)
+	if err != nil {
+		return err
+	}
+	if s := strings.ToLower(strings.TrimSpace(status)); s != "preparing" && s != "ready" {
+		return nil
+	}
+	session, err := m.runtimeSessionIfAny(ctx, tenantID, sessionID)
+	if err != nil || session == nil || session.Metadata[executioncontract.MerchantBindingKey] == nil {
+		return err
+	}
+	if _, err := m.sessions.MergeRuntimeSessionMetadata(ctx, tenantID, sessionID, map[string]any{
+		executioncontract.MerchantBindingKey: nil,
+	}); err != nil {
+		return fmt.Errorf("drop the replaced script binding: %w", err)
+	}
+	return nil
+}
+
 // merchantFactsFingerprint records what the script was written from. "stable" covers the ordered product ids and
 // each product's prices, discounts and claims: a change there makes the approved text wrong, so it blocks binding.
 // "facts_version" is the whole facts hash (stock, capture times, product info...): a change there only warns.
@@ -145,6 +175,7 @@ func unapprovedProducts(set map[string]any) []string {
 // hand. A script already bound to the current generation is not bound again, so a redelivered prepare event
 // does not call the Runtime twice. Facts drift and Runtime errors are returned for the caller to classify.
 func (m *merchantPreparationManager) BindIfApproved(ctx context.Context, tenantID, sessionID string) error {
+	defer m.lockGeneration(tenantID, sessionID)() // see Bind
 	set, state, err := m.getWithState(ctx, tenantID, sessionID)
 	if errors.Is(err, domain.ErrAIRuntimeSessionNotFound) {
 		return nil

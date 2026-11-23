@@ -237,6 +237,9 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 	if err := m.requireAuthorable(ctx, tenantID, sessionID); err != nil {
 		return nil, err
 	}
+	if err := m.dropPreLiveBinding(ctx, tenantID, sessionID); err != nil {
+		return nil, err
+	}
 	facts, factsVersion, promotionVersion, validUntil, err := merchantFacts(products, m.opts.Clock())
 	if err != nil {
 		return nil, err
@@ -295,9 +298,17 @@ func (m *merchantPreparationManager) persistPreparation(ctx context.Context, ten
 
 // Get needs no runtime row: the script lives in the per-session store, so it is readable at draft. A stream that does
 // not exist (or belongs to another tenant) has no store row either and answers ErrAIRuntimeSessionNotFound.
+// facts_changed tells the screen the approved text no longer matches the catalog (a price, discount, claim or the
+// product list changed), so it can say so and offer the refresh before the owner hits a refused connect.
 func (m *merchantPreparationManager) Get(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
-	set, _, err := m.getWithState(ctx, tenantID, sessionID)
-	return set, err
+	set, state, err := m.getWithState(ctx, tenantID, sessionID)
+	if err != nil {
+		return set, err
+	}
+	if drift, driftErr := m.factsDrift(ctx, tenantID, sessionID, state); driftErr == nil && drift == factsBlockingChange && set != nil {
+		set["facts_changed"] = true
+	}
+	return set, nil
 }
 
 // getWithState also returns the stored script state, for callers that read the facts fingerprint.
@@ -443,6 +454,8 @@ func (m *merchantPreparationManager) Approve(ctx context.Context, tenantID, sess
 }
 
 func (m *merchantPreparationManager) Bind(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+	// Same lock as Create: a bind that read the old set must not land after Create dropped its binding.
+	defer m.lockGeneration(tenantID, sessionID)()
 	set, state, err := m.getWithState(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err

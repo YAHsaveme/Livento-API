@@ -237,6 +237,9 @@ func (m *merchantPreparationManager) Create(ctx context.Context, tenantID, sessi
 	if err := m.requireAuthorable(ctx, tenantID, sessionID); err != nil {
 		return nil, err
 	}
+	if err := m.dropPreLiveBinding(ctx, tenantID, sessionID); err != nil {
+		return nil, err
+	}
 	facts, factsVersion, promotionVersion, validUntil, err := merchantFacts(products, m.opts.Clock())
 	if err != nil {
 		return nil, err

@@ -102,9 +102,13 @@ var riskFolded = regexp.MustCompile(`\b(?:` +
 // "chữa" alone (the folded "chua" is also "chưa" not yet / "chứa" contains).
 var riskExact = map[string]bool{"chữa": true}
 
-// Match both spellings of materials without folding words such as "lên" or "đã" into materials.
-var materialAfterPercent = regexp.MustCompile(`(?i)^\s*(?:[\p{L}\p{M}]+\s+){0,2}(?:` +
-	`cotton|len|lụa|lua|da|nh[ôo]m|g[ỗo]|inox|th[ée]p|b[ạa]c|v[àa]ng|polyester|nylon|linen|lanh|` +
+// Allow material connectors and match accented and unaccented spellings explicitly.
+// Require a qualifier for "da", which can mean skin or leather.
+var materialAfterPercent = regexp.MustCompile(`(?i)^\s*` +
+	`(?:(?:v[ảa]i|ch[ấa]t(?:\s+li[ệe]u)?|(?:l[àa]m\s+)?t[ừu]|b[ằa]ng|s[ợo]i|nguy[êe]n\s+li[ệe]u)\s+)*` +
+	`(?:` +
+	`da\s+(?:th[ậa]t|b[òo]|c[ừu]u|d[êe]|l[ộo]n|pu|t[ổo]ng\s+h[ợo]p)|` +
+	`cotton|len|lụa|lua|nh[ôo]m|g[ỗo]|inox|th[ée]p|b[ạa]c|v[àa]ng|polyester|nylon|linen|lanh|` +
 	`cao\s+su|nh[ựu]a|th(?:ủy|uỷ|uy)\s+tinh|s[ứu]|t[ơo]\s+t[ằa]m|organic)(?:$|[^\p{L}\p{M}\p{N}_])`)
 var promiseBeforePercent = regexp.MustCompile(`\b(?:hieu\s+qua|hoan\s+tien)\s*:?\s*$`)
 var promiseAfterPercent = regexp.MustCompile(`^\s*(?:khoi|nguyen\s+chat)\b`)
@@ -151,11 +155,9 @@ func hasLink(text string) bool {
 		return true
 	}
 	for _, match := range bareDomain.FindAllStringSubmatchIndex(text, -1) {
-		domain, after := text[match[2]:match[3]], text[match[3]:]
-		next, _ := utf8.DecodeRuneInString(after)
+		next, _ := utf8.DecodeRuneInString(text[match[3]:])
 		complete := !unicode.IsLetter(next) && !unicode.IsMark(next) && !unicode.IsNumber(next) && next != '-'
-		lower := strings.ToLower(domain)
-		labels := strings.Split(lower, ".")
+		labels := strings.Split(strings.ToLower(text[match[2]:match[3]]), ".")
 		last := len(labels) - 1
 		for i := 1; i <= last; i++ {
 			if i == last && !complete {
@@ -165,9 +167,10 @@ func hasLink(text string) bool {
 			case "com", "vn", "net", "org", "io", "xyz", "biz", "asia", "dev":
 				return true
 			case "co", "shop", "ly", "me", "store", "link", "site", "app", "info", "online":
+				// These endings can be words after a sentence break, so require additional URL syntax.
 				hasPathOrPort := i == last && (next == '/' || next == ':')
 				hasExtension := i < last && (i+1 < last || complete) && domainExtension.MatchString(labels[i+1])
-				if domain == lower || hasPathOrPort || hasExtension {
+				if hasPathOrPort || hasExtension {
 					return true
 				}
 			}

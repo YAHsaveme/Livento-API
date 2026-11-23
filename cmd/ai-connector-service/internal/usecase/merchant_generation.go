@@ -418,31 +418,33 @@ func scriptSetLocked(set, meta map[string]any, setID string) bool {
 	return bound == setID
 }
 
-// generationScope picks what a full generation writes. When some products already have script text and others have none
-// (a product added to the session later, or one the owner never generated), only the empty products are written and the
-// existing text is kept (replace_existing false). Otherwise (all empty, or all written) every product is (re)written, as before.
+// generationScope fills only versionless EMPTY items when the remaining products already have script text.
+// A blank item with a version or another state requires a full rewrite because Runtime skips non-EMPTY items
+// with replace_existing false.
 func generationScope(set map[string]any, order []string) ([]string, bool) {
-	empty := []string{}
+	items, _ := set["items"].(map[string]any)
+	var fillable []string
 	for _, id := range order {
-		if !productHasScriptText(set, id) {
-			empty = append(empty, id)
+		item, _ := items[id].(map[string]any)
+		version, _ := item["current_version"].(map[string]any)
+		if productHasScriptText(version) {
+			continue
 		}
+		state, _ := item["state"].(string)
+		versionID, _ := item["current_version_id"].(string)
+		if !strings.EqualFold(state, "empty") || versionID != "" || version != nil {
+			return order, true
+		}
+		fillable = append(fillable, id)
 	}
-	if len(empty) > 0 && len(empty) < len(order) {
-		return empty, false
+	if len(fillable) > 0 && len(fillable) < len(order) {
+		return fillable, false
 	}
 	return order, true
 }
 
 // productHasScriptText looks at both the version and its individual parts.
-func productHasScriptText(set map[string]any, productID string) bool {
-	items, _ := set["items"].(map[string]any)
-	item, _ := items[productID].(map[string]any)
-	version, _ := item["current_version"].(map[string]any)
-	if version == nil {
-		id, _ := item["current_version_id"].(string)
-		return id != "" // legacy Runtime response omits the body of an existing version
-	}
+func productHasScriptText(version map[string]any) bool {
 	for _, key := range []string{"display_text", "spoken_text"} {
 		if text, _ := version[key].(string); strings.TrimSpace(text) != "" {
 			return true

@@ -461,7 +461,7 @@ func TestGenerationWritesOnlyEmptyProductsWhenOthersHaveText(t *testing.T) {
 	auth.set["items"] = map[string]any{
 		"zeta":  map[string]any{"current_version_id": "v1", "state": "REVIEWABLE", "current_version": map[string]any{"display_text": "Lời đã soạn"}},
 		"alpha": map[string]any{"current_version_id": nil, "state": "EMPTY", "current_version": nil},
-		"mid":   map[string]any{"current_version_id": "v2", "current_version": map[string]any{"display_text": " ", "parts": []any{}}},
+		"mid":   map[string]any{"state": "Empty"},
 	}
 	view, err := m.StartGeneration(context.Background(), "t1", "s1")
 	if err != nil {
@@ -476,10 +476,41 @@ func TestGenerationWritesOnlyEmptyProductsWhenOthersHaveText(t *testing.T) {
 	}
 }
 
+func TestGenerationRewritesEverythingWhenBlankProductIsNotFillable(t *testing.T) {
+	written := map[string]any{"state": "REVIEWABLE", "current_version": map[string]any{"spoken_text": "Lời đã soạn"}}
+	empty := map[string]any{"state": "EMPTY"}
+	for name, blank := range map[string]map[string]any{
+		"original mid fixture": {"current_version_id": "v2", "current_version": map[string]any{"display_text": " ", "parts": []any{}}},
+		"blank version":        {"state": "EMPTY", "current_version_id": "v2", "current_version": map[string]any{"display_text": " ", "parts": []any{}}},
+		"version without body": {"state": "EMPTY", "current_version_id": "v2"},
+		"version without ID":   {"state": "EMPTY", "current_version": map[string]any{}},
+		"failed":               {"state": "FAILED"},
+		"cancelled":            {"state": "CANCELLED"},
+		"gate failed":          {"state": "GATE_FAILED"},
+		"draft":                {"state": "DRAFT"},
+		"missing state":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, auth, _ := newGenerationManager(t, nil)
+			auth.set["items"] = map[string]any{"zeta": written, "alpha": empty, "mid": blank}
+			if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err != nil {
+				t.Fatal(err)
+			}
+			if len(auth.starts) != 1 {
+				t.Fatalf("runtime starts = %v, want one request", auth.starts)
+			}
+			req := auth.starts[0]
+			if !reflect.DeepEqual(req["product_ids"], []string{"zeta", "alpha", "mid"}) || req["replace_existing"] != true {
+				t.Fatalf("runtime request = %v", req)
+			}
+		})
+	}
+}
+
 func TestGenerationRewritesEverythingWhenAllOrNoneHaveText(t *testing.T) {
 	written := map[string]any{"current_version": map[string]any{"parts": []any{map[string]any{"display_text": "Phần một"}}}}
 	for name, items := range map[string]map[string]any{
-		"none": {},
+		"none": {"zeta": map[string]any{"state": "EMPTY"}, "alpha": map[string]any{"state": "EMPTY"}, "mid": map[string]any{"state": "EMPTY"}},
 		"all":  {"zeta": written, "alpha": written, "mid": written},
 	} {
 		m, auth, _ := newGenerationManager(t, nil)

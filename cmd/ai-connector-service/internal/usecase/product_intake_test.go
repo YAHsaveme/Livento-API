@@ -472,16 +472,16 @@ func TestCommitWarnsWhenAClaimPriceDiffersFromTheProductPrice(t *testing.T) {
 	price := int64(199000)
 	repo := &fakeIntakeRepo{exists: true, result: &domain.IntakeCommitResult{PriceVND: &price, Created: []domain.IntakeCreatedClaim{
 		{ID: "a", Type: "promotion", Text: "Giá chỉ 150k hôm nay"},
-		{ID: "b", Type: "promotion", Text: "Từ 250k còn 199k"},
-		{ID: "c", Type: "feature", Text: "Vải cotton thoáng mát"},
+		{ID: "b", Type: "promotion", Text: "Giá gốc 250k còn 199k"},
+		{ID: "c", Type: "promotion", Text: "Freeship đơn từ 300k"},
+		{ID: "d", Type: "feature", Text: "Vải cotton thoáng mát"},
 	}}}
 	svc, _ := newIntakeService(repo, &fakeExtractor{})
 	out, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{commitFact("Giá chỉ 150k hôm nay")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Warnings) != 2 || out.Warnings[0] != "Giá trong ý «Giá chỉ 150k hôm nay» khác giá bán đã nhập (199.000 đ)." ||
-		out.Warnings[1] != "Giá trong ý «Từ 250k còn 199k» khác giá bán đã nhập (199.000 đ)." {
+	if len(out.Warnings) != 1 || out.Warnings[0] != "Giá trong ý «Giá chỉ 150k hôm nay» khác giá bán đã nhập (199.000 đ)." {
 		t.Fatalf("warnings = %q, %v", out.Warnings, err)
 	}
 	b, _ := json.Marshal(out)

@@ -45,6 +45,58 @@ func validateStageObject(label string, o domain.StageObject) error {
 	return nil
 }
 
+// Limits of a crop (percent of the source picture per edge) and of a full-frame fit. At least 10% of the picture stays
+// visible on each axis.
+const (
+	cropEdgeMax   = 90.0
+	cropAxisMax   = 90.0
+	fitZoomMin    = 1.0
+	fitZoomMax    = 4.0
+	fitFocusMax   = 100.0
+	fitModeCover  = "cover"
+	fitModeFitAll = "contain"
+)
+
+func outside(value, low, high float64) bool {
+	return math.IsNaN(value) || math.IsInf(value, 0) || value < low || value > high
+}
+
+// validateStageCrop checks an asset's optional crop.
+func validateStageCrop(label string, crop *domain.StageCrop) error {
+	if crop == nil {
+		return nil
+	}
+	for _, field := range []struct {
+		name  string
+		value float64
+	}{{"left_pct", crop.LeftPct}, {"top_pct", crop.TopPct}, {"right_pct", crop.RightPct}, {"bottom_pct", crop.BottomPct}} {
+		if outside(field.value, 0, cropEdgeMax) {
+			return fmt.Errorf("%w: %s crop %s must be between 0 and %g", domain.ErrValidation, label, field.name, cropEdgeMax)
+		}
+	}
+	if crop.LeftPct+crop.RightPct > cropAxisMax || crop.TopPct+crop.BottomPct > cropAxisMax {
+		return fmt.Errorf("%w: %s crop must keep at least %g%% of the picture on each axis", domain.ErrValidation, label, 100-cropAxisMax)
+	}
+	return nil
+}
+
+// validateFrameFit checks the optional full-frame fit of a background or overlay (playback_config.fit).
+func validateFrameFit(fit *domain.FrameFit) error {
+	if fit == nil {
+		return nil
+	}
+	if fit.Mode != fitModeCover && fit.Mode != fitModeFitAll {
+		return fmt.Errorf("%w: playback fit mode must be cover or contain", domain.ErrValidation)
+	}
+	if outside(fit.Zoom, fitZoomMin, fitZoomMax) {
+		return fmt.Errorf("%w: playback fit zoom must be between %g and %g", domain.ErrValidation, fitZoomMin, fitZoomMax)
+	}
+	if outside(fit.FocusXPct, 0, fitFocusMax) || outside(fit.FocusYPct, 0, fitFocusMax) {
+		return fmt.Errorf("%w: playback fit focus must be between 0 and %g", domain.ErrValidation, fitFocusMax)
+	}
+	return nil
+}
+
 // validateAssetLayout checks the optional placement of an overlay/sticker/image asset (playback_config.layout).
 func validateAssetLayout(layout *domain.StageObject) error {
 	if layout == nil {
@@ -55,7 +107,21 @@ func validateAssetLayout(layout *domain.StageObject) error {
 	default:
 		return fmt.Errorf("%w: playback layout kind must be overlay, sticker or image", domain.ErrValidation)
 	}
-	return validateStageObject("playback layout", *layout)
+	if err := validateStageObject("playback layout", *layout); err != nil {
+		return err
+	}
+	return validateStageCrop("playback layout", layout.Crop)
+}
+
+// validateAssetFraming checks layout and fit together: a placed asset is not full-frame, so it cannot also carry a fit.
+func validateAssetFraming(config domain.PlaybackConfig) error {
+	if config.Layout != nil && config.Fit != nil {
+		return fmt.Errorf("%w: playback layout and fit cannot both be set", domain.ErrValidation)
+	}
+	if err := validateAssetLayout(config.Layout); err != nil {
+		return err
+	}
+	return validateFrameFit(config.Fit)
 }
 
 // validateStudioLayoutMetadata checks metadata.studio_layout when present: only the avatar and order_tag keys, each a
@@ -79,6 +145,9 @@ func validateStudioLayoutMetadata(metadata map[string]any) error {
 		label := studioLayoutMetadataKey + "." + item.name
 		if item.object.Kind != "" {
 			return fmt.Errorf("%w: %s does not take a kind", domain.ErrValidation, label)
+		}
+		if item.object.Crop != nil {
+			return fmt.Errorf("%w: %s does not take a crop", domain.ErrValidation, label)
 		}
 		if err := validateStageObject(label, *item.object); err != nil {
 			return err

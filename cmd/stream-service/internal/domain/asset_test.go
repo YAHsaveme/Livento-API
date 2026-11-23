@@ -74,6 +74,42 @@ func TestPlaybackConfigLayoutSurvivesStrictRequestDecoding(t *testing.T) {
 	}
 }
 
+func TestPlaybackConfigFitAndCropSurviveStrictRequestDecoding(t *testing.T) {
+	body := `{"artifact_id":"a","role":"background","playback_config":{"fit":{"mode":"cover","zoom":1.5,"focus_x_pct":20,"focus_y_pct":80}}}`
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var req AttachAssetRequest
+	if err := decoder.Decode(&req); err != nil {
+		t.Fatalf("strict decode fit: %v", err)
+	}
+	wantFit := FrameFit{Mode: "cover", Zoom: 1.5, FocusXPct: 20, FocusYPct: 80}
+	if got := req.PlaybackConfig.Fit; got == nil || *got != wantFit {
+		t.Fatalf("fit = %+v, want %+v", got, wantFit)
+	}
+
+	body = `{"playback_config":{"layout":{"kind":"image","x_pct":50,"y_pct":50,"w_pct":40,"rotation_deg":0,"z":41,"crop":{"left_pct":10,"top_pct":0,"right_pct":5,"bottom_pct":20}}}}`
+	decoder = json.NewDecoder(strings.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var update UpdateSessionAssetRequest
+	if err := decoder.Decode(&update); err != nil {
+		t.Fatalf("strict decode crop: %v", err)
+	}
+	wantCrop := StageCrop{LeftPct: 10, RightPct: 5, BottomPct: 20}
+	if got := update.PlaybackConfig.Layout; got == nil || got.Crop == nil || *got.Crop != wantCrop {
+		t.Fatalf("crop = %+v, want %+v", got, wantCrop)
+	}
+}
+
+func TestPlaybackConfigWithoutFitOrCropOmitsTheKeys(t *testing.T) {
+	payload, err := json.Marshal(PlaybackConfig{Autoplay: true, Layout: &StageObject{XPct: 50, YPct: 50, WPct: 40}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(payload), "fit") || strings.Contains(string(payload), "crop") {
+		t.Fatalf("payload = %s, want no fit or crop key", payload)
+	}
+}
+
 func TestPlaybackConfigWithoutLayoutOmitsTheKey(t *testing.T) {
 	payload, err := json.Marshal(PlaybackConfig{Autoplay: true})
 	if err != nil {

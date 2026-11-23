@@ -38,7 +38,7 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 		}
 	}
 	race(func(i int) (bool, error) {
-		return repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fmt.Sprint("full-", i), 3, 360)
+		return repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fmt.Sprint("full-", i), 3, 360, []string{"empty-product"}, false)
 	}, 3)
 	race(func(i int) (bool, error) {
 		return repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", fmt.Sprint("part-", i), 10)
@@ -47,12 +47,19 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 	if err := admin.QueryRow(ctx, `SELECT state #>> '{merchant_generation_budget,request_key}', (SELECT key FROM jsonb_object_keys(state #> '{merchant_part_generation_budget,keys}') AS key LIMIT 1) FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&fullKey, &partKey); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fullKey, 3, 420); err != nil || !ok {
+	if ok, err := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", fullKey, 3, 420, []string{"different-product"}, true); err != nil || !ok {
 		t.Fatal("full replay lost")
 	}
 	var target int
-	if err := admin.QueryRow(ctx, `SELECT (state #>> '{merchant_generation_budget,target_seconds}')::int FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`, s.TenantID, s.BusinessSessionID).Scan(&target); err != nil || target != 360 {
-		t.Fatal("replay changed reserved duration")
+	var productID string
+	var replace bool
+	if err := admin.QueryRow(ctx, `SELECT
+		(state #>> '{merchant_generation_budget,target_seconds}')::int,
+		state #>> '{merchant_generation_budget,product_ids,0}',
+		(state #>> '{merchant_generation_budget,replace_existing}')::boolean
+		FROM session_script_preparation WHERE tenant_id=$1 AND session_id=$2`,
+		s.TenantID, s.BusinessSessionID).Scan(&target, &productID, &replace); err != nil || target != 360 || productID != "empty-product" || replace {
+		t.Fatalf("replay changed reserved request: target=%d product=%q replace=%t err=%v", target, productID, replace, err)
 	}
 	if ok, err := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", partKey, 10); err != nil || !ok {
 		t.Fatal("part replay lost")
@@ -63,7 +70,7 @@ func TestAuthoringBudgetsAtomicAndScoped(t *testing.T) {
 	if _, err := admin.Exec(ctx, `INSERT INTO session_script_preparation (tenant_id, session_id, state) VALUES ($1, $2, '{"merchant_preparation":{"script_set_id":"set-B"}}'::jsonb) ON CONFLICT (tenant_id, session_id) DO UPDATE SET state = session_script_preparation.state || EXCLUDED.state`, s.TenantID, s.BusinessSessionID); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-B", "", "new-set", 3, 360); ok {
+	if ok, _ := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-B", "", "new-set", 3, 360, []string{"product"}, true); ok {
 		t.Fatal("new set reset full budget")
 	}
 	if ok, _ := repo.ReserveMerchantPartGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-B", "new-part", 10); ok {

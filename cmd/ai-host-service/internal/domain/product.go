@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/livento/livento/pkg/claimsafety"
 )
 
 // Product catalog management (P0-FB-023). The tables come from migration 000015 and are read by
@@ -87,7 +89,25 @@ type ClaimInput struct {
 	// ExpectedText is required to approve: the wording the approver actually read. If the stored
 	// wording changed meanwhile, the approval is refused instead of covering text nobody reviewed.
 	ExpectedText *string `json:"expected_text,omitempty"`
+	// ConfirmedRisk: the owner confirmed a wording the server flags as a health or absolute promise (claimsafety.RiskyPhrases).
+	ConfirmedRisk bool `json:"confirmed_risk,omitempty"`
+	// ApprovedText is the cleaned wording for an approval of existing text. The repository
+	// writes it only if ExpectedText still matches the stored wording.
+	ApprovedText *string `json:"-"`
 }
+
+// ClaimTextError refuses a claim the AI may never say (phone number, link, profanity, a 100% discount): HTTP 400
+// CLAIM_TEXT_NOT_ALLOWED. It is also an ErrProductInvalid.
+type ClaimTextError struct{ Message string }
+
+func (e *ClaimTextError) Error() string { return e.Message }
+func (e *ClaimTextError) Unwrap() error { return ErrProductInvalid }
+
+// ClaimRiskError asks the owner to confirm a claim that sounds like a health or absolute promise: HTTP 409
+// CLAIM_RISK_CONFIRMATION_REQUIRED; the request is resent with confirmed_risk: true.
+type ClaimRiskError struct{ Phrases []string }
+
+func (e *ClaimRiskError) Error() string { return claimsafety.RiskMessage(e.Phrases) }
 
 // SessionProducts is the ordered set of products a session may talk about.
 type SessionProducts struct {

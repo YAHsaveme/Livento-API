@@ -52,6 +52,9 @@ var (
 	// ErrMerchantFactsChanged: the product list, its order, or a price/discount/claim changed after the script set was
 	// created, so the approved text no longer matches the catalog. Binding it is refused; the owner re-creates the script.
 	ErrMerchantFactsChanged = errors.New("merchant_facts_changed")
+	// ErrNoSellableProducts: the session has no approved, on-sale product to write a script for (HTTP 422
+	// NO_SELLABLE_PRODUCTS). It is also an ErrValidation.
+	ErrNoSellableProducts = fmt.Errorf("%w: no sellable products in the session", ErrValidation)
 )
 
 // AIRuntimeStreamBinding is the Livento-owned source of truth used when a
@@ -150,7 +153,7 @@ type AIRuntimeSessionGenerationMerger interface {
 // A durable per-session semantic budget, independent of script-set replacements.
 // The same request key reuses its reservation, including an ambiguous network retry.
 type MerchantGenerationBudget interface {
-	ReserveMerchantGeneration(ctx context.Context, tenantID, sessionID, setID, previousBatchID, requestKey string, limit, targetSeconds int) (bool, error)
+	ReserveMerchantGeneration(ctx context.Context, tenantID, sessionID, setID, previousBatchID, requestKey string, limit, targetSeconds int, productIDs []string, replaceExisting bool) (bool, error)
 }
 
 // ScriptPreparationStore keeps the four script pointers of a stream session (merchant_preparation, merchant_generation,

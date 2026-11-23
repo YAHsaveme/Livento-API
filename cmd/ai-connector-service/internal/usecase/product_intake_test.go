@@ -3,6 +3,7 @@ package usecase
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,14 +24,19 @@ const (
 
 type fakeIntakeRepo struct {
 	exists   bool
+	product  domain.IntakeProduct
 	commitIn []domain.IntakeCommitFact
 	result   *domain.IntakeCommitResult
 	err      error
 	existErr error
 }
 
-func (r *fakeIntakeRepo) ProductExists(context.Context, string, string) (bool, error) {
-	return r.exists, r.existErr
+func (r *fakeIntakeRepo) IntakeProduct(context.Context, string, string) (*domain.IntakeProduct, error) {
+	if !r.exists || r.existErr != nil {
+		return nil, r.existErr
+	}
+	p := r.product
+	return &p, nil
 }
 
 func (r *fakeIntakeRepo) CommitIntakeClaims(_ context.Context, _, _, _ string, facts []domain.IntakeCommitFact) (*domain.IntakeCommitResult, error) {
@@ -49,15 +55,16 @@ func (r *fakeIntakeRepo) CommitIntakeClaims(_ context.Context, _, _, _ string, f
 }
 
 type fakeExtractor struct {
-	out   *ProductIntakeExtractResult
-	err   error
-	calls int
-	text  string
+	out     *ProductIntakeExtractResult
+	err     error
+	calls   int
+	text    string
+	product domain.IntakeProduct
 }
 
-func (e *fakeExtractor) ExtractProductIntake(_ context.Context, text string) (*ProductIntakeExtractResult, error) {
+func (e *fakeExtractor) ExtractProductIntake(_ context.Context, text string, product domain.IntakeProduct) (*ProductIntakeExtractResult, error) {
 	e.calls++
-	e.text = text
+	e.text, e.product = text, product
 	return e.out, e.err
 }
 
@@ -379,5 +386,106 @@ func TestCommitMalformedProductIDIs404(t *testing.T) {
 	_, err := svc.Commit(context.Background(), intakeTenant, "x", "u", []domain.IntakeCommitFact{commitFact("Một thông tin đủ dài")})
 	if status, _ := intakeCode(t, err); status != 404 {
 		t.Fatalf("status=%d", status)
+	}
+}
+
+func TestExtractSendsTheProductNameAndPrice(t *testing.T) {
+	price := int64(199000)
+	ex := &fakeExtractor{out: sampleResult()}
+	svc, _ := newIntakeService(&fakeIntakeRepo{exists: true, product: domain.IntakeProduct{Name: "Áo thun", PriceVND: &price}}, ex)
+	if _, err := svc.Extract(context.Background(), intakeTenant, intakeProduct, "Áo cotton"); err != nil {
+		t.Fatal(err)
+	}
+	if ex.product.Name != "Áo thun" || ex.product.PriceVND == nil || *ex.product.PriceVND != 199000 {
+		t.Fatalf("product context = %+v", ex.product)
+	}
+}
+
+func TestCommitRefusesTextTheAIMayNeverSay(t *testing.T) {
+	contact := "Không ghi số điện thoại hoặc đường link vào thông tin cho người dẫn AI."
+	cases := []struct{ text, msg string }{
+		{"Liên hệ 0912345678", contact},
+		{"Xem thêm ở www.example.com", contact},
+		{"Hàng đéo tốt đâu", "Thông tin có từ ngữ không phù hợp."},
+		{"shit", "Thông tin có từ ngữ không phù hợp."},
+		{"Giảm 100% cho khách hôm nay", "Mức giảm phải dưới 100%."},
+	}
+	for _, c := range cases {
+		text, msg := c.text, c.msg
+		repo := &fakeIntakeRepo{exists: true}
+		svc, _ := newIntakeService(repo, &fakeExtractor{})
+		f := commitFact(text)
+		f.ConfirmedRisk = true
+		_, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{commitFact("Vải cotton thoáng mát"), f})
+		var ie *ProductIntakeError
+		if !errors.As(err, &ie) || ie.Status != 400 || ie.Code != "CLAIM_TEXT_NOT_ALLOWED" || ie.Message != msg ||
+			len(ie.Indexes) != 1 || ie.Indexes[0] != 1 || repo.commitIn != nil {
+			t.Errorf("%q: %+v", text, ie)
+		}
+	}
+}
+
+func TestCommitRecomputesRiskWhateverFlagsTheClientSent(t *testing.T) {
+	repo := &fakeIntakeRepo{exists: true}
+	svc, _ := newIntakeService(repo, &fakeExtractor{})
+	health := commitFact("Giúp điều trị mụn")
+	health.Flags = []string{"health"}
+	absolute := commitFact("Cam kết chính hãng")
+	_, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{commitFact("Vải cotton thoáng mát"), health, absolute})
+	var ie *ProductIntakeError
+	if !errors.As(err, &ie) || ie.Status != 409 || ie.Code != "CLAIM_RISK_CONFIRMATION_REQUIRED" || len(ie.Indexes) != 2 || ie.Indexes[0] != 1 || ie.Indexes[1] != 2 ||
+		strings.Join(ie.Phrases, "|") != "điều trị|Cam kết" || repo.commitIn != nil {
+		t.Fatalf("got %+v", ie)
+	}
+	health.ConfirmedRisk, absolute.ConfirmedRisk = true, true
+	if _, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{health, absolute}); err != nil {
+		t.Fatalf("confirmed: %v", err)
+	}
+}
+
+func TestCommitOtherProductFlagNeedsConfirmation(t *testing.T) {
+	svc, _ := newIntakeService(&fakeIntakeRepo{exists: true}, &fakeExtractor{})
+	f := commitFact("Quần jean ống rộng")
+	f.Flags = []string{"other_product"}
+	_, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{f})
+	if _, code := intakeCode(t, err); code != "INTAKE_RISK_NOT_CONFIRMED" {
+		t.Fatalf("code=%s", code)
+	}
+	f.ConfirmedRisk = true
+	if _, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{f}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCommitCleansMarkupAndEmoji(t *testing.T) {
+	repo := &fakeIntakeRepo{exists: true}
+	svc, _ := newIntakeService(repo, &fakeExtractor{})
+	if _, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{commitFact("<b>Vải</b> cotton 😍 thoáng mát")}); err != nil {
+		t.Fatal(err)
+	}
+	if repo.commitIn[0].Text != "Vải cotton thoáng mát" {
+		t.Fatalf("stored %q", repo.commitIn[0].Text)
+	}
+}
+
+func TestCommitWarnsWhenAClaimPriceDiffersFromTheProductPrice(t *testing.T) {
+	price := int64(199000)
+	repo := &fakeIntakeRepo{exists: true, result: &domain.IntakeCommitResult{PriceVND: &price, Created: []domain.IntakeCreatedClaim{
+		{ID: "a", Type: "promotion", Text: "Giá chỉ 150k hôm nay"},
+		{ID: "b", Type: "promotion", Text: "Giá gốc 250k còn 199k"},
+		{ID: "c", Type: "promotion", Text: "Freeship đơn từ 300k"},
+		{ID: "d", Type: "feature", Text: "Vải cotton thoáng mát"},
+	}}}
+	svc, _ := newIntakeService(repo, &fakeExtractor{})
+	out, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{commitFact("Giá chỉ 150k hôm nay")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Warnings) != 1 || out.Warnings[0] != "Giá trong ý «Giá chỉ 150k hôm nay» khác giá bán đã nhập (199.000 đ)." {
+		t.Fatalf("warnings = %q, %v", out.Warnings, err)
+	}
+	b, _ := json.Marshal(out)
+	if strings.Contains(string(b), "PriceVND") || strings.Contains(string(b), "price_vnd") {
+		t.Fatalf("the price must not be returned: %s", b)
 	}
 }

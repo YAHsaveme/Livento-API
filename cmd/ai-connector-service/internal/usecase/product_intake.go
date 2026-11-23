@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
+	"github.com/livento/livento/pkg/claimsafety"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -53,9 +54,10 @@ type ProductIntakeExtractResult struct {
 	Warnings     []ProductIntakeWarning `json:"warnings"`
 }
 
-// ProductIntakeExtractor is the Runtime call (implemented by HTTPAIRuntimeClient).
+// ProductIntakeExtractor is the Runtime call (implemented by HTTPAIRuntimeClient). product is the product being filled in
+// (its name and price), sent so the Runtime can flag facts about another product.
 type ProductIntakeExtractor interface {
-	ExtractProductIntake(ctx context.Context, text string) (*ProductIntakeExtractResult, error)
+	ExtractProductIntake(ctx context.Context, text string, product domain.IntakeProduct) (*ProductIntakeExtractResult, error)
 }
 
 // ProductIntakeError carries the stable code and HTTP status the handler answers with.
@@ -64,7 +66,8 @@ type ProductIntakeError struct {
 	Code       string
 	Message    string
 	RetryAfter time.Duration // set with 429
-	Indexes    []int         // set with INTAKE_RISK_NOT_CONFIRMED: the facts that need an explicit confirmation
+	Indexes    []int         // set with INTAKE_RISK_NOT_CONFIRMED, CLAIM_RISK_CONFIRMATION_REQUIRED, CLAIM_TEXT_NOT_ALLOWED: the facts concerned
+	Phrases    []string      // set with CLAIM_RISK_CONFIRMATION_REQUIRED: the wording the server found risky
 }
 
 func (e *ProductIntakeError) Error() string { return e.Code }
@@ -188,11 +191,11 @@ func (s *ProductIntakeService) Extract(ctx context.Context, tenantID, productID,
 	if !ok {
 		return nil, intakeErr(http.StatusBadRequest, "INTAKE_INVALID", "Hãy dán văn bản mô tả sản phẩm.")
 	}
-	exists, err := s.repo.ProductExists(ctx, tenantID, productID)
+	product, err := s.repo.IntakeProduct(ctx, tenantID, productID)
 	if err != nil {
 		return nil, fmt.Errorf("check product: %w", err)
 	}
-	if !exists {
+	if product == nil {
 		return nil, intakeErr(http.StatusNotFound, "PRODUCT_NOT_FOUND", "Không tìm thấy sản phẩm.")
 	}
 	if allowed, wait := s.limiter.take(tenantID); !allowed {
@@ -200,7 +203,7 @@ func (s *ProductIntakeService) Extract(ctx context.Context, tenantID, productID,
 		e.RetryAfter = wait
 		return nil, e
 	}
-	out, err := s.extractor.ExtractProductIntake(ctx, text)
+	out, err := s.extractor.ExtractProductIntake(ctx, text, *product)
 	if err != nil {
 		s.limiter.refund(tenantID) // the merchant got nothing: let them retry
 		return nil, s.mapRuntimeError(tenantID, err)
@@ -320,8 +323,11 @@ func cleanIntakeResult(in *ProductIntakeExtractResult) *ProductIntakeExtractResu
 	return out
 }
 
-// Commit approves the ticked facts as claims. The owner may edit any text, so nothing is re-checked against the source;
-// only risky facts need confirmed_risk (flags come from the Studio: this is the owner's own confirmation, not a server-side detector).
+// Commit approves the ticked facts as claims. The owner may edit any text, so nothing is re-checked against the source.
+// A text the AI may never say (phone, link, profanity, a 100% discount) is refused (400 CLAIM_TEXT_NOT_ALLOWED). A fact needs
+// confirmed_risk when the Studio marks it with a risk flag (400 INTAKE_RISK_NOT_CONFIRMED, as before) and ALSO when the server
+// itself finds health/absolute wording in it, whatever flags the client sent (409 CLAIM_RISK_CONFIRMATION_REQUIRED).
+// A price in a created claim that differs from the product's price comes back as a warning, never a refusal.
 func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, actorID string, facts []domain.IntakeCommitFact) (*domain.IntakeCommitResult, error) {
 	if !validProductID(productID) {
 		return nil, intakeErr(http.StatusNotFound, "PRODUCT_NOT_FOUND", "Không tìm thấy sản phẩm.")
@@ -330,9 +336,16 @@ func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, 
 		return nil, intakeErr(http.StatusBadRequest, "INTAKE_INVALID", fmt.Sprintf("Cần từ 1 đến %d thông tin.", domain.IntakeMaxCommitFacts))
 	}
 	clean := make([]domain.IntakeCommitFact, 0, len(facts))
-	var unconfirmed []int
+	var unconfirmed, riskIndexes []int
+	var phrases []string
+	seenPhrase := map[string]bool{}
 	for i, f := range facts {
 		text, ok := claimText(f.Text, domain.IntakeMinClaimRunes, domain.IntakeMaxClaimRunes)
+		if msg := claimsafety.Refusal(text); msg != "" {
+			e := intakeErr(http.StatusBadRequest, "CLAIM_TEXT_NOT_ALLOWED", msg)
+			e.Indexes = []int{i}
+			return nil, e
+		}
 		if !ok || !domain.IntakeClaimTypes[f.Type] || !intakeOrigins[f.Origin] || len(f.Flags) > domain.IntakeMaxFlagsPerFact {
 			return nil, intakeErr(http.StatusBadRequest, "INTAKE_INVALID", fmt.Sprintf("Thông tin số %d không hợp lệ (loại, độ dài 5-500 ký tự).", i+1))
 		}
@@ -340,10 +353,26 @@ func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, 
 		if flags == nil {
 			return nil, intakeErr(http.StatusBadRequest, "INTAKE_INVALID", fmt.Sprintf("Thông tin số %d có nhãn không hợp lệ.", i+1))
 		}
-		if risky && !f.ConfirmedRisk {
-			unconfirmed = append(unconfirmed, i)
-		}
 		clean = append(clean, domain.IntakeCommitFact{Type: f.Type, Text: text, Origin: f.Origin, Flags: flags, ConfirmedRisk: f.ConfirmedRisk})
+		if !f.ConfirmedRisk {
+			if risky {
+				unconfirmed = append(unconfirmed, i)
+			}
+			if found := claimsafety.RiskyPhrases(text); len(found) > 0 {
+				riskIndexes = append(riskIndexes, i)
+				for _, phrase := range found {
+					if key := strings.ToLower(phrase); !seenPhrase[key] {
+						seenPhrase[key] = true
+						phrases = append(phrases, phrase)
+					}
+				}
+			}
+		}
+	}
+	if len(riskIndexes) > 0 {
+		e := intakeErr(http.StatusConflict, "CLAIM_RISK_CONFIRMATION_REQUIRED", claimsafety.RiskMessage(phrases))
+		e.Indexes, e.Phrases = riskIndexes, phrases
+		return nil, e
 	}
 	if len(unconfirmed) > 0 {
 		e := intakeErr(http.StatusBadRequest, "INTAKE_RISK_NOT_CONFIRMED", "Các thông tin rủi ro cần được xác nhận riêng trước khi duyệt.")
@@ -362,6 +391,14 @@ func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, 
 		return nil, intakeErr(http.StatusConflict, "INTAKE_TOO_MANY_CLAIMS", fmt.Sprintf("Mỗi sản phẩm tối đa %d thông tin.", domain.IntakeMaxClaimsPerProd))
 	case err != nil:
 		return nil, fmt.Errorf("commit intake claims: %w", err)
+	}
+	out.Warnings = []string{}
+	if out.PriceVND != nil {
+		for _, c := range out.Created {
+			if w := claimsafety.PriceWarning(c.Text, *out.PriceVND); w != "" {
+				out.Warnings = append(out.Warnings, w)
+			}
+		}
 	}
 	return out, nil
 }

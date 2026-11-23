@@ -34,15 +34,26 @@ func (r *postgresProductIntakeRepo) beginTenant(ctx context.Context, tenantID st
 	return tx, nil
 }
 
-func (r *postgresProductIntakeRepo) ProductExists(ctx context.Context, tenantID, productID string) (bool, error) {
+// The product editor uses the first variant. Only its VND price can be sent as price_vnd.
+const intakeProductPrice = `(SELECT CASE WHEN upper(trim(currency)) IN ('VND', 'VNĐ') THEN price_amount::bigint END
+	FROM product_variants WHERE tenant_id = $1 AND product_id = $2 ORDER BY created_at ASC LIMIT 1)`
+
+func (r *postgresProductIntakeRepo) IntakeProduct(ctx context.Context, tenantID, productID string) (*domain.IntakeProduct, error) {
 	tx, err := r.beginTenant(ctx, tenantID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var ok bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM product_catalog_items WHERE tenant_id = $1 AND id = $2)`, tenantID, productID).Scan(&ok)
-	return ok, err
+	var p domain.IntakeProduct
+	err = tx.QueryRow(ctx, `SELECT COALESCE(name, ''), `+intakeProductPrice+`
+		FROM product_catalog_items WHERE tenant_id = $1 AND id = $2`, tenantID, productID).Scan(&p.Name, &p.PriceVND)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
 }
 
 // A runtime session freezes its products while it is active or starting/stopping (a start or stop that has not moved for 15
@@ -113,6 +124,12 @@ func (r *postgresProductIntakeRepo) CommitIntakeClaims(ctx context.Context, tena
 		return nil, err
 	}
 	result = &domain.IntakeCommitResult{Created: []domain.IntakeCreatedClaim{}, SkippedDuplicates: skipped}
+	if len(fresh) > 0 {
+		// Read after locking the product so editor updates that acquired the lock first are visible.
+		if err := tx.QueryRow(ctx, `SELECT `+intakeProductPrice, tenantID, productID).Scan(&result.PriceVND); err != nil {
+			return nil, err
+		}
+	}
 	for _, f := range fresh {
 		evidence, merr := json.Marshal(map[string]any{"source": "intake", "origin": f.Origin, "flags": f.Flags, "confirmed_risk": f.ConfirmedRisk})
 		if merr != nil {

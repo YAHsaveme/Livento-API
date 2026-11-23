@@ -578,6 +578,8 @@ func (h *AIRuntimeHandler) writeError(w http.ResponseWriter, r *http.Request, er
 		response.Error(w, r, http.StatusConflict, "USE_EXECUTION_COMMAND", "P0 sessions accept only authorized execution commands")
 	case errors.Is(err, domain.ErrDirectInputDisabled):
 		response.Error(w, r, http.StatusConflict, "DIRECT_INPUT_DISABLED", "P0 sessions accept viewer input only through the moderated approved path")
+	case errors.Is(err, domain.ErrNoSellableProducts):
+		response.Error(w, r, http.StatusUnprocessableEntity, "NO_SELLABLE_PRODUCTS", "Phiên chưa có sản phẩm nào đang bán. Mở sản phẩm, đặt trạng thái Đang bán rồi lưu lại danh sách.")
 	case errors.Is(err, domain.ErrValidation):
 		response.Error(w, r, http.StatusBadRequest, "VALIDATION_FAILED", err.Error())
 	case errors.Is(err, domain.ErrAIRuntimeSessionNotFound):

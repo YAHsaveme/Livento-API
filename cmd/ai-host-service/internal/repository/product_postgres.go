@@ -311,10 +311,10 @@ func (r *postgresProductRepo) UpdateClaim(ctx context.Context, tenantID, product
 		UPDATE product_claims SET
 		  claim_type = COALESCE($4::text, claim_type),
 		  status = CASE WHEN $5::text IS NOT NULL AND $5::text <> claim_text THEN 'draft' ELSE COALESCE($6::text, status) END,
-		  claim_text = COALESCE($5::text, claim_text)
+		  claim_text = COALESCE($5::text, CASE WHEN $6::text = 'approved' AND $7::text IS NOT NULL THEN $8::text END, claim_text)
 		WHERE tenant_id = $1 AND product_id = $2 AND id = $3
 		  AND ($7::text IS NULL OR claim_text = $7::text)`+claimReturning,
-		tenantID, productID, claimID, in.Type, in.Text, in.Status, in.ExpectedText).
+		tenantID, productID, claimID, in.Type, in.Text, in.Status, in.ExpectedText, in.ApprovedText).
 		Scan(&c.ID, &c.ProductID, &c.Type, &c.Text, &c.Status, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var exists bool

@@ -135,7 +135,7 @@ func TestScriptPreparationPostgresGenerationBudgetIsReservedOnADraftStreamWithou
 	if err := repo.MergeScriptPreparation(ctx, draft.TenantID, draft.BusinessSessionID, scriptFirstState()); err != nil {
 		t.Fatal(err)
 	}
-	reserved, err := repo.ReserveMerchantGeneration(ctx, draft.TenantID, draft.BusinessSessionID, "set-1", "", "mg-1", 3, 360)
+	reserved, err := repo.ReserveMerchantGeneration(ctx, draft.TenantID, draft.BusinessSessionID, "set-1", "", "mg-1", 3, 360, []string{"product"}, true)
 	if err != nil || !reserved {
 		t.Fatalf("reserved = %v, err = %v", reserved, err)
 	}

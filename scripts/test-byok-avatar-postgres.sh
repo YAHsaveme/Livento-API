@@ -56,6 +56,7 @@ GRANT INSERT ON tenant_audit_events TO byok_app;
 GRANT SELECT ON customer_subscriptions, service_plans, payment_orders, live_credit_lots TO byok_app;
 -- Product intake (approved claims from the merchant's ticked facts): lock the product row, check the freeze, read and write claims.
 GRANT SELECT, UPDATE ON product_catalog_items TO byok_app;
+GRANT SELECT ON product_variants TO byok_app;
 GRANT SELECT, INSERT ON product_claims TO byok_app;
 GRANT SELECT ON stream_session_products, ai_runtime_sessions TO byok_app;
 SQL

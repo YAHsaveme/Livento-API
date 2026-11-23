@@ -131,7 +131,10 @@ func writeIntakeError(w http.ResponseWriter, r *http.Request, err error) {
 		detail["retry_after_s"] = secs
 	}
 	if len(ie.Indexes) > 0 {
-		detail["indexes"] = ie.Indexes // the facts the Studio must ask the owner to confirm
+		detail["indexes"] = ie.Indexes // the facts the Studio must ask the owner to confirm (or fix)
+	}
+	if len(ie.Phrases) > 0 {
+		detail["phrases"] = ie.Phrases
 	}
 	if len(detail) == 2 {
 		response.Error(w, r, ie.Status, ie.Code, ie.Message)
@@ -140,9 +143,9 @@ func writeIntakeError(w http.ResponseWriter, r *http.Request, err error) {
 	// Same envelope as response.Error plus the extra fields.
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(ie.Status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"success":    false,
-		"error":      detail,
-		"request_id": middleware.GetRequestID(r.Context()),
-	})
+	body := map[string]any{"success": false, "error": detail}
+	if requestID := middleware.GetRequestID(r.Context()); requestID != "" {
+		body["request_id"] = requestID
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }

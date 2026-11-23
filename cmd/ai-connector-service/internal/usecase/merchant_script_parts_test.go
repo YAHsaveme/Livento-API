@@ -106,7 +106,7 @@ func TestGenerationViewNeedsAttentionFromSelectedVersion(t *testing.T) {
 		"product_id": "zeta", "status": "done",
 		"fallback_units": []any{1.0, 2.0, 3.0, 4.0, 5.0},
 	}}}
-	view := generationView(set, snap, "succeeded")
+	view := generationView(set, snap, "succeeded", nil)
 	prods := view["products"].([]map[string]any)
 	zeta := prods[0]
 	if zeta["recovered_parts"] != 5 || !strings.Contains(zeta["message"].(string), "5 phần") {
@@ -131,7 +131,7 @@ func TestGenerationViewNeedsAttentionFromSelectedVersion(t *testing.T) {
 
 func TestGenerationViewLegacyRuntimeWithoutVersionHasNoCountFields(t *testing.T) {
 	set := map[string]any{"product_ids": []any{"a"}}
-	view := generationView(set, nil, "idle")
+	view := generationView(set, nil, "idle", nil)
 	if _, ok := view["products"].([]map[string]any)[0]["needs_attention_count"]; ok {
 		t.Fatal("legacy payload gained a misleading count")
 	}
@@ -141,7 +141,7 @@ func TestGenerationViewLegacyRuntimeWithoutVersionHasNoCountFields(t *testing.T)
 	// summary-only Runtime version (no parts)
 	set = map[string]any{"product_ids": []any{"a"}, "items": map[string]any{"a": map[string]any{
 		"current_version": map[string]any{"needs_attention_count": 3.0}}}}
-	if c := generationView(set, nil, "idle")["needs_attention_count"]; c != 3 {
+	if c := generationView(set, nil, "idle", nil)["needs_attention_count"]; c != 3 {
 		t.Fatalf("summary count = %v", c)
 	}
 }
@@ -352,7 +352,7 @@ func TestGenerationViewTotalOnlyWhenAllProductsKnown(t *testing.T) {
 	set := map[string]any{"product_ids": []any{"a", "b"}, "items": map[string]any{
 		"a": map[string]any{"current_version": map[string]any{"parts": []any{}}},
 	}}
-	view := generationView(set, nil, "idle")
+	view := generationView(set, nil, "idle", nil)
 	if _, ok := view["needs_attention_count"]; ok {
 		t.Fatal("total reported although product b is unknown")
 	}

@@ -106,8 +106,12 @@ func TestBYOKPostgresProductIntakeIsolatesTenants(t *testing.T) {
 		t.Fatalf("IntakeProduct price: %+v %v", p, err)
 	}
 	res, err := repo.CommitIntakeClaims(context.Background(), a, productA, intakeActor(t, e, a), intakeFacts("Giá chỉ 150k hôm nay"))
-	if err != nil || res.PriceVND != 199000 {
+	if err != nil || res.PriceVND == nil || *res.PriceVND != 199000 {
 		t.Fatalf("commit reads the price under the lock: %+v %v", res, err)
+	}
+	e.exec(t, `UPDATE product_variants SET currency = 'USD' WHERE tenant_id = $1 AND product_id = $2`, a, productA)
+	if p, err := repo.IntakeProduct(context.Background(), a, productA); err != nil || p == nil || p.PriceVND != nil {
+		t.Fatalf("non-VND price should be omitted: %+v %v", p, err)
 	}
 }
 

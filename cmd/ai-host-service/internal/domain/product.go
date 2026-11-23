@@ -91,6 +91,9 @@ type ClaimInput struct {
 	ExpectedText *string `json:"expected_text,omitempty"`
 	// ConfirmedRisk: the owner confirmed a wording the server flags as a health or absolute promise (claimsafety.RiskyPhrases).
 	ConfirmedRisk bool `json:"confirmed_risk,omitempty"`
+	// ApprovedText is the cleaned wording for an approval of existing text. The repository
+	// writes it only if ExpectedText still matches the stored wording.
+	ApprovedText *string `json:"-"`
 }
 
 // ClaimTextError refuses a claim the AI may never say (phone number, link, profanity, a 100% discount): HTTP 400

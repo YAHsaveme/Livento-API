@@ -16,13 +16,12 @@ func checkClaimRules(text string) error {
 	return nil
 }
 
-// checkClaim is checkClaimRules plus the owner's confirmation of a risky (health or absolute) wording. The risk is
-// computed here; the client only says that the owner confirmed.
-func checkClaim(text string, confirmedRisk bool) error {
-	if err := checkClaimRules(text); err != nil {
-		return err
+// checkClaimRisk asks the owner to confirm risky wording identified by the server.
+func checkClaimRisk(text string, confirmedRisk bool) error {
+	if confirmedRisk {
+		return nil
 	}
-	if phrases := claimsafety.RiskyPhrases(text); len(phrases) > 0 && !confirmedRisk {
+	if phrases := claimsafety.RiskyPhrases(text); len(phrases) > 0 {
 		return &domain.ClaimRiskError{Phrases: phrases}
 	}
 	return nil

@@ -15,8 +15,9 @@ import (
 
 type fakeProducts struct {
 	domain.ProductUsecase
-	calls []string
-	err   error
+	calls   []string
+	claimIn domain.ClaimInput
+	err     error
 }
 
 func (f *fakeProducts) ListProducts(context.Context, string, bool) ([]*domain.Product, error) {
@@ -27,8 +28,9 @@ func (f *fakeProducts) CreateProduct(context.Context, string, string, domain.Pro
 	f.calls = append(f.calls, "create")
 	return &domain.Product{ID: "p"}, f.err
 }
-func (f *fakeProducts) UpdateClaim(context.Context, string, string, string, domain.ClaimInput) (*domain.Claim, error) {
+func (f *fakeProducts) UpdateClaim(_ context.Context, _, _, _ string, in domain.ClaimInput) (*domain.Claim, error) {
 	f.calls = append(f.calls, "approve")
+	f.claimIn = in
 	return &domain.Claim{}, f.err
 }
 func (f *fakeProducts) SetSessionProducts(context.Context, string, string, []string) (*domain.SessionProducts, error) {
@@ -123,7 +125,7 @@ func TestProductErrorMapping(t *testing.T) {
 
 func TestClaimSafetyErrorEnvelopes(t *testing.T) {
 	const path = "/workspaces/t1/products/11111111-1111-4111-8111-111111111111/claims/11111111-1111-4111-8111-111111111111"
-	body := `{"status":"approved","expected_text":"Tốt nhất","confirmed_risk":true}`
+	body := `{"status":"approved","expected_text":"Tốt nhất"}`
 	var out struct {
 		Success bool `json:"success"`
 		Error   struct {
@@ -141,6 +143,11 @@ func TestClaimSafetyErrorEnvelopes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusBadRequest ||
 		out.Error.Code != "CLAIM_TEXT_NOT_ALLOWED" || out.Error.Message != "Mức giảm phải dưới 100%." {
 		t.Fatalf("refusal = %d %s (%v)", rec.Code, rec.Body.String(), err)
+	}
+	fake := &fakeProducts{}
+	rec = do(productRouter(fake, "owner"), "PUT", path, `{"status":"approved","expected_text":"Tốt nhất","confirmed_risk":true}`)
+	if rec.Code != http.StatusOK || !fake.claimIn.ConfirmedRisk {
+		t.Fatalf("confirmation did not reach the use case: %d", rec.Code)
 	}
 }
 

@@ -150,7 +150,7 @@ func TestScriptPreparationPostgresConcurrentGenerationReservationsAcceptExactlyT
 	s := seedTerminalSession(t, admin)
 	scriptPrepSeed(t, admin, s, `{"merchant_preparation":{"script_set_id":"set-A"}}`)
 	accepted := scriptPrepRace(t, func(i int) (bool, error) {
-		return repo.ReserveMerchantGeneration(context.Background(), s.TenantID, s.BusinessSessionID, "set-A", "", fmt.Sprint("full-", i), 3, 360)
+		return repo.ReserveMerchantGeneration(context.Background(), s.TenantID, s.BusinessSessionID, "set-A", "", fmt.Sprint("full-", i), 3, 360, []string{"product"}, true)
 	})
 	if accepted != 3 {
 		t.Fatalf("accepted %d, want 3", accepted)
@@ -175,7 +175,7 @@ func TestScriptPreparationPostgresGenerationReplayOfTheSameRequestKeyDoesNotSpen
 	s := seedTerminalSession(t, admin)
 	scriptPrepSeed(t, admin, s, `{"merchant_preparation":{"script_set_id":"set-A"}}`)
 	for i := 0; i < 3; i++ {
-		if ok, err := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", "same-key", 3, 360); err != nil || !ok {
+		if ok, err := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", "same-key", 3, 360, []string{"product"}, true); err != nil || !ok {
 			t.Fatalf("attempt %d: ok=%v err=%v", i, ok, err)
 		}
 	}
@@ -203,7 +203,7 @@ func TestScriptPreparationPostgresAnotherTenantCannotReserveOnMySession(t *testi
 	repo, admin, _ := ownerSessionsRepo(t)
 	mine, theirs := seedTerminalSession(t, admin), seedTerminalSession(t, admin)
 	scriptPrepSeed(t, admin, mine, `{"merchant_preparation":{"script_set_id":"set-A"}}`)
-	ok, _ := repo.ReserveMerchantGeneration(context.Background(), theirs.TenantID, mine.BusinessSessionID, "set-A", "", "k", 3, 360)
+	ok, _ := repo.ReserveMerchantGeneration(context.Background(), theirs.TenantID, mine.BusinessSessionID, "set-A", "", "k", 3, 360, []string{"product"}, true)
 	if ok {
 		t.Fatal("a reservation crossed tenants")
 	}
@@ -222,7 +222,7 @@ func TestScriptPreparationPostgresAnotherTenantCannotMoveMyGenerationRecord(t *t
 func TestScriptPreparationPostgresReserveWithoutARowIsRejected(t *testing.T) {
 	repo, admin, _ := ownerSessionsRepo(t)
 	s := seedTerminalSession(t, admin)
-	ok, err := repo.ReserveMerchantGeneration(context.Background(), s.TenantID, s.BusinessSessionID, "set-A", "", "k", 3, 360)
+	ok, err := repo.ReserveMerchantGeneration(context.Background(), s.TenantID, s.BusinessSessionID, "set-A", "", "k", 3, 360, []string{"product"}, true)
 	if err != nil || ok {
 		t.Fatalf("ok = %v, err = %v", ok, err)
 	}
@@ -250,7 +250,7 @@ func TestScriptPreparationPostgresAdoptedBudgetKeepsCountingFromTheLegacyUsage(t
 	if _, err := repo.AdoptLegacyScriptPreparation(ctx, s.TenantID, s.BusinessSessionID); err != nil {
 		t.Fatal(err)
 	}
-	if ok, _ := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", "new", 3, 360); ok {
+	if ok, _ := repo.ReserveMerchantGeneration(ctx, s.TenantID, s.BusinessSessionID, "set-A", "", "new", 3, 360, []string{"product"}, true); ok {
 		t.Fatal("a session that spent its budget before the migration got a fresh one")
 	}
 }

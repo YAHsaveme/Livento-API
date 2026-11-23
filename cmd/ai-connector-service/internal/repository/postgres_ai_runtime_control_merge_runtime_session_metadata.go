@@ -54,7 +54,8 @@ func (r *postgresAIRuntimeControlRepository) MergeMerchantGenerationIf(
 		UPDATE session_script_preparation
 		SET state = state || jsonb_build_object(
 			'merchant_generation',
-			jsonb_build_object('script_set_id', $3::text, 'batch_id', $5::text))
+			jsonb_build_object('script_set_id', $3::text, 'batch_id', $5::text,
+				'product_ids', state #> '{merchant_generation_budget,product_ids}'))
 		WHERE tenant_id = $1
 		  AND session_id = $2
 		  AND state #>> '{merchant_preparation,script_set_id}' = $3::text

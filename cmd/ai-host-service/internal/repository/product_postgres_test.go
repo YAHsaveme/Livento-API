@@ -130,6 +130,19 @@ func TestProductLifecycleAndTenantIsolation(t *testing.T) {
 	if got, _ := repo.GetProduct(ctx, s.tenant, p.ID); got.PendingClaims != 1 || got.ApprovedClaims != 0 || len(got.Claims) != 1 {
 		t.Fatalf("claim counts: %+v", got)
 	}
+	legacy, err := repo.CreateClaim(ctx, s.tenant, p.ID, s.user, "feature", "Vải <b>cotton</b> 😍")
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := domain.ClaimInput{Status: ptr("approved"), ExpectedText: ptr("Bản cũ"), ApprovedText: ptr("Vải cotton")}
+	if _, err := repo.UpdateClaim(ctx, s.tenant, p.ID, legacy.ID, approval); !errors.Is(err, domain.ErrClaimStale) {
+		t.Fatalf("cleaning an approval must still check the expected text: %v", err)
+	}
+	approval.ExpectedText = &legacy.Text
+	legacy, err = repo.UpdateClaim(ctx, s.tenant, p.ID, legacy.ID, approval)
+	if err != nil || legacy.Status != "approved" || legacy.Text != "Vải cotton" {
+		t.Fatalf("approve with cleaned wording: %+v %v", legacy, err)
+	}
 
 	// Session product set: replace, order, featured first, ownership, lock.
 	p2, _ := repo.CreateProduct(ctx, s.tenant, s.user, domain.ProductInput{Name: ptr("Túi vải"), PriceVND: ptr(int64(149000)), Stock: ptr(1), Status: ptr("active")})

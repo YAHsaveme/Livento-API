@@ -215,16 +215,23 @@ func (u *productUsecase) GetProduct(ctx context.Context, tenantID, productID str
 
 func claimText(in domain.ClaimInput, creating bool) (*string, error) {
 	if in.Text != nil {
-		// Spoken text: no HTML tags or emoji, one space between words.
-		stripped := strings.Join(strings.Fields(claimsafety.StripMarkup(*in.Text)), " ")
+		stripped, ok := claimsafety.Clean(*in.Text)
+		if !ok {
+			return nil, invalid("claim_text has invalid characters")
+		}
 		in.Text = &stripped
 	}
 	text, err := clean("claim_text", in.Text, 500, creating)
 	if err != nil {
 		return nil, err
 	}
-	if text != nil && utf8.RuneCountInString(*text) < 5 {
-		return nil, invalid("claim_text needs at least 5 characters")
+	if text != nil {
+		if err := checkClaimRules(*text); err != nil {
+			return nil, err
+		}
+		if utf8.RuneCountInString(*text) < 5 {
+			return nil, invalid("claim_text needs at least 5 characters")
+		}
 	}
 	return text, nil
 }
@@ -244,7 +251,7 @@ func (u *productUsecase) CreateClaim(ctx context.Context, tenantID, productID, a
 	if !claimTypes[claimType] {
 		return nil, invalid("claim_type is not supported")
 	}
-	if err := checkClaim(*text, in.ConfirmedRisk); err != nil {
+	if err := checkClaimRisk(*text, in.ConfirmedRisk); err != nil {
 		return nil, err
 	}
 	// A new claim is always a draft: the merchant approves it as a separate, explicit step.
@@ -290,12 +297,19 @@ func (u *productUsecase) UpdateClaim(ctx context.Context, tenantID, productID, c
 	// Approving makes the wording speakable: check the text being saved, or the stored wording the approver read.
 	switch {
 	case text != nil:
-		if err := checkClaim(*text, in.ConfirmedRisk); err != nil {
+		if err := checkClaimRisk(*text, in.ConfirmedRisk); err != nil {
 			return nil, err
 		}
 	case update.Status != nil && *update.Status == domain.ClaimStatusApproved:
-		if err := checkClaim(*update.ExpectedText, in.ConfirmedRisk); err != nil {
+		cleaned, err := claimText(domain.ClaimInput{Text: update.ExpectedText}, true)
+		if err != nil {
 			return nil, err
+		}
+		if err := checkClaimRisk(*cleaned, in.ConfirmedRisk); err != nil {
+			return nil, err
+		}
+		if *cleaned != *update.ExpectedText {
+			update.ApprovedText = cleaned
 		}
 	}
 	// Changing the wording means the approval no longer covers it: back to draft for a new review.

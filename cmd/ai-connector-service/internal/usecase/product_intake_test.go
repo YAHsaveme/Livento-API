@@ -407,6 +407,7 @@ func TestCommitRefusesTextTheAIMayNeverSay(t *testing.T) {
 		{"Liên hệ 0912345678", contact},
 		{"Xem thêm ở www.example.com", contact},
 		{"Hàng đéo tốt đâu", "Thông tin có từ ngữ không phù hợp."},
+		{"shit", "Thông tin có từ ngữ không phù hợp."},
 		{"Giảm 100% cho khách hôm nay", "Mức giảm phải dưới 100%."},
 	}
 	for _, c := range cases {
@@ -417,7 +418,7 @@ func TestCommitRefusesTextTheAIMayNeverSay(t *testing.T) {
 		f.ConfirmedRisk = true
 		_, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{commitFact("Vải cotton thoáng mát"), f})
 		var ie *ProductIntakeError
-		if !errors.As(err, &ie) || ie.Status != 400 || ie.Code != "CLAIM_TEXT_NOT_ALLOWED" || ie.Message != "Thông tin số 2: "+msg ||
+		if !errors.As(err, &ie) || ie.Status != 400 || ie.Code != "CLAIM_TEXT_NOT_ALLOWED" || ie.Message != msg ||
 			len(ie.Indexes) != 1 || ie.Indexes[0] != 1 || repo.commitIn != nil {
 			t.Errorf("%q: %+v", text, ie)
 		}
@@ -428,6 +429,7 @@ func TestCommitRecomputesRiskWhateverFlagsTheClientSent(t *testing.T) {
 	repo := &fakeIntakeRepo{exists: true}
 	svc, _ := newIntakeService(repo, &fakeExtractor{})
 	health := commitFact("Giúp điều trị mụn")
+	health.Flags = []string{"health"}
 	absolute := commitFact("Cam kết chính hãng")
 	_, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{commitFact("Vải cotton thoáng mát"), health, absolute})
 	var ie *ProductIntakeError
@@ -467,14 +469,19 @@ func TestCommitCleansMarkupAndEmoji(t *testing.T) {
 }
 
 func TestCommitWarnsWhenAClaimPriceDiffersFromTheProductPrice(t *testing.T) {
-	repo := &fakeIntakeRepo{exists: true, result: &domain.IntakeCommitResult{PriceVND: 199000, Created: []domain.IntakeCreatedClaim{
+	price := int64(199000)
+	repo := &fakeIntakeRepo{exists: true, result: &domain.IntakeCommitResult{PriceVND: &price, Created: []domain.IntakeCreatedClaim{
 		{ID: "a", Type: "promotion", Text: "Giá chỉ 150k hôm nay"},
 		{ID: "b", Type: "promotion", Text: "Từ 250k còn 199k"},
 		{ID: "c", Type: "feature", Text: "Vải cotton thoáng mát"},
 	}}}
 	svc, _ := newIntakeService(repo, &fakeExtractor{})
 	out, err := svc.Commit(context.Background(), intakeTenant, intakeProduct, "u", []domain.IntakeCommitFact{commitFact("Giá chỉ 150k hôm nay")})
-	if err != nil || len(out.Warnings) != 1 || out.Warnings[0] != "Giá trong ý «Giá chỉ 150k hôm nay» khác giá bán đã nhập (199.000 đ)." {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Warnings) != 2 || out.Warnings[0] != "Giá trong ý «Giá chỉ 150k hôm nay» khác giá bán đã nhập (199.000 đ)." ||
+		out.Warnings[1] != "Giá trong ý «Từ 250k còn 199k» khác giá bán đã nhập (199.000 đ)." {
 		t.Fatalf("warnings = %q, %v", out.Warnings, err)
 	}
 	b, _ := json.Marshal(out)

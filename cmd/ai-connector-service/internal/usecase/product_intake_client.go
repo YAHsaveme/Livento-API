@@ -8,10 +8,7 @@ import (
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
 )
 
-const (
-	intakeMaxProductNameRunes = 500
-	intakeMaxPriceVND         = 1_000_000_000_000
-)
+const intakeMaxProductNameRunes = 500
 
 // ExtractProductIntake asks the Runtime to propose facts from a merchant's free text (Runtime internal API, the same
 // X-Livento-Internal-Token plumbing as the avatar credential check). The returned error never carries the Runtime body.
@@ -32,7 +29,7 @@ func (c *HTTPAIRuntimeClient) ExtractProductIntake(ctx context.Context, text str
 	if name := truncateRunesTo(strings.TrimSpace(product.Name), intakeMaxProductNameRunes); name != "" {
 		body["product_name"] = name
 	}
-	if p := product.PriceVND; p != nil && *p >= 0 && *p <= intakeMaxPriceVND {
+	if p := product.PriceVND; p != nil {
 		body["price_vnd"] = *p
 	}
 	var out ProductIntakeExtractResult

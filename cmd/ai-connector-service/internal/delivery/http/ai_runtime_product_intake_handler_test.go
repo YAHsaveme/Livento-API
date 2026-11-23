@@ -180,7 +180,8 @@ func TestProductIntakeCommitRefusesAPhoneNumber(t *testing.T) {
 	rec := serveIntake(intakeService(), owner, "commit", body)
 	env := decodeIntakeEnvelope(t, rec)
 	if rec.Code != http.StatusBadRequest || env.Error == nil || env.Error.Code != "CLAIM_TEXT_NOT_ALLOWED" ||
-		env.Error.Message != "Thông tin số 1: Không ghi số điện thoại hoặc đường link vào thông tin cho người dẫn AI." {
+		env.Error.Message != "Không ghi số điện thoại hoặc đường link vào thông tin cho người dẫn AI." ||
+		len(env.Error.Indexes) != 1 || env.Error.Indexes[0] != 0 {
 		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
 	}
 }

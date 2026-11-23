@@ -55,11 +55,12 @@ func TestGenerationRetryPinsReservedTargetAcrossPolicyChange(t *testing.T) {
 		t.Fatal("expected lost response")
 	}
 	m.opts.GenerationTargetSeconds = 420
+	auth.set["items"].(map[string]any)["zeta"] = map[string]any{"current_version": map[string]any{"display_text": "Đã soạn"}}
 	auth.startErr = nil
 	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err != nil {
 		t.Fatal(err)
 	}
-	if len(auth.starts) != 2 || auth.starts[1]["target_duration_s"] != 360 || auth.starts[0]["idempotency_key"] != auth.starts[1]["idempotency_key"] {
+	if len(auth.starts) != 2 || auth.starts[1]["target_duration_s"] != 360 || !reflect.DeepEqual(auth.starts[0], auth.starts[1]) {
 		t.Fatal("ambiguous retry changed request payload")
 	}
 	if generationBudgetUsed(repo.script) != 1 {
@@ -100,12 +101,15 @@ func (a *generationAuthoring) CancelMerchantGeneration(_ context.Context, setID,
 
 func newGenerationManager(t *testing.T, products []domain.AIProductContext) (*merchantPreparationManager, *generationAuthoring, *memoryRuntimeControlRepo) {
 	t.Helper()
+	if products == nil {
+		products = []domain.AIProductContext{{ID: "zeta", Name: "Z"}, {ID: "alpha", Name: "A"}, {ID: "mid", Name: "M"}}
+	}
 	auth := &generationAuthoring{set: map[string]any{
 		"id":             "set-1",
 		"product_ids":    []any{"zeta", "alpha", "mid"},
 		"merchant_scope": map[string]any{"tenant_id": "t1", "business_session_id": "s1"},
 		"items": map[string]any{
-			"zeta": map[string]any{"current_version_id": "v1"},
+			"zeta": map[string]any{"current_version_id": "v1", "current_version": map[string]any{}},
 		},
 	}}
 	repo := &memoryRuntimeControlRepo{
@@ -174,7 +178,7 @@ func TestMerchantGenerationLifecycle(t *testing.T) {
 	}
 }
 
-func (r *memoryRuntimeControlRepo) ReserveMerchantGeneration(_ context.Context, _, _, setID, prev, key string, limit, targetSeconds int) (bool, error) {
+func (r *memoryRuntimeControlRepo) ReserveMerchantGeneration(_ context.Context, _, _, setID, prev, key string, limit, targetSeconds int, productIDs []string, replaceExisting bool) (bool, error) {
 	meta := r.script
 	prep, _ := meta["merchant_preparation"].(map[string]any)
 	if prep["script_set_id"] != setID || storedBatchID(meta, setID) != prev {
@@ -188,7 +192,10 @@ func (r *memoryRuntimeControlRepo) ReserveMerchantGeneration(_ context.Context, 
 	if used >= limit {
 		return false, nil
 	}
-	meta["merchant_generation_budget"] = map[string]any{"request_key": key, "used": used + 1, "target_seconds": targetSeconds}
+	meta["merchant_generation_budget"] = map[string]any{
+		"request_key": key, "used": used + 1, "target_seconds": targetSeconds,
+		"product_ids": productIDs, "replace_existing": replaceExisting,
+	}
 	return true, nil
 }
 
@@ -263,7 +270,7 @@ func TestMerchantGenerationRejectsMissingSetID(t *testing.T) {
 
 func TestGenerationViewCancelledProductIsPendingNotWaiting(t *testing.T) {
 	set := map[string]any{"product_ids": []any{"a"}}
-	view := generationView(set, map[string]any{"products": []any{map[string]any{"product_id": "a", "status": "cancelled"}}}, "idle")
+	view := generationView(set, map[string]any{"products": []any{map[string]any{"product_id": "a", "status": "cancelled"}}}, "idle", nil)
 	p := view["products"].([]map[string]any)[0]
 	if p["state"] != "pending" || p["message"] == "Đang chờ" {
 		t.Fatalf("cancelled product = %v", p)
@@ -335,7 +342,7 @@ func TestGenerationViewDoneCountsFailedToo(t *testing.T) {
 		map[string]any{"product_id": "a", "status": "done"},
 		map[string]any{"product_id": "b", "status": "failed"},
 		map[string]any{"product_id": "c", "status": "running"},
-	}}, "running")
+	}}, "running", nil)
 	if view["done"] != 2 {
 		t.Fatalf("done = %v, want 2", view["done"])
 	}
@@ -351,7 +358,8 @@ func (r *memoryRuntimeControlRepo) MergeMerchantGenerationIf(_ context.Context, 
 	if storedBatchID(meta, setID) != prev {
 		return false, nil
 	}
-	meta[merchantGenerationKey] = map[string]any{"script_set_id": setID, "batch_id": batchID}
+	budget, _ := meta["merchant_generation_budget"].(map[string]any)
+	meta[merchantGenerationKey] = map[string]any{"script_set_id": setID, "batch_id": batchID, "product_ids": budget["product_ids"]}
 	return true, nil
 }
 
@@ -423,10 +431,28 @@ func (d *draftRecorder) SaveMerchantDraft(_ context.Context, _, _ string, body m
 }
 
 func TestMerchantCreateWithoutSellableProductsIsNoSellableProducts(t *testing.T) {
-	m, auth, _ := newGenerationManager(t, nil)
+	m, auth, _ := newGenerationManager(t, []domain.AIProductContext{})
 	_, err := m.Create(context.Background(), "t1", "s1")
 	if !errors.Is(err, domain.ErrNoSellableProducts) || !errors.Is(err, domain.ErrValidation) || auth.created != nil {
 		t.Fatalf("err = %v, created = %v", err, auth.created)
+	}
+}
+
+func TestGenerationWithoutSellableProductsDoesNotSpendBudget(t *testing.T) {
+	for _, source := range []string{"catalog", "script set"} {
+		t.Run(source, func(t *testing.T) {
+			m, auth, repo := newGenerationManager(t, nil)
+			switch source {
+			case "catalog":
+				m.contextRepo = &fakeAIContextRepository{}
+			case "script set":
+				auth.set["product_ids"] = []any{}
+			}
+			_, err := m.StartGeneration(context.Background(), "t1", "s1")
+			if !errors.Is(err, domain.ErrNoSellableProducts) || len(auth.starts) != 0 || generationBudgetUsed(repo.script) != 0 {
+				t.Fatalf("err = %v, starts = %d, budget = %d", err, len(auth.starts), generationBudgetUsed(repo.script))
+			}
+		})
 	}
 }
 
@@ -437,12 +463,16 @@ func TestGenerationWritesOnlyEmptyProductsWhenOthersHaveText(t *testing.T) {
 		"alpha": map[string]any{"current_version_id": nil, "state": "EMPTY", "current_version": nil},
 		"mid":   map[string]any{"current_version_id": "v2", "current_version": map[string]any{"display_text": " ", "parts": []any{}}},
 	}
-	if _, err := m.StartGeneration(context.Background(), "t1", "s1"); err != nil {
+	view, err := m.StartGeneration(context.Background(), "t1", "s1")
+	if err != nil {
 		t.Fatal(err)
 	}
 	req := auth.starts[0]
 	if !reflect.DeepEqual(req["product_ids"], []string{"alpha", "mid"}) || req["replace_existing"] != false {
 		t.Fatalf("runtime request = %v", req)
+	}
+	if view["done"] != 1 || view["total"] != 3 || view["products"].([]map[string]any)[0]["state"] != "done" {
+		t.Fatalf("generation progress = %v", view)
 	}
 }
 

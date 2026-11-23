@@ -2,7 +2,6 @@ package claimsafety
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -14,6 +13,7 @@ func TestRefusal(t *testing.T) {
 		{"Size 38-42", ""},
 		{"Giá 199.000đ", ""},
 		{"Bảo hành 12 tháng", ""},
+		{"Mua 2 tặng 1", ""},
 		{"Giá 2.000.000.000 đồng cho lô hàng", ""},
 		{"Mã vạch 0893456789012345", ""},
 		{"Khuyến mãi tới 01.12.2026 10 giờ", ""},
@@ -26,20 +26,31 @@ func TestRefusal(t *testing.T) {
 		{"Gọi 0912 345 678", MsgContact},
 		{"Gọi 0912.345.678 nhé", MsgContact},
 		{"Hotline 024-3123-4567", MsgContact},
+		{"Hotline (028) 3822.1234", MsgContact},
 		{"Gọi +84 912 345 678", MsgContact},
 		{"Gọi (+84)912345678", MsgContact},
+		{"Gọi +84 (0)912 345 678", MsgContact},
+		{"Goi +84.24.3123.4567", MsgContact},
+		{"Goi 0 9 1 2 3 4 5 6 7 8", MsgContact},
 		{"Gọi 0912345678 12 tháng", MsgContact},
 		{"Tổng đài 1900 1234", MsgContact},
+		{"Tong dai 19001234", MsgContact},
 		{"Xem thêm tại https://shop.example/abc", MsgContact},
 		{"Vào www.abc.xyz đặt hàng", MsgContact},
 		{"Đặt ở shopabc.com.vn nhé", MsgContact},
 		{"Mua tại LIVENTO.VN", MsgContact},
+		{"Xem shop.example.store/don", MsgContact},
 		{"Hàng này đéo tốt", MsgProfanity},
 		{"vcl rẻ quá", MsgProfanity},
 		{"dit me hang dep", MsgProfanity},
 		{"This is fucking good", MsgProfanity},
 		{"Giảm 100% hôm nay", MsgDiscount},
 		{"giam gia 150 % luon", MsgDiscount},
+		{"Giảm đến 100,5%", MsgDiscount},
+		{"Mức chiết khấu: 100%", MsgDiscount},
+		{"100% off today", MsgDiscount},
+		{"Giảm 100% và miễn phí vận chuyển", MsgDiscount},
+		{"Giảm 100% phí ship, giảm giá 100% cho sản phẩm", MsgDiscount},
 	}
 	for _, c := range cases {
 		if got := Refusal(c.text); got != c.want {
@@ -56,15 +67,19 @@ func TestRiskyPhrases(t *testing.T) {
 		{"Size 38-42", []string{}},
 		{"Giá 199.000đ", []string{}},
 		{"Bảo hành 12 tháng", []string{}},
+		{"Mua 2 tặng 1", []string{}},
 		{"Sản phẩm chứa vitamin C", []string{}},
 		{"Chưa mở hộp, còn mới", []string{}},
+		{"Chưa hết hàng", []string{}},
 		{"Giúp điều trị mụn", []string{"điều trị"}},
 		{"giup dieu tri mun", []string{"dieu tri"}},
-		{"Chữa đau lưng", []string{"Chữa"}},
+		{"Chữa đau lưng", []string{"Chữa đau"}},
+		{"chua dau lung", []string{"chua dau"}},
 		{"Khỏi bệnh sau 7 ngày", []string{"Khỏi bệnh"}},
-		{"Trị dứt điểm nấm", []string{"Trị dứt"}},
+		{"Trị dứt điểm nấm", []string{"Trị dứt điểm"}},
 		{"Ngăn ngừa ung thư", []string{"Ngăn ngừa ung thư"}},
 		{"Chất liệu 100% cotton", []string{"100%"}},
+		{"Độ tinh khiết 99,100%", []string{}},
 		{"Cam kết chính hãng, tốt nhất thị trường", []string{"Cam kết", "tốt nhất"}},
 		{"Rẻ nhất, số 1 Việt Nam, duy nhất", []string{"Rẻ nhất", "số 1", "duy nhất"}},
 		{"re nhat va tuyet doi an toan", []string{"re nhat", "tuyet doi"}},
@@ -79,7 +94,7 @@ func TestRiskyPhrases(t *testing.T) {
 	}
 }
 
-func TestStripMarkup(t *testing.T) {
+func TestClean(t *testing.T) {
 	cases := []struct {
 		in   string
 		want string
@@ -89,11 +104,17 @@ func TestStripMarkup(t *testing.T) {
 		{"Size <38 và >42", "Size <38 và >42"},
 		{"⭐️ Hàng chính hãng ✅", "Hàng chính hãng"},
 		{"Nhiệt độ 40°C, dung tích 1,5L.", "Nhiệt độ 40°C, dung tích 1,5L."},
+		{"<p data-note='x > y'>Áo</p><!-- ẩn -->đẹp 1️⃣ 👩‍💻.", "Áo đẹp ."},
+		{"Size 38–42 → vừa chân.", "Size 38–42 → vừa chân."},
 	}
 	for _, c := range cases {
-		if got := strings.Join(strings.Fields(StripMarkup(c.in)), " "); got != c.want {
-			t.Errorf("StripMarkup(%q) = %q, want %q", c.in, got, c.want)
+		if got, ok := Clean(c.in); !ok || got != c.want {
+			t.Errorf("Clean(%q) = %q, %t; want %q", c.in, got, ok, c.want)
 		}
+	}
+	text, ok := Clean("Xem ht<b>tps</b>://shop.example.")
+	if !ok || Refusal(text) != MsgContact {
+		t.Fatalf("cleaned URL was allowed: %q", text)
 	}
 }
 
@@ -119,12 +140,15 @@ func TestPrices(t *testing.T) {
 	if w := PriceWarning("Giá chỉ 150k", 199000); w != "Giá trong ý «Giá chỉ 150k» khác giá bán đã nhập (199.000 đ)." {
 		t.Errorf("PriceWarning = %q", w)
 	}
-	for _, text := range []string{"Từ 250k còn 199k", "Bảo hành 12 tháng"} {
+	for _, text := range []string{"Giá 199k", "Bảo hành 12 tháng"} {
 		if w := PriceWarning(text, 199000); w != "" {
 			t.Errorf("PriceWarning(%q) = %q, want none", text, w)
 		}
 	}
-	if w := PriceWarning("Giá chỉ 150k", 0); w != "" {
-		t.Errorf("unknown price warned: %q", w)
+	if w := PriceWarning("Từ 250k còn 199k", 199000); w == "" {
+		t.Error("one price differed from the catalog price")
+	}
+	if w := PriceWarning("Giá chỉ 150k", 0); w == "" {
+		t.Error("a known zero price must be compared")
 	}
 }

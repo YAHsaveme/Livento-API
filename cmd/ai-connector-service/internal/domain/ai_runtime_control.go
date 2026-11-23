@@ -153,7 +153,7 @@ type AIRuntimeSessionGenerationMerger interface {
 // A durable per-session semantic budget, independent of script-set replacements.
 // The same request key reuses its reservation, including an ambiguous network retry.
 type MerchantGenerationBudget interface {
-	ReserveMerchantGeneration(ctx context.Context, tenantID, sessionID, setID, previousBatchID, requestKey string, limit, targetSeconds int) (bool, error)
+	ReserveMerchantGeneration(ctx context.Context, tenantID, sessionID, setID, previousBatchID, requestKey string, limit, targetSeconds int, productIDs []string, replaceExisting bool) (bool, error)
 }
 
 // ScriptPreparationStore keeps the four script pointers of a stream session (merchant_preparation, merchant_generation,

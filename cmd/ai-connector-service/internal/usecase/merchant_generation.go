@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -91,15 +92,25 @@ func (m *merchantPreparationManager) generationBudgetView(view, meta map[string]
 // StartGeneration starts (or returns the running) Runtime generate-batch for
 // this session's own script set. Ids never come from the client.
 func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+	if err := m.ready(); err != nil {
+		return nil, err
+	}
 	defer m.lockGeneration(tenantID, sessionID)()
 	if err := m.requireAuthorable(ctx, tenantID, sessionID); err != nil {
 		return nil, err
+	}
+	products, err := m.products(ctx, tenantID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if len(products) == 0 {
+		return nil, domain.ErrNoSellableProducts
 	}
 	policy, err := m.authoringPolicy(ctx)
 	if err != nil {
 		return nil, err
 	}
-	set, err := m.Get(ctx, tenantID, sessionID)
+	set, _, err := m.getWithState(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +120,7 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	}
 	order := orderedProductIDs(set)
 	if len(order) == 0 {
-		return nil, fmt.Errorf("%w: preparation has no products", domain.ErrValidation)
+		return nil, domain.ErrNoSellableProducts
 	}
 	meta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
@@ -122,7 +133,7 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 			return nil, err
 		}
 		if generationStatus(snap) == "running" {
-			view := generationView(set, snap, "running")
+			view := generationView(set, snap, "running", generationBatchScope(meta))
 			view["batch_id"] = prev
 			return m.generationBudgetView(view, meta, policy), nil
 		}
@@ -138,7 +149,8 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if !ok {
 		return nil, fmt.Errorf("%w: durable generation budget unavailable", domain.ErrAIRuntimeUnavailable)
 	}
-	reserved, err := budget.ReserveMerchantGeneration(ctx, tenantID, sessionID, setID, prev, requestKey, policy.FullRuns, policy.TargetSeconds)
+	productIDs, replace := generationScope(set, order)
+	reserved, err := budget.ReserveMerchantGeneration(ctx, tenantID, sessionID, setID, prev, requestKey, policy.FullRuns, policy.TargetSeconds, productIDs, replace)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +166,13 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if reservation["request_key"] != requestKey || target == 0 {
 		return nil, domain.ErrAIRuntimeInvalidTransition
 	}
-	productIDs, replace := generationScope(set, order)
+	// An ambiguous Runtime response can leave new script text behind. Retry the same request with
+	// the original scope. Reservations made before scope was stored always sent the full order.
+	productIDs, replace = order, true
+	if pinned := orderedProductIDs(reservation); len(pinned) > 0 {
+		productIDs = pinned
+		replace, _ = reservation["replace_existing"].(bool)
+	}
 	started, err := m.authoring.StartMerchantGeneration(ctx, setID, map[string]any{
 		"product_ids":       productIDs,
 		"target_duration_s": target,
@@ -185,7 +203,7 @@ func (m *merchantPreparationManager) StartGeneration(ctx context.Context, tenant
 	if !written {
 		return nil, fmt.Errorf("%w: preparation or generation changed concurrently", domain.ErrAIRuntimeInvalidTransition)
 	}
-	view := generationView(set, nil, "running")
+	view := generationView(set, nil, "running", productIDs)
 	view["batch_id"] = batchID
 	currentMeta, err := m.scriptMeta(ctx, tenantID, sessionID)
 	if err != nil {
@@ -254,7 +272,11 @@ func (m *merchantPreparationManager) GetGeneration(ctx context.Context, tenantID
 	if err != nil {
 		return nil, err
 	}
-	return m.generationBudgetView(generationView(set, snap, status), meta, policy), nil
+	var scope []string
+	if snap != nil {
+		scope = generationBatchScope(meta)
+	}
+	return m.generationBudgetView(generationView(set, snap, status, scope), meta, policy), nil
 }
 
 // CancelGeneration cancels only this session's own running batch.
@@ -412,13 +434,14 @@ func generationScope(set map[string]any, order []string) ([]string, bool) {
 	return order, true
 }
 
-// productHasScriptText reports a current version with spoken or display text, or a part with display text.
+// productHasScriptText looks at both the version and its individual parts.
 func productHasScriptText(set map[string]any, productID string) bool {
 	items, _ := set["items"].(map[string]any)
 	item, _ := items[productID].(map[string]any)
 	version, _ := item["current_version"].(map[string]any)
 	if version == nil {
-		return false
+		id, _ := item["current_version_id"].(string)
+		return id != "" // legacy Runtime response omits the body of an existing version
 	}
 	for _, key := range []string{"display_text", "spoken_text"} {
 		if text, _ := version[key].(string); strings.TrimSpace(text) != "" {
@@ -428,11 +451,19 @@ func productHasScriptText(set map[string]any, productID string) bool {
 	parts, _ := version["parts"].([]any)
 	for _, raw := range parts {
 		part, _ := raw.(map[string]any)
-		if text, _ := part["display_text"].(string); strings.TrimSpace(text) != "" {
-			return true
+		for _, key := range []string{"display_text", "spoken_text"} {
+			if text, _ := part[key].(string); strings.TrimSpace(text) != "" {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// Read from the batch record because the budget may already hold a reservation for the next batch.
+func generationBatchScope(meta map[string]any) []string {
+	record, _ := meta[merchantGenerationKey].(map[string]any)
+	return orderedProductIDs(record)
 }
 
 func storedBatchID(meta map[string]any, setID string) string {
@@ -470,7 +501,7 @@ func generationStatus(snap map[string]any) string {
 }
 
 // generationView: done counts finished products (done + failed), like Runtime.
-func generationView(set, snap map[string]any, status string) map[string]any {
+func generationView(set, snap map[string]any, status string, scope []string) map[string]any {
 	order := orderedProductIDs(set)
 	perProduct := map[string]string{}
 	details := map[string]map[string]any{}
@@ -488,6 +519,11 @@ func generationView(set, snap map[string]any, status string) map[string]any {
 	for _, id := range order {
 		state, msg := "pending", "Đang chờ"
 		switch perProduct[id] {
+		case "":
+			if len(scope) > 0 && !slices.Contains(scope, id) {
+				state, msg = "done", "Đã có kịch bản"
+				done++
+			}
 		case "done":
 			state, msg = "done", "Đã soạn xong"
 			done++

@@ -341,6 +341,11 @@ func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, 
 	seenPhrase := map[string]bool{}
 	for i, f := range facts {
 		text, ok := claimText(f.Text, domain.IntakeMinClaimRunes, domain.IntakeMaxClaimRunes)
+		if msg := claimsafety.Refusal(text); msg != "" {
+			e := intakeErr(http.StatusBadRequest, "CLAIM_TEXT_NOT_ALLOWED", msg)
+			e.Indexes = []int{i}
+			return nil, e
+		}
 		if !ok || !domain.IntakeClaimTypes[f.Type] || !intakeOrigins[f.Origin] || len(f.Flags) > domain.IntakeMaxFlagsPerFact {
 			return nil, intakeErr(http.StatusBadRequest, "INTAKE_INVALID", fmt.Sprintf("Thông tin số %d không hợp lệ (loại, độ dài 5-500 ký tự).", i+1))
 		}
@@ -348,33 +353,30 @@ func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, 
 		if flags == nil {
 			return nil, intakeErr(http.StatusBadRequest, "INTAKE_INVALID", fmt.Sprintf("Thông tin số %d có nhãn không hợp lệ.", i+1))
 		}
-		if msg := claimsafety.Refusal(text); msg != "" {
-			e := intakeErr(http.StatusBadRequest, "CLAIM_TEXT_NOT_ALLOWED", fmt.Sprintf("Thông tin số %d: %s", i+1, msg))
-			e.Indexes = []int{i}
-			return nil, e
-		}
-		if risky && !f.ConfirmedRisk {
-			unconfirmed = append(unconfirmed, i)
-		}
-		if found := claimsafety.RiskyPhrases(text); len(found) > 0 && !f.ConfirmedRisk {
-			riskIndexes = append(riskIndexes, i)
-			for _, phrase := range found {
-				if key := strings.ToLower(phrase); !seenPhrase[key] {
-					seenPhrase[key] = true
-					phrases = append(phrases, phrase)
+		clean = append(clean, domain.IntakeCommitFact{Type: f.Type, Text: text, Origin: f.Origin, Flags: flags, ConfirmedRisk: f.ConfirmedRisk})
+		if !f.ConfirmedRisk {
+			if risky {
+				unconfirmed = append(unconfirmed, i)
+			}
+			if found := claimsafety.RiskyPhrases(text); len(found) > 0 {
+				riskIndexes = append(riskIndexes, i)
+				for _, phrase := range found {
+					if key := strings.ToLower(phrase); !seenPhrase[key] {
+						seenPhrase[key] = true
+						phrases = append(phrases, phrase)
+					}
 				}
 			}
 		}
-		clean = append(clean, domain.IntakeCommitFact{Type: f.Type, Text: text, Origin: f.Origin, Flags: flags, ConfirmedRisk: f.ConfirmedRisk})
-	}
-	if len(unconfirmed) > 0 {
-		e := intakeErr(http.StatusBadRequest, "INTAKE_RISK_NOT_CONFIRMED", "Các thông tin rủi ro cần được xác nhận riêng trước khi duyệt.")
-		e.Indexes = unconfirmed
-		return nil, e
 	}
 	if len(riskIndexes) > 0 {
 		e := intakeErr(http.StatusConflict, "CLAIM_RISK_CONFIRMATION_REQUIRED", claimsafety.RiskMessage(phrases))
 		e.Indexes, e.Phrases = riskIndexes, phrases
+		return nil, e
+	}
+	if len(unconfirmed) > 0 {
+		e := intakeErr(http.StatusBadRequest, "INTAKE_RISK_NOT_CONFIRMED", "Các thông tin rủi ro cần được xác nhận riêng trước khi duyệt.")
+		e.Indexes = unconfirmed
 		return nil, e
 	}
 	out, err := s.repo.CommitIntakeClaims(ctx, tenantID, productID, actorID, clean)
@@ -391,9 +393,11 @@ func (s *ProductIntakeService) Commit(ctx context.Context, tenantID, productID, 
 		return nil, fmt.Errorf("commit intake claims: %w", err)
 	}
 	out.Warnings = []string{}
-	for _, c := range out.Created {
-		if w := claimsafety.PriceWarning(c.Text, out.PriceVND); w != "" {
-			out.Warnings = append(out.Warnings, w)
+	if out.PriceVND != nil {
+		for _, c := range out.Created {
+			if w := claimsafety.PriceWarning(c.Text, *out.PriceVND); w != "" {
+				out.Warnings = append(out.Warnings, w)
+			}
 		}
 	}
 	return out, nil

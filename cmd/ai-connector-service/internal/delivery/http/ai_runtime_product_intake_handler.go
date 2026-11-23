@@ -143,9 +143,9 @@ func writeIntakeError(w http.ResponseWriter, r *http.Request, err error) {
 	// Same envelope as response.Error plus the extra fields.
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(ie.Status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"success":    false,
-		"error":      detail,
-		"request_id": middleware.GetRequestID(r.Context()),
-	})
+	body := map[string]any{"success": false, "error": detail}
+	if requestID := middleware.GetRequestID(r.Context()); requestID != "" {
+		body["request_id"] = requestID
+	}
+	_ = json.NewEncoder(w).Encode(body)
 }

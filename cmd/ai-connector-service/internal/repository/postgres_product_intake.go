@@ -34,9 +34,9 @@ func (r *postgresProductIntakeRepo) beginTenant(ctx context.Context, tenantID st
 	return tx, nil
 }
 
-// intakeProductPrice is the price of the product's default (first) variant, the one the product editor writes; NULL when none.
-const intakeProductPrice = `(SELECT price_amount FROM product_variants
-	  WHERE tenant_id = $1 AND product_id = $2 ORDER BY created_at ASC LIMIT 1)::bigint`
+// The product editor uses the first variant. Only its VND price can be sent as price_vnd.
+const intakeProductPrice = `(SELECT CASE WHEN upper(trim(currency)) IN ('VND', 'VNĐ') THEN price_amount::bigint END
+	FROM product_variants WHERE tenant_id = $1 AND product_id = $2 ORDER BY created_at ASC LIMIT 1)`
 
 func (r *postgresProductIntakeRepo) IntakeProduct(ctx context.Context, tenantID, productID string) (*domain.IntakeProduct, error) {
 	tx, err := r.beginTenant(ctx, tenantID)
@@ -86,9 +86,7 @@ func (r *postgresProductIntakeRepo) CommitIntakeClaims(ctx context.Context, tena
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var id string
-	var price *int64
-	err = tx.QueryRow(ctx, `SELECT id::text, `+intakeProductPrice+` FROM product_catalog_items WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
-		tenantID, productID).Scan(&id, &price)
+	err = tx.QueryRow(ctx, `SELECT id::text FROM product_catalog_items WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, productID).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrIntakeProductNotFound
 	}
@@ -126,8 +124,11 @@ func (r *postgresProductIntakeRepo) CommitIntakeClaims(ctx context.Context, tena
 		return nil, err
 	}
 	result = &domain.IntakeCommitResult{Created: []domain.IntakeCreatedClaim{}, SkippedDuplicates: skipped}
-	if price != nil {
-		result.PriceVND = *price
+	if len(fresh) > 0 {
+		// Read after locking the product so editor updates that acquired the lock first are visible.
+		if err := tx.QueryRow(ctx, `SELECT `+intakeProductPrice, tenantID, productID).Scan(&result.PriceVND); err != nil {
+			return nil, err
+		}
 	}
 	for _, f := range fresh {
 		evidence, merr := json.Marshal(map[string]any{"source": "intake", "origin": f.Origin, "flags": f.Flags, "confirmed_risk": f.ConfirmedRisk})

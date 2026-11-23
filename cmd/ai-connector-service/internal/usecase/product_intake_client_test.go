@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/livento/livento/cmd/ai-connector-service/internal/domain"
@@ -30,13 +31,30 @@ func TestExtractClientPostsTheTextWithTheInternalToken(t *testing.T) {
 	price := int64(199000)
 	out, err := client.ExtractProductIntake(context.Background(), "Áo cotton", domain.IntakeProduct{Name: " Áo thun Livento ", PriceVND: &price})
 	if err != nil || gotPath != "/internal/v1/product-intake/extract" || gotToken != "internal-secret" || gotText != "Áo cotton" {
-		t.Fatalf("path=%q token=%q text=%q err=%v", gotPath, gotToken, gotText, err)
+		t.Fatalf("path=%q token matched=%t text=%q err=%v", gotPath, gotToken == "internal-secret", gotText, err)
 	}
 	if gotBody["product_name"] != "Áo thun Livento" || gotBody["price_vnd"] != float64(199000) {
 		t.Fatalf("product context not sent: %v", gotBody)
 	}
 	if len(out.Facts) != 1 || out.Facts[0].Flags[0] != "unknown_proper_name" || out.DroppedCount != 1 || out.Dropped[0].Reason != "evidence_missing" {
 		t.Fatalf("answer not parsed: %+v", out)
+	}
+}
+
+func TestExtractClientCapsProductNameAndSendsZeroPrice(t *testing.T) {
+	var gotBody map[string]any
+	client := intakeRuntime(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_, _ = w.Write([]byte(`{"facts":[]}`))
+	}, "internal-secret")
+	price := int64(0)
+	if _, err := client.ExtractProductIntake(context.Background(), "Áo cotton", domain.IntakeProduct{
+		Name: strings.Repeat("Á", 501), PriceVND: &price,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if gotBody["product_name"] != strings.Repeat("Á", 500) || gotBody["price_vnd"] != float64(0) {
+		t.Fatalf("capped name or zero price missing from request")
 	}
 }
 

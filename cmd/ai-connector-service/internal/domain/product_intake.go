@@ -76,8 +76,8 @@ type IntakeCommitResult struct {
 	SkippedDuplicates int                  `json:"skipped_duplicates"`
 	// Warnings never block the commit, e.g. a price in a claim that differs from the product's price.
 	Warnings []string `json:"warnings"`
-	// PriceVND is the product's price read under the commit's row lock (0 = none); used for Warnings, not returned.
-	PriceVND int64 `json:"-"`
+	// PriceVND is the catalog price used to calculate warnings. Nil means no VND price is available.
+	PriceVND *int64 `json:"-"`
 }
 
 type ProductIntakeRepository interface {
@@ -119,26 +119,8 @@ func PlanIntakeCommit(existing []string, facts []IntakeCommitFact) (fresh []Inta
 // (newline, CR, tab, U+2028/2029, NBSP, other Unicode spaces) becomes one space, and any remaining control character (C0/C1,
 // NUL included) or invalid UTF-8 rejects the text. ok is false for such text.
 func CleanClaimText(raw string) (string, bool) {
-	raw = norm.NFC.String(claimsafety.StripMarkup(raw))
-	var b strings.Builder
-	space := false
-	for _, r := range raw {
-		switch {
-		case r == unicode.ReplacementChar:
-			return "", false
-		case unicode.IsSpace(r):
-			space = true
-		case unicode.IsControl(r):
-			return "", false
-		default:
-			if space && b.Len() > 0 {
-				b.WriteByte(' ')
-			}
-			space = false
-			b.WriteRune(r)
-		}
-	}
-	return b.String(), true
+	text, ok := claimsafety.Clean(raw)
+	return norm.NFC.String(text), ok
 }
 
 // IntakeKey is the duplicate key of a claim text: NFC, lower case, single spaces, no trailing sentence punctuation.

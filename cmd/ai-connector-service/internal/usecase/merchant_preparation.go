@@ -454,6 +454,8 @@ func (m *merchantPreparationManager) Approve(ctx context.Context, tenantID, sess
 }
 
 func (m *merchantPreparationManager) Bind(ctx context.Context, tenantID, sessionID string) (map[string]any, error) {
+	// Same lock as Create: a bind that read the old set must not land after Create dropped its binding.
+	defer m.lockGeneration(tenantID, sessionID)()
 	set, state, err := m.getWithState(ctx, tenantID, sessionID)
 	if err != nil {
 		return nil, err

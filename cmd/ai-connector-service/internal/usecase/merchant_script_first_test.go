@@ -806,3 +806,20 @@ func TestCreateDuringTheLiveKeepsTheBindingItIsSpeaking(t *testing.T) {
 		})
 	}
 }
+
+func TestGetTellsTheScreenWhenAPriceChangedAfterTheScriptWasMade(t *testing.T) {
+	m, products, _ := createdManager(t)
+	products.products[0].CurrentPrice = &domain.AIPriceContext{Amount: "149000", Currency: "VND"}
+	set, err := m.Get(context.Background(), "t1", "s1")
+	if err != nil || set["facts_changed"] != true {
+		t.Fatalf("set = %#v, err = %v", set, err)
+	}
+}
+
+func TestGetOfAnUnchangedCatalogSaysNothingChanged(t *testing.T) {
+	m, _, _ := createdManager(t)
+	set, err := m.Get(context.Background(), "t1", "s1")
+	if err != nil || set["facts_changed"] != nil {
+		t.Fatalf("set = %#v, err = %v", set, err)
+	}
+}

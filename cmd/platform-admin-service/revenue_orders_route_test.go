@@ -16,6 +16,11 @@ func TestRevenueOrdersRoute(t *testing.T) {
 	}{
 		{"GET", "", 503}, // a repository without the capability must fail closed
 		{"GET", "?order_status=paid&credit_grant=failed", 503},
+		{"GET", "?time_basis=paid_at", 503},
+		{"GET", "?time_basis=created_at", 503},
+		{"GET", "?time_basis=invalid", 400},
+		{"GET", "?time_basis=", 400},
+		{"GET", "?time_basis=paid_at&time_basis=created_at", 400},
 		{"POST", "", 404},
 		{"GET", "?order_status=refunded", 400},
 		{"GET", "?credit_grant=maybe", 400},

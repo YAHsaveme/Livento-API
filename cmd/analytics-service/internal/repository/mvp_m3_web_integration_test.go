@@ -53,6 +53,7 @@ func TestMVPM3ClickHouseWebReplayAndHCMDayBoundary(t *testing.T) {
 	// A foreign site with the same visitor/session IDs must not inflate this site.
 	foreign := third
 	foreign.SiteID, foreign.EventID = "other-site", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4"
+	foreign.ReceivedAt = now.Add(time.Minute)
 	repo := NewClickHouseRepository(db)
 	events := []domain.WebTrafficEvent{base, second, third, foreign}
 	for replay := 0; replay < 2; replay++ {
@@ -98,6 +99,20 @@ FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND event_id=?`, t
 		got, err := repo.WebTrafficReport(ctx, tenant, "livento-web", domain.TimeRange{From: period.From, To: boundary})
 		if err != nil || got.Summary.PageViews != 1 {
 			t.Fatalf("exclusive upper boundary: %+v err=%v", got.Summary, err)
+		}
+	})
+
+	t.Run("website_quality", func(t *testing.T) {
+		window := domain.TimeRange{From: base.OccurredAt.Add(time.Nanosecond), To: boundary.Add(time.Nanosecond)}
+		got, err := repo.WebTrafficQuality(ctx, tenant, base.SiteID, window)
+		if err != nil || got.LatestOccurred == nil || !got.LatestOccurred.Equal(boundary) ||
+			got.LatestReceived == nil || !got.LatestReceived.Equal(now.Truncate(time.Millisecond)) {
+			t.Fatalf("website source evidence: %+v err=%v", got, err)
+		}
+		window.To = boundary
+		got, err = repo.WebTrafficQuality(ctx, tenant, base.SiteID, window)
+		if err != nil || got.LatestOccurred != nil || got.LatestReceived != nil {
+			t.Fatalf("empty half-open window: %+v err=%v", got, err)
 		}
 	})
 

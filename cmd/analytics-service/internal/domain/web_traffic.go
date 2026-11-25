@@ -94,6 +94,7 @@ type WebTrafficReport struct {
 }
 
 type WebTrafficRepository interface {
+	WebTrafficQuality(context.Context, string, string, TimeRange) (WebTrafficQuality, error)
 	WriteWebTrafficEvents(context.Context, []WebTrafficEvent) error
 	WebTrafficReport(context.Context, string, string, TimeRange) (WebTrafficReport, error)
 }

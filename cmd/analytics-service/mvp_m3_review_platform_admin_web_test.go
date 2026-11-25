@@ -126,8 +126,10 @@ type m3ReviewReportCall struct {
 }
 
 type m3ReviewWebRepository struct {
-	report domain.WebTrafficReport
-	calls  []m3ReviewReportCall
+	quality      domain.WebTrafficQuality
+	qualityCalls []m3ReviewReportCall
+	report       domain.WebTrafficReport
+	calls        []m3ReviewReportCall
 }
 
 func (r *m3ReviewWebRepository) WriteWebTrafficEvents(context.Context, []domain.WebTrafficEvent) error {
@@ -137,6 +139,11 @@ func (r *m3ReviewWebRepository) WriteWebTrafficEvents(context.Context, []domain.
 func (r *m3ReviewWebRepository) WebTrafficReport(_ context.Context, tenantID, siteID string, period domain.TimeRange) (domain.WebTrafficReport, error) {
 	r.calls = append(r.calls, m3ReviewReportCall{tenantID, siteID, period})
 	return r.report, nil
+}
+
+func (r *m3ReviewWebRepository) WebTrafficQuality(_ context.Context, tenantID, siteID string, period domain.TimeRange) (domain.WebTrafficQuality, error) {
+	r.qualityCalls = append(r.qualityCalls, m3ReviewReportCall{tenantID, siteID, period})
+	return r.quality, nil
 }
 
 func m3ReviewSecret() string { return strings.Repeat("P", 48) }
@@ -397,12 +404,12 @@ func TestMVPM3ReviewPlatformAdminWebRouteRejectsUnboundedQuery(t *testing.T) {
 }
 
 func TestMVPM3ReviewPlatformAdminAdapterAddsNoFakeProducers(t *testing.T) {
-	// Website only: studio/realtime/geography/data-quality producers do not exist.
+	// This fixture contains no Studio, realtime, or geography evidence.
 	// If such a route answers at all, it must not publish an available measurement.
 	from, to := m3ReviewWindow()
 	repo := &m3ReviewWebRepository{report: m3ReviewPopulatedReport(t)}
 	router := m3ReviewRouter(t, m3ReviewSecret(), repo)
-	for _, path := range []string{"/studio", "/realtime", "/geography", "/data-quality"} {
+	for _, path := range []string{"/studio", "/realtime", "/geography"} {
 		rec := m3ReviewGet(router, "/internal/v1/platform-admin/analytics"+path+"?"+m3ReviewQuery(from, to, "day"), map[string]string{m3ReviewSecretHeader: m3ReviewSecret()})
 		if rec.Code == http.StatusOK && strings.Contains(strings.ReplaceAll(rec.Body.String(), " ", ""), `"availability":"available"`) {
 			t.Errorf("%s fabricated a producer: %s", path, rec.Body.String())

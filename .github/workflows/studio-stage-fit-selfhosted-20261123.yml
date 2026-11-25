@@ -3,7 +3,7 @@ name: Studio Fit API Self-Hosted Exact-Head Verification
 on:
   push:
     branches:
-      - ci/studio-stage-fit-selfhosted-20261123
+      - ci/api-pr214-s4-20261125
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 80bf19785af5ce8ab1a7a25545157a0f4242cad5
+  CANDIDATE_SHA: fe1c4d39e5cc97319cb0f8fd726e7888bc0b02df
 
 jobs:
 

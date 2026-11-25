@@ -1,6 +1,6 @@
 module github.com/livento/livento/cmd/ai-publisher-agent
 
-go 1.26.8
+go 1.26.11
 
 replace github.com/livento/livento/pkg => ../../pkg
 

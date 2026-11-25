@@ -296,7 +296,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 func TestAdminOpenAPIResponseFields(t *testing.T) {
 	responses := map[string]any{
 		"dashboard": dashboard{}, "overview": AdminOverviewResult{}, "users": AdminUsersResult{},
-		"revenue": AdminRevenueResult{}, "costs/sessions": AdminSessionCostsResult{}, "operations/communications": AdminCommunicationsResult{}, "merchants": AdminMerchantsResult{}, "audit-security": AdminAuditSecurityResult{},
+		"revenue": AdminRevenueResult{}, "revenue/orders": AdminRevenueOrdersResult{}, "costs/sessions": AdminSessionCostsResult{}, "operations/communications": AdminCommunicationsResult{}, "merchants": AdminMerchantsResult{}, "audit-security": AdminAuditSecurityResult{},
 		"analytics/web": AnalyticsSurfaceReport{}, "analytics/studio": AnalyticsSurfaceReport{},
 		"analytics/realtime": AnalyticsRealtimeReport{}, "analytics/geography": AnalyticsGeographyReport{},
 		"data-quality": foundationQualityReport{}, "feedback/summary": FeedbackSummaryResult{},
@@ -400,6 +400,19 @@ func TestAdminOpenAPIMetricCategories(t *testing.T) {
 	}
 	if !got["business"] {
 		t.Error("readBusiness emits business category")
+	}
+}
+
+func TestRevenueOrdersBasisOpenAPI(t *testing.T) {
+	schema := adminAPIRoot(t).at(t, "paths", adminPrefix+"revenue/orders", "get", "responses", "200", "content", "application/json", "schema")
+	field := schema.at(t, "properties", "time_basis")
+	if !reflect.DeepEqual(field.value["enum"], []any{"paid_at"}) {
+		t.Fatalf("unexpected response basis enum: %v", field.value["enum"])
+	}
+	for _, key := range schema.value["required"].([]any) {
+		if key == "time_basis" {
+			t.Fatal("legacy responses must be valid without time_basis")
+		}
 	}
 }
 

@@ -38,6 +38,7 @@ type AdminRevenueOrder struct {
 
 type AdminRevenueOrdersResult struct {
 	Window      window              `json:"window"`
+	TimeBasis   string              `json:"time_basis,omitempty"`
 	Items       []AdminRevenueOrder `json:"items"`
 	Total       int64               `json:"total"`
 	Limit       int                 `json:"limit"`

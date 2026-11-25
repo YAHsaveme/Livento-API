@@ -608,7 +608,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result, err = h.repo.AdminAuditSecurity(ctx, bq)
 		case "revenue-orders":
 			if reader, ok := h.repo.(revenueOrdersReader); ok {
-				result, err = reader.AdminRevenueOrders(ctx, bq)
+				var orders AdminRevenueOrdersResult
+				orders, err = reader.AdminRevenueOrders(ctx, bq)
+				if bq.TimeBasis == "paid_at" {
+					orders.TimeBasis = bq.TimeBasis
+				}
+				result = orders
 			} else {
 				err = errors.New("revenue orders reader unavailable")
 			}

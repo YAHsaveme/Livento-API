@@ -139,10 +139,17 @@ comment publisher và egress liên quan đã dừng.
 
 ## 6. Backend và API HTTPS
 
-1. Build và push 13 image theo `.github/workflows/cd.yml`; mỗi image phải có
-   SBOM, max-level provenance và GitHub artifact attestation gắn với digest.
-2. Tải `livento-release-manifest-<commit>`, xác minh SHA-256 và attestation, rồi
-   deploy ECS services bằng đúng `image@sha256:...`; không deploy bằng tag mutable.
+1. Build và push 14 image theo `.github/workflows/cd.yml` (13 ECS service và
+   Platform Admin cho S1); mỗi image phải có
+   SBOM và max-level provenance gắn với digest. Workflow tạo GitHub artifact
+   attestation khi repository ở chế độ public.
+2. Tải `livento-release-manifest-<commit>` vào `release/`. Từ thư mục cha, chạy
+   `sha256sum -c release/livento-images.txt.sha256` và xác minh attestation đã
+   công bố theo từng digest. Dùng đường dẫn tuyệt đối tới
+   `release/ecs-image-refs.tfvars.json` làm `-var-file` khi lập Terraform plan
+   cho ECS. File `release/platform-admin-service.image`
+   chứa digest riêng cho trường `image` trong S1 Compose override theo
+   [runbook Admin](platform-admin.md).
 3. Inject SSM parameter theo từng task role; không đặt plaintext trong task
    definition.
 4. Đặt `APP_ENV=production`.

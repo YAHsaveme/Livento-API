@@ -8,6 +8,15 @@ Service `platform-admin-service` (port 8013), route `GET /api/v1/platform-admin/
 through the gateway. **Default off** (`LIVENTO_PLATFORM_ADMIN_ENABLED=false`): the service
 opens no database connection and every admin route answers 404. The gateway never exposes `/internal`.
 
+## S1 image release
+
+Use the verified digest from `release/platform-admin-service.image` as the
+`image` for `platform-admin-service` in the existing S1 Compose override.
+Verify that the rendered service uses that digest, preserve the current
+environment and mounts, and follow the
+[S1 rendering, health check, and rollback procedure](session-cost-rate-card.md).
+The ECS Terraform plan uses the separate `ecs-image-refs.tfvars.json` artifact.
+
 ## Identity
 - Separate operator JWT (HS256): own key (>= 32 bytes, different from `JWT_SECRET`), issuer
   `livento-platform-admin`, audience array `["livento-platform-admin-api"]`, `token_type` and

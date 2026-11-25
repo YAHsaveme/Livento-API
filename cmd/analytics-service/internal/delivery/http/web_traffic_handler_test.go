@@ -114,3 +114,7 @@ func TestWebTrafficEndpointsRejectUnknownOriginAndOversizedBody(t *testing.T) {
 		})
 	}
 }
+
+func (*webTrafficHTTPRepositoryStub) WebTrafficQuality(context.Context, string, string, domain.TimeRange) (domain.WebTrafficQuality, error) {
+	return domain.WebTrafficQuality{}, nil
+}

@@ -524,7 +524,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		var orderStatus, creditGrant, planCode, productKind string
+		var orderStatus, creditGrant, planCode, productKind, timeBasis string
 		if route == "revenue" || route == "revenue-orders" {
 			var ferr error
 			if planCode, productKind, ferr = takePlanFilters(values); ferr != nil {
@@ -532,21 +532,24 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if route == "revenue-orders" {
-			// Two closed-enum filters of this route only; everything else goes through the shared parser.
-			for _, key := range []string{"order_status", "credit_grant"} {
+			// Validate route-specific enum filters before passing the remaining keys to the shared parser.
+			for _, key := range []string{"order_status", "credit_grant", "time_basis"} {
 				if vs, present := values[key]; present && (len(vs) != 1 || vs[0] == "") {
 					parseErr = errors.New("repeated or empty revenue orders filter")
 				}
 			}
 			orderStatus, creditGrant = values.Get("order_status"), values.Get("credit_grant")
+			timeBasis = values.Get("time_basis")
 			values.Del("order_status")
 			values.Del("credit_grant")
-			if !revenueOrderStatuses[orderStatus] || !revenueOrderGrants[creditGrant] {
+			values.Del("time_basis")
+			if !revenueOrderStatuses[orderStatus] || !revenueOrderGrants[creditGrant] || (timeBasis != "" && timeBasis != "created_at" && timeBasis != "paid_at") {
 				parseErr = errors.New("unsupported revenue orders filter")
 			}
 		}
 		bq, err = parseBusinessQuery(values, now)
 		bq.OrderStatus, bq.CreditGrant = orderStatus, creditGrant
+		bq.TimeBasis = timeBasis
 		bq.PlanCode, bq.ProductKind = planCode, productKind
 		if route == "revenue" && planCode != "" {
 			// plan_code is the documented name of the existing plan filter; naming both with different values is an error.
@@ -605,7 +608,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			result, err = h.repo.AdminAuditSecurity(ctx, bq)
 		case "revenue-orders":
 			if reader, ok := h.repo.(revenueOrdersReader); ok {
-				result, err = reader.AdminRevenueOrders(ctx, bq)
+				var orders AdminRevenueOrdersResult
+				orders, err = reader.AdminRevenueOrders(ctx, bq)
+				if bq.TimeBasis == "paid_at" {
+					orders.TimeBasis = bq.TimeBasis
+				}
+				result = orders
 			} else {
 				err = errors.New("revenue orders reader unavailable")
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/livento/livento/cmd/analytics-service/internal/domain"
 )
@@ -45,18 +46,17 @@ func (r *ClickHouseRepository) WebTrafficReport(ctx context.Context, tenantID, s
 		return domain.WebTrafficReport{}, domain.ErrInvalidQuery
 	}
 	result := domain.WebTrafficReport{From: period.From, To: period.To, SiteID: siteID, TimeZone: "Asia/Ho_Chi_Minh", Bucket: bucket}
-	const filter = `tenant_id=? AND site_id=? AND occurred_at>=? AND occurred_at<?`
 	row := r.db.QueryRowContext(ctx, `SELECT
 countIf(event_type='page_view'), uniqExact(session_id), uniqExact(visitor_id_hash), countIf(event_type='click'),
-uniqExactIf(session_id,event_type='click') FROM web_traffic_events FINAL WHERE `+filter,
-		tenantID, siteID, period.From, period.To)
+uniqExactIf(session_id,event_type='click') FROM web_traffic_events FINAL WHERE `+webTrafficFilter,
+		webTrafficFilterArgs(tenantID, siteID, period)...)
 	if err := row.Scan(&result.Summary.PageViews, &result.Summary.Sessions, &result.Summary.UniqueVisitors,
 		&result.Summary.Clicks, &result.Summary.EngagedSessions); err != nil {
 		return domain.WebTrafficReport{}, fmt.Errorf("query web traffic summary: %w", err)
 	}
 	returningRow := r.db.QueryRowContext(ctx, `SELECT count() FROM (
-SELECT visitor_id_hash FROM web_traffic_events FINAL WHERE `+filter+`
-GROUP BY visitor_id_hash HAVING uniqExact(session_id)>1)`, tenantID, siteID, period.From, period.To)
+SELECT visitor_id_hash FROM web_traffic_events FINAL WHERE `+webTrafficFilter+`
+GROUP BY visitor_id_hash HAVING uniqExact(session_id)>1)`, webTrafficFilterArgs(tenantID, siteID, period)...)
 	if err := returningRow.Scan(&result.Summary.ReturningVisitors); err != nil {
 		return domain.WebTrafficReport{}, fmt.Errorf("query returning web visitors: %w", err)
 	}
@@ -118,8 +118,8 @@ func webTrafficBucketExpression(bucket string) (string, string, error) {
 func (r *ClickHouseRepository) queryWebTrafficPoints(ctx context.Context, tenantID, siteID string, period domain.TimeRange, expression string) ([]domain.WebTrafficPoint, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+expression+` AS bucket,
 countIf(event_type='page_view'),uniqExact(session_id),uniqExact(visitor_id_hash),countIf(event_type='click')
-FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND occurred_at>=? AND occurred_at<?
-GROUP BY bucket ORDER BY bucket`, tenantID, siteID, period.From, period.To)
+FROM web_traffic_events FINAL WHERE `+webTrafficFilter+`
+GROUP BY bucket ORDER BY bucket`, webTrafficFilterArgs(tenantID, siteID, period)...)
 	if err != nil {
 		return nil, fmt.Errorf("query web traffic points: %w", err)
 	}
@@ -139,14 +139,14 @@ func (r *ClickHouseRepository) queryWebTrafficBreakdown(ctx context.Context, ten
 	var query string
 	if kind == "page" {
 		query = `SELECT path,count(),toUInt64(0),uniqExact(session_id),uniqExact(visitor_id_hash)
-FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND event_type='page_view' AND occurred_at>=? AND occurred_at<?
+FROM web_traffic_events FINAL WHERE ` + webTrafficFilter + ` AND event_type='page_view'
 GROUP BY path ORDER BY count() DESC LIMIT 8`
 	} else {
 		query = `SELECT target_key,toUInt64(0),count(),uniqExact(session_id),uniqExact(visitor_id_hash)
-FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND event_type='click' AND target_key!='' AND occurred_at>=? AND occurred_at<?
+FROM web_traffic_events FINAL WHERE ` + webTrafficFilter + ` AND event_type='click' AND target_key!=''
 GROUP BY target_key ORDER BY count() DESC LIMIT 8`
 	}
-	rows, err := r.db.QueryContext(ctx, query, tenantID, siteID, period.From, period.To)
+	rows, err := r.db.QueryContext(ctx, query, webTrafficFilterArgs(tenantID, siteID, period)...)
 	if err != nil {
 		return nil, fmt.Errorf("query web traffic %s breakdown: %w", kind, err)
 	}
@@ -165,8 +165,8 @@ GROUP BY target_key ORDER BY count() DESC LIMIT 8`
 func (r *ClickHouseRepository) queryWebTrafficFrequency(ctx context.Context, tenantID, siteID string, period domain.TimeRange) ([]domain.WebTrafficFrequencyBucket, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT multiIf(session_count=1,'1 phiên',session_count<=3,'2-3 phiên','4+ phiên') AS bucket,count()
 FROM (SELECT visitor_id_hash,uniqExact(session_id) AS session_count FROM web_traffic_events FINAL
-WHERE tenant_id=? AND site_id=? AND occurred_at>=? AND occurred_at<? GROUP BY visitor_id_hash)
-GROUP BY bucket ORDER BY multiIf(bucket='1 phiên',1,bucket='2-3 phiên',2,3)`, tenantID, siteID, period.From, period.To)
+WHERE `+webTrafficFilter+` GROUP BY visitor_id_hash)
+GROUP BY bucket ORDER BY multiIf(bucket='1 phiên',1,bucket='2-3 phiên',2,3)`, webTrafficFilterArgs(tenantID, siteID, period)...)
 	if err != nil {
 		return nil, fmt.Errorf("query web traffic frequency: %w", err)
 	}
@@ -184,3 +184,20 @@ GROUP BY bucket ORDER BY multiIf(bucket='1 phiên',1,bucket='2-3 phiên',2,3)`, 
 
 var _ domain.WebTrafficRepository = (*ClickHouseRepository)(nil)
 var _ = sql.ErrNoRows
+
+const webTrafficFilter = `tenant_id=? AND site_id=? AND occurred_at>=fromUnixTimestamp64Milli(?, 'UTC') AND occurred_at<fromUnixTimestamp64Milli(?, 'UTC')`
+
+func webTrafficFilterArgs(tenantID, siteID string, period domain.TimeRange) []any {
+	return []any{tenantID, siteID, ceilUnixMilli(period.From), ceilUnixMilli(period.To)}
+}
+
+// A stored millisecond is inside [from,to) exactly when it is inside
+// [ceil(from),ceil(to)) at the same precision. Plain driver time.Time binds
+// truncate to seconds.
+func ceilUnixMilli(t time.Time) int64 {
+	millis := t.UnixMilli()
+	if t.Nanosecond()%int(time.Millisecond) != 0 {
+		millis++
+	}
+	return millis
+}

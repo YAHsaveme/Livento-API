@@ -296,7 +296,7 @@ func TestAdminOpenAPILiveRoutes(t *testing.T) {
 func TestAdminOpenAPIResponseFields(t *testing.T) {
 	responses := map[string]any{
 		"dashboard": dashboard{}, "overview": AdminOverviewResult{}, "users": AdminUsersResult{},
-		"revenue": AdminRevenueResult{}, "costs/sessions": AdminSessionCostsResult{}, "operations/communications": AdminCommunicationsResult{}, "merchants": AdminMerchantsResult{}, "audit-security": AdminAuditSecurityResult{},
+		"revenue": AdminRevenueResult{}, "revenue/orders": AdminRevenueOrdersResult{}, "costs/sessions": AdminSessionCostsResult{}, "operations/communications": AdminCommunicationsResult{}, "merchants": AdminMerchantsResult{}, "audit-security": AdminAuditSecurityResult{},
 		"analytics/web": AnalyticsSurfaceReport{}, "analytics/studio": AnalyticsSurfaceReport{},
 		"analytics/realtime": AnalyticsRealtimeReport{}, "analytics/geography": AnalyticsGeographyReport{},
 		"data-quality": foundationQualityReport{}, "feedback/summary": FeedbackSummaryResult{},
@@ -403,10 +403,23 @@ func TestAdminOpenAPIMetricCategories(t *testing.T) {
 	}
 }
 
+func TestRevenueOrdersBasisOpenAPI(t *testing.T) {
+	schema := adminAPIRoot(t).at(t, "paths", adminPrefix+"revenue/orders", "get", "responses", "200", "content", "application/json", "schema")
+	field := schema.at(t, "properties", "time_basis")
+	if !reflect.DeepEqual(field.value["enum"], []any{"paid_at"}) {
+		t.Fatalf("unexpected response basis enum: %v", field.value["enum"])
+	}
+	for _, key := range schema.value["required"].([]any) {
+		if key == "time_basis" {
+			t.Fatal("legacy responses must be valid without time_basis")
+		}
+	}
+}
+
 func TestAdminOpenAPIQueryParameters(t *testing.T) {
 	queries := map[string]string{
 		"dashboard": "from to limit offset", "overview": "from to bucket limit offset search state plan",
-		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan plan_code product_kind", "revenue/orders": "from to bucket limit offset order_status credit_grant plan_code product_kind",
+		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan plan_code product_kind", "revenue/orders": "from to bucket limit offset order_status credit_grant plan_code product_kind time_basis",
 		"revenue/plans": "from to plan_code product_kind", "costs/tenants": "from to limit offset", "costs/rates": "from to",
 		"audit/rows": "from to operator subject_id route outcome limit offset", "costs/sessions": "from to limit offset", "operations/communications": "from to bucket limit offset",
 		"merchants": "from to bucket limit offset search state plan", "audit-security": "from to bucket limit offset",

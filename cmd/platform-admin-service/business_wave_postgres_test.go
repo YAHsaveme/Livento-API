@@ -45,7 +45,7 @@ func TestBusinessPostgresWave(t *testing.T) {
 	// Repeat payer first paid in previous period on another plan; first-ever plan
 	// attribution must be applied AFTER history selection, never reset by filter.
 	order(user, other, "paid", from.Add(-time.Hour), from.Add(-time.Hour), 2000)
-	order(user, plan, "paid", from.Add(-2*24*time.Hour), from.Add(time.Hour), 4000)
+	order(user, plan, "paid", from.Add(-2*24*time.Hour), from, 4000) // Paid-time lower boundary.
 	order(first, plan, "paid", from.Add(2*time.Hour), from.Add(3*time.Hour), 2000)
 	order(first, plan, "pending", from.Add(4*time.Hour), nil, 2000)
 	order(first, plan, "paid", from.Add(5*time.Hour), to, 2000)                    // Paid-time upper boundary.
@@ -59,6 +59,27 @@ func TestBusinessPostgresWave(t *testing.T) {
 	}
 	if out.PaidCount != 2 || *out.PaidRevenue.Value != 6000 || *out.AOV.Value != 3000 || out.Transactions != 4 || *out.PaymentSuccessRate.Numerator != 1 || *out.PaymentSuccessRate.Denominator != 4 || *out.PaymentSuccessRate.Value != 25 || *out.FirstTimePayers.Value != 1 {
 		t.Fatalf("cohort/timestamp semantics: %+v", out)
+	}
+	ordersQuery := businessQuery{From: from, To: to, Limit: 1, PlanCode: "bw_" + plan, TimeBasis: "paid_at"}
+	page1, err := adminRevenueOrders(ctx, tx, ordersQuery)
+	if err != nil || page1.Total != out.PaidCount || len(page1.Items) != 1 || page1.Items[0].AmountVND != 2000 {
+		t.Fatalf("paid cohort first page: %+v %v", page1, err)
+	}
+	ordersQuery.Offset = 1
+	page2, err := adminRevenueOrders(ctx, tx, ordersQuery)
+	if err != nil || page2.Total != page1.Total || len(page2.Items) != 1 || page2.Items[0].AmountVND != 4000 || page1.Items[0].OrderID == page2.Items[0].OrderID || page1.Items[0].AmountVND+page2.Items[0].AmountVND != *out.PaidRevenue.Value {
+		t.Fatalf("paid cohort reconciliation/page two: %+v %v", page2, err)
+	}
+	ordersQuery.OrderStatus, ordersQuery.Offset = "pending", 0
+	pending, err := adminRevenueOrders(ctx, tx, ordersQuery)
+	if err != nil || pending.Total != 0 || len(pending.Items) != 0 {
+		t.Fatalf("pending status must intersect with the canonical paid cohort: %+v %v", pending, err)
+	}
+	ordersQuery.OrderStatus = ""
+	ordersQuery.TimeBasis, ordersQuery.Offset = "", 0
+	created, err := adminRevenueOrders(ctx, tx, ordersQuery)
+	if err != nil || created.Total != 4 {
+		t.Fatalf("default created cohort: %+v %v", created, err)
 	}
 	if *out.PreviousPeriod.PaidRevenue.Value != 0 || out.PreviousPeriod.DeltaPercent.Value != nil {
 		t.Fatalf("zero previous denominator: %+v", out.PreviousPeriod)

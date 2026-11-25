@@ -49,22 +49,31 @@ paths:
     get:
       operationId: getPlatformAdminRevenueOrders
       x-required-scope: analytics:read
-      summary: Recent payment orders created in the window, newest first
+      summary: Recent payment orders by creation or canonical paid time, newest first
       description: >-
-        One row per order CREATED in [from,to) in every status, for finding who paid and which orders are stuck
+        By default (time_basis=created_at), returns orders created in [from,to) across all statuses, for finding who paid and which orders are stuck
         (for example a paid order whose credit grant failed). Customers appear only as masked email. Provider
         references, checkout URLs and grant keys are never returned. order_status and credit_grant are optional
         closed-enum filters; plan_code (exact) and product_kind filter the same way as on revenue; search, state and plan are rejected.
         Each order carries refund_state / refund_amount_vnd when a manual refund was recorded (the order itself stays `paid`).
+        With time_basis=paid_at, the window is [from,to) on paid_at and only canonical paid evidence is included:
+        status paid, finite paid_at at or after created_at, amount at least 1000 VND and currency VND. Results
+        sort by the selected timestamp descending, then order_id descending. Refunds remain attributed to the original
+        paid cohort; only refunded state with completed clawback contributes to revenue net. Other filters narrow the cohort.
+        A non-paid order_status with time_basis=paid_at returns an empty page. The response window uses the requested time basis.
+        Every successful paid_at response includes top-level time_basis=paid_at, including empty pages.
+        Created-at responses omit the field for compatibility.
+        Example: ?time_basis=paid_at&from=2026-01-01T00:00:00%2B07:00&to=2026-02-01T00:00:00%2B07:00
       parameters:
         - {$ref: '#/components/parameters/From'}
         - {$ref: '#/components/parameters/To'}
         - {$ref: '#/components/parameters/Bucket'}
         - {$ref: '#/components/parameters/Limit'}
         - {$ref: '#/components/parameters/Offset'}
+        - {name: time_basis, in: query, required: false, schema: {type: string, enum: [created_at, paid_at], default: created_at}}
         - {name: order_status, in: query, required: false, schema: {type: string, enum: [paid, pending, failed, cancelled, expired]}}
         - {name: credit_grant, in: query, required: false, schema: {type: string, enum: [none, pending, granted, failed]}}
-        - {name: plan_code, in: query, required: false, schema: {type: string, maxLength: 120}, description: Exact plan code (alias of plan on this route; naming both with different values is a 400)}
+        - {name: plan_code, in: query, required: false, schema: {type: string, maxLength: 120}, description: Exact plan code}
         - {name: product_kind, in: query, required: false, schema: {type: string, enum: [plan, topup]}}
       responses:
         '200':
@@ -492,7 +501,7 @@ components:
         plan_code: {type: string}
         product_kind: {type: string, enum: [plan, topup], description: Frozen on the order at checkout}
         credit_grant_status: {type: string, enum: [none, pending, granted, failed]}
-        refund_state: {type: string, enum: [pending, refunded], nullable: true, description: 'Manual refund record; null when none'}
+        refund_state: {type: string, enum: [pending, refunded], nullable: true, description: 'Internal manual refund record state. Null when absent. Refunded indicates internal completion without attesting to provider settlement.'}
         refund_amount_vnd: {type: number, nullable: true}
         paid_after_expiry: {type: boolean}
         merchant_id: {type: string, format: uuid}
@@ -503,6 +512,7 @@ components:
       required: [window, items, total, limit, offset, order_status, credit_grant, plan_code, product_kind, time_zone, observed_at]
       properties:
         window: {$ref: '#/components/schemas/Window'}
+        time_basis: {type: string, enum: [paid_at], description: Present on every successful paid_at request including empty pages. Omitted for created-at responses.}
         items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RevenueOrder'}}
         total: {type: integer, format: int64, minimum: 0}
         limit: {type: integer, minimum: 1, maximum: 100}

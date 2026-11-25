@@ -512,11 +512,16 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 		}
 		value = json.RawMessage(data)
 	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "PLATFORM_ADMIN_DATA_UNAVAILABLE")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_, _ = w.Write(append(data, '\n'))
 }
 func writeError(w http.ResponseWriter, status int, code string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": "Không thể tải dữ liệu quản trị hệ thống."}})

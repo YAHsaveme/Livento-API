@@ -1,22 +1,51 @@
-# AWS IaC decisions pending security-owner review
+# AWS IaC release decisions
 
-Trivy 0.74.0 reported five HIGH/CRITICAL findings on release candidate
-c22f80f573a652ab6c3ec353c67c09c666d33c92. The pinned-bundle rerun after
-disabling automatic public IPv4 assignment on both public subnets removed the
-two AWS-0164 findings. ECS instances and the secure data node explicitly
-request their public IPs, with ingress controlled by their security groups.
-Subnet routes and the ALB subnet selection are preserved. The owner should
-verify the subnet attribute change in the Terraform plan.
+Baseline `a7871bc4b4aa8f58326b3c87100df449a7b74e65` already disables implicit public IPv4 assignment on both public subnets. The ECS and secure data node launch templates explicitly request public IPv4. Review the subnet attribute in the owner-run plan.
 
-The rerun exited 1 with these three open findings. Each requires a separate
-security-owner disposition before release. Any accepted exception must name
-the exact resource, approver, expiry and review date. Existing path-wide
-exceptions expired on 2026-11-24.
+The follow-up raw Trivy 0.74.0 scan used an empty ignore file and the cached checks bundle at `sha256:1583562f8b90ed2a071b99f0e5ffff6b57e4ceb6ca3e4796577b4e6a339eb74c`. Exit 1, two HIGH and one CRITICAL. AWS-0164 remains absent.
 
-| Finding and scope | Current controls and decision |
+| Finding | Terraform address | Result |
+| --- | --- | --- |
+| AWS-0104 CRITICAL | `module.foundation.aws_vpc_security_group_egress_rule.app_https` | Still permits any IPv4 destination on TCP 443. Removed the separate VPC-wide app TCP/UDP 53 grants. The declared VPC uses AmazonProvidedDNS, whose traffic is outside SG filtering. |
+| AWS-0053 HIGH | `module.foundation.aws_lb.api` | Still internet-facing. The fixed `/healthz` listener rule now also requires the origin header. |
+| AWS-0132 HIGH | `module.foundation.aws_s3_bucket_server_side_encryption_configuration.access_logs` | Retains the required SSE-S3 encryption. The expired file-wide ignore was removed. |
+
+## AWS-0104 and the egress migration
+
+The ECS workloads share the EC2 app security group through bridge or host networking. The production root accepts per-service environment overrides and additional SSM parameter names. Terraform alone cannot enumerate the active destination hosts.
+
+| Traffic | Source contract and dependency |
 | --- | --- |
-| AWS-0053 HIGH, `aws_lb.api` | Internet-facing origin for Cloudflare. The ALB allows HTTPS from Cloudflare CIDRs, enforces a current TLS policy and serves a fixed 404 by default. ECS routes require an origin verification header. Confirm continued use of this public origin or commission a private origin migration with Cloudflare connectivity validated end to end. |
-| AWS-0104 CRITICAL, `aws_vpc_security_group_egress_rule.app_https` | IPv4 egress to any destination is limited to TCP 443. App ingress is limited to the ALB and ECS peers. The rule supports AWS control-plane APIs, image retrieval and external providers with changing destinations. These controls leave arbitrary outbound HTTPS possible. Approve a time-boxed decision for this rule or commission managed egress with verified AWS, registry and provider connectivity. |
-| AWS-0132 HIGH, `aws_s3_bucket_server_side_encryption_configuration.access_logs` | The bucket receives ALB access logs. AWS supports SSE-S3 for this delivery path. The bucket blocks public access, enforces bucket ownership and TLS, restricts log writes to the ELB delivery principal with source account and ARN conditions, expires logs after 90 days, and has Terraform destroy protection. Approve SSE-S3 for this resource alone or commission a different log delivery architecture. Keep customer-managed key checks on other buckets. |
+| ECS lifecycle and operations | The foundation uses the ECS-optimized AL2023 AMI and sets `ECS_CLUSTER` in launch user data. ECS registration, polling, telemetry and Service Connect require regional ECS connectivity. Systems Manager instance management, task startup using SSM and Secrets Manager, CloudWatch `awslogs`, and optional tracing or ECS Exec require their respective regional APIs. Verify STS and KMS calls with the enabled features and task roles. |
+| Images | `ecs-services/tasks.tf` pulls digests from `image_refs` and supports a registry credential in Secrets Manager. The release contract emits GHCR digests. Image pulls need registry, token and redirect/layer endpoints. An ECR mirror would need ECR API and Docker endpoints plus S3 layer access. |
+| AWS data and private backends | The production root supplies the media bucket and region. Streams and recording may use S3 and regional STS. Service Connect and managed PostgreSQL already have SG-bound rules, and the secure data node has SG-scoped private TLS access for configured data clients. The repository declares no existing VPC endpoints or prefix-list rules that can replace public HTTPS. Confirm deployed inventory before design. |
+| AI and avatar | Production sets a configurable AI Runtime base URL. The AI connector also has provider clients and environment-dependent provider configuration. The publisher agent and stream service need the configured LiveKit service. |
+| Payments and notifications | Customer service uses configurable `PAYOS_ENDPOINT`, defaults to the PayOS merchant API and supports configured notification providers. Verify enabled provider calls with sandbox accounts or stubs. |
+| Streaming and social platforms | Stream service uses configurable LiveKit HTTPS/WSS and layout settings. Platform connector integrates provider OAuth, Graph and streaming/comment APIs, including Facebook, TikTok, YouTube and Twitch. Distinguish host HTTPS/WSS from provider-managed media, browser traffic and an RTMPS destination passed to an external egress worker. Observe SDK media transport separately before allowing additional protocols. |
 
-[AWS ALB access log destination requirements](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html)
+Before applying the DNS rule removals, confirm the production VPC uses its default AmazonProvidedDNS DHCP configuration and ECS/container bootstrap has no custom DNS override. In staging, start a fresh host and task and verify resolution of AWS, internal and provider names. Verify direct TCP/UDP 53 to a test VPC resolver is denied. Route 53 resolver queries remain possible.
+
+Proposed phased migration for owner review:
+
+1. Use a short staging observation window. Inventory actual VPC endpoints, route tables, attached SGs and registry selection. Reconcile VPC Flow Logs with redacted resolver or proxy metadata and reviewed config. Record each destination, owning workload, protocol, feature flag, redirects and cold-start need. Exercise webhooks with realistic callbacks, cold image pulls, ECS registration, SSM/secret bootstrap, logs, AI, payments, LiveKit and enabled social providers. Retain counts and destination names only.
+2. Separate host/bootstrap from workload egress with a canary capacity pool and task ENIs or isolated capacity groups. If moving to `awsvpc`, prove target types, Service Connect, ENI capacity, host telemetry, ECS Exec and Spot replacement before shifting traffic. Compare public registry through a controlled proxy with an ECR mirror by digest. Compare two-AZ interface endpoint hours and data charges against proxy compute, public IPv4, traffic and operations. Evaluate the S3 gateway endpoint first because AWS does not charge an endpoint fee for it. Test S3 and ECR layer policy separately if mirroring. Provision interface endpoints selectively based on measured need and cost.
+3. Route external HTTPS/WSS through an authenticated, destination-aware proxy on dedicated security groups with a reviewed exact-host allowlist. Allow the apps to reach only that proxy, approved interface endpoint SGs, permitted AWS-managed prefix lists and existing private peers. Show that each relevant SDK and Docker use the proposed path, including redirects and WebSocket upgrades. Deny unresolved or unapproved destinations at the proxy, including literal-IP targets, private/link-local addresses and unapproved redirects. Keep endpoint configuration editable through the existing reviewed deployment inputs. Validate that a staging app has no direct Internet route or alternate SG path around the proxy. Measure availability and operational cost before rollout.
+4. Replace the broad rule on the canary only once approved destinations pass and an arbitrary Internet HTTPS destination fails both directly and through the proxy. Verify cold start, provider outages and failover. Shift service traffic in stages with the previous capacity pool available for rollback. Remove the original broad rule only after parity is established.
+
+The release decision is to fund and test this migration, or explicitly dispose of the residual arbitrary-HTTPS risk for this exact rule with an expiry. The DNS reduction does not close AWS-0104. [AWS outbound traffic guidance](https://docs.aws.amazon.com/prescriptive-guidance/latest/secure-outbound-network-traffic/restricting-outbound-traffic.html) · [AWS SG and DNS behavior](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html) · [ECS interface endpoints](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/vpc-endpoints.html)
+
+## AWS-0053 and the private origin option
+
+Terraform fetches the Cloudflare public IPv4 and IPv6 lists unless reviewed overrides are supplied. The ALB SG admits TCP 443 from those lists. The configured ACM certificate and TLS 1.2/1.3 listener terminate HTTPS. Application rules and the fixed health response both require `X-Livento-Origin-Verify`, with unmatched requests receiving a fixed 404. Target-group health checks continue to call the backend directly. The Cloudflare runbook requires Full (strict) and an edge transform that sets the header. Confirm that the transform overwrites client values and covers every public route including `/healthz`, and check for direct ALB probes before rolling out the health rule. Test proxied health and application paths, wrong and absent origin header, direct origin denial from non-Cloudflare sources, and target health. Live Cloudflare/TLS configuration was outside this inspection.
+
+For private origin, stage a parallel internal ALB behind at least two `cloudflared` connectors in separate AZs with outbound tunnel connectivity on 7844 and only connector SG access to the listener. Verify certificate naming and SNI, host routing, how the origin header is supplied, connector token management and the absence of public-origin bypass. Test DNS, WebSockets, signed public webhook callbacks, health, failure of one connector and rollback on a separate hostname before switching DNS. Preserve the existing ALB during the rollback window and retire it after parity. Budget duplicate ALB charges during the overlap, connector compute, outbound connectivity and Cloudflare plan requirements. Avoid putting a user sign-in gate in front of public callbacks. The owner must choose the migration or explicitly dispose of the public-origin residual for the exact ALB. [Cloudflare origin architecture](https://developers.cloudflare.com/reference-architecture/architectures/identity-gated-edge/) · [Tunnel firewall requirements](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/) · [Tunnel HTTPS origin TLS](https://developers.cloudflare.com/tunnel/troubleshooting/https-origins/)
+
+## AWS-0132 and the proposed resource exception
+
+AWS requires SSE-S3 for the ALB access-log destination. Source controls include same-region bucket creation, all four public access blocks, bucket-owner enforcement, TLS-required access, and a write grant limited to the ELB delivery principal and the `alb/AWSLogs/<account>/*` prefix with source account and regional ELB ARN conditions. The bucket expires logs after 90 days and has Terraform destroy protection. Bucket versioning and bucket-specific monitoring are absent. The media bucket uses the customer-managed key and remains in scope for scanning.
+
+If approved, record approver, expiration and review date specifically for AWS-0132 on `module.foundation.aws_s3_bucket_server_side_encryption_configuration.access_logs`. Verify a resource-local, dated suppression against the pinned scanner on a staging copy and confirm the media encryption check remains effective. No suppression is active for this finding. The owner-run staging check should confirm ELB test-object delivery, subsequent access logs and SSE-S3 metadata. [AWS ALB access log requirements](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/enable-access-logging.html)
+
+## Facebook fixture attribution
+
+A count-only comparison of complete RTMPS URLs established that all seven Facebook merge-diff hits use the exact URL from the already reviewed `6eba9bad3a78b0894023ff28ded77d577f2c91fa` test line 455. This includes the four previously unresolved hits whose containing Go statements differ. The original fixture review is recorded in `.gitleaksignore`. This resolves attribution to that baseline review. Independent evidence of how the original value was generated was unavailable. No fingerprint, credential or ignore policy was added for these hits.

@@ -164,24 +164,6 @@ resource "aws_vpc_security_group_egress_rule" "app_service_connect" {
   description                  = "Service Connect between ECS tasks"
 }
 
-resource "aws_vpc_security_group_egress_rule" "app_dns_udp" {
-  security_group_id = aws_security_group.app.id
-  cidr_ipv4         = var.vpc_cidr
-  from_port         = 53
-  to_port           = 53
-  ip_protocol       = "udp"
-  description       = "VPC DNS"
-}
-
-resource "aws_vpc_security_group_egress_rule" "app_dns_tcp" {
-  security_group_id = aws_security_group.app.id
-  cidr_ipv4         = var.vpc_cidr
-  from_port         = 53
-  to_port           = 53
-  ip_protocol       = "tcp"
-  description       = "VPC DNS fallback"
-}
-
 resource "aws_security_group" "database" {
   name        = "${local.name}-database"
   description = "Private PostgreSQL accessible only by Livento ECS tasks"

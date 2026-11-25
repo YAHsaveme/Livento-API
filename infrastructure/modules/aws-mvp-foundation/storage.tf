@@ -313,6 +313,7 @@ resource "aws_s3_bucket_ownership_controls" "access_logs" {
   }
 }
 
+# The ALB access-log delivery service supports only SSE-S3 for its destination.
 resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs" {
   bucket = aws_s3_bucket.access_logs.id
 

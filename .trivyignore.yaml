@@ -26,12 +26,3 @@ misconfigurations:
       for egress without a NAT gateway. Security groups expose no task or data
       node ingress from the internet. Reassess private subnets and controlled
       egress before the expiry date.
-
-  - id: AWS-0132
-    paths:
-      - modules/aws-mvp-foundation/storage.tf
-    expired_at: 2026-11-24
-    statement: >-
-      This finding applies only to the S3 server-access-log destination. AWS S3
-      server access logging requires SSE-S3 for the destination bucket and does
-      not support default SSE-KMS encryption for delivered log objects.

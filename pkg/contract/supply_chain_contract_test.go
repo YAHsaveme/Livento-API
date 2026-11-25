@@ -65,11 +65,13 @@ func TestCIFailsOnUnreviewedHighRiskIaCMisconfigurations(t *testing.T) {
 		"expired_at: 2026-11-24",
 		"modules/aws-mvp-foundation/edge.tf",
 		"modules/aws-mvp-foundation/network.tf",
-		"modules/aws-mvp-foundation/storage.tf",
 	} {
 		if !strings.Contains(ignorePolicy, required) {
 			t.Errorf("Trivy exception register is missing %q", required)
 		}
+	}
+	if strings.Contains(ignorePolicy, "modules/aws-mvp-foundation/storage.tf") {
+		t.Error("storage.tf must remain scanned for every resource")
 	}
 }
 

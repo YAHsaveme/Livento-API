@@ -160,6 +160,7 @@ jobs:
           - customer-service
           - moderation-service
           - platform-connector-service
+          - platform-admin-service
           - realtime-gateway
           - stream-service
           - tenant-service
@@ -326,7 +327,7 @@ jobs:
             | sort -z \
             | xargs -0 cat \
             > release/livento-images.txt
-          test "$(wc -l < release/livento-images.txt)" -eq 13
+          test "$(wc -l < release/livento-images.txt)" -eq 14
           sha256sum release/livento-images.txt > release/livento-images.txt.sha256
 
       - name: Upload release manifest

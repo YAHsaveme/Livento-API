@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ func TestRevenueOrdersRoute(t *testing.T) {
 		{"GET", "?time_basis=invalid", 400},
 		{"GET", "?time_basis=", 400},
 		{"GET", "?time_basis=paid_at&time_basis=created_at", 400},
+		{"GET", "?time_basis=paid_at&time_basis=paid_at", 400},
 		{"POST", "", 404},
 		{"GET", "?order_status=refunded", 400},
 		{"GET", "?credit_grant=maybe", 400},
@@ -49,6 +51,48 @@ func TestRevenueOrdersRoute(t *testing.T) {
 				if repo.audits[0].Route != "revenue-orders" {
 					t.Fatalf("audit route %q", repo.audits[0].Route)
 				}
+			}
+		})
+	}
+}
+
+type revenueOrdersRouteRepo struct {
+	stubRepository
+	read func(context.Context, businessQuery) (AdminRevenueOrdersResult, error)
+}
+
+func (r *revenueOrdersRouteRepo) AdminRevenueOrders(ctx context.Context, q businessQuery) (AdminRevenueOrdersResult, error) {
+	return r.read(ctx, q)
+}
+
+func TestRevenueOrdersResponseBasis(t *testing.T) {
+	for _, tc := range []struct {
+		name, query, basis string
+		paid               bool
+	}{
+		{"legacy default", "", "", false},
+		{"created explicitly", "?time_basis=created_at", "created_at", false},
+		{"paid empty", "?time_basis=paid_at&order_status=pending", "paid_at", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testConfig()
+			repo := &revenueOrdersRouteRepo{read: func(_ context.Context, q businessQuery) (AdminRevenueOrdersResult, error) {
+				if q.TimeBasis != tc.basis {
+					t.Fatalf("reader time basis = %q, want %q", q.TimeBasis, tc.basis)
+				}
+				return AdminRevenueOrdersResult{Items: []AdminRevenueOrder{}}, nil
+			}}
+			w := request(newHandler(c, repo, time.Now), "GET", adminPrefix+"revenue/orders"+tc.query, adminToken(t, c))
+			if w.Code != 200 {
+				t.Fatalf("got %d: %s", w.Code, w.Body.String())
+			}
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			marker, present := body["time_basis"]
+			if present != tc.paid || present && string(marker) != `"paid_at"` || string(body["items"]) != "[]" {
+				t.Fatalf("unexpected empty response: %s", w.Body.String())
 			}
 		})
 	}

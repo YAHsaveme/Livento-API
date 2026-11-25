@@ -53,6 +53,7 @@ func TestMVPM3ClickHouseWebReplayAndHCMDayBoundary(t *testing.T) {
 	// A foreign site with the same visitor/session IDs must not inflate this site.
 	foreign := third
 	foreign.SiteID, foreign.EventID = "other-site", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4"
+	foreign.ReceivedAt = now.Add(time.Minute)
 	repo := NewClickHouseRepository(db)
 	events := []domain.WebTrafficEvent{base, second, third, foreign}
 	for replay := 0; replay < 2; replay++ {
@@ -98,6 +99,64 @@ FROM web_traffic_events FINAL WHERE tenant_id=? AND site_id=? AND event_id=?`, t
 		got, err := repo.WebTrafficReport(ctx, tenant, "livento-web", domain.TimeRange{From: period.From, To: boundary})
 		if err != nil || got.Summary.PageViews != 1 {
 			t.Fatalf("exclusive upper boundary: %+v err=%v", got.Summary, err)
+		}
+	})
+
+	t.Run("website_quality", func(t *testing.T) {
+		window := domain.TimeRange{From: base.OccurredAt.Add(time.Nanosecond), To: boundary.Add(time.Nanosecond)}
+		got, err := repo.WebTrafficQuality(ctx, tenant, base.SiteID, window)
+		if err != nil || got.LatestOccurred == nil || !got.LatestOccurred.Equal(boundary) ||
+			got.LatestReceived == nil || !got.LatestReceived.Equal(now.Truncate(time.Millisecond)) {
+			t.Fatalf("website source evidence: %+v err=%v", got, err)
+		}
+		window.To = boundary
+		got, err = repo.WebTrafficQuality(ctx, tenant, base.SiteID, window)
+		if err != nil || got.LatestOccurred != nil || got.LatestReceived != nil {
+			t.Fatalf("empty half-open window: %+v err=%v", got, err)
+		}
+	})
+
+	t.Run("fractional_bounds_agree_across_readers", func(t *testing.T) {
+		at := base
+		at.SiteID, at.OccurredAt = "fractional-window", boundary
+		middle := second
+		middle.SiteID, middle.OccurredAt = at.SiteID, boundary.Add(time.Millisecond)
+		end := third
+		end.SiteID, end.OccurredAt = at.SiteID, boundary.Add(time.Second)
+		other := middle
+		other.TenantID = tenant + "-other"
+		other.ReceivedAt = now.Add(time.Minute)
+		defer func() {
+			if _, err := db.ExecContext(ctx, "ALTER TABLE web_traffic_events DELETE WHERE tenant_id = ? SETTINGS mutations_sync = 1", other.TenantID); err != nil {
+				t.Errorf("cleanup second fixture tenant: %v", err)
+			}
+		}()
+		if err := repo.WriteWebTrafficEvents(ctx, []domain.WebTrafficEvent{at, middle, end, other}); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name     string
+			from, to time.Time
+			want     domain.WebTrafficEvent
+		}{
+			{"first_nanosecond", boundary, boundary.Add(time.Nanosecond), at},
+			{"rest_of_second", boundary.Add(time.Nanosecond), boundary.Add(time.Second), middle},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				period := domain.TimeRange{From: tc.from, To: tc.to}
+				quality, err := repo.WebTrafficQuality(ctx, tenant, at.SiteID, period)
+				if err != nil || quality.LatestOccurred == nil || !quality.LatestOccurred.Equal(tc.want.OccurredAt) ||
+					quality.LatestReceived == nil || !quality.LatestReceived.Equal(tc.want.ReceivedAt.Truncate(time.Millisecond)) {
+					t.Fatalf("quality = %+v, err = %v", quality, err)
+				}
+				report, err := repo.WebTrafficReport(ctx, tenant, at.SiteID, period)
+				if err != nil || report.Summary.PageViews != 1 || report.Summary.Sessions != 1 ||
+					report.Summary.ReturningVisitors != 0 || len(report.Points) != 1 || report.Points[0].PageViews != 1 ||
+					len(report.TopPages) != 1 || report.TopPages[0].PageViews != 1 ||
+					len(report.Frequency) != 1 || report.Frequency[0].Visitors != 1 {
+					t.Fatalf("report = %+v, err = %v", report, err)
+				}
+			})
 		}
 	})
 

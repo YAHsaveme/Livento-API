@@ -101,3 +101,7 @@ func TestWebTrafficReportReturnsFiniteMetricsAndStableEmptyArrays(t *testing.T) 
 		t.Fatal("empty report collections must serialize as []")
 	}
 }
+
+func (*webTrafficRepositoryStub) WebTrafficQuality(context.Context, string, string, domain.TimeRange) (domain.WebTrafficQuality, error) {
+	return domain.WebTrafficQuality{}, nil
+}

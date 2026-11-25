@@ -24,6 +24,7 @@ func (h *Handler) RegisterPlatformAdminRoutes(r chi.Router, secret string) {
 		})
 	}
 	r.With(guard).Get("/internal/v1/platform-admin/analytics/web", h.platformAdminWeb)
+	r.With(guard).Get("/internal/v1/platform-admin/analytics/data-quality", h.platformAdminDataQuality)
 	r.With(guard).Get("/internal/v1/platform-admin/analytics/studio", h.platformAdminStudio)
 	r.With(guard).Get("/internal/v1/platform-admin/analytics/realtime", h.platformAdminRealtime)
 }
@@ -86,24 +87,30 @@ type platformWebReport struct {
 	Series   platformWebSeries  `json:"series"`
 }
 
-func (h *Handler) platformAdminWeb(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) platformWebsitePeriod(r *http.Request) (domain.TimeRange, error) {
 	query := r.URL.Query()
 	for _, key := range []string{"from", "to", "bucket"} {
 		if len(query[key]) != 1 || strings.TrimSpace(query[key][0]) == "" {
-			h.writeResult(w, nil, domain.ErrInvalidQuery)
-			return
+			return domain.TimeRange{}, domain.ErrInvalidQuery
 		}
 	}
 	period, err := parsePeriod(r, h.now(), min(h.maxRangeDays, 366))
 	if err != nil || period.From.IsZero() || period.To.IsZero() {
-		h.writeResult(w, nil, domain.ErrInvalidQuery)
-		return
+		return domain.TimeRange{}, domain.ErrInvalidQuery
 	}
 	period.Bucket = query.Get("bucket")
 	switch period.Bucket {
 	case "day", "week", "month", "year":
 	default:
-		h.writeResult(w, nil, domain.ErrInvalidQuery)
+		return domain.TimeRange{}, domain.ErrInvalidQuery
+	}
+	return period, nil
+}
+
+func (h *Handler) platformAdminWeb(w http.ResponseWriter, r *http.Request) {
+	period, err := h.platformWebsitePeriod(r)
+	if err != nil {
+		h.writeResult(w, nil, err)
 		return
 	}
 	if h.webTraffic == nil {

@@ -61,6 +61,8 @@ paths:
         sort by the selected timestamp descending, then order_id descending. Refunds remain attributed to the original
         paid cohort; only refunded state with completed clawback contributes to revenue net. Other filters narrow the cohort.
         A non-paid order_status with time_basis=paid_at returns an empty page. The response window uses the requested time basis.
+        Every successful paid_at response includes top-level time_basis=paid_at, including empty pages.
+        Created-at responses omit the field for compatibility.
         Example: ?time_basis=paid_at&from=2026-01-01T00:00:00%2B07:00&to=2026-02-01T00:00:00%2B07:00
       parameters:
         - {$ref: '#/components/parameters/From'}
@@ -499,7 +501,7 @@ components:
         plan_code: {type: string}
         product_kind: {type: string, enum: [plan, topup], description: Frozen on the order at checkout}
         credit_grant_status: {type: string, enum: [none, pending, granted, failed]}
-        refund_state: {type: string, enum: [pending, refunded], nullable: true, description: 'Manual refund record; null when none'}
+        refund_state: {type: string, enum: [pending, refunded], nullable: true, description: 'Internal manual refund record state. Null when absent. Refunded indicates internal completion without attesting to provider settlement.'}
         refund_amount_vnd: {type: number, nullable: true}
         paid_after_expiry: {type: boolean}
         merchant_id: {type: string, format: uuid}
@@ -510,6 +512,7 @@ components:
       required: [window, items, total, limit, offset, order_status, credit_grant, plan_code, product_kind, time_zone, observed_at]
       properties:
         window: {$ref: '#/components/schemas/Window'}
+        time_basis: {type: string, enum: [paid_at], description: Present on every successful paid_at request including empty pages. Omitted for created-at responses.}
         items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RevenueOrder'}}
         total: {type: integer, format: int64, minimum: 0}
         limit: {type: integer, minimum: 1, maximum: 100}

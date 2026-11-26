@@ -109,7 +109,7 @@ paths:
           x-required-scope: contacts:read
   /api/v1/platform-admin/feedback/summary:
       get:
-          description: First-party customer feedback only, never raw platform comments. UTC buckets. Empty history remains unknown, not measured zero. Summary exposes no customer contact fields.
+          description: First-party customer feedback only. Day, ISO Monday-start week, month and year buckets use Asia/Ho_Chi_Minh. Bucket timestamps identify local period starts as RFC3339 instants. The query window includes from and excludes to. Empty history remains unknown, not measured zero. Summary exposes no customer contact fields.
           operationId: getPlatformAdminFeedbackSummary
           parameters:
               - description: 'Inclusive UTC instant; default to minus 24 hours (analytics: seven days). Window at most 366 days.'

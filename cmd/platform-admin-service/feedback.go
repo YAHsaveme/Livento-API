@@ -303,9 +303,9 @@ func readFeedbackSummary(ctx context.Context, tx pgx.Tx, q feedbackQuery) (Feedb
 		rows.Close()
 	}
 
-	rows, err = tx.Query(ctx, `SELECT date_trunc($3,submitted_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',count(*)
+	rows, err = tx.Query(ctx, `SELECT date_trunc($3,submitted_at AT TIME ZONE $4) AT TIME ZONE $4,count(*)
 		FROM public.platform_admin_feedback_v1 WHERE submitted_at >= $1 AND submitted_at < $2
-		GROUP BY 1 ORDER BY 1 LIMIT 367`, q.From, q.To, q.Bucket)
+		GROUP BY 1 ORDER BY 1 LIMIT 367`, q.From, q.To, q.Bucket, businessTimeZone)
 	if err != nil {
 		return out, err
 	}

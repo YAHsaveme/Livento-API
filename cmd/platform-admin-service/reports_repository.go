@@ -50,6 +50,7 @@ type RevenuePlansResult struct {
 	ProductKind string           `json:"product_kind"`
 	Items       []RevenuePlanRow `json:"items"`
 	Totals      RevenuePlanRow   `json:"totals"`
+	TotalGroups int64            `json:"total_groups"`
 	UnitsUsed   UnitsUsed        `json:"units_used"`
 	ObservedAt  time.Time        `json:"observed_at"`
 }
@@ -64,32 +65,32 @@ func adminRevenuePlans(ctx context.Context, tx pgx.Tx, q businessQuery) (Revenue
 	out := RevenuePlansResult{Window: window{q.From, q.To}, TimeZone: businessTimeZone, PlanCode: q.PlanCode, ProductKind: q.ProductKind,
 		Items: []RevenuePlanRow{}, ObservedAt: businessObservedAt(q)}
 	out.Totals = RevenuePlanRow{PlanCode: "*", ProductKind: "*"}
-	rows, err := tx.Query(ctx, `SELECT r.plan_code, r.product_kind, count(*), coalesce(sum(r.amount_vnd),0)::bigint,
+	rows, err := tx.Query(ctx, `SELECT GROUPING(r.plan_code), coalesce(r.plan_code, '*'), coalesce(r.product_kind, '*'),
+ count(*) OVER () - 1, count(*), coalesce(sum(r.amount_vnd),0)::bigint,
  count(*) FILTER (WHERE r.refund_state = 'refunded'),
  coalesce(sum(r.refund_amount_vnd) FILTER (WHERE r.refund_state = 'refunded'),0)::bigint,
  coalesce(sum(u.photo_units),0)::bigint, coalesce(sum(u.video_units),0)::bigint
  FROM public.platform_admin_revenue_v1 r LEFT JOIN public.platform_admin_unit_sales_v1 u ON u.order_id = r.order_id
  WHERE `+paidEvidence+` AND r.paid_at >= $1 AND r.paid_at < $2
  AND ($3='' OR r.plan_code=$3) AND ($4='' OR r.product_kind=$4)
- GROUP BY r.plan_code, r.product_kind ORDER BY 4 DESC, r.plan_code LIMIT 500`, q.From, q.To, q.PlanCode, q.ProductKind)
+ GROUP BY GROUPING SETS ((r.plan_code, r.product_kind), ())
+ ORDER BY 1 DESC, 6 DESC, 2, 3 LIMIT 501`, q.From, q.To, q.PlanCode, q.ProductKind)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var it RevenuePlanRow
-		if err := rows.Scan(&it.PlanCode, &it.ProductKind, &it.PaidCount, &it.TotalVND, &it.RefundedCount, &it.RefundedVND, &it.PhotoUnitsSold, &it.VideoUnitsSold); err != nil {
+		var isTotal int
+		if err := rows.Scan(&isTotal, &it.PlanCode, &it.ProductKind, &out.TotalGroups, &it.PaidCount, &it.TotalVND, &it.RefundedCount, &it.RefundedVND, &it.PhotoUnitsSold, &it.VideoUnitsSold); err != nil {
 			return out, err
 		}
 		it.NetVND = it.TotalVND - it.RefundedVND
-		out.Items = append(out.Items, it)
-		out.Totals.PaidCount += it.PaidCount
-		out.Totals.TotalVND += it.TotalVND
-		out.Totals.RefundedCount += it.RefundedCount
-		out.Totals.RefundedVND += it.RefundedVND
-		out.Totals.NetVND += it.NetVND
-		out.Totals.PhotoUnitsSold += it.PhotoUnitsSold
-		out.Totals.VideoUnitsSold += it.VideoUnitsSold
+		if isTotal == 1 {
+			out.Totals = it
+		} else {
+			out.Items = append(out.Items, it)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return out, err

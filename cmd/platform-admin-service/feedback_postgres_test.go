@@ -219,6 +219,16 @@ func TestFeedbackSummaryAndListPostgresSemantics(t *testing.T) {
 		t.Fatalf("unexpected feedback distributions: %+v", summary)
 	}
 
+	for _, offset := range []int{0, 1} {
+		filtered, err := repo.AdminFeedbackList(ctx, feedbackQuery{From: q.From, To: q.To, Status: "new", Limit: 1, Offset: offset})
+		if err != nil || filtered.AppliedStatus != "new" || filtered.Total == nil || *filtered.Total != 1 || filtered.HasMore || len(filtered.Items) != 1-offset {
+			t.Fatalf("offset %d: %+v, %v", offset, filtered, err)
+		}
+		if offset == 0 && filtered.Items[0].Status != "new" {
+			t.Fatalf("unexpected feedback status: %s", filtered.Items[0].Status)
+		}
+	}
+
 	rating := 1
 	follow := true
 	page, err := repo.AdminFeedbackList(ctx, feedbackQuery{From: q.From, To: q.To, Category: "product", Rating: &rating, FollowUp: &follow, Limit: 25})

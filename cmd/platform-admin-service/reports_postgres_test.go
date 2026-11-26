@@ -134,6 +134,29 @@ func TestGroup3BRevenueByPlanNetOfRefundsAndFilters(t *testing.T) {
 	}
 }
 
+func TestGroup3BRevenueTotalsIncludeGroupsBeyondDetailCap(t *testing.T) {
+	ctx, tx, exec := g3bTx(t)
+	// Exercise the real views by inserting the plans and orders through their source tables.
+	user, tenant := uuid.NewString(), uuid.NewString()
+	exec(`INSERT INTO users(id,email,password_hash) VALUES($1,$2,'h')`, user, user+"@invalid.test")
+	exec(`INSERT INTO tenants(id,name,slug,created_by) VALUES($1::uuid,'T',$1::text,$2)`, tenant, user)
+	from := time.Date(1996, 4, 1, 0, 0, 0, 0, time.UTC)
+	to := from.Add(24 * time.Hour)
+	exec(`INSERT INTO service_plans(code,name,amount_vnd,original_amount_vnd,billing_period_months)
+ SELECT 'cap_fixture_'||n,'Cap fixture',10000,10000,1 FROM generate_series(1,501) n`)
+	exec(`INSERT INTO payment_orders(tenant_id,user_id,plan_id,provider,provider_order_id,idempotency_key,amount_vnd,status,expires_at,created_at,paid_at,product_kind)
+ SELECT $1,$2,id,'payos',code,code,10000,'paid',$4,$3,$3,'plan'
+ FROM service_plans WHERE code LIKE 'cap_fixture_%'`, tenant, user, from, to)
+	exec(`SET LOCAL ROLE platform_admin_test_reader`)
+	got, err := adminRevenuePlans(ctx, tx, businessQuery{From: from, To: to, Limit: 25})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TotalGroups != 501 || len(got.Items) != 500 || got.Totals.PaidCount != 501 || got.Totals.NetVND != 5010000 {
+		t.Fatalf("groups=%d details=%d totals=%+v", got.TotalGroups, len(got.Items), got.Totals)
+	}
+}
+
 func TestGroup3BTenantCostsAndRateUsage(t *testing.T) {
 	ctx, tx, exec := g3bTx(t)
 	user := uuid.NewString()

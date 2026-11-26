@@ -6,6 +6,7 @@ type feedbackQuery struct {
 	From, To      time.Time
 	Bucket        string
 	Category      string
+	Status        string
 	Rating        *int
 	FollowUp      *bool
 	Limit, Offset int
@@ -61,13 +62,14 @@ type FeedbackItem struct {
 }
 
 type FeedbackPageResult struct {
-	Availability string         `json:"availability"`
-	Reason       string         `json:"reason,omitempty"`
-	Items        []FeedbackItem `json:"items"`
-	Total        *int64         `json:"total"`
-	Limit        int            `json:"limit"`
-	Offset       int            `json:"offset"`
-	HasMore      bool           `json:"has_more"`
+	AppliedStatus string         `json:"applied_status,omitempty"`
+	Availability  string         `json:"availability"`
+	Reason        string         `json:"reason,omitempty"`
+	Items         []FeedbackItem `json:"items"`
+	Total         *int64         `json:"total"`
+	Limit         int            `json:"limit"`
+	Offset        int            `json:"offset"`
+	HasMore       bool           `json:"has_more"`
 }
 
 type surveyQuery struct {

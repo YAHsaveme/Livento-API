@@ -146,6 +146,8 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
   description                  = "ALB to ECS dynamic host ports"
 }
 
+# This rule permits arbitrary IPv4 HTTPS. See docs/runbooks/aws-iac-release-decisions.md
+# for the bootstrap and workload dependencies that must pass on restricted capacity.
 resource "aws_vpc_security_group_egress_rule" "app_https" {
   security_group_id = aws_security_group.app.id
   cidr_ipv4         = "0.0.0.0/0"

@@ -100,7 +100,8 @@ func TestAWSOriginAndAccessLogControls(t *testing.T) {
 		`protocol = "HTTPS"`, `ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"`,
 		`default_action { type = "fixed-response"`, `status_code = "404"`)
 	checkBlock("aws-mvp-foundation/edge.tf", `resource "aws_lb" "api"`,
-		`access_logs { bucket = aws_s3_bucket.access_logs.id prefix = "alb" enabled = true }`)
+		`access_logs { bucket = aws_s3_bucket.access_logs.id prefix = "alb" enabled = true }`,
+		`depends_on = [ aws_s3_bucket_policy.access_logs, aws_s3_bucket_ownership_controls.access_logs, aws_s3_bucket_server_side_encryption_configuration.access_logs, ]`)
 	checkBlock("aws-mvp-foundation/storage.tf", `resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs"`,
 		`bucket = aws_s3_bucket.access_logs.id`, `sse_algorithm = "AES256"`)
 	checkBlock("aws-mvp-foundation/storage.tf", `resource "aws_s3_bucket_server_side_encryption_configuration" "media"`,

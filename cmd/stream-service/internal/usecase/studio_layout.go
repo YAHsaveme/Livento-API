@@ -91,7 +91,10 @@ func validateFrameFit(fit *domain.FrameFit) error {
 	if outside(fit.Zoom, fitZoomMin, fitZoomMax) {
 		return fmt.Errorf("%w: playback fit zoom must be between %g and %g", domain.ErrValidation, fitZoomMin, fitZoomMax)
 	}
-	if outside(fit.FocusXPct, 0, fitFocusMax) || outside(fit.FocusYPct, 0, fitFocusMax) {
+	if fit.FocusXPct == nil || fit.FocusYPct == nil {
+		return fmt.Errorf("%w: playback fit focus_x_pct and focus_y_pct are required", domain.ErrValidation)
+	}
+	if outside(*fit.FocusXPct, 0, fitFocusMax) || outside(*fit.FocusYPct, 0, fitFocusMax) {
 		return fmt.Errorf("%w: playback fit focus must be between 0 and %g", domain.ErrValidation, fitFocusMax)
 	}
 	return nil

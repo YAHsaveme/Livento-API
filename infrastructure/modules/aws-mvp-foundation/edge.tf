@@ -16,7 +16,12 @@ resource "aws_lb" "api" {
 
   tags = merge(var.tags, { Name = "${local.name}-api" })
 
-  depends_on = [aws_s3_bucket_policy.access_logs]
+  # ELB writes a validation object when access logging is enabled.
+  depends_on = [
+    aws_s3_bucket_policy.access_logs,
+    aws_s3_bucket_ownership_controls.access_logs,
+    aws_s3_bucket_server_side_encryption_configuration.access_logs,
+  ]
 }
 
 resource "aws_lb_listener" "https" {

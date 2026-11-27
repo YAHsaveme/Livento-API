@@ -223,7 +223,7 @@ services:
 
   auth-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/auth-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/auth-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8001"
@@ -234,21 +234,21 @@ services:
 
   tenant-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/tenant-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/tenant-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8002"
 
   ai-host-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/ai-host-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/ai-host-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8003"
 
   stream-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/stream-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/stream-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8004"
@@ -282,7 +282,7 @@ services:
 
   platform-connector-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/platform-connector-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/platform-connector-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8005"
@@ -407,7 +407,7 @@ services:
 
   ai-connector-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/ai-connector-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/ai-connector-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8006"
@@ -475,7 +475,7 @@ services:
 
   realtime-gateway:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/realtime-gateway:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/realtime-gateway:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8007"
@@ -492,7 +492,7 @@ services:
 
   usage-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/usage-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/usage-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8008"
@@ -502,7 +502,7 @@ services:
 
   analytics-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/analytics-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/analytics-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8009"
@@ -533,7 +533,7 @@ services:
 
   moderation-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/moderation-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/moderation-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8010"
@@ -544,7 +544,7 @@ services:
 
   audit-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/audit-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/audit-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8011"
@@ -552,7 +552,7 @@ services:
   platform-admin-service:
     <<: *app-service
     depends_on: {}
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/platform-admin-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/platform-admin-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       PORT: 8013
       LIVENTO_PLATFORM_ADMIN_ENABLED: ${LIVENTO_PLATFORM_ADMIN_ENABLED:-false}
@@ -583,7 +583,7 @@ services:
 
   customer-service:
     <<: *app-service
-    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento}/customer-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
+    image: ${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}/customer-service:${LIVENTO_IMAGE_TAG:?LIVENTO_IMAGE_TAG is required}
     environment:
       <<: *base-environment
       PORT: "8012"

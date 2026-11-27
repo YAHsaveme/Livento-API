@@ -417,6 +417,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test immutable release and preview image contracts
+        run: node --test scripts/split-release-images.test.cjs
+
       - name: Validate provider-neutral Compose
         run: |
           docker compose \

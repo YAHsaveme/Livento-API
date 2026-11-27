@@ -378,7 +378,8 @@ isolation và chỉ mở lại traffic sau smoke test.
 ## 11. Bằng chứng bắt buộc cho mỗi release
 
 - reviewed Terraform plan hash và approver;
-- release manifest 13 digest, SBOM, scan và attestation;
+- release manifest 14 digest, checksum, map `image_refs` của đúng 13 ECS service,
+  digest riêng của Platform Admin cho S1, SBOM, scan và attestation;
 - cổng Trivy IaC HIGH/CRITICAL đạt; mọi ngoại lệ phải giới hạn theo file, có lý
   do và `expired_at` chưa hết hạn trong `.trivyignore.yaml`;
 - migration version và snapshot/recovery point ID;

@@ -34,7 +34,7 @@ Livento-API/
 
 ## Khởi động local
 
-Yêu cầu Go theo `go.work` (1.26.7 tại thời điểm tách), Docker Compose v2, Python 3 cho kiểm tra hợp đồng. Windows dùng PowerShell; các target Makefile yêu cầu shell POSIX. Không sao chép credential AI vào frontend.
+Yêu cầu Go theo `go.work`, Docker Compose v2, Python 3 cho kiểm tra hợp đồng. Windows dùng PowerShell; các target Makefile yêu cầu shell POSIX. Không sao chép credential AI vào frontend.
 
 ```powershell
 Copy-Item .env.example .env

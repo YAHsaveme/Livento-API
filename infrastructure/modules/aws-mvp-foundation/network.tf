@@ -25,7 +25,7 @@ resource "aws_subnet" "public" {
   vpc_id                  = aws_vpc.this.id
   availability_zone       = var.availability_zones[count.index]
   cidr_block              = var.public_subnet_cidrs[count.index]
-  map_public_ip_on_launch = true
+  map_public_ip_on_launch = false
 
   tags = merge(var.tags, {
     Name = "${local.name}-public-${count.index + 1}"
@@ -146,6 +146,8 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_app" {
   description                  = "ALB to ECS dynamic host ports"
 }
 
+# This rule permits arbitrary IPv4 HTTPS. See docs/runbooks/aws-iac-release-decisions.md
+# for the bootstrap and workload dependencies that must pass on restricted capacity.
 resource "aws_vpc_security_group_egress_rule" "app_https" {
   security_group_id = aws_security_group.app.id
   cidr_ipv4         = "0.0.0.0/0"
@@ -162,24 +164,6 @@ resource "aws_vpc_security_group_egress_rule" "app_service_connect" {
   to_port                      = 65535
   ip_protocol                  = "tcp"
   description                  = "Service Connect between ECS tasks"
-}
-
-resource "aws_vpc_security_group_egress_rule" "app_dns_udp" {
-  security_group_id = aws_security_group.app.id
-  cidr_ipv4         = var.vpc_cidr
-  from_port         = 53
-  to_port           = 53
-  ip_protocol       = "udp"
-  description       = "VPC DNS"
-}
-
-resource "aws_vpc_security_group_egress_rule" "app_dns_tcp" {
-  security_group_id = aws_security_group.app.id
-  cidr_ipv4         = var.vpc_cidr
-  from_port         = 53
-  to_port           = 53
-  ip_protocol       = "tcp"
-  description       = "VPC DNS fallback"
 }
 
 resource "aws_security_group" "database" {

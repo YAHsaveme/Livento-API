@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/cd.yml"
       - "Dockerfile"
+      - "scripts/split-release-images*.cjs"
       - "go.work"
       - "go.work.sum"
       - "pkg/**"
@@ -160,6 +161,7 @@ jobs:
           - customer-service
           - moderation-service
           - platform-connector-service
+          - platform-admin-service
           - realtime-gateway
           - stream-service
           - tenant-service
@@ -311,6 +313,11 @@ jobs:
     needs:
       - publish-images
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Download service image references
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -326,8 +333,9 @@ jobs:
             | sort -z \
             | xargs -0 cat \
             > release/livento-images.txt
-          test "$(wc -l < release/livento-images.txt)" -eq 13
-          sha256sum release/livento-images.txt > release/livento-images.txt.sha256
+          node scripts/split-release-images.cjs release "ghcr.io/${GITHUB_REPOSITORY,,}"
+          sha256sum release/livento-images.txt release/ecs-image-refs.tfvars.json \
+            release/platform-admin-service.image > release/livento-images.txt.sha256
 
       - name: Upload release manifest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -336,5 +344,7 @@ jobs:
           path: |
             release/livento-images.txt
             release/livento-images.txt.sha256
+            release/ecs-image-refs.tfvars.json
+            release/platform-admin-service.image
           if-no-files-found: error
           retention-days: 90

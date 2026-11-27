@@ -60,7 +60,7 @@ api_domain="$(prompt_default "API domain" "api.livento.me")"
 livekit_domain="$(prompt_default "LiveKit domain" "live.livento.me")"
 public_web_url="$(prompt_default "Vercel web URL" "https://livento.vercel.app")"
 acme_email="$(prompt_default "Email for TLS certificate notices" "")"
-image_tag="$(prompt_default "Immutable GHCR image tag (short commit SHA)" "main")"
+image_tag="$(prompt_default "GHCR image tag (use a short commit SHA to pin the release)" "main")"
 database_url="$(prompt_secret "Neon pooled PostgreSQL URL")"
 
 if [[ ! "${api_domain}" =~ ^[a-z0-9.-]+$ || ! "${livekit_domain}" =~ ^[a-z0-9.-]+$ ]]; then
@@ -303,7 +303,7 @@ cleanup() {
 trap cleanup EXIT
 
 {
-  printf 'LIVENTO_IMAGE_REPOSITORY=%s\n' "ghcr.io/yahsaveme/livento"
+  printf 'LIVENTO_IMAGE_REPOSITORY=%s\n' "${LIVENTO_IMAGE_REPOSITORY:-ghcr.io/yahsaveme/livento-api}"
   printf 'LIVENTO_IMAGE_TAG=%s\n' "${image_tag}"
   printf 'API_DOMAIN=%s\n' "${api_domain}"
   printf 'LIVEKIT_DOMAIN=%s\n' "${livekit_domain}"

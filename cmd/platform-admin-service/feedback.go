@@ -65,7 +65,7 @@ func parseFeedbackListQuery(values url.Values, now time.Time) (feedbackQuery, er
 			return q, errors.New("invalid feedback list query")
 		}
 		switch key {
-		case "from", "to", "category", "rating", "follow_up", "limit", "offset":
+		case "from", "to", "category", "rating", "follow_up", "status", "limit", "offset":
 		default:
 			return q, errors.New("invalid feedback list query")
 		}
@@ -85,6 +85,7 @@ func parseFeedbackListQuery(values url.Values, now time.Time) (feedbackQuery, er
 		}
 	}
 	q.Category = values.Get("category")
+	q.Status = values.Get("status")
 	if raw := values.Get("rating"); raw != "" {
 		value, parseErr := strconv.Atoi(raw)
 		if parseErr != nil {
@@ -128,8 +129,13 @@ func validateFeedbackQuery(q feedbackQuery, summary bool) error {
 	if q.Rating != nil && (*q.Rating < 1 || *q.Rating > 5) {
 		return errors.New("invalid feedback rating")
 	}
+	switch q.Status {
+	case "", "new", "reviewed", "closed":
+	default:
+		return errors.New("invalid feedback status")
+	}
 	if summary {
-		if q.Category != "" || q.Rating != nil || q.FollowUp != nil || q.Offset != 0 || q.Limit != 1 {
+		if q.Category != "" || q.Status != "" || q.Rating != nil || q.FollowUp != nil || q.Offset != 0 || q.Limit != 1 {
 			return errors.New("unsupported feedback summary filter")
 		}
 		switch q.Bucket {
@@ -303,9 +309,9 @@ func readFeedbackSummary(ctx context.Context, tx pgx.Tx, q feedbackQuery) (Feedb
 		rows.Close()
 	}
 
-	rows, err = tx.Query(ctx, `SELECT date_trunc($3,submitted_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',count(*)
+	rows, err = tx.Query(ctx, `SELECT date_trunc($3,submitted_at AT TIME ZONE $4) AT TIME ZONE $4,count(*)
 		FROM public.platform_admin_feedback_v1 WHERE submitted_at >= $1 AND submitted_at < $2
-		GROUP BY 1 ORDER BY 1 LIMIT 367`, q.From, q.To, q.Bucket)
+		GROUP BY 1 ORDER BY 1 LIMIT 367`, q.From, q.To, q.Bucket, businessTimeZone)
 	if err != nil {
 		return out, err
 	}
@@ -329,16 +335,17 @@ func feedbackFilterArgs(q feedbackQuery) []any {
 	if q.FollowUp != nil {
 		followUp = *q.FollowUp
 	}
-	return []any{q.From, q.To, q.Category, rating, followUp}
+	return []any{q.From, q.To, q.Category, rating, followUp, q.Status}
 }
 
 const feedbackListFilter = ` WHERE submitted_at >= $1 AND submitted_at < $2
  AND ($3='' OR category=$3)
  AND ($4::int IS NULL OR rating=$4)
- AND ($5::boolean IS NULL OR allow_follow_up=$5) `
+ AND ($5::boolean IS NULL OR allow_follow_up=$5)
+ AND ($6='' OR status=$6) `
 
 func readFeedbackList(ctx context.Context, tx pgx.Tx, q feedbackQuery) (FeedbackPageResult, error) {
-	out := FeedbackPageResult{Availability: "available", Items: []FeedbackItem{}, Limit: q.Limit, Offset: q.Offset}
+	out := FeedbackPageResult{Availability: "available", AppliedStatus: q.Status, Items: []FeedbackItem{}, Limit: q.Limit, Offset: q.Offset}
 	args := feedbackFilterArgs(q)
 	var total int64
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM public.platform_admin_feedback_v1`+feedbackListFilter, args...).Scan(&total); err != nil {
@@ -350,7 +357,7 @@ func readFeedbackList(ctx context.Context, tx pgx.Tx, q feedbackQuery) (Feedback
 		(SELECT coalesce(jsonb_agg(p.value),'[]'::jsonb) FROM
 			(SELECT e.value FROM jsonb_array_elements(plan_summary) AS e(value) LIMIT 20) p)
 		FROM public.platform_admin_feedback_v1`+feedbackListFilter+`
-		ORDER BY submitted_at DESC,feedback_id DESC LIMIT $6 OFFSET $7`, append(args, q.Limit+1, q.Offset)...)
+		ORDER BY submitted_at DESC,feedback_id DESC LIMIT $7 OFFSET $8`, append(args, q.Limit+1, q.Offset)...)
 	if err != nil {
 		return out, err
 	}

@@ -272,7 +272,7 @@ components:
         video_units: {type: integer, format: int64, description: Net video units consumed in the window}
     RevenuePlans:
       type: object
-      required: [window, time_zone, plan_code, product_kind, items, totals, units_used, observed_at]
+      required: [window, time_zone, plan_code, product_kind, items, totals, total_groups, units_used, observed_at]
       properties:
         window: {$ref: '#/components/schemas/Window'}
         time_zone: {type: string}
@@ -280,6 +280,10 @@ components:
         product_kind: {type: string}
         items: {type: array, maxItems: 500, items: {$ref: '#/components/schemas/RevenuePlanRow'}}
         totals: {$ref: '#/components/schemas/RevenuePlanRow'}
+        total_groups:
+          type: integer
+          minimum: 0
+          description: Full matching group count. Items contain up to 500 groups. Totals cover all matching groups.
         units_used: {$ref: '#/components/schemas/UnitsUsed'}
         observed_at: {type: string, format: date-time}
     CostQuantities:

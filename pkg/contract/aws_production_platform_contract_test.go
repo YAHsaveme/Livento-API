@@ -73,6 +73,65 @@ func TestAWSProductionFoundationUsesPrivateEncryptedFailClosedDefaults(t *testin
 
 }
 
+func TestAWSOriginAndAccessLogControls(t *testing.T) {
+	root := filepath.Join("..", "..", "infrastructure", "modules")
+	checkBlock := func(file, address string, required ...string) {
+		t.Helper()
+		_, remainder, found := strings.Cut(readContractFile(t, filepath.Join(root, file)), address+" {")
+		if !found {
+			t.Fatalf("%s is missing %s", file, address)
+		}
+		body, _, found := strings.Cut(remainder, "\n}")
+		if !found {
+			t.Fatalf("%s has no closing brace for %s", file, address)
+		}
+		normalized := strings.Join(strings.Fields(body), " ")
+		for _, fragment := range required {
+			if !strings.Contains(normalized, fragment) {
+				t.Errorf("%s is missing %q", address, fragment)
+			}
+		}
+	}
+
+	checkBlock("ecs-services/routing.tf", `resource "aws_lb_listener_rule" "health"`,
+		`values = ["/healthz"]`, `status_code = "200"`,
+		`http_header_name = "X-Livento-Origin-Verify" values = [var.cloudflare_origin_verify_token]`)
+	checkBlock("aws-mvp-foundation/edge.tf", `resource "aws_lb_listener" "https"`,
+		`protocol = "HTTPS"`, `ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"`,
+		`default_action { type = "fixed-response"`, `status_code = "404"`)
+	checkBlock("aws-mvp-foundation/edge.tf", `resource "aws_lb" "api"`,
+		`access_logs { bucket = aws_s3_bucket.access_logs.id prefix = "alb" enabled = true }`,
+		`depends_on = [ aws_s3_bucket_policy.access_logs, aws_s3_bucket_ownership_controls.access_logs, aws_s3_bucket_server_side_encryption_configuration.access_logs, ]`)
+	checkBlock("aws-mvp-foundation/storage.tf", `resource "aws_s3_bucket_server_side_encryption_configuration" "access_logs"`,
+		`bucket = aws_s3_bucket.access_logs.id`, `sse_algorithm = "AES256"`)
+	checkBlock("aws-mvp-foundation/storage.tf", `resource "aws_s3_bucket_server_side_encryption_configuration" "media"`,
+		`bucket = aws_s3_bucket.media.id`, `sse_algorithm = "aws:kms"`)
+	checkBlock("aws-mvp-foundation/storage.tf", `resource "aws_s3_bucket_public_access_block" "access_logs"`,
+		`block_public_acls = true block_public_policy = true ignore_public_acls = true restrict_public_buckets = true`)
+	checkBlock("aws-mvp-foundation/storage.tf", `resource "aws_s3_bucket_ownership_controls" "access_logs"`,
+		`object_ownership = "BucketOwnerEnforced"`)
+	checkBlock("aws-mvp-foundation/storage.tf", `resource "aws_s3_bucket_lifecycle_configuration" "access_logs"`,
+		`status = "Enabled"`, `expiration { days = 90 }`)
+	checkBlock("aws-mvp-foundation/storage.tf", `resource "aws_s3_bucket" "access_logs"`,
+		`prevent_destroy = true`)
+	checkBlock("aws-mvp-foundation/storage.tf", `data "aws_iam_policy_document" "access_logs"`,
+		`actions = ["s3:PutObject"]`, `/alb/AWSLogs/`, `logdelivery.elasticloadbalancing.amazonaws.com`,
+		`variable = "aws:SourceAccount"`, `variable = "aws:SourceArn"`,
+		`sid = "DenyInsecureTransport" effect = "Deny"`, `variable = "aws:SecureTransport" values = ["false"]`)
+}
+
+func TestAWSAppSecurityGroupDoesNotAllowVPCWideDNS(t *testing.T) {
+	network := readContractFile(t, filepath.Join("..", "..", "infrastructure", "modules", "aws-mvp-foundation", "network.tf"))
+	for _, block := range strings.Split(network, `resource "aws_vpc_security_group_egress_rule" "`)[1:] {
+		body, _, _ := strings.Cut(block, "\n}")
+		normalized := strings.Join(strings.Fields(body), " ")
+		if strings.Contains(normalized, "security_group_id = aws_security_group.app.id") &&
+			(strings.Contains(normalized, "from_port = 53 ") || strings.Contains(normalized, "to_port = 53 ")) {
+			t.Error("app security group must use the AWS resolver without an explicit DNS egress rule")
+		}
+	}
+}
+
 func TestECSProductionDeploysImmutableLeastPrivilegeProcesses(t *testing.T) {
 	repositoryRoot := filepath.Join("..", "..")
 	moduleRoot := filepath.Join(repositoryRoot, "infrastructure", "modules", "ecs-services")

@@ -68,6 +68,9 @@ type PlaybackConfig struct {
 	// Layout places an overlay/sticker/image asset on the stage; nil keeps the page's default placement. It must stay a
 	// pointer: marshalPlaybackConfig compares PlaybackConfig with ==.
 	Layout *StageObject `json:"layout,omitempty"`
+	// Fit frames a full-frame asset (the background, or an overlay without a layout); nil keeps the page's default
+	// (background fills the frame, overlay shows whole, both centred). Pointer for the same reason as Layout.
+	Fit *FrameFit `json:"fit,omitempty"`
 }
 
 // StageObject is one draggable object on the live canvas. Units are percent of the frame, so the placement is
@@ -80,6 +83,29 @@ type StageObject struct {
 	WPct        float64 `json:"w_pct"`
 	RotationDeg float64 `json:"rotation_deg"`
 	Z           int     `json:"z"`
+	// Crop trims the picture's own edges before it is placed (assets only); nil shows the whole picture. W is then the
+	// width of what remains visible. Pointer so StageObject stays comparable with ==.
+	Crop *StageCrop `json:"crop,omitempty"`
+}
+
+// StageCrop is the percent of the source picture cut from each edge. The non-destructive crop keeps the original
+// file; the page hides the trimmed edges.
+type StageCrop struct {
+	LeftPct   float64 `json:"left_pct"`
+	TopPct    float64 `json:"top_pct"`
+	RightPct  float64 `json:"right_pct"`
+	BottomPct float64 `json:"bottom_pct"`
+}
+
+// FrameFit is how a full-frame picture sits in the stage: Mode "cover" fills the frame (edges may be cut), "contain"
+// shows the whole picture. Zoom (1-4) enlarges it about the focus point; FocusX/Y (percent of the picture) is the
+// point kept in view, which is what panning moves. Like CSS object-fit + object-position + scale, so it holds for any
+// canvas format and output resolution.
+type FrameFit struct {
+	Mode      string  `json:"mode"`
+	Zoom      float64 `json:"zoom"`
+	FocusXPct float64 `json:"focus_x_pct"`
+	FocusYPct float64 `json:"focus_y_pct"`
 }
 
 type GenerationArtifact struct {

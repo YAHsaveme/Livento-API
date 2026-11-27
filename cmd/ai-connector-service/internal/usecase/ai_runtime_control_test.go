@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -228,6 +229,8 @@ func (r *memoryRuntimeControlRepo) DeleteRuntimeAvatar(context.Context, string, 
 
 type trackingRuntimeProvider struct {
 	*DummyAIRuntime
+	// Tests inspect these fields after the provider calls finish.
+	mu         sync.Mutex
 	starts     int
 	mediaMints int
 	failAt     int
@@ -321,11 +324,15 @@ func TestP0StartMarksRescueOnlyForFacebookWithSwitchOn(t *testing.T) {
 }
 
 func (p *trackingRuntimeProvider) StartRuntimeSession(context.Context, string, bool) (AIRuntimeProviderSessionStart, error) {
+	p.mu.Lock()
 	p.starts++
-	if p.failAt > 0 && p.starts == p.failAt {
+	start := p.starts
+	p.mu.Unlock()
+
+	if p.failAt > 0 && start == p.failAt {
 		return AIRuntimeProviderSessionStart{}, errors.New("provider start failed")
 	}
-	sessionID := fmt.Sprintf("runtime-%d", p.starts)
+	sessionID := fmt.Sprintf("runtime-%d", start)
 	return AIRuntimeProviderSessionStart{
 		SessionID:          sessionID,
 		LiveKitURL:         "ws://livekit.test",
@@ -335,7 +342,9 @@ func (p *trackingRuntimeProvider) StartRuntimeSession(context.Context, string, b
 }
 
 func (p *trackingRuntimeProvider) MintMediaToken(_ context.Context, sessionID string) (domain.AIRuntimeMediaToken, error) {
+	p.mu.Lock()
 	p.mediaMints++
+	p.mu.Unlock()
 	return domain.AIRuntimeMediaToken{
 		LiveKitURL: "ws://livekit.test",
 		Token:      "fresh-token-" + sessionID,
@@ -344,7 +353,9 @@ func (p *trackingRuntimeProvider) MintMediaToken(_ context.Context, sessionID st
 }
 
 func (p *trackingRuntimeProvider) Stop(_ context.Context, sessionID string) error {
+	p.mu.Lock()
 	p.stopped = append(p.stopped, sessionID)
+	p.mu.Unlock()
 	return nil
 }
 

@@ -89,5 +89,12 @@ resource "aws_lb_listener_rule" "health" {
     }
   }
 
+  condition {
+    http_header {
+      http_header_name = "X-Livento-Origin-Verify"
+      values           = [var.cloudflare_origin_verify_token]
+    }
+  }
+
   tags = var.tags
 }

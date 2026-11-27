@@ -40,6 +40,23 @@ func (r *feedbackRouteRepo) AdminFeedbackList(ctx context.Context, q feedbackQue
 	return r.page, err
 }
 
+func TestFeedbackStatusQuery(t *testing.T) {
+	now := time.Now()
+	for _, raw := range []string{"new", "reviewed", "closed", "resolved", "", "NEW"} {
+		q, err := parseFeedbackListQuery(url.Values{"status": {raw}}, now)
+		switch raw {
+		case "new", "reviewed", "closed":
+			if err != nil || q.Status != raw {
+				t.Fatalf("status %q: %+v, %v", raw, q, err)
+			}
+		default:
+			if err == nil {
+				t.Fatalf("accepted invalid status %q", raw)
+			}
+		}
+	}
+}
+
 func TestFeedbackQueryValidation(t *testing.T) {
 	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
 	from := now.Add(-31 * 24 * time.Hour).Format(time.RFC3339)

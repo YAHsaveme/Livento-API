@@ -549,6 +549,24 @@ paths:
                         w_pct: { type: number, minimum: 2, maximum: 200, description: Width as percent of the frame }
                         rotation_deg: { type: number, minimum: -180, maximum: 180 }
                         z: { type: integer, minimum: 0, maximum: 99, description: Stacking order }
+                        crop:
+                          type: object
+                          description: Non-destructive crop, percent of the source picture cut from each edge (at most 90 per axis). w_pct is then the width of the visible part. Not allowed on studio_layout avatar/order_tag
+                          required: [left_pct, top_pct, right_pct, bottom_pct]
+                          properties:
+                            left_pct: { type: number, minimum: 0, maximum: 90 }
+                            top_pct: { type: number, minimum: 0, maximum: 90 }
+                            right_pct: { type: number, minimum: 0, maximum: 90 }
+                            bottom_pct: { type: number, minimum: 0, maximum: 90 }
+                    fit:
+                      type: object
+                      description: Framing of a full-frame background or overlay (an asset without layout; layout and fit cannot both be set). Like CSS object-fit/object-position plus a zoom about the focus point, so it holds for 9:16 and 16:9. Absent = background cover, overlay contain, centred
+                      required: [mode, zoom, focus_x_pct, focus_y_pct]
+                      properties:
+                        mode: { type: string, enum: [cover, contain] }
+                        zoom: { type: number, minimum: 1, maximum: 4 }
+                        focus_x_pct: { type: number, minimum: 0, maximum: 100, description: Point of the picture kept in view (pan) }
+                        focus_y_pct: { type: number, minimum: 0, maximum: 100 }
       responses:
         "201": { description: Attached timeline item }
         "403": { description: Owner/admin role required }
@@ -596,6 +614,24 @@ paths:
                         w_pct: { type: number, minimum: 2, maximum: 200, description: Width as percent of the frame }
                         rotation_deg: { type: number, minimum: -180, maximum: 180 }
                         z: { type: integer, minimum: 0, maximum: 99, description: Stacking order }
+                        crop:
+                          type: object
+                          description: Non-destructive crop, percent of the source picture cut from each edge (at most 90 per axis). w_pct is then the width of the visible part. Not allowed on studio_layout avatar/order_tag
+                          required: [left_pct, top_pct, right_pct, bottom_pct]
+                          properties:
+                            left_pct: { type: number, minimum: 0, maximum: 90 }
+                            top_pct: { type: number, minimum: 0, maximum: 90 }
+                            right_pct: { type: number, minimum: 0, maximum: 90 }
+                            bottom_pct: { type: number, minimum: 0, maximum: 90 }
+                    fit:
+                      type: object
+                      description: Framing of a full-frame background or overlay (an asset without layout; layout and fit cannot both be set). Like CSS object-fit/object-position plus a zoom about the focus point, so it holds for 9:16 and 16:9. Absent = background cover, overlay contain, centred
+                      required: [mode, zoom, focus_x_pct, focus_y_pct]
+                      properties:
+                        mode: { type: string, enum: [cover, contain] }
+                        zoom: { type: number, minimum: 1, maximum: 4 }
+                        focus_x_pct: { type: number, minimum: 0, maximum: 100, description: Point of the picture kept in view (pan) }
+                        focus_y_pct: { type: number, minimum: 0, maximum: 100 }
       responses:
         "200": { description: Updated timeline item }
     delete:

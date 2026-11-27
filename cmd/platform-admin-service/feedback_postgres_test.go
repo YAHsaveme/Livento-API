@@ -211,8 +211,22 @@ func TestFeedbackSummaryAndListPostgresSemantics(t *testing.T) {
 	if summary.Availability != "available" || summary.Submissions == nil || *summary.Submissions != 2 || summary.UniqueCustomers == nil || *summary.UniqueCustomers != 1 || summary.AverageRating == nil || *summary.AverageRating != 3 || summary.FollowUpAllowed == nil || *summary.FollowUpAllowed != 1 || summary.NewUnresolved == nil || *summary.NewUnresolved != 1 {
 		t.Fatalf("unexpected feedback summary: %+v", summary)
 	}
-	if len(summary.RatingDistribution) != 2 || len(summary.CategoryDistribution) != 2 || len(summary.SourceDistribution) != 1 || len(summary.Trend) != 1 || summary.Trend[0].Count != 2 {
+	var trendCount int64
+	for _, item := range summary.Trend {
+		trendCount += item.Count
+	}
+	if len(summary.RatingDistribution) != 2 || len(summary.CategoryDistribution) != 2 || len(summary.SourceDistribution) != 1 || trendCount != 2 {
 		t.Fatalf("unexpected feedback distributions: %+v", summary)
+	}
+
+	for _, offset := range []int{0, 1} {
+		filtered, err := repo.AdminFeedbackList(ctx, feedbackQuery{From: q.From, To: q.To, Status: "new", Limit: 1, Offset: offset})
+		if err != nil || filtered.AppliedStatus != "new" || filtered.Total == nil || *filtered.Total != 1 || filtered.HasMore || len(filtered.Items) != 1-offset {
+			t.Fatalf("offset %d: %+v, %v", offset, filtered, err)
+		}
+		if offset == 0 && filtered.Items[0].Status != "new" {
+			t.Fatalf("unexpected feedback status: %s", filtered.Items[0].Status)
+		}
 	}
 
 	rating := 1
@@ -232,6 +246,36 @@ func TestFeedbackSummaryAndListPostgresSemantics(t *testing.T) {
 		if err := repo.Audit(ctx, a); err != nil {
 			t.Fatalf("feedback audit route rejected by DB constraint: %s: %v", a.Route, err)
 		}
+	}
+
+	// 2024-01-01 starts on a Monday, so this ICT midnight crosses all four bucket boundaries.
+	boundary := time.Date(2023, time.December, 31, 17, 0, 0, 0, time.UTC)
+	from, to := boundary.Add(-time.Second), boundary.Add(time.Second)
+	execSQL(t, admin, `INSERT INTO customer_feedback (user_id,tenant_id,category,rating,message,created_at) VALUES
+		($1,$2,'product',1,'Before window',$3),
+		($1,$2,'product',2,'At window start',$4),
+		($1,$2,'product',3,'At ICT midnight',$5),
+		($1,$2,'product',4,'At exclusive end',$6)`, user, tenant, from.Add(-time.Microsecond), from, boundary, to)
+	for _, tc := range []struct {
+		bucket   string
+		previous time.Time
+	}{
+		{"day", boundary.AddDate(0, 0, -1)},
+		{"week", boundary.AddDate(0, 0, -7)},
+		{"month", time.Date(2023, time.November, 30, 17, 0, 0, 0, time.UTC)},
+		{"year", time.Date(2022, time.December, 31, 17, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(tc.bucket, func(t *testing.T) {
+			result, err := repo.AdminFeedbackSummary(ctx, feedbackQuery{From: from, To: to, Bucket: tc.bucket, Limit: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Submissions == nil || *result.Submissions != 2 || len(result.Trend) != 2 ||
+				!result.Trend[0].At.Equal(tc.previous) || result.Trend[0].Count != 1 ||
+				!result.Trend[1].At.Equal(boundary) || result.Trend[1].Count != 1 {
+				t.Fatalf("unexpected ICT buckets for [from, to): %+v", result.Trend)
+			}
+		})
 	}
 }
 

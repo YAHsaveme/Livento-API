@@ -100,12 +100,12 @@ type StageCrop struct {
 // FrameFit is how a full-frame picture sits in the stage: Mode "cover" fills the frame (edges may be cut), "contain"
 // shows the whole picture. Zoom (1-4) enlarges it about the focus point; FocusX/Y (percent of the picture) is the
 // point kept in view, which is what panning moves. Like CSS object-fit + object-position + scale, so it holds for any
-// canvas format and output resolution.
+// canvas format and output resolution. A nil focus coordinate represents an omitted or null value in JSON.
 type FrameFit struct {
-	Mode      string  `json:"mode"`
-	Zoom      float64 `json:"zoom"`
-	FocusXPct float64 `json:"focus_x_pct"`
-	FocusYPct float64 `json:"focus_y_pct"`
+	Mode      string   `json:"mode"`
+	Zoom      float64  `json:"zoom"`
+	FocusXPct *float64 `json:"focus_x_pct"`
+	FocusYPct *float64 `json:"focus_y_pct"`
 }
 
 type GenerationArtifact struct {

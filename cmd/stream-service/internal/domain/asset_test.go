@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -82,8 +83,8 @@ func TestPlaybackConfigFitAndCropSurviveStrictRequestDecoding(t *testing.T) {
 	if err := decoder.Decode(&req); err != nil {
 		t.Fatalf("strict decode fit: %v", err)
 	}
-	wantFit := FrameFit{Mode: "cover", Zoom: 1.5, FocusXPct: 20, FocusYPct: 80}
-	if got := req.PlaybackConfig.Fit; got == nil || *got != wantFit {
+	wantFit := &FrameFit{Mode: "cover", Zoom: 1.5, FocusXPct: new(20.0), FocusYPct: new(80.0)}
+	if got := req.PlaybackConfig.Fit; !reflect.DeepEqual(got, wantFit) {
 		t.Fatalf("fit = %+v, want %+v", got, wantFit)
 	}
 
@@ -97,6 +98,17 @@ func TestPlaybackConfigFitAndCropSurviveStrictRequestDecoding(t *testing.T) {
 	wantCrop := StageCrop{LeftPct: 10, RightPct: 5, BottomPct: 20}
 	if got := update.PlaybackConfig.Layout; got == nil || got.Crop == nil || *got.Crop != wantCrop {
 		t.Fatalf("crop = %+v, want %+v", got, wantCrop)
+	}
+}
+
+func TestPlaybackConfigFitDecodesMissingFocusAndExplicitZero(t *testing.T) {
+	var config PlaybackConfig
+	if err := json.Unmarshal([]byte(`{"fit":{"mode":"cover","zoom":1,"focus_y_pct":0}}`), &config); err != nil {
+		t.Fatalf("decode playback config: %v", err)
+	}
+	fit := config.Fit
+	if fit == nil || fit.FocusXPct != nil || fit.FocusYPct == nil || *fit.FocusYPct != 0 {
+		t.Fatalf("fit = %+v, want missing x focus and explicit zero y focus", fit)
 	}
 }
 

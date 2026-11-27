@@ -506,8 +506,8 @@ func scanAttachmentWithArtifact(row scannable) (*domain.SessionAssetAttachment, 
 	}
 
 	attachment.AttachedBy = attachedBy.String
-	if err := json.Unmarshal(playbackJSON, &attachment.PlaybackConfig); err != nil {
-		return nil, fmt.Errorf("decode playback_config: %w", err)
+	if err := decodeStoredPlaybackConfig(playbackJSON, &attachment.PlaybackConfig); err != nil {
+		return nil, err
 	}
 
 	artifact.JobID = jobID.String
@@ -531,6 +531,23 @@ func scanAttachmentWithArtifact(row scannable) (*domain.SessionAssetAttachment, 
 	}
 	attachment.Artifact = &artifact
 	return &attachment, nil
+}
+
+func decodeStoredPlaybackConfig(raw []byte, cfg *domain.PlaybackConfig) error {
+	if err := json.Unmarshal(raw, cfg); err != nil {
+		return fmt.Errorf("decode playback_config: %w", err)
+	}
+	// Older rows may lack focus coordinates. Center each missing axis while preserving explicit coordinates.
+	if fit := cfg.Fit; fit != nil {
+		const centerPct = 50.0
+		if fit.FocusXPct == nil {
+			fit.FocusXPct = new(centerPct)
+		}
+		if fit.FocusYPct == nil {
+			fit.FocusYPct = new(centerPct)
+		}
+	}
+	return nil
 }
 
 func marshalPlaybackConfig(cfg domain.PlaybackConfig) ([]byte, error) {

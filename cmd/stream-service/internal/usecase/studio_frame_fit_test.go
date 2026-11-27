@@ -2,15 +2,17 @@ package usecase
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"testing"
 
 	"github.com/livento/livento/cmd/stream-service/internal/domain"
 )
 
 func goodFit() domain.FrameFit {
-	return domain.FrameFit{Mode: "cover", Zoom: 1, FocusXPct: 50, FocusYPct: 50}
+	return domain.FrameFit{Mode: "cover", Zoom: 1, FocusXPct: new(50.0), FocusYPct: new(50.0)}
 }
 
 func fitWith(mutate func(*domain.FrameFit)) domain.FrameFit {
@@ -23,9 +25,9 @@ func TestValidatePlaybackConfigAcceptsFrameFit(t *testing.T) {
 	for name, fit := range map[string]domain.FrameFit{
 		"default cover":   goodFit(),
 		"contain":         fitWith(func(f *domain.FrameFit) { f.Mode = "contain" }),
-		"lower bounds":    {Mode: "cover", Zoom: 1, FocusXPct: 0, FocusYPct: 0},
-		"upper bounds":    {Mode: "contain", Zoom: 4, FocusXPct: 100, FocusYPct: 100},
-		"zoomed off-axis": {Mode: "cover", Zoom: 2.35, FocusXPct: 12.5, FocusYPct: 87.25},
+		"lower bounds":    {Mode: "cover", Zoom: 1, FocusXPct: new(0.0), FocusYPct: new(0.0)},
+		"upper bounds":    {Mode: "contain", Zoom: 4, FocusXPct: new(100.0), FocusYPct: new(100.0)},
+		"zoomed off-axis": {Mode: "cover", Zoom: 2.35, FocusXPct: new(12.5), FocusYPct: new(87.25)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fit := fit
@@ -45,14 +47,46 @@ func TestValidatePlaybackConfigRejectsBadFrameFit(t *testing.T) {
 		"zoom zero":        fitWith(func(f *domain.FrameFit) { f.Zoom = 0 }),
 		"zoom above 4":     fitWith(func(f *domain.FrameFit) { f.Zoom = 4.01 }),
 		"zoom NaN":         fitWith(func(f *domain.FrameFit) { f.Zoom = math.NaN() }),
-		"focus x negative": fitWith(func(f *domain.FrameFit) { f.FocusXPct = -0.01 }),
-		"focus y above":    fitWith(func(f *domain.FrameFit) { f.FocusYPct = 100.01 }),
-		"focus x Inf":      fitWith(func(f *domain.FrameFit) { f.FocusXPct = math.Inf(1) }),
+		"focus x negative": fitWith(func(f *domain.FrameFit) { f.FocusXPct = new(-0.01) }),
+		"focus y above":    fitWith(func(f *domain.FrameFit) { f.FocusYPct = new(100.01) }),
+		"focus x Inf":      fitWith(func(f *domain.FrameFit) { f.FocusXPct = new(math.Inf(1)) }),
 	} {
 		t.Run(name, func(t *testing.T) {
 			fit := fit
 			if err := validatePlaybackConfig(domain.PlaybackConfig{Fit: &fit}); !errors.Is(err, domain.ErrValidation) {
 				t.Fatalf("error = %v, want validation error", err)
+			}
+		})
+	}
+}
+
+func TestValidatePlaybackConfigFrameFitFocusFromJSON(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "omitted fit", body: `{}`},
+		{name: "zero focus", body: `{"fit":{"mode":"cover","zoom":1,"focus_x_pct":0,"focus_y_pct":0}}`},
+		{name: "missing both", body: `{"fit":{"mode":"cover","zoom":1}}`, wantErr: true},
+		{name: "missing x", body: `{"fit":{"mode":"cover","zoom":1,"focus_y_pct":50}}`, wantErr: true},
+		{name: "missing y", body: `{"fit":{"mode":"cover","zoom":1,"focus_x_pct":50}}`, wantErr: true},
+		{name: "null x", body: `{"fit":{"mode":"cover","zoom":1,"focus_x_pct":null,"focus_y_pct":50}}`, wantErr: true},
+		{name: "null y", body: `{"fit":{"mode":"cover","zoom":1,"focus_x_pct":50,"focus_y_pct":null}}`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var config domain.PlaybackConfig
+			if err := json.Unmarshal([]byte(tt.body), &config); err != nil {
+				t.Fatalf("decode playback config: %v", err)
+			}
+			err := validatePlaybackConfig(config)
+			if tt.wantErr {
+				if !errors.Is(err, domain.ErrValidation) {
+					t.Fatalf("error = %v, want validation error", err)
+				}
+			} else if err != nil {
+				t.Fatalf("error = %v, want nil", err)
 			}
 		})
 	}
@@ -122,13 +156,13 @@ func TestUpdateSessionAssetStoresBackgroundFit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AttachAsset() error = %v", err)
 	}
-	fit := domain.FrameFit{Mode: "cover", Zoom: 1.6, FocusXPct: 30, FocusYPct: 70}
+	fit := &domain.FrameFit{Mode: "cover", Zoom: 1.6, FocusXPct: new(30.0), FocusYPct: new(70.0)}
 	if _, err := uc.UpdateSessionAsset(context.Background(), "tenant-1", "sess-1", attachment.ID, "user-1", domain.UpdateSessionAssetRequest{
-		PlaybackConfig: &domain.PlaybackConfig{Autoplay: true, Volume: 1, Fit: &fit},
+		PlaybackConfig: &domain.PlaybackConfig{Autoplay: true, Volume: 1, Fit: fit},
 	}); err != nil {
 		t.Fatalf("UpdateSessionAsset() error = %v", err)
 	}
-	if stored := assets.attachments[attachment.ID].PlaybackConfig.Fit; stored == nil || *stored != fit {
+	if stored := assets.attachments[attachment.ID].PlaybackConfig.Fit; !reflect.DeepEqual(stored, fit) {
 		t.Fatalf("stored fit = %+v, want %+v", stored, fit)
 	}
 	bad := fitWith(func(f *domain.FrameFit) { f.Zoom = 9 })
@@ -137,7 +171,7 @@ func TestUpdateSessionAssetStoresBackgroundFit(t *testing.T) {
 	}); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("error = %v, want validation error", err)
 	}
-	if stored := assets.attachments[attachment.ID].PlaybackConfig.Fit; stored == nil || *stored != fit {
+	if stored := assets.attachments[attachment.ID].PlaybackConfig.Fit; !reflect.DeepEqual(stored, fit) {
 		t.Fatalf("stored fit after rejected update = %+v, want the original %+v", stored, fit)
 	}
 }

@@ -26,6 +26,9 @@ type EmailOutboxConfig struct {
 	MaxAttempts   int           // attempts before a message is dead
 	MaxPerTick    int           // messages claimed per pass
 	RetentionDays int           // how long finished rows keep their address and payload
+	// ReceiptAttachments is the send-time hook for receipt messages (OC3 ADR-005): it re-checks the receipt and the
+	// recipient and returns the stored PDF. Without it receipt messages are never sent.
+	ReceiptAttachments func(ctx context.Context, email domain.SystemEmail) (filename string, pdf []byte, ok bool, err error)
 }
 
 // EmailOutboxWorker sends the queued system email.
@@ -130,6 +133,26 @@ func (w *EmailOutboxWorker) send(ctx context.Context, email domain.SystemEmail) 
 		return
 	}
 
+	// Receipt messages carry the stored PDF and are re-checked at send time: the receipt must be issued and intact and
+	// the recipient still eligible. Otherwise the row is closed (never sent) with the reason.
+	var attachment *mailer.Attachment
+	if IsReceiptTemplate(email.Template) {
+		if w.config.ReceiptAttachments == nil {
+			w.recordAttempt(ctx, email, true, "receipt_attachment_unavailable")
+			return
+		}
+		name, pdf, ok, err := w.config.ReceiptAttachments(ctx, email)
+		if err != nil {
+			w.recordAttempt(ctx, email, false, "receipt_lookup_failed")
+			return
+		}
+		if !ok {
+			w.recordAttempt(ctx, email, true, "receipt_recipient_ineligible")
+			return
+		}
+		attachment = &mailer.Attachment{Filename: name, ContentType: "application/pdf", Data: pdf}
+	}
+
 	subject, body, plain, err := renderQueuedEmail(email)
 	if err != nil {
 		// A message that cannot be rendered will never render. Retrying wastes attempts and hides the
@@ -139,7 +162,11 @@ func (w *EmailOutboxWorker) send(ctx context.Context, email domain.SystemEmail) 
 	}
 
 	// The row id becomes the Message-ID: a redelivery after an ambiguous failure carries the same one.
-	sendCtx, cancel := context.WithTimeout(mailer.WithPlainText(mailer.WithMessageID(ctx, email.ID), plain), w.config.SendTimeout)
+	baseCtx := mailer.WithPlainText(mailer.WithMessageID(ctx, email.ID), plain)
+	if attachment != nil {
+		baseCtx = mailer.WithAttachment(baseCtx, *attachment)
+	}
+	sendCtx, cancel := context.WithTimeout(baseCtx, w.config.SendTimeout)
 	defer cancel()
 	if err := w.sender.SendEmailContext(sendCtx, []string{email.ToEmail}, subject, body); err != nil {
 		w.recordAttempt(ctx, email, false, sendFailureReason(err))

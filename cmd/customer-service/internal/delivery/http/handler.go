@@ -26,6 +26,9 @@ type Handler struct {
 	orderAdmin     *usecase.OrderAdmin
 	media          *usecase.MediaOrders
 	wallet         domain.WalletReader
+	finance        *usecase.Finance
+	financeSession admincommand.SessionCheck
+	receipts       *usecase.Receipts
 }
 
 func NewHandler(customerUsecase *usecase.CustomerUsecase, jwt config.JWTConfig, internalSecret ...string) *Handler {
@@ -67,6 +70,8 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 		router.Get("/orders", h.listPaymentOrders)
 		router.With(httprate.LimitByIP(120, time.Minute)).Get("/data-export", h.exportWorkspace)
 		router.Get("/orders/{orderID}/receipt", h.paymentReceipt)
+		router.Get("/receipts", h.listReceipts)
+		router.Get("/receipts/{receiptID}/pdf", h.receiptPDF)
 		router.Get("/orders/{orderID}", h.GetPaymentOrder)
 		router.Get("/subscription", h.GetSubscription)
 		router.Get("/entitlements", h.GetSubscription)
@@ -83,6 +88,8 @@ func (h *Handler) RegisterRoutes(router chi.Router) {
 	router.With(h.requireInternal).Post("/internal/v1/entitlements/consume", h.ConsumeEntitlement)
 	router.With(h.requireInternal).Post("/internal/v1/payments/orders/{orderID}/retry-credit", h.RetryCreditGrant)
 	h.registerOrderAdmin(router)
+	h.registerFinanceAdmin(router)
+	h.registerReceipts(router)
 	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/workspaces/{tenantID}/business-profile", h.changeBusinessProfile)
 	router.With(admincommand.RequireInternal).Post("/internal/v1/admin/support-cases/{caseID}/commands", h.supportCaseCommand)
 }

@@ -451,3 +451,44 @@ func TestAdminOpenAPIQueryParameters(t *testing.T) {
 		})
 	}
 }
+
+func TestFinanceOpenAPIQueryParameters(t *testing.T) {
+	root := adminAPIDocument(t, filepath.Join("..", "..", "docs", "openapi", "platform-admin-finance.openapi.yaml"))
+	paths := root.at(t, "paths")
+	count := 0
+	for report, keys := range financeParams {
+		formats := []string{""}
+		if report == "cash" || report == "movements" {
+			formats = append(formats, ".csv", ".xlsx", ".pdf")
+		}
+		for _, format := range formats {
+			path := adminPrefix + "finance/" + report + format
+			t.Run(path, func(t *testing.T) {
+				if live, _, _ := financeRouteOf(path); live != report {
+					t.Fatal("missing runtime route")
+				}
+				op := paths.at(t, path, "get")
+				if op.value["x-required-scope"] != financeScope {
+					t.Fatal("missing finance grant")
+				}
+				var got []string
+				for _, param := range op.value["parameters"].([]any) {
+					p := (adminAPINode{op.file, param.(map[string]any)}).resolve(t)
+					if p.value["in"] == "query" {
+						got = append(got, p.value["name"].(string))
+					}
+				}
+				want := strings.Fields(keys)
+				sort.Strings(got)
+				sort.Strings(want)
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("query keys got %v want %v", got, want)
+				}
+			})
+			count++
+		}
+	}
+	if count != len(paths.value) {
+		t.Fatalf("documented finance path count %d, expected %d", len(paths.value), count)
+	}
+}

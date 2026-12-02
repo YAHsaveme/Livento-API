@@ -50,7 +50,8 @@ type adminConfig struct {
 	PlansEnabled                                   bool // plan management, default off; own DSN, own restricted role
 	PlansDSN                                       string
 	UsageURL, UsageSecret                          string
-	LoginEmail, LoginHash, LoginSubject            string                  // optional single operator login; empty LoginEmail = login route off
+	LoginEmail, LoginHash, LoginSubject            string // optional single operator login; empty LoginEmail = login route off
+	FinanceReadSubjects                            map[string]bool
 	ContactSubjects                                map[string]bool         // operators granted contacts:read; empty = deny contact routes
 	ContactRevealSubjects                          map[string]bool         // operators granted admin.contacts.reveal; empty = no raw reveal
 	Profiles                                       map[string]adminProfile // optional configured display identity; absent = role fallback
@@ -120,6 +121,12 @@ func loadConfig() adminConfig {
 			c.Subjects[s] = true
 		}
 	}
+	c.FinanceReadSubjects = map[string]bool{}
+	for _, raw := range strings.Split(os.Getenv("LIVENTO_PLATFORM_ADMIN_FINANCE_READ_SUBJECTS"), ",") {
+		if s := strings.TrimSpace(raw); s != "" {
+			c.FinanceReadSubjects[s] = true
+		}
+	}
 	c.ContactSubjects, c.ContactRevealSubjects = map[string]bool{}, map[string]bool{}
 	for _, s := range strings.Split(os.Getenv("LIVENTO_PLATFORM_ADMIN_CONTACT_SUBJECTS"), ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -152,7 +159,7 @@ func (c adminConfig) validate() error {
 	if c.Production && (c.CustomerBaseURL != "" || c.AuthBaseURL != "" || len(c.ProfileManageSubjects) > 0 || len(c.UserManageSubjects) > 0 || len(c.SupportManageSubjects) > 0 || len(c.MediaOrderSubjects) > 0) && len(c.InternalServiceSecret) < 32 {
 		return errors.New("owning service commands require an internal service secret of at least 32 characters")
 	}
-	for _, grants := range []map[string]bool{c.ProfileManageSubjects, c.UserManageSubjects, c.SupportReadSubjects, c.SupportManageSubjects, c.MediaOrderSubjects} {
+	for _, grants := range []map[string]bool{c.ProfileManageSubjects, c.UserManageSubjects, c.SupportReadSubjects, c.SupportManageSubjects, c.MediaOrderSubjects, c.FinanceReadSubjects} {
 		for s := range grants {
 			if !safeSubject(s) || !c.Subjects[s] {
 				return errors.New("management grant requires allowlisted operator")

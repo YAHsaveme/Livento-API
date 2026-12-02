@@ -1,0 +1,674 @@
+openapi: 3.0.3
+info:
+  title: Livento Platform Admin Finance Reports
+  version: 1.0.0
+  description: >-
+    Requires an active platform administrator session and the server-derived admin.finance.read grant.
+    Windows are half-open, at most 366 days, and default to the 24 hours ending at the requested end
+    or current time. The API accepts RFC3339 timestamps and normalizes them to UTC.
+security:
+  - PlatformAdminBearer: []
+paths:
+  /api/v1/platform-admin/finance/cash:
+    get:
+      operationId: financeCash
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Cash by movement effective time. Open items are counted at the report snapshot by observed_at in [from,to) and the selected merchant classification. A missing classification is customer. Unassigned items count in both populations.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: bucket
+          in: query
+          schema: {type: string, enum: [day, week, month, year], default: day}
+        - name: population
+          in: query
+          schema: {type: string, enum: [customer, all], default: customer}
+      responses:
+        '200':
+          description: Finance report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Cash'}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/cash.csv:
+    get:
+      operationId: financeCashCsv
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Cash by movement effective time. Open items are counted at the report snapshot by observed_at in [from,to) and the selected merchant classification. A missing classification is customer. Unassigned items count in both populations.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: bucket
+          in: query
+          schema: {type: string, enum: [day, week, month, year], default: day}
+        - name: population
+          in: query
+          schema: {type: string, enum: [customer, all], default: customer}
+      responses:
+        '200':
+          description: Finance attachment
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            X-Content-Type-Options:
+              schema: {type: string, enum: [nosniff]}
+          content:
+            text/csv:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '422': {description: EXPORT_TOO_LARGE when more than 10000 rows match}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/cash.xlsx:
+    get:
+      operationId: financeCashXlsx
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Cash by movement effective time. Open items are counted at the report snapshot by observed_at in [from,to) and the selected merchant classification. A missing classification is customer. Unassigned items count in both populations.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: bucket
+          in: query
+          schema: {type: string, enum: [day, week, month, year], default: day}
+        - name: population
+          in: query
+          schema: {type: string, enum: [customer, all], default: customer}
+      responses:
+        '200':
+          description: Finance attachment
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            X-Content-Type-Options:
+              schema: {type: string, enum: [nosniff]}
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '422': {description: EXPORT_TOO_LARGE when more than 10000 rows match}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/cash.pdf:
+    get:
+      operationId: financeCashPdf
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Cash by movement effective time. Open items are counted at the report snapshot by observed_at in [from,to) and the selected merchant classification. A missing classification is customer. Unassigned items count in both populations.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: bucket
+          in: query
+          schema: {type: string, enum: [day, week, month, year], default: day}
+        - name: population
+          in: query
+          schema: {type: string, enum: [customer, all], default: customer}
+      responses:
+        '200':
+          description: Finance attachment
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            X-Content-Type-Options:
+              schema: {type: string, enum: [nosniff]}
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '422': {description: EXPORT_TOO_LARGE when more than 10000 rows match}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/movements:
+    get:
+      operationId: financeMovements
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Movement effective-time window in descending effective_at and movement_id order.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: kind
+          in: query
+          schema: {type: string, enum: [settlement, refund]}
+        - name: provenance
+          in: query
+          schema: {type: string, enum: [payos_webhook, payos_reconcile, momo_ipn, bank_statement_reconciliation, legacy_backfill]}
+        - name: merchant_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Finance report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MovementPage'}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/movements.csv:
+    get:
+      operationId: financeMovementsCsv
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Movement effective-time window in descending effective_at and movement_id order. Export covers all matching rows regardless of JSON pagination.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: kind
+          in: query
+          schema: {type: string, enum: [settlement, refund]}
+        - name: provenance
+          in: query
+          schema: {type: string, enum: [payos_webhook, payos_reconcile, momo_ipn, bank_statement_reconciliation, legacy_backfill]}
+        - name: merchant_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Finance attachment
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            X-Content-Type-Options:
+              schema: {type: string, enum: [nosniff]}
+          content:
+            text/csv:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '422': {description: EXPORT_TOO_LARGE when more than 10000 rows match}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/movements.xlsx:
+    get:
+      operationId: financeMovementsXlsx
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Movement effective-time window in descending effective_at and movement_id order. Export covers all matching rows regardless of JSON pagination.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: kind
+          in: query
+          schema: {type: string, enum: [settlement, refund]}
+        - name: provenance
+          in: query
+          schema: {type: string, enum: [payos_webhook, payos_reconcile, momo_ipn, bank_statement_reconciliation, legacy_backfill]}
+        - name: merchant_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Finance attachment
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            X-Content-Type-Options:
+              schema: {type: string, enum: [nosniff]}
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '422': {description: EXPORT_TOO_LARGE when more than 10000 rows match}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/movements.pdf:
+    get:
+      operationId: financeMovementsPdf
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Movement effective-time window in descending effective_at and movement_id order. Export covers all matching rows regardless of JSON pagination. PDF uses a 12-column summary.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: kind
+          in: query
+          schema: {type: string, enum: [settlement, refund]}
+        - name: provenance
+          in: query
+          schema: {type: string, enum: [payos_webhook, payos_reconcile, momo_ipn, bank_statement_reconciliation, legacy_backfill]}
+        - name: merchant_id
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Finance attachment
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+            X-Content-Type-Options:
+              schema: {type: string, enum: [nosniff]}
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '422': {description: EXPORT_TOO_LARGE when more than 10000 rows match}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/review-items:
+    get:
+      operationId: financeReviewItems
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Masked structured finance records.'
+      parameters:
+        - name: status
+          in: query
+          schema: {type: string, enum: [open, resolved]}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Finance report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReviewPage'}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/claims:
+    get:
+      operationId: financeClaims
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Masked structured finance records.'
+      parameters:
+        - name: state
+          in: query
+          schema: {type: string, enum: [proposed, approved, rejected]}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Finance report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ClaimPage'}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/receipts:
+    get:
+      operationId: financeReceipts
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Masked structured finance records.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+        - name: status
+          in: query
+          schema: {type: string, enum: [pending_render, issued]}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Finance report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReceiptPage'}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/tenant-classes:
+    get:
+      operationId: financeTenantClasses
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Masked structured finance records.'
+      parameters:
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 25}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Finance report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TenantClassPage'}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+  /api/v1/platform-admin/finance/abandonment:
+    get:
+      operationId: financeAbandonment
+      x-required-role: platform_admin
+      x-required-scope: admin.finance.read
+      description: 'Order creation cohort across PayOS and MoMo. A cohort of zero orders has a null rate.'
+      parameters:
+        - name: from
+          in: query
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          schema: {type: string, format: date-time}
+      responses:
+        '200':
+          description: Finance report
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Abandonment'}
+        '400': {description: Invalid query}
+        '401': {description: Authentication required}
+        '403': {description: Finance grant required}
+        '429': {description: Rate limited}
+        '503': {description: Report or audit unavailable}
+components:
+  securitySchemes:
+    PlatformAdminBearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  schemas:
+    Window:
+      type: object
+      required: [from, to]
+      properties:
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+    CashAmounts:
+      type: object
+      required: [gross_vnd, refunds_vnd, settlement_count, refund_count]
+      properties:
+        gross_vnd: {type: integer, format: int64}
+        refunds_vnd: {type: integer, format: int64}
+        settlement_count: {type: integer, format: int64}
+        refund_count: {type: integer, format: int64}
+    CashTotals:
+      type: object
+      required: [gross_vnd, refunds_vnd, settlement_count, refund_count, net_vnd, paying_merchants]
+      properties:
+        gross_vnd: {type: integer, format: int64}
+        refunds_vnd: {type: integer, format: int64}
+        settlement_count: {type: integer, format: int64}
+        refund_count: {type: integer, format: int64}
+        net_vnd: {type: integer, format: int64}
+        paying_merchants: {type: integer, format: int64}
+    CashPoint:
+      type: object
+      required: [at, gross_vnd, refunds_vnd, settlement_count, refund_count, net_vnd, paying_merchants]
+      properties:
+        at: {type: string, format: date-time}
+        gross_vnd: {type: integer, format: int64}
+        refunds_vnd: {type: integer, format: int64}
+        settlement_count: {type: integer, format: int64}
+        refund_count: {type: integer, format: int64}
+        net_vnd: {type: integer, format: int64}
+        paying_merchants: {type: integer, format: int64}
+    CashReviews:
+      type: object
+      required: [total, unassigned]
+      properties:
+        total: {type: integer, format: int64}
+        unassigned: {type: integer, format: int64}
+    CashQuality:
+      type: object
+      required: [by_provenance, by_effective_time_source, by_beneficiary_match, open_review_items]
+      properties:
+        by_provenance: {type: object, additionalProperties: {type: integer, format: int64}}
+        by_effective_time_source: {type: object, additionalProperties: {type: integer, format: int64}}
+        by_beneficiary_match: {type: object, additionalProperties: {type: integer, format: int64}}
+        open_review_items: {$ref: '#/components/schemas/CashReviews'}
+    Excluded:
+      type: object
+      required: [internal, test, demo]
+      properties:
+        internal: {$ref: '#/components/schemas/CashAmounts'}
+        test: {$ref: '#/components/schemas/CashAmounts'}
+        demo: {$ref: '#/components/schemas/CashAmounts'}
+    Cash:
+      type: object
+      required: [window, bucket, time_zone, observed_at, currency, series, totals, excluded, quality]
+      properties:
+        window: {$ref: '#/components/schemas/Window'}
+        bucket: {type: string, enum: [day, week, month, year], default: day}
+        time_zone: {type: string, enum: [Asia/Ho_Chi_Minh]}
+        observed_at: {type: string, format: date-time}
+        currency: {type: string, enum: [VND]}
+        series: {type: array, items: {$ref: '#/components/schemas/CashPoint'}}
+        totals: {$ref: '#/components/schemas/CashTotals'}
+        excluded: {$ref: '#/components/schemas/Excluded'}
+        quality: {$ref: '#/components/schemas/CashQuality'}
+    Movement:
+      type: object
+      required: [movement_id, kind, order_id, merchant_id, amount_vnd, currency, effective_at, effective_at_source, provenance, channel, reference_masked, beneficiary_account_last4, beneficiary_match, claim_id, recorded_at, has_evidence, classification]
+      properties:
+        movement_id: {type: string, format: uuid}
+        kind: {type: string, enum: [settlement, refund]}
+        order_id: {type: string, format: uuid}
+        merchant_id: {type: string, format: uuid}
+        amount_vnd: {type: integer, format: int64}
+        currency: {type: string}
+        effective_at: {type: string, format: date-time}
+        effective_at_source: {type: string}
+        provenance: {type: string, enum: [payos_webhook, payos_reconcile, momo_ipn, bank_statement_reconciliation, legacy_backfill]}
+        channel: {type: string}
+        reference_masked: {type: string, nullable: true}
+        beneficiary_account_last4: {type: string, nullable: true}
+        beneficiary_match: {type: string}
+        claim_id: {type: string, format: uuid, nullable: true}
+        recorded_at: {type: string, format: date-time}
+        has_evidence: {type: boolean}
+        classification: {type: string}
+    MovementPage:
+      type: object
+      required: [items, limit, offset, has_more]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Movement'}}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 25}
+        offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+        has_more: {type: boolean}
+    Review:
+      type: object
+      required: [review_item_id, kind, provider, order_id, merchant_id, amount_vnd, observed_at, status, resolved_at]
+      properties:
+        review_item_id: {type: string, format: uuid}
+        kind: {type: string}
+        provider: {type: string, nullable: true}
+        order_id: {type: string, format: uuid, nullable: true}
+        merchant_id: {type: string, format: uuid, nullable: true}
+        amount_vnd: {type: integer, format: int64, nullable: true}
+        observed_at: {type: string, format: date-time}
+        status: {type: string}
+        resolved_at: {type: string, format: date-time, nullable: true}
+    ReviewPage:
+      type: object
+      required: [items, limit, offset, has_more]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Review'}}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 25}
+        offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+        has_more: {type: boolean}
+    Claim:
+      type: object
+      required: [claim_id, kind, order_id, merchant_id, amount_vnd, bank_effective_at, reference_masked, beneficiary_account_last4, state, proposed_at, decided_at, movement_id]
+      properties:
+        claim_id: {type: string, format: uuid}
+        kind: {type: string, enum: [settlement, refund]}
+        order_id: {type: string, format: uuid}
+        merchant_id: {type: string, format: uuid}
+        amount_vnd: {type: integer, format: int64}
+        bank_effective_at: {type: string, format: date-time}
+        reference_masked: {type: string}
+        beneficiary_account_last4: {type: string}
+        state: {type: string, enum: [proposed, approved, rejected]}
+        proposed_at: {type: string, format: date-time}
+        decided_at: {type: string, format: date-time, nullable: true}
+        movement_id: {type: string, format: uuid, nullable: true}
+    ClaimPage:
+      type: object
+      required: [items, limit, offset, has_more]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Claim'}}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 25}
+        offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+        has_more: {type: boolean}
+    Receipt:
+      type: object
+      required: [receipt_id, kind, receipt_number, order_id, merchant_id, movement_id, related_receipt_id, status, issued_at, created_at]
+      properties:
+        receipt_id: {type: string, format: uuid}
+        kind: {type: string}
+        receipt_number: {type: string}
+        order_id: {type: string, format: uuid}
+        merchant_id: {type: string, format: uuid}
+        movement_id: {type: string, format: uuid}
+        related_receipt_id: {type: string, format: uuid, nullable: true}
+        status: {type: string}
+        issued_at: {type: string, format: date-time, nullable: true}
+        created_at: {type: string, format: date-time}
+    ReceiptPage:
+      type: object
+      required: [items, limit, offset, has_more]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Receipt'}}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 25}
+        offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+        has_more: {type: boolean}
+    TenantClass:
+      type: object
+      required: [merchant_id, classification, set_at, version]
+      properties:
+        merchant_id: {type: string, format: uuid}
+        classification: {type: string}
+        set_at: {type: string, format: date-time}
+        version: {type: integer, format: int64}
+    TenantClassPage:
+      type: object
+      required: [items, limit, offset, has_more]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/TenantClass'}}
+        limit: {type: integer, minimum: 1, maximum: 100, default: 25}
+        offset: {type: integer, minimum: 0, maximum: 10000, default: 0}
+        has_more: {type: boolean}
+    AbandonmentRate:
+      type: object
+      required: [value, numerator, denominator]
+      properties:
+        value: {type: number, nullable: true, minimum: 0, maximum: 1}
+        numerator: {type: integer, format: int64}
+        denominator: {type: integer, format: int64}
+    Abandonment:
+      type: object
+      required: [created, paid, pending, failed, cancelled, expired, abandonment_rate, excluded_rails]
+      properties:
+        created: {type: integer, format: int64}
+        paid: {type: integer, format: int64}
+        pending: {type: integer, format: int64}
+        failed: {type: integer, format: int64}
+        cancelled: {type: integer, format: int64}
+        expired: {type: integer, format: int64}
+        abandonment_rate: {$ref: '#/components/schemas/AbandonmentRate'}
+        excluded_rails: {type: array, items: {type: string, enum: [bank_transfer]}}

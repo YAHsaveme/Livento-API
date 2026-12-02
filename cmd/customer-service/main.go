@@ -162,6 +162,22 @@ func main() {
 	// Retries credit grants, expires unpaid orders and reconciles lost webhooks (all idempotent).
 	go customerUsecase.RunWorkers(rootCtx)
 
+	// OC3 finance (ADR-003/005/006). Every switch is off by default; the receipt worker stays idle (receipts remain
+	// pending, nothing invented) until a renderer, the issuer identity and the switch are all configured.
+	finance := usecase.NewFinance(repo, usecase.FinanceConfig{
+		ClaimsEnabled:         config.GetEnvBool("LIVENTO_FINANCE_MANUAL_CLAIMS_ENABLED", false),
+		EvidenceEnabled:       config.GetEnvBool("LIVENTO_FINANCE_EVIDENCE_ENABLED", false),
+		ApprovedBeneficiaries: approvedBeneficiaries(os.Getenv("LIVENTO_FINANCE_APPROVED_BENEFICIARY_ACCOUNTS")),
+		RetentionYears:        config.GetEnvInt("LIVENTO_FINANCE_EVIDENCE_RETENTION_YEARS", 10),
+	})
+	receipts := usecase.NewReceipts(repo, receiptRenderer(), receiptsConfigFromEnv())
+	if ready, reason := receipts.Ready(); ready {
+		go receipts.RunWorker(rootCtx)
+		logger.Info("receipt issuing is enabled")
+	} else {
+		logger.Info("receipt issuing is idle", "reason", reason)
+	}
+
 	// Sends the queued system email. Off by default: while the flag is off, messages accumulate in the
 	// queue and nothing goes out, which is what "temporarily stop sending" has to mean.
 	if config.GetEnvBool("EMAIL_OUTBOX_ENABLED", false) {
@@ -169,12 +185,13 @@ func main() {
 			smtpConfig.Host, smtpConfig.Port, smtpConfig.Username, smtpConfig.Password, smtpConfig.Sender,
 			mailer.WithReplyTo(smtpConfig.ReplyTo)),
 			usecase.EmailOutboxConfig{
-				Interval:      config.GetEnvDuration("EMAIL_OUTBOX_INTERVAL", 15*time.Second),
-				Lease:         config.GetEnvDuration("EMAIL_OUTBOX_LEASE", 2*time.Minute),
-				SendTimeout:   config.GetEnvDuration("EMAIL_OUTBOX_SEND_TIMEOUT", 30*time.Second),
-				MaxAttempts:   config.GetEnvInt("EMAIL_OUTBOX_MAX_ATTEMPTS", 5),
-				MaxPerTick:    config.GetEnvInt("EMAIL_OUTBOX_MAX_PER_TICK", 20),
-				RetentionDays: config.GetEnvInt("EMAIL_OUTBOX_RETENTION_DAYS", 30),
+				Interval:           config.GetEnvDuration("EMAIL_OUTBOX_INTERVAL", 15*time.Second),
+				Lease:              config.GetEnvDuration("EMAIL_OUTBOX_LEASE", 2*time.Minute),
+				SendTimeout:        config.GetEnvDuration("EMAIL_OUTBOX_SEND_TIMEOUT", 30*time.Second),
+				MaxAttempts:        config.GetEnvInt("EMAIL_OUTBOX_MAX_ATTEMPTS", 5),
+				MaxPerTick:         config.GetEnvInt("EMAIL_OUTBOX_MAX_PER_TICK", 20),
+				RetentionDays:      config.GetEnvInt("EMAIL_OUTBOX_RETENTION_DAYS", 30),
+				ReceiptAttachments: receipts.AttachmentFor,
 			})
 		go emailWorker.Run(rootCtx)
 		logger.Info("system email sending is enabled")
@@ -214,7 +231,8 @@ func main() {
 		customerUsecase,
 		config.LoadJWTConfig(),
 		internalSecret,
-	).WithOrderAdmin(usecase.NewOrderAdmin(repo, clawbacks)).WithMediaOrders(mediaOrders).WithWalletReader(usageCredits).RegisterRoutes(router)
+	).WithOrderAdmin(usecase.NewOrderAdmin(repo, clawbacks)).WithMediaOrders(mediaOrders).WithWalletReader(usageCredits).
+		WithFinance(finance, customerUsecase.BusinessProfileSessionCheck()).WithReceipts(receipts).RegisterRoutes(router)
 
 	port := config.GetEnv("PORT", "8012")
 	if err := httpserver.Run(rootCtx, fmt.Sprintf(":%s", port), router, logger,

@@ -35,6 +35,8 @@ func RenderMessage(template string, payload map[string]any) (subject, body, plai
 		subject, msg = renderPaymentReceived(payload, brand)
 	case domain.TemplateCreditGranted:
 		subject, msg = renderCreditGranted(payload, brand)
+	case "payment_receipt", "refund_notice":
+		subject, msg = renderReceipt(template, payload, brand)
 	case domain.TemplateBalanceLow:
 		subject, msg = renderBalanceLow(payload, brand)
 	case domain.TemplateCreditExhausted:
@@ -124,6 +126,37 @@ func renderPaymentReceived(payload map[string]any, brand emailkit.Brand) (string
 		},
 		Button: openStudio(brand, "Mở Studio"),
 		Note:   "Không phải bạn thực hiện thanh toán này? Hãy gọi cho chúng tôi theo số điện thoại ở cuối email.",
+	}
+}
+
+// renderReceipt is the e-mail that carries an issued receipt PDF (OC3 ADR-005). The PDF is the document; the e-mail only
+// names it. Payload: receipt_id, receipt_number, kind, amount_vnd, effective_at, plan_name.
+func renderReceipt(template string, payload map[string]any, brand emailkit.Brand) (string, emailkit.Message) {
+	number := text(payload, "receipt_number")
+	refund := template == "refund_notice"
+	title, intro := "Biên nhận thanh toán", "Đính kèm là biên nhận thanh toán LIVENTO cho khoản thanh toán đã được xác minh của bạn."
+	if refund {
+		title, intro = "Thông báo hoàn tiền", "Đính kèm là thông báo hoàn tiền LIVENTO cho khoản hoàn tiền đã được xác minh."
+	}
+	subject := "[Livento] " + title
+	if known(number) && safeLabel(number) {
+		subject += " " + number
+	}
+	return subject, emailkit.Message{
+		Title:     title,
+		Preheader: intro,
+		Blocks: []emailkit.Block{
+			emailkit.Paragraph(intro),
+			emailkit.Facts(
+				"Số chứng từ", number,
+				"Gói", text(payload, "plan_name"),
+				"Số tiền", money(payload, "amount_vnd"),
+				"Thời điểm giao dịch", timeText(payload, "effective_at"),
+			),
+			emailkit.Paragraph("Chứng từ do LIVENTO phát hành; không phải hóa đơn giá trị gia tăng/hóa đơn điện tử và không thay thế chứng từ ngân hàng. Bạn cũng có thể tải lại chứng từ trong mục Thanh toán của Studio."),
+		},
+		Button: openStudio(brand, "Mở Studio"),
+		Note:   "Không phải bạn thực hiện giao dịch này? Hãy gọi cho chúng tôi theo số điện thoại ở cuối email.",
 	}
 }
 

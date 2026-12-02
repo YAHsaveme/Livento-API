@@ -148,7 +148,7 @@ func TestM4SupportPostgresMigrationChainRoundTrip(t *testing.T) {
 	apply("000074_customer_support_cases.down.sql")
 	var absent bool
 	if err = db.QueryRow(ctx, `SELECT to_regclass('public.customer_support_cases') IS NULL AND to_regclass('public.customer_support_case_events') IS NULL AND to_regclass('public.customer_support_command_receipts') IS NULL AND to_regclass('public.platform_admin_support_cases_v1') IS NULL AND to_regclass('public.platform_admin_support_events_v1') IS NULL AND to_regprocedure('public.platform_admin_audit_append_only()') IS NOT NULL`).Scan(&absent); err != nil || !absent {
-		t.Fatal("73 down did not remove only its support schema and retain the shared helper")
+		t.Fatal("74 down did not remove only its support schema and retain the shared helper")
 	}
 	apply("000074_customer_support_cases.up.sql")
 	assertViews()
@@ -159,18 +159,41 @@ func TestM4SupportPostgresMigrationChainRoundTrip(t *testing.T) {
 		apply(name)
 	}
 	assertViews()
-	// Check every existing Admin projection after the dependent A2 replay too.
-	for _, view := range safeViews {
-		if view == "platform_admin_business_credit_lots_v1" || view == "platform_admin_unit_sales_v1" || view == "platform_admin_unit_usage_v1" {
-			continue // created by migrations 000089 / 000111 (which skips itself without the unit schema); this chain stops at 74
-		}
-		rows, e := db.Query(ctx, "SELECT * FROM public."+view+" LIMIT 0")
-		if e != nil {
-			t.Fatalf("A2 replay broke %s: %v", view, e)
-		}
-		rows.Close()
+	// This database stops at 000074. Keep its expectations independent of
+	// the current runtime allowlist, which includes later projections.
+	historicalViews := [...]string{
+		// 000051 and 000052
+		"platform_admin_events_v1",
+		"platform_admin_snapshot_v1",
+		"platform_admin_merchants_v1",
+		"platform_admin_business_cohorts_v1",
+		"platform_admin_business_lives_v1",
+		"platform_admin_business_credits_v1",
+		// 000062
+		"platform_admin_customers_v1",
+		"platform_admin_customer_memberships_v1",
+		"platform_admin_revenue_v1",
+		"platform_admin_revenue_by_plan_v1",
+		"platform_admin_revenue_by_merchant_v1",
+		"platform_admin_growth_v1",
+		"platform_admin_audit_summary_v1",
+		// 000066
+		"platform_admin_feedback_v1",
+		"platform_admin_survey_eligible_v1",
+		// 000072 through 000074
+		"platform_admin_business_profiles_v1",
+		"platform_admin_workspace_context_v1",
+		"platform_admin_customer_support_context_v1",
+		"platform_admin_business_executions_v1",
+		"platform_admin_support_cases_v1",
+		"platform_admin_support_events_v1",
 	}
-	t.Log("actual migrations 1..73 applied once; 73 down/up and dependent A2 down/up completed")
+	for _, view := range historicalViews {
+		if _, err := db.Exec(ctx, "SELECT * FROM public."+view+" LIMIT 0"); err != nil {
+			t.Fatalf("A2 replay broke %s: %v", view, err)
+		}
+	}
+	t.Log("actual migrations 1..74 applied once; 74 down/up and dependent A2 down/up completed")
 }
 
 func TestM4SupportPostgresRestrictedReaderAndProjections(t *testing.T) {

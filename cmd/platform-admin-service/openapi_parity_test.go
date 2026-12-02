@@ -425,7 +425,7 @@ func TestAdminOpenAPIQueryParameters(t *testing.T) {
 		"merchants": "from to bucket limit offset search state plan", "audit-security": "from to bucket limit offset",
 		"analytics/web": "from to bucket", "analytics/studio": "from to bucket", "analytics/realtime": "",
 		"analytics/geography": "from to bucket", "data-quality": "from to bucket", "me": "", "fx": "amount_usd",
-		"feedback/summary": "from to bucket", "feedback": "from to category rating follow_up limit offset",
+		"feedback/summary": "from to bucket", "feedback": "from to category rating follow_up status limit offset",
 		"survey-contacts": "from to channel cohort limit offset",
 		"support-cases":   "limit offset status priority assignee requester_id tenant_id", "support-cases/{id}": "", "support-cases/{id}/history": "limit offset", "support-cases/summary": "status priority assignee requester_id tenant_id",
 	}

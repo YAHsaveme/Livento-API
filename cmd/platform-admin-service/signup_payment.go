@@ -146,7 +146,7 @@ func readSignupPayment(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminSi
 			out = signupPaymentMeasurements(eligible, converted, maturing, p50)
 			out.Window, out.Bucket, out.TimeZone, out.ObservedAt = window{q.From, q.To}, q.Bucket, businessTimeZone, q.ObservedAt
 		} else {
-			series = append(series, AdminFunnelBucket{At: *at, EligibleSignups: eligible, Converted: converted, MaturingSignups: maturing, ConversionRate: observedRate(converted, eligible, "converted_users_over_mature_signup_users")})
+			series = append(series, AdminFunnelBucket{At: inBusinessZone(*at), EligibleSignups: eligible, Converted: converted, MaturingSignups: maturing, ConversionRate: observedRate(converted, eligible, "converted_users_over_mature_signup_users")})
 		}
 	}
 	if out.Availability == "available" {

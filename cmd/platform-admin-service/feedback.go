@@ -321,6 +321,7 @@ func readFeedbackSummary(ctx context.Context, tx pgx.Tx, q feedbackQuery) (Feedb
 		if err := rows.Scan(&item.At, &item.Count); err != nil {
 			return out, err
 		}
+		item.At = inBusinessZone(item.At)
 		out.Trend = append(out.Trend, item)
 	}
 	return out, rows.Err()

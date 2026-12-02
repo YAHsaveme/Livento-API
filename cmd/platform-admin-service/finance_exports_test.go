@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +100,18 @@ func TestFinanceExportBoundsAndRenderFailure(t *testing.T) {
 	store.result = financeList{Items: []json.RawMessage{json.RawMessage(`{"amount_vnd":9999999999999999}`)}}
 	if w := request(h, http.MethodGet, path, token); w.Code != 503 || w.Header().Get("Content-Disposition") != "" {
 		t.Fatalf("render failure returned %d", w.Code)
+	}
+}
+
+func TestFinanceExportFilenameBusinessDates(t *testing.T) {
+	q := financeQuery{businessQuery: businessQuery{
+		From: time.Date(2026, time.November, 30, 17, 0, 0, 0, time.UTC),
+		To:   time.Date(2026, time.December, 31, 17, 0, 0, 0, time.UTC),
+	}}
+	w := httptest.NewRecorder()
+	writeFinanceExport(w, "movements", "csv", "text/csv; charset=utf-8", q, nil)
+	const want = "attachment; filename=\"livento-finance-movements-20261201-20261231.csv\""
+	if got := w.Header().Get("Content-Disposition"); got != want {
+		t.Fatalf("Content-Disposition = %q, want %q", got, want)
 	}
 }

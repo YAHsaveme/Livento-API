@@ -130,7 +130,7 @@ func movementExportTable(list financeList, columns []financeColumn) (financeexpo
 }
 
 func writeFinanceExport(w http.ResponseWriter, report, format, mime string, q financeQuery, data []byte) {
-	filename := fmt.Sprintf("livento-finance-%s-%s-%s.%s", report, q.From.Format("20060102"), q.To.Format("20060102"), format)
+	filename := fmt.Sprintf("livento-finance-%s-%s-%s.%s", report, inBusinessZone(q.From).Format("20060102"), inBusinessZone(q.To.Add(-time.Nanosecond)).Format("20060102"), format)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")

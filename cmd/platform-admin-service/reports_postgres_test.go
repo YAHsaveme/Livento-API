@@ -404,7 +404,10 @@ func TestGroup3BMigrationShapesCompose(t *testing.T) {
 	}
 	routes := []string{"plans", "plan-commands", "tenant-wallets", "credit-commands", "credit-summary", "avatars", "avatar-commands", "live-sessions", "session-commands",
 		"tts-endpoint", "tts-commands", "password-commands", "authoring-settings", "revenue-orders", "costs-sessions", "customer-detail", "support-command",
-		"media-orders", "media-order-commands", "revenue-plans", "costs-tenants", "costs-rates", "audit-rows", "order-commands", "dashboard", "unknown"}
+		"media-orders", "media-order-commands", "revenue-plans", "costs-tenants", "costs-rates", "audit-rows", "order-commands", "dashboard", "unknown",
+		// OC3 finance read reports, migration 000122.
+		"finance-cash", "finance-cash-export", "finance-movements", "finance-movements-export", "finance-review-items", "finance-claims",
+		"finance-receipts", "finance-tenant-classes", "finance-abandonment"}
 	// The media-order routes come with Group 2 migration 000107: exempt only while that migration is not part of the chain.
 	media, _ := filepath.Glob("../../migrations/000107_*.up.sql")
 	mediaMigration := len(media) > 0
@@ -436,6 +439,15 @@ func TestGroup3BMigrationShapesCompose(t *testing.T) {
 	if window("revenue-plans", 366) != nil || window("revenue-plans", 367) == nil || window("costs-tenants", 31) != nil || window("costs-tenants", 32) == nil ||
 		window("costs-rates", 31) != nil || window("revenue-orders", 366) != nil {
 		t.Fatal("audit window limits changed")
+	}
+	// Finance (000122): the windowed routes span 366 days like revenue; the list routes log no window at all.
+	for _, route := range []string{"finance-cash", "finance-cash-export", "finance-movements", "finance-movements-export", "finance-receipts", "finance-abandonment"} {
+		if window(route, 366) != nil || window(route, 367) == nil {
+			t.Fatalf("finance audit window for %s must allow 366 days and refuse 367", route)
+		}
+	}
+	if window("finance-review-items", 31) != nil || window("finance-review-items", 32) == nil {
+		t.Fatal("windowless finance list routes keep the default 31-day bound if a window is ever logged")
 	}
 	exec(`SAVEPOINT bad`)
 	if _, err := tx.Exec(ctx, `INSERT INTO platform_admin_audit(route,outcome) VALUES('not-a-route','allowed')`); err == nil {

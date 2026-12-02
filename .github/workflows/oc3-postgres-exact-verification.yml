@@ -19,7 +19,7 @@ concurrency:
 
 env:
   GOFLAGS: -mod=readonly
-  CANDIDATE_SHA: 403517592a05233c8f548eb4e25e0e0754538e73
+  CANDIDATE_SHA: 7fa1051e28eb4390e29d16702c60821ad7e4a0b1
 
 jobs:
   platform-admin-postgres:

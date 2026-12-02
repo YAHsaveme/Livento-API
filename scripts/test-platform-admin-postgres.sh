@@ -58,6 +58,8 @@ for migration in "${round_trip[@]}"; do
 done
 retained=$(docker exec "$container" psql -X -U postgres -d livento_028_verify -Atc 'SELECT count(*) FROM platform_admin_audit')
 test "$retained" = 1
+# Check the current finance views and restricted reader after the full replay.
+docker exec -i "$container" psql -X -U postgres -d livento_028_verify -v ON_ERROR_STOP=1 < scripts/test-oc3-finance-reader.sql
 export LIVENTO_028_TEST_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"
 export LIVENTO_028_TEST_MIGRATION_DATABASE_URL="postgres://postgres:$password@127.0.0.1:$port/livento_028_migration_verify?sslmode=disable"
 export LIVENTO_028_TEST_READ_DATABASE_URL="postgres://platform_admin_test_reader:$password@127.0.0.1:$port/livento_028_verify?sslmode=disable"

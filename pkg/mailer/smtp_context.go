@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -20,6 +21,31 @@ const defaultSendTimeout = 60 * time.Second
 
 type messageIDKey struct{}
 type plainTextKey struct{}
+type attachmentKey struct{}
+
+// Attachment is one file sent with a message (a receipt PDF). The bytes are written as given; the name must already be
+// a safe file name (no path, no CR/LF).
+type Attachment struct {
+	Filename    string
+	ContentType string
+	Data        []byte
+}
+
+// WithAttachment makes SendEmailContext attach the file to the message.
+func WithAttachment(ctx context.Context, a Attachment) context.Context {
+	return context.WithValue(ctx, attachmentKey{}, a)
+}
+
+// AttachmentFrom returns the attachment carried by ctx (for senders other than SMTP, and for tests).
+func AttachmentFrom(ctx context.Context) (Attachment, bool) {
+	a, ok := ctx.Value(attachmentKey{}).(Attachment)
+	return a, ok
+}
+
+func validAttachment(a Attachment) bool {
+	return a.Filename != "" && len(a.Filename) <= 200 && !strings.ContainsAny(a.Filename, "\r\n\"/\\") && len(a.Data) > 0 &&
+		(a.ContentType == "application/pdf")
+}
 
 // WithPlainText makes SendEmailContext send the body as multipart/alternative: the plain text first, the HTML (the
 // body argument) as the preferred part.
@@ -66,6 +92,16 @@ func (m *smtpMailer) SendEmailContext(ctx context.Context, to []string, subject 
 	}
 	plain, _ := ctx.Value(plainTextKey{}).(string)
 	msg := m.multipartMessage(to, subject, body, plain)
+	if a, ok := ctx.Value(attachmentKey{}).(Attachment); ok {
+		if !validAttachment(a) {
+			return errors.New("failed to send email: invalid attachment")
+		}
+		data := a.Data
+		msg.Attach(a.Filename, gomail.SetCopyFunc(func(w io.Writer) error {
+			_, err := w.Write(data)
+			return err
+		}), gomail.SetHeader(map[string][]string{"Content-Type": {a.ContentType}}))
+	}
 	if id, _ := ctx.Value(messageIDKey{}).(string); id != "" {
 		domain := "localhost"
 		if at := strings.LastIndex(from.Address, "@"); at >= 0 {

@@ -191,7 +191,27 @@ func (p *PayOS) ParseAndVerifyCallback(payload []byte) (*domain.PaymentCallback,
 		AmountVND:             amount,
 		ResultCode:            result,
 		Payload:               append([]byte(nil), payload...),
+		Evidence:              payosEvidence(domain.ProvenancePayOSWebhook, data),
 	}, nil
+}
+
+// payosEvidence reads the movement facts from SIGNED webhook data (or an authenticated lookup transaction): the bank
+// time (local Vietnamese time, no zone), the receiving account and the payer as printed by the bank.
+func payosEvidence(provenance string, data map[string]any) domain.SettlementEvidence {
+	text := func(key string) string {
+		v, _ := data[key].(string)
+		return strings.TrimSpace(v)
+	}
+	raw := text("transactionDateTime")
+	return domain.SettlementEvidence{
+		Provenance:          provenance,
+		EffectiveAt:         domain.ParseBankLocalTime(raw),
+		EffectiveAtRaw:      raw,
+		BeneficiaryAccount:  text("accountNumber"),
+		CounterpartyName:    text("counterAccountName"),
+		CounterpartyAccount: text("counterAccountNumber"),
+		CounterpartyBank:    text("counterAccountBankName"),
+	}
 }
 
 type payosLookupResponse struct {
@@ -207,7 +227,19 @@ type payosLookupResponse struct {
 }
 
 type payosTxn struct {
-	Reference string `json:"reference"`
+	Reference              string  `json:"reference"`
+	TransactionDateTime    string  `json:"transactionDateTime"`
+	AccountNumber          string  `json:"accountNumber"`
+	CounterAccountName     *string `json:"counterAccountName"`
+	CounterAccountNumber   *string `json:"counterAccountNumber"`
+	CounterAccountBankName *string `json:"counterAccountBankName"`
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 // LookupPayment asks PayOS about an order. "Paid" is decided from the documented amounts
@@ -236,9 +268,16 @@ func (p *PayOS) LookupPayment(ctx context.Context, providerOrderID string) (*dom
 		return nil, fmt.Errorf("PayOS lookup rejected: code=%s", response.Code)
 	}
 	d := response.Data
-	result := &domain.PaymentLookupResult{AmountVND: d.Amount, PaymentLinkID: d.ID}
+	result := &domain.PaymentLookupResult{AmountVND: d.Amount, PaymentLinkID: d.ID,
+		Evidence: domain.SettlementEvidence{Provenance: domain.ProvenancePayOSReconcile}}
 	if len(d.Transactions) > 0 {
-		result.Reference = d.Transactions[0].Reference
+		t := d.Transactions[0]
+		result.Reference = t.Reference
+		result.Evidence = payosEvidence(domain.ProvenancePayOSReconcile, map[string]any{
+			"transactionDateTime": t.TransactionDateTime, "accountNumber": t.AccountNumber,
+			"counterAccountName": deref(t.CounterAccountName), "counterAccountNumber": deref(t.CounterAccountNumber),
+			"counterAccountBankName": deref(t.CounterAccountBankName),
+		})
 	}
 	result.Paid = d.Amount > 0 && d.AmountPaid >= d.Amount && !strings.EqualFold(d.Status, "CANCELLED")
 	return result, nil

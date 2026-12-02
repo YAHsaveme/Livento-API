@@ -171,6 +171,9 @@ func TestAdminV2SafeViews(t *testing.T) {
 		"platform_admin_audit_rows_v1":    true, // row-level access log, migration 000104
 		"platform_admin_unit_sales_v1":    true, // units granted per paid order, migration 000111
 		"platform_admin_unit_usage_v1":    true, // net unit wallet consumption, migration 000111
+		// OC3 finance foundation, migration 000121: masked movements, claims, review items, receipts metadata, tenant classes.
+		"platform_admin_finance_movements_v1": true, "platform_admin_finance_claims_v1": true, "platform_admin_finance_review_items_v1": true,
+		"platform_admin_finance_receipts_v1": true, "platform_admin_finance_tenant_classes_v1": true,
 	}
 	for view := range a2Columns {
 		approved[view] = true

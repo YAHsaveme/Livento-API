@@ -99,6 +99,8 @@ type PaymentLookupResult struct {
 	AmountVND     int64
 	PaymentLinkID string
 	Reference     string
+	// Evidence of the paying transaction as the authenticated lookup reports it (time, receiving and paying accounts).
+	Evidence SettlementEvidence
 }
 
 // CreditGrantRequest is the immutable payload frozen on the order at checkout.

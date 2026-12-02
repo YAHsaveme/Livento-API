@@ -250,4 +250,6 @@ type PaymentCallback struct {
 	AmountVND             int64
 	ResultCode            int
 	Payload               []byte
+	// Evidence is what the bank/provider reported about the movement (ADR-001); recorded on the settlement movement.
+	Evidence SettlementEvidence
 }

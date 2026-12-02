@@ -399,7 +399,39 @@ func TestLegacyPaidOrdersAreBackfilledAndNeverReSettled(t *testing.T) {
 	if stmt == "" {
 		t.Fatal("backfill statement not found in the migration")
 	}
-	e.exec(stmt)
+	// Since 000121 an order can only become settled together with its settlement movement (checked at commit), so the
+	// 000054 backfill is replayed with the 000121 movement backfill in one transaction, as a fresh database applies them.
+	raw121, err := os.ReadFile("../../../../migrations/000121_finance_foundation.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tryFn := regexp.MustCompile(`(?s)CREATE OR REPLACE FUNCTION pg_temp\.finance_try_vn_timestamp.*?END; \$\$;`).FindString(string(raw121))
+	backfill := regexp.MustCompile(`(?s)WITH settled AS \(.*?ORDER BY c\.settled_at, c\.id;`).FindString(string(raw121))
+	if tryFn == "" || backfill == "" {
+		t.Fatal("000121 backfill statements not found in the migration")
+	}
+	conn, err := e.pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := conn.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{tryFn, stmt, backfill} {
+		if _, err := tx.Exec(context.Background(), s); err != nil {
+			t.Fatalf("legacy backfill replay: %v", err)
+		}
+	}
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("legacy backfill replay commit: %v", err)
+	}
+	conn.Release()
+	var provenance, source string
+	if err := e.pool.QueryRow(context.Background(), `SELECT provenance, effective_at_source FROM finance_money_movements WHERE order_id = $1 AND kind = 'settlement'`, o.ID).Scan(&provenance, &source); err != nil ||
+		provenance != "legacy_backfill" || source != "legacy_settled_at" {
+		t.Fatalf("the legacy order gets exactly one legacy settlement movement: %q %q %v", provenance, source, err)
+	}
 	var settled *time.Time
 	if err := e.pool.QueryRow(context.Background(), `SELECT settled_at FROM payment_orders WHERE id = $1`, o.ID).Scan(&settled); err != nil || settled == nil {
 		t.Fatalf("a legacy paid order is marked settled by the migration: %v %v", settled, err)

@@ -26,6 +26,9 @@ var safeViews = []string{
 	"platform_admin_session_costs_v1",
 	"platform_admin_audit_rows_v1",
 	"platform_admin_unit_sales_v1", "platform_admin_unit_usage_v1",
+	// OC3 finance foundation (migration 000121): masked read models only; no payer names, evidence bytes or PDFs.
+	"platform_admin_finance_movements_v1", "platform_admin_finance_claims_v1", "platform_admin_finance_review_items_v1",
+	"platform_admin_finance_receipts_v1", "platform_admin_finance_tenant_classes_v1",
 }
 
 func validateRole(ctx context.Context, p *pgxpool.Pool, kind string) error {

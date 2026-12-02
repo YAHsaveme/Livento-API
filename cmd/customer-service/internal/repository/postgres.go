@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -388,6 +389,8 @@ func scanOrder(row rowScanner, extra ...any) (*domain.PaymentOrder, error) {
 //     expired, cancelled or failed): one guarded UPDATE (settled_at IS NULL) decides; only the call
 //     that wins applies the subscription and records the credit grant obligation and the
 //     notification intent. Any other event for the same order changes nothing.
+//   - The settlement also writes its money movement (finance_money_movements) and receipt intent in the same
+//     transaction (OC3 ADR-001/005); a signed success that cannot settle its order is kept as a review item.
 func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback domain.PaymentCallback) (*domain.SettlementResult, error) {
 	provider := callback.Provider
 	if provider == "" {
@@ -398,7 +401,25 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	result, err := r.applyCallbackTx(ctx, tx, provider, callback, `po.provider = $1 AND po.provider_order_id = $2`, provider, callback.ProviderOrderID)
+	if err != nil {
+		var mismatch *settlementMismatch
+		if errors.As(err, &mismatch) {
+			_ = tx.Rollback(ctx)
+			r.recordMismatch(ctx, provider, callback, mismatch)
+			return nil, domain.ErrInvalidInput
+		}
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
 
+// applyCallbackTx is the settlement core shared by provider callbacks and approved bank-statement claims. It runs in
+// the caller's transaction and never commits; orderWhere selects the order (alias po), which is locked.
+func (r *PostgresRepository) applyCallbackTx(ctx context.Context, tx pgx.Tx, provider string, callback domain.PaymentCallback, orderWhere string, orderArgs ...any) (*domain.SettlementResult, error) {
 	var periodUnit string
 	var periodCount, catalogVersion int
 	var planSnapshot, entitlementsSnapshot []byte
@@ -422,8 +443,8 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		       CASE WHEN po.frozen_plan_snapshot IS NOT NULL THEN COALESCE(po.plan_catalog_version, sp.catalog_version)
 		            ELSE sp.catalog_version END
 		FROM payment_orders po JOIN service_plans sp ON sp.id = po.plan_id
-		WHERE po.provider = $1 AND po.provider_order_id = $2
-		FOR UPDATE OF po`, provider, callback.ProviderOrderID),
+		WHERE `+orderWhere+`
+		FOR UPDATE OF po`, orderArgs...),
 		&periodUnit, &periodCount, &planSnapshot, &entitlementsSnapshot, &catalogVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
@@ -432,11 +453,19 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		return nil, err
 	}
 	if order.AmountVND != callback.AmountVND {
+		if callback.ResultCode == 0 {
+			return nil, &settlementMismatch{kind: "amount_mismatch", orderID: order.ID, tenant: order.TenantID,
+				detail: map[string]any{"order_amount_vnd": order.AmountVND, "reported_amount_vnd": callback.AmountVND}}
+		}
 		return nil, domain.ErrInvalidInput
 	}
 	// The payment link saved at checkout is the identity of this order: a callback for another link
 	// is refused and never replaces the saved one.
 	if callback.PaymentLinkID != "" && order.ProviderPaymentLinkID != "" && callback.PaymentLinkID != order.ProviderPaymentLinkID {
+		if callback.ResultCode == 0 {
+			return nil, &settlementMismatch{kind: "payment_link_mismatch", orderID: order.ID, tenant: order.TenantID,
+				detail: map[string]any{"reported_amount_vnd": callback.AmountVND}}
+		}
 		return nil, domain.ErrInvalidInput
 	}
 
@@ -450,10 +479,7 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		return nil, err
 	}
 	if command.RowsAffected() == 0 {
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		return &domain.SettlementResult{Order: order}, nil
+		return &domain.SettlementResult{Order: order}, nil // a replayed event: nothing changes (the caller commits)
 	}
 
 	settled, held := false, false
@@ -488,6 +514,18 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 			return nil, err
 		}
 		settled = command.RowsAffected() == 1
+		// A second, different successful payment for an order that was already settled: money arrived twice.
+		if !settled && order.SettledAt != nil {
+			ref := strings.TrimSpace(callback.ProviderTransactionID)
+			if ref != "" && ref != strings.TrimSpace(order.ProviderTransactionID) {
+				amount := callback.AmountVND
+				if err := insertReviewItem(ctx, tx, reviewItem{Kind: "duplicate_payment", DedupeKey: "duplicate_payment:" + provider + ":" + callback.EventKey,
+					Provider: provider, ExternalReference: ref, ProviderOrderID: order.ProviderOrderID, OrderID: order.ID, TenantID: order.TenantID,
+					AmountVND: &amount, Detail: map[string]any{"reason": "success reported again with another bank reference for a settled order"}}); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 
 	if settled {
@@ -497,8 +535,32 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 				return nil, err
 			}
 		}
-		if err := insertOrderEvent(ctx, tx, order.ID, "system", "settled", settledDetail(provider, held)); err != nil {
+		detail := settledDetail(provider, held)
+		if callback.Evidence.SettledDetail != "" {
+			detail = callback.Evidence.SettledDetail
+		}
+		actor := "system"
+		if callback.Evidence.ApprovedBy != "" {
+			actor = clip(callback.Evidence.ApprovedBy, 100)
+		}
+		if err := insertOrderEvent(ctx, tx, order.ID, actor, "settled", detail); err != nil {
 			return nil, err
+		}
+		// OC3 ADR-001/005: the money movement and the receipt intent are part of the settlement itself.
+		movementID, err := recordSettlementMovement(ctx, tx, order, provider, callback)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := createReceiptIntent(ctx, tx, order.ID, movementID, domain.ReceiptKindPayment, ""); err != nil {
+			return nil, err
+		}
+		if held {
+			amount := order.AmountVND
+			if err := insertReviewItem(ctx, tx, reviewItem{Kind: "paid_cancelled_order", DedupeKey: "paid_cancelled_order:" + order.ID,
+				Provider: provider, ExternalReference: callback.ProviderTransactionID, ProviderOrderID: order.ProviderOrderID, OrderID: order.ID,
+				TenantID: order.TenantID, AmountVND: &amount, Detail: map[string]any{"reason": "payment received after an operator cancelled the order; nothing granted"}}); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -517,9 +579,6 @@ func (r *PostgresRepository) ApplyPaymentCallback(ctx context.Context, callback 
 		if err := r.notifier.PaymentSettled(ctx, tx, *fresh); err != nil {
 			return nil, err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
 	}
 	return &domain.SettlementResult{Order: fresh, Settled: settled}, nil
 }

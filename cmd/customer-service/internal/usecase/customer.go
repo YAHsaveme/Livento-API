@@ -43,7 +43,20 @@ type Config struct {
 	ReconcileMinGap   time.Duration // minimum time between two checks of one order (default 2m)
 	WorkerInterval    time.Duration // tick of the background worker (default 15s)
 	GrantClaimTimeout time.Duration // lease on a claimed grant (default 60s)
+
+	// ApprovedBeneficiaries are the operator-approved receiving accounts (normalized, see domain.NormalizeAccount),
+	// from LIVENTO_FINANCE_APPROVED_BENEFICIARY_ACCOUNTS. Empty = every movement is recorded as "unknown" (OC3 ADR-001).
+	ApprovedBeneficiaries map[string]bool
 }
+
+// reviewRecorder is implemented by the PostgreSQL repository; test doubles may omit it.
+type reviewRecorder interface {
+	RecordReviewItem(ctx context.Context, kind, dedupeKey, provider, providerOrderID, reference string, amount int64, detail map[string]any) error
+}
+
+// payosFirstOrderCode is the first value of payos_order_code_seq (migration 000054). A signed success below it is not
+// one of our orders (PayOS's webhook registration probe uses small codes) and is not worth an operator's review.
+const payosFirstOrderCode = 100_000_000
 
 type CustomerUsecase struct {
 	repository domain.Repository
@@ -439,10 +452,18 @@ func (u *CustomerUsecase) HandleCallback(ctx context.Context, providerName strin
 	existing, err := u.repository.FindPaymentOrderByProvider(ctx, providerName, callback.ProviderOrderID)
 	if errors.Is(err, domain.ErrNotFound) {
 		if providerName == domain.PaymentProviderPayOS {
+			// A signed success for an order code we issued but cannot find is real money with no order: keep it.
+			if code, convErr := strconv.ParseInt(callback.ProviderOrderID, 10, 64); convErr == nil && code >= payosFirstOrderCode && callback.ResultCode == 0 {
+				if rec, ok := u.repository.(reviewRecorder); ok {
+					_ = rec.RecordReviewItem(ctx, "unknown_order", "unknown_order:"+providerName+":"+callback.EventKey, providerName,
+						callback.ProviderOrderID, callback.ProviderTransactionID, callback.AmountVND, map[string]any{"reason": "signed success for an unknown order code"})
+				}
+			}
 			return nil, domain.ErrIgnoredCallback
 		}
 		return nil, err
 	}
+	callback.Evidence.BeneficiaryMatch = domain.MatchBeneficiary(callback.Evidence.BeneficiaryAccount, u.config.ApprovedBeneficiaries)
 	if err != nil {
 		return nil, err
 	}

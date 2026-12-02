@@ -165,10 +165,16 @@ func (u *CustomerUsecase) reconcileOnce(ctx context.Context) {
 				(order.ProviderPaymentLinkID != "" && result.PaymentLinkID != order.ProviderPaymentLinkID) {
 				continue // not paid, another amount, or another payment link than the one saved at checkout
 			}
+			evidence := result.Evidence
+			if evidence.Provenance == "" {
+				evidence.Provenance = domain.ProvenancePayOSReconcile
+			}
+			evidence.BeneficiaryMatch = domain.MatchBeneficiary(evidence.BeneficiaryAccount, u.config.ApprovedBeneficiaries)
 			applied, err := u.repository.ApplyPaymentCallback(ctx, domain.PaymentCallback{
 				Provider: name, EventKey: "reconcile:" + order.ID, ProviderOrderID: order.ProviderOrderID,
 				ProviderTransactionID: result.Reference, PaymentLinkID: result.PaymentLinkID,
 				AmountVND: order.AmountVND, ResultCode: 0, Payload: []byte(`{"source":"reconcile"}`),
+				Evidence: evidence,
 			})
 			if err != nil {
 				slog.Warn("reconcile settle failed", "order_id", order.ID, "error_kind", "reconcile_apply")

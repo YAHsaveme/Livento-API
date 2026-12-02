@@ -152,6 +152,7 @@ func main() {
 			CheckoutProviders:       paymentConfig.CheckoutProviders,
 			DefaultCheckoutProvider: paymentConfig.DefaultCheckoutProvider,
 			ProviderPublicConfig:    paymentConfig.ProviderPublicConfig,
+			ApprovedBeneficiaries:   approvedBeneficiaries(os.Getenv("LIVENTO_FINANCE_APPROVED_BENEFICIARY_ACCOUNTS")),
 		})
 	if usageCredits.Configured() {
 		customerUsecase.WithCreditGranter(usageCredits)

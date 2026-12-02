@@ -159,8 +159,33 @@ func TestM4SupportPostgresMigrationChainRoundTrip(t *testing.T) {
 		apply(name)
 	}
 	assertViews()
-	// This database stops at 000074. Keep its expectations independent of
-	// the current runtime allowlist, which includes later projections.
+	// The chain stops at 000074, but the A2 replay above re-applies 75, 76, 81, 105 and 111, so their projections exist
+	// too. Check every runtime projection except those created only by migrations this database never applies (89, 111 —
+	// which skips itself without the unit schema — and the OC3 finance views of 121), so coverage of 75/81/105 is kept.
+	notApplied := map[string]bool{
+		"platform_admin_business_credit_lots_v1":   true, // 000089
+		"platform_admin_unit_sales_v1":             true, // 000111 (skips itself here)
+		"platform_admin_unit_usage_v1":             true, // 000111 (skips itself here)
+		"platform_admin_finance_movements_v1":      true, // 000121
+		"platform_admin_finance_claims_v1":         true, // 000121
+		"platform_admin_finance_review_items_v1":   true, // 000121
+		"platform_admin_finance_receipts_v1":       true, // 000121
+		"platform_admin_finance_tenant_classes_v1": true, // 000121
+	}
+	checked := 0
+	for _, view := range safeViews {
+		if notApplied[view] {
+			continue
+		}
+		if _, err := db.Exec(ctx, "SELECT * FROM public."+view+" LIMIT 0"); err != nil {
+			t.Fatalf("A2 replay broke %s: %v", view, err)
+		}
+		checked++
+	}
+	if checked != len(safeViews)-len(notApplied) {
+		t.Fatalf("every skipped projection must be in the runtime allowlist: checked %d of %d", checked, len(safeViews))
+	}
+	// The historical M1-M4 projections must exist by name as well (pinned by Codex #224).
 	historicalViews := [...]string{
 		// 000051 and 000052
 		"platform_admin_events_v1",

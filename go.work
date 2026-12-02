@@ -16,4 +16,5 @@ use (
 	./cmd/tenant-service
 	./cmd/usage-service
 	./pkg
+	./pkg/financeexport
 )

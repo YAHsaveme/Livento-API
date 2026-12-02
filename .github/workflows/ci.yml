@@ -79,6 +79,8 @@ jobs:
         module:
           - name: pkg
             path: pkg
+          - name: pkg-financeexport
+            path: pkg/financeexport
           - name: ai-connector-service
             path: cmd/ai-connector-service
           - name: ai-host-service

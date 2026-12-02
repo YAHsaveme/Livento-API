@@ -28,6 +28,8 @@ COPY go.work go.work.sum* ./
 
 # Copy module files for caching
 COPY pkg/go.mod pkg/go.sum* pkg/
+# Nested module with the heavy export dependencies (OC3 ADR-007): only services that require it download them.
+COPY pkg/financeexport/go.mod pkg/financeexport/go.sum* pkg/financeexport/
 COPY cmd/${SERVICE_NAME}/go.mod cmd/${SERVICE_NAME}/go.sum* cmd/${SERVICE_NAME}/
 
 # Download dependencies (cached unless go.mod/go.sum change)

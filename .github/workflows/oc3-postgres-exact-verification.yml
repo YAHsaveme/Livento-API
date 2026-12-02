@@ -1,0 +1,82 @@
+name: OC3 Postgres Exact-Head Verification
+
+# Runs the repository's own disposable-PostgreSQL proof scripts against ONE pinned candidate SHA on an
+# ephemeral GitHub-hosted runner (Docker, gcc, openssl available). Pattern of the existing
+# ci/*-self-hosted-exact-verification branches, without depending on a persistent runner.
+# No secrets are used; every database is created and destroyed inside the job.
+
+on:
+  push:
+    branches:
+      - ci/oc3-api-postgres-verification
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oc3-postgres-exact-verification-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOFLAGS: -mod=readonly
+  CANDIDATE_SHA: 403517592a05233c8f548eb4e25e0e0754538e73
+
+jobs:
+  platform-admin-postgres:
+    name: Platform Admin + Customer Postgres proof (exact candidate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git log -1 --format='candidate=%H%nsubject=%s'
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Platform admin disposable PostgreSQL proof
+        shell: bash
+        run: bash scripts/test-platform-admin-postgres.sh
+
+  customer-settlement-postgres:
+    name: Customer settlement/outbox Postgres proof (exact candidate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          persist-credentials: false
+
+      - name: Assert exact candidate revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            pkg/go.sum
+            cmd/*/go.sum
+
+      - name: Customer service M3/M5 disposable PostgreSQL proof
+        shell: bash
+        run: bash scripts/test-m5-postgres.sh

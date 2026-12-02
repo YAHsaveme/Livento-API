@@ -524,7 +524,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		var orderStatus, creditGrant, planCode, productKind, timeBasis string
+		var orderStatus, creditGrant, planCode, productKind, timeBasis, orderID string
 		if route == "revenue" || route == "revenue-orders" {
 			var ferr error
 			if planCode, productKind, ferr = takePlanFilters(values); ferr != nil {
@@ -533,7 +533,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if route == "revenue-orders" {
 			// Validate route-specific enum filters before passing the remaining keys to the shared parser.
-			for _, key := range []string{"order_status", "credit_grant", "time_basis"} {
+			for _, key := range []string{"order_status", "credit_grant", "time_basis", "order_id"} {
 				if vs, present := values[key]; present && (len(vs) != 1 || vs[0] == "") {
 					parseErr = errors.New("repeated or empty revenue orders filter")
 				}
@@ -543,13 +543,21 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			values.Del("order_status")
 			values.Del("credit_grant")
 			values.Del("time_basis")
+			if raw := values.Get("order_id"); raw != "" {
+				var ok bool
+				orderID, ok = canonicalUUID(raw)
+				if !ok {
+					parseErr = errors.New("invalid revenue order ID")
+				}
+			}
+			values.Del("order_id")
 			if !revenueOrderStatuses[orderStatus] || !revenueOrderGrants[creditGrant] || (timeBasis != "" && timeBasis != "created_at" && timeBasis != "paid_at") {
 				parseErr = errors.New("unsupported revenue orders filter")
 			}
 		}
 		bq, err = parseBusinessQuery(values, now)
 		bq.OrderStatus, bq.CreditGrant = orderStatus, creditGrant
-		bq.TimeBasis = timeBasis
+		bq.TimeBasis, bq.OrderID = timeBasis, orderID
 		bq.PlanCode, bq.ProductKind = planCode, productKind
 		if route == "revenue" && planCode != "" {
 			// plan_code is the documented name of the existing plan filter; naming both with different values is an error.

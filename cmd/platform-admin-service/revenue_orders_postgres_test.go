@@ -91,6 +91,8 @@ func TestRevenueOrdersListsOrdersNewestFirstWithFiltersAndMaskedCustomer(t *test
 		{"", 1},
 		{"&order_status=pending", 0},
 		{"&offset=1", 1},
+		{"&order_id=" + uuid.NewString(), 0},
+		{"&order_id=" + refunded, 1},
 	} {
 		w := request(h, "GET", adminPrefix+"revenue/orders?time_basis=paid_at&from=1995-01-10T00:00:00.000123Z&to=1995-01-10T00:00:01Z"+tc.filter, adminToken(t, c))
 		var body AdminRevenueOrdersResult
@@ -98,7 +100,7 @@ func TestRevenueOrdersListsOrdersNewestFirstWithFiltersAndMaskedCustomer(t *test
 			body.Total != tc.total || body.Items == nil || !body.Window.From.Equal(from.Add(123*time.Microsecond)) {
 			t.Fatalf("paid response %q: %d %s (%v)", tc.filter, w.Code, w.Body.String(), err)
 		}
-		if tc.filter != "" {
+		if tc.total == 0 || tc.filter == "&offset=1" {
 			if len(body.Items) != 0 {
 				t.Fatalf("expected empty page: %s", w.Body.String())
 			}

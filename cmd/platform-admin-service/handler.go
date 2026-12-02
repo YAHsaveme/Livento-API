@@ -361,6 +361,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if mr := mediaOrdersRouteOf(r.URL.Path, r.Method); mr != "" {
 		route = mr
 	}
+	financeReport, financeFormat, financeLabel := financeRouteOf(r.URL.Path)
+	if financeLabel != "" {
+		route = financeLabel
+	}
 	if r.URL.Path == passwordPath {
 		route = passwordRoute
 	}
@@ -459,6 +463,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, 404, "PLATFORM_ADMIN_ROUTE_UNAVAILABLE")
+		return
+	}
+	if financeLabel != "" {
+		h.serveFinance(w, r, subject, financeReport, financeFormat, financeLabel, now)
 		return
 	}
 	if !h.cfg.routeAllowed(subject, route) {

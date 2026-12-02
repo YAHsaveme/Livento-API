@@ -73,6 +73,8 @@ export LIVENTO_AVATAR_TEST_MIGRATION_DATABASE_URL="postgres://postgres:$password
 export LIVENTO_028_GATEWAY_TEST=1
 go test -race -count=1 -v ./cmd/platform-admin-service/... | tee "$log"
 grep -q '^--- PASS: TestPlatformAdminPostgres ' "$log"
+grep -q '^--- PASS: TestFinancePostgresReports ' "$log"
+grep -q '^--- PASS: TestFinancePostgresAudit ' "$log"
 grep -q '^--- PASS: TestPlatformAdminGateway ' "$log"
 grep -q '^--- PASS: TestAuthoringSettingsPostgres ' "$log"
 grep -q '^--- PASS: TestTheRestrictedLoginCanRunTheWorkflowAndNothingElse ' "$log"

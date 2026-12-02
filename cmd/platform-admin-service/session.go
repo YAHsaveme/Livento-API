@@ -213,6 +213,9 @@ var contactRoutes = map[string]bool{"users": true, "feedback-list": true, "surve
 // LIVENTO_PLATFORM_ADMIN_CONTACT_REVEAL_SUBJECTS; contacts:read alone sees masks.
 func (c adminConfig) scopesFor(subject string) []string {
 	scopes := []string{scopeAnalyticsRead}
+	if c.FinanceReadSubjects[subject] {
+		scopes = append(scopes, financeScope)
+	}
 	if c.ContactSubjects[subject] {
 		scopes = append(scopes, scopeContactsRead)
 	}
@@ -237,6 +240,9 @@ func (c adminConfig) scopesFor(subject string) []string {
 	return scopes
 }
 func (c adminConfig) routeAllowed(subject, route string) bool {
+	if strings.HasPrefix(route, "finance-") {
+		return c.FinanceReadSubjects[subject]
+	}
 	if route == "support-command" {
 		return c.SupportManageSubjects[subject]
 	}

@@ -7,6 +7,24 @@ import (
 
 const businessTimeZone = "Asia/Ho_Chi_Minh"
 
+// businessLocation is the zone every report bucket is expressed in. time/tzdata is embedded (analytics_evidence.go), so
+// the lookup does not depend on the host; Vietnam has no daylight saving time, so the fixed +07:00 fallback names the
+// same instants if the lookup ever failed.
+var businessLocation = func() *time.Location {
+	if loc, err := time.LoadLocation(businessTimeZone); err == nil {
+		return loc
+	}
+	return time.FixedZone(businessTimeZone, 7*60*60)
+}()
+
+// inBusinessZone expresses a bucket start read from PostgreSQL in the business time zone. pgx decodes timestamptz into
+// the process-local zone, so without this the same day bucket was rendered as "…T00:00:00+07:00" on a UTC+7 host and as
+// the previous calendar day's "…T17:00:00Z" on a UTC host (CI runners, containers): the same instant, but a reader of the
+// date part saw the wrong day. The analytics buckets (analyticsBucketStart) already use this zone.
+func inBusinessZone(t time.Time) time.Time {
+	return t.In(businessLocation)
+}
+
 func businessObservedAt(q businessQuery) time.Time {
 	if !q.ObservedAt.IsZero() {
 		return q.ObservedAt.UTC()

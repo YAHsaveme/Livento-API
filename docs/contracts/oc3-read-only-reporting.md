@@ -1,0 +1,40 @@
+﻿# OC3 read-only reporting contract for review
+
+Reviewed against finance foundation ec690dcff949da0ac6b05df885b4038e009118ce. The following is a query and acceptance design. It requires a restricted reader projection and a reviewed report contract before serving results.
+
+## ADR-008 enterprise usage
+
+1. Start from organization rows in the masked business profile view defined by migration 000072. Left join platform_admin_finance_tenant_classes_v1 by tenant ID and apply ADR-009 customer default. Keep provenance verbatim. The schema also allows imported_verified. Confirm if those profiles qualify under ADR-008, which names self_declared and operator_verified. Report provenance and excluded counts without exposing finance classification reasons or operator identifiers.
+2. Join customer organizations to platform_admin_finance_movements_v1 on merchant ID. A qualifying settlement is in the half-open effective-time interval [from, to). Aggregate refunds by the same merchant and order before comparing with the settlement amount. Use EXISTS for eligibility so multiple payments do not multiply organizations. Claude must settle whether refund qualification uses effective time before window end, refunds strictly inside the window, or the report's as-of time. Require a policy for legacy backfill and unknown or mismatched beneficiaries. The committed settlement tests deliberately record some mismatched settlements with finance reviews, so mere presence in the ledger cannot establish the approved collection destination.
+3. Project five action sources to (tenant ID, actor ID, source kind, source row ID, event time), using created_at from stream_sessions, media_orders, generation_jobs, product_catalog_items and tenant_audit_events. Match stream_sessions.created_by text to the canonical member UUID as text. Confirm alternate historical actor encodings against fixtures before expanding that join. Other actor fields are UUIDs. Exclude member.* and invitation.* audit actions pending review of the precise allowlist. Join active users and current tenant membership on both IDs, excluding actions before member joined_at unless Claude approves a historical membership rule. Current membership rows cannot prove activity status at a historical point after revocation or rejoining.
+4. Build an organization count, distinct qualifying member count per organization, and a separately paged action log keyed by timestamp, source kind and source row ID. Preserve organizations with zero qualifying members. Use opaque identifiers for initial projections. Any identity disclosure needs an explicit permission, audit and consent decision.
+
+The existing platform-admin reader uses masked views and restricted PostgreSQL roles. Migration 000062 uses tenant membership inside a narrow projection. No committed reader view supplies the actor-level union across all five sources. Add a separately reviewed least-privilege projection with underlying table permissions/RLS on the view owner only. Prove the reader cannot directly select activity tables or private fields, or write through projections. Do not use a superuser/service writer in the report handler. Route authorization and disclosure audit are separate prerequisites.
+
+## ADR-008 activation and trials
+
+- Migration 000052 already demonstrates the evidence join between p0_media_sessions and stream_sessions for Facebook. Require first_broadcast_at with media_evidence_id from the same execution generation. Tie qualifying Facebook executions to the canonical provider binding from migrations 000041/000043 using its committed keys. Confirm which retained binding/event data proves publication over time, including ended sessions, and enumerate any other supported real platforms from authoritative execution evidence. A scheduled session, ready status, provider reservation or preview alone is insufficient. A missing evidence path is unavailable coverage.
+- F21 counts distinct customer tenant IDs with a qualifying execution in [from, to). S2 derives the first qualifying broadcast across the tenant's entire observed history, then computes elapsed time from tenants.created_at. Select and disclose the signup cohort and measurement cutoff. Keep unobserved first broadcasts distinct from zero-duration sessions.
+- Count executed trial grants with platform_admin_credit_commands.trial and minutes/grant semantics, joined by tenant and grant_key to live_credit_ledger_entries.idempotency_key. Use the ledger creation timestamp and one row per grant key. Include reconciled/replayed commands only when the corresponding grant exists. Draft, rejected and pending commands without grant evidence do not qualify. Identify command-only coverage and separately verify any signup trial source before expanding the metric.
+
+## ADR-002 cash
+
+Use the existing masked movement and classification views from migration 000121. Bind UTC timestamptz start and end. Accept only day, week, month and year as bucket values. Group on date_trunc(bucket, effective_at AT TIME ZONE 'Asia/Ho_Chi_Minh'); convert the local bucket start back to an instant and serialize explicitly in the named zone. Preserve currency with each total. Current movement amounts are integer VND.
+
+Use independent FILTER aggregates for settlement gross and refund amount, then subtract for net. Count settlement and refund rows separately. Count distinct merchants with settlement movements both per bucket and across the full window (never sum bucket distinct counts). Defaults select customer while reporting excluded internal/test/demo totals independently. Report provenance, effective-time source, and beneficiary matched/unknown/mismatched counts. Scope open finance reviews using the review view, exposing counts only, including an explicit treatment of items with no resolved merchant. Preserve the legacy paid-order report. Define abandonment from created checkout orders, their status at cutoff and the approved rail taxonomy before implementing it. Do not infer manual transfers from missing provider fields.
+
+A refund affects its own effective-time bucket even when the payment falls outside the window. Do not share the ADR-008 paying-organization qualification predicate with cash totals. Claude should review how disputed beneficiaries appear in totals and warnings before the result is called eligible OC3 revenue. No projection should display unapproved payment instructions. Exports should consume the authorized projection and use PR #223 as committed.
+
+## Acceptance matrix for disposable PostgreSQL
+
+| Case | Expected evidence |
+| --- | --- |
+| Boundaries, UTC runner and Vietnam runner | Exact lower bound included, upper excluded; Monday ISO week and Vietnam midnight, month and year starts serialize at +07:00 in both environments |
+| One tenant with two payments and one user with several actions | One organization and one member; correct paged action count; distinct payer totals recomputed |
+| A second tenant with the same actor ID | Own membership and action required; no attribution transfers across tenants |
+| Membership only, inactive user, revoked member, invitation only or activity before joining | No member counted under the proposed current-membership rule |
+| Partial, exactly full and outside-window refund; later recording of earlier effective refund | Cash always uses each movement's effective date; enterprise status follows the reviewed as-of policy |
+| Internal, test, demo, unknown profile provenance and legacy movements | Counts and coverage disclosed; no silent addition to eligible organization proof |
+| Preview, reserved provider destination, real first broadcast and real restarted generation | Only accepted broadcast evidence counts; one activated tenant; first start from earliest qualifying generation |
+| Draft, rejected, missing ledger, duplicate/replayed trial and valid grant | One grant per tenant/grant key; real grant is assigned to its ledger timestamp |
+| Restricted reader and scoped report operator | Query succeeds through approved projection; base relation, private data and write access denied; authorization and audit tested |

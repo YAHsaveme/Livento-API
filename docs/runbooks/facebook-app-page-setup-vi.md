@@ -8,7 +8,7 @@ Ngày kiểm tra: **22/09/2026, Asia/Saigon**. Chủ ứng dụng xác nhận **
 - Ghi App ID, chủ sở hữu, use case và môi trường vào hồ sơ cấu hình nội bộ. Liên kết business portfolio phù hợp trước khi truy cập dữ liệu doanh nghiệp khách hàng; hoàn thành các yêu cầu verification/review mà Dashboard áp dụng.
 - Chủ Page chuẩn bị Page do mình có quyền quản trị để kiểm thử. Dùng người thử nghiệm/role hợp lệ theo Dashboard. Page mới chưa chắc đủ điều kiện Live; cần kiểm tra eligibility riêng trước bước phát.
 
-Nguồn: [Meta — Create an App](https://developers.facebook.com/documentation/development/create-an-app), kiểm tra 22/09. Use case quyết định bộ permission/product được thêm; không thể suy quyền runtime từ tên use case. Mapping hiện có quyền `business_management` bắt buộc ở use case Page, nhưng không vì vậy tự thêm scope đó vào mọi request OAuth Livento. Việc hỗ trợ Login for Business/configuration ID cần được đối chiếu với App thực trước nghiệm thu M1.
+Nguồn: [Meta — Create an App](https://developers.facebook.com/documentation/development/create-an-app), kiểm tra 22/09. Use case quyết định bộ permission/product được thêm; không thể suy quyền runtime từ tên use case. Từ 2026-12-03 OAuth Livento xin thêm `business_management`: Meta không trả Page gắn với Business Portfolio qua `/me/accounts` nếu thiếu quyền này (Page doanh nghiệp sẽ báo 0 Page). Quyền này không nằm trong danh sách quyền bắt buộc khi live/đọc bình luận; ở Standard Access chỉ người có vai trò trong App được cấp, khách thật cần Advanced Access (App Review + Business Verification). Việc hỗ trợ Login for Business/configuration ID cần được đối chiếu với App thực trước nghiệm thu M1.
 
 ## 2. Đối chiếu địa chỉ callback và cấu hình backend
 
@@ -27,7 +27,7 @@ Các đường dẫn trên lấy từ router connector và client Studio, không
 
 ## 3. Quyền, Page token và subscription
 
-1. OAuth hiện yêu cầu `pages_show_list`, `pages_read_engagement`, `pages_read_user_content`, `pages_manage_metadata`, `pages_manage_posts`. Ghi rõ mục đích và dependency từng quyền trong hồ sơ App Review. Bộ quyền sẽ được điều chỉnh theo App/use case thực, không thêm Messenger/Ads chỉ để thử Page.
+1. OAuth hiện yêu cầu `business_management`, `pages_show_list`, `pages_read_engagement`, `pages_read_user_content`, `pages_manage_metadata`, `pages_manage_posts`. Ghi rõ mục đích và dependency từng quyền trong hồ sơ App Review. Bộ quyền sẽ được điều chỉnh theo App/use case thực, không thêm Messenger/Ads chỉ để thử Page.
 2. Backend đọc `/me/permissions`, giữ granted/declined/expired, rồi phân trang `/me/accounts`. Page token lưu mã hóa; Page tasks và thời điểm kiểm tra đi kèm connection. Snapshot user permissions không chứng minh granular Page grants, App Review, data access expiry hoặc eligibility Live.
 3. Cấu hình sản phẩm Webhooks cho object Page và những field thực sự dùng. Xác minh challenge thành công, sau đó đăng ký App trên **từng Page** bằng `/{page-id}/subscribed_apps`. Cấu hình callback App đơn thuần chưa đủ để nhận sự kiện Page.
 4. Tài liệu Pages yêu cầu Page token, task phù hợp và `pages_manage_metadata`/`pages_show_list` cho feed; messages cần quyền/task riêng. Ghi kết quả GET subscription và POST thay đổi trong hồ sơ nghiệm thu. Backend reconciliation tự động vẫn nằm ở FB-02; chưa có công cụ local nào tự thay subscription của Page thật.

@@ -134,7 +134,7 @@ TIKTOK_SHOP_WEBHOOK_CONFIGURED=false
 2. Thêm **Facebook Login for Business**, **Webhooks** và sản phẩm/quyền Live Video cần thiết.
 3. Thêm Valid OAuth Redirect URI: `https://livento.vercel.app/platforms/oauth/callback`.
 4. Điền App Domains và URL: `livento.vercel.app`, `https://livento.vercel.app/bao-mat`, `https://livento.vercel.app/dieu-khoan`.
-5. Xin các quyền Page đang dùng: `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata`, `pages_manage_posts`; chỉ xin thêm quyền khi đã có chức năng và video demo.
+5. Xin các quyền Page đang dùng: `business_management` (để thấy Page thuộc Business Portfolio), `pages_show_list`, `pages_read_engagement`, `pages_read_user_content`, `pages_manage_metadata`, `pages_manage_posts`; chỉ xin thêm quyền khi đã có chức năng và video demo.
 6. Gửi [Meta App Review](https://developers.facebook.com/docs/app-review/) kèm tài khoản test và video end-to-end.
 7. Chọn Graph API version còn được Meta hỗ trợ rồi đặt rõ trong `FACEBOOK_GRAPH_API_VERSION`.
 8. Lưu `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET`, `FACEBOOK_GRAPH_API_VERSION`, `FACEBOOK_WEBHOOK_VERIFY_TOKEN` trong backend secret manager.

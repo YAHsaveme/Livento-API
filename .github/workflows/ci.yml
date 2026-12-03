@@ -451,6 +451,7 @@ jobs:
             --add-host moderation-service:127.0.0.1 \
             --add-host audit-service:127.0.0.1 \
             --add-host customer-service:127.0.0.1 \
+            --add-host platform-admin-service:127.0.0.1 \
             --volume "$PWD/deployments/free-preview/gateway.conf:/etc/nginx/nginx.conf:ro" \
             nginx:1.27-alpine nginx -t
 

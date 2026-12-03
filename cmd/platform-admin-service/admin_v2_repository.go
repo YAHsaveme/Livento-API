@@ -247,6 +247,7 @@ func adminOverview(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminOvervi
 			rows.Close()
 			return out, err
 		}
+		b.At = inBusinessZone(b.At)
 		out.SignupSeries = append(out.SignupSeries, b)
 	}
 	err = rows.Err()
@@ -343,6 +344,7 @@ func adminRevenue(ctx context.Context, tx pgx.Tx, q businessQuery) (AdminRevenue
 			rows.Close()
 			return out, err
 		}
+		b.At = inBusinessZone(b.At)
 		out.Series = append(out.Series, b)
 	}
 	err = rows.Err()

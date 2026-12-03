@@ -419,13 +419,13 @@ func TestRevenueOrdersBasisOpenAPI(t *testing.T) {
 func TestAdminOpenAPIQueryParameters(t *testing.T) {
 	queries := map[string]string{
 		"dashboard": "from to limit offset", "overview": "from to bucket limit offset search state plan",
-		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan plan_code product_kind", "revenue/orders": "from to bucket limit offset order_status credit_grant plan_code product_kind time_basis",
+		"users": "from to bucket limit offset search state plan account_kind organization_kind operating_scale", "revenue": "from to bucket limit offset plan plan_code product_kind", "revenue/orders": "from to bucket limit offset order_status credit_grant plan_code product_kind time_basis order_id",
 		"revenue/plans": "from to plan_code product_kind", "costs/tenants": "from to limit offset", "costs/rates": "from to",
 		"audit/rows": "from to operator subject_id route outcome limit offset", "costs/sessions": "from to limit offset", "operations/communications": "from to bucket limit offset",
 		"merchants": "from to bucket limit offset search state plan", "audit-security": "from to bucket limit offset",
 		"analytics/web": "from to bucket", "analytics/studio": "from to bucket", "analytics/realtime": "",
 		"analytics/geography": "from to bucket", "data-quality": "from to bucket", "me": "", "fx": "amount_usd",
-		"feedback/summary": "from to bucket", "feedback": "from to category rating follow_up limit offset",
+		"feedback/summary": "from to bucket", "feedback": "from to category rating follow_up status limit offset",
 		"survey-contacts": "from to channel cohort limit offset",
 		"support-cases":   "limit offset status priority assignee requester_id tenant_id", "support-cases/{id}": "", "support-cases/{id}/history": "limit offset", "support-cases/summary": "status priority assignee requester_id tenant_id",
 	}

@@ -70,6 +70,7 @@ paths:
         - {$ref: '#/components/parameters/Bucket'}
         - {$ref: '#/components/parameters/Limit'}
         - {$ref: '#/components/parameters/Offset'}
+        - {name: order_id, in: query, required: false, description: Exact order UUID within the requested date window and other filters., schema: {type: string, format: uuid}}
         - {name: time_basis, in: query, required: false, schema: {type: string, enum: [created_at, paid_at], default: created_at}}
         - {name: order_status, in: query, required: false, schema: {type: string, enum: [paid, pending, failed, cancelled, expired]}}
         - {name: credit_grant, in: query, required: false, schema: {type: string, enum: [none, pending, granted, failed]}}

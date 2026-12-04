@@ -1,94 +1,60 @@
 # Livento API
 
-Backend của Livento: tài khoản, workspace, KOL, phiên livestream, media, kênh bán hàng, điều phối AI, kiểm duyệt, ngân sách, analytics và audit. Repository này sở hữu dữ liệu nghiệp vụ, phân quyền và điều phối; mô hình, inference và pipeline AI thuộc repository AI độc lập.
+Livento helps merchants prepare and operate AI-assisted shopping livestreams. A merchant can assemble a catalog and a show in Studio, preview the host and layout, then monitor the session as it goes live. This Go workspace provides the backend for that workflow. It owns account and workspace access, merchant records, broadcast state, and the rules that govern what the web apps and AI runtime can do.
 
-## Cấu trúc liên kết
+Facebook Live is the initial integration focus. The platform connector maps provider-specific interactions into session events so the rest of the system can work with a common contract. A broadcast or comment feed requires an authorized destination, the applicable platform permissions, and the corresponding environment configuration.
 
-```text
-LIVENTO/
-├── Livento-API/                 # Repository hiện tại
-├── Livento-Web/                 # Studio, Site, SCSS và hợp đồng TypeScript
-├── ai-livestream-commerce-vn/    # AI độc lập; không sửa trong lần phân tách
-└── Livento/                    # Checkout gốc giữ để đối chiếu/khôi phục
-```
+## Backend responsibilities
 
-```text
-Livento-API/
-├── cmd/<service>/              # Mỗi service là một Go module
-│   ├── main.go                 # Khởi tạo, wiring, lifecycle
-│   ├── internal/domain/        # Mô hình và quy tắc nghiệp vụ
-│   ├── internal/usecase/       # Ca sử dụng và điều phối
-│   ├── internal/repository/    # PostgreSQL và adapter bên ngoài
-│   ├── internal/delivery/      # HTTP và consumer sự kiện
-│   └── migrations/            # Migration riêng của service nếu có
-├── pkg/                        # Module dùng chung: auth, audit, storage, HTTP…
-├── migrations/                 # Migration PostgreSQL nền tảng
-├── deployments/                # Gateway, local, preview, K8s, observability
-├── infrastructure/             # Terraform bootstrap, modules, production
-├── docs/                       # Kiến trúc, OpenAPI, ADR, runbook, kiểm chứng
-├── scripts/                    # Kiểm tra và vận hành backend
-├── Dockerfile                  # Build bằng SERVICE_NAME
-├── docker-compose.yaml
-└── go.work                     # Danh sách module là nguồn chính thức
-```
+| Area | What the backend handles |
+| --- | --- |
+| Identity and workspaces | Sign-in, account verification, membership, and tenant-scoped access to merchant resources. Platform operations have a separate authorization boundary. |
+| Customer and billing | Customer support and checkout records, plus usage accounting and budget policy through the customer and usage services. Payment and credit behavior depend on environment configuration. |
+| Show and media | Show projects, host profiles, session lifecycle, assets, and LiveKit room and egress coordination. A publisher agent bridges generated media into the live session. |
+| Platforms and AI | OAuth, webhooks, broadcast destinations, and comment ingestion live in the platform connector. The AI connector maps tenant and session context to the separate runtime and provides restricted access to global runtime operations. |
+| Live operations and reporting | Moderation gates comment delivery to AI. The realtime gateway delivers session events to Studio. Analytics projects event data for reporting, and audit records preserve an operational trail. |
 
-## Khởi động local
+## A session through the system
 
-Yêu cầu Go theo `go.work`, Docker Compose v2, Python 3 cho kiểm tra hợp đồng. Windows dùng PowerShell; các target Makefile yêu cầu shell POSIX. Không sao chép credential AI vào frontend.
+1. Studio sends an authenticated request through the gateway. The backend checks workspace access and resolves show resources against the tenant before the stream service changes session state.
+2. The stream service publishes lifecycle events. The AI connector prepares the corresponding runtime session with catalog context and handles runtime callbacks. The Python runtime owns generation and inference, including the speech and rendering pipeline.
+3. Platform comments are resolved to the Livento session. The configured moderation path gates delivery to the runtime, while realtime and analytics consumers use the event stream to update Studio and build reporting views.
+4. Studio joins the LiveKit room with a session token issued by the backend. LiveKit carries audio and video and handles configured egress. The backend retains control of the business session and keeps provider credentials server-side.
+
+PostgreSQL stores business state, Redis supports short-lived coordination and caching, and Kafka carries lifecycle and interaction events. ClickHouse holds analytics projections. Assets and recordings use S3-compatible storage, with MinIO in the local stack. This separation lets API state, event processing, and live media follow their own lifecycles.
+
+## Local development
+
+Use the Go version in [go.work](go.work), Docker Compose v2, and the [golang-migrate CLI](https://github.com/golang-migrate/migrate). From the repository root in PowerShell, create a development-only environment file and configure local values using [.env.example](.env.example). Keep `.env` out of Git.
 
 ```powershell
 Copy-Item .env.example .env
-# Điền giá trị local vào .env; không commit file này.
+# Configure local values in .env before starting Compose.
 docker compose --env-file .env config --quiet
 docker compose --env-file .env up -d postgres redis kafka clickhouse minio createbuckets livekit
-docker compose --env-file .env --profile app up -d --build
 ```
 
-Kiểm tra `http://localhost:8080/healthz`. Mỗi service có `/healthz`; cổng mặc định 8001–8012. Publisher chạy cùng stack. Chạy Vite từ `../Livento-Web` hoặc thêm profile `frontend` để build frontend trong Compose. `LIVENTO_WEB_ROOT` mặc định là `../Livento-Web`, tính từ thư mục chứa Compose. Đổi biến này nếu đặt hai repository ở vị trí khác.
-
-Migration phải áp dụng đúng thứ tự và chỉ vào database đã chọn. Xem các runbook hiện có trong `docs/runbooks/`, các migration service và `Makefile`; không dùng `down -v` đối với dữ liệu cần giữ.
-
-## Kết nối AI
-
-Đọc [kiến trúc ba hệ thống](docs/architecture/repository-boundaries.md), [danh mục 60 endpoint](docs/architecture/ai-operation-inventory.md), [ma trận tích hợp hiện hữu](docs/architecture/ai-runtime-capability-matrix.md) và [runbook vận hành AI](docs/runbooks/runtime-operations.md).
-
-- `AI_RUNTIME_BASE_URL`: địa chỉ backend AI truy cập được từ Livento-API. Trong container, `localhost` là chính container; dùng hostname mạng hoặc `host.docker.internal` cho host phát triển.
-- `AI_RUNTIME_VIEWER_TOKEN` và `AI_RUNTIME_ADMIN_TOKEN`: credential server tương ứng với cấu hình AI có sẵn. Giữ trong secret store hoặc môi trường backend.
-- `AI_RUNTIME_OPERATOR_USER_IDS`: các user ID Livento được quản lý tài nguyên AI toàn cục, ngăn cách bằng dấu phẩy. Mặc định rỗng: đóng chức năng vận hành. Owner workspace không tự có quyền này.
-- Các biến TTS, LiveAvatar, LiveKit, webhook, media, budget tiếp tục nằm trong `.env.example` và runbook hiện hữu. Cấu hình theo chức năng sử dụng, không bật demo fallback ở production.
-- Production yêu cầu HTTPS cho origin AI của màn hình vận hành. Engine nội bộ không mở trực tiếp cho browser.
-
-API vận hành nằm ở `/api/v1/operations/ai-runtime/capabilities` và `/execute`. Giao diện tại `/van-hanh-ai` trong Studio. Facade theo workspace hiện có vẫn phục vụ luồng khách hàng. JSON, âm thanh và SSE được chuyển qua backend, có giới hạn và hủy chờ từ client.
-
-## Kiểm thử
+Once PostgreSQL is ready, set `$env:LIVENTO_LOCAL_MIGRATION_URL` to the connection URL for the local database as reached from your host. Apply the PostgreSQL migrations before starting the application services.
 
 ```powershell
-python scripts/verify-ai-contracts.py
-python scripts/verify-ai-contracts.py --ai-root ../ai-livestream-commerce-vn
-./scripts/Test-Repository.ps1
-docker compose --env-file .env.example --profile app --profile frontend config --quiet
+migrate -path ./migrations -database "$env:LIVENTO_LOCAL_MIGRATION_URL" up
+docker compose --env-file .env --profile app up -d --build nginx ai-publisher-agent livekit-egress
+Invoke-RestMethod http://localhost:8080/healthz
 ```
 
-`Test-Repository.ps1` kiểm tra format, test, vet và build tất cả module trong workspace. CI còn kiểm tra race, module manifests, vulnerabilities, Docker, K8s, Terraform, secret scanning và các kế hoạch canary. Xem báo cáo kiểm chứng (bằng chứng nội bộ, lưu riêng) để phân biệt bước đã chạy và điều kiện còn thiếu.
+The health URL uses the default gateway port. To include Studio, put Livento-Web at `../Livento-Web` or set `LIVENTO_WEB_ROOT` to its checkout, then run `docker compose --env-file .env --profile app up -d --build`. For AI-enabled flows, run the AI Runtime separately, point the API at it with `AI_RUNTIME_BASE_URL`, and configure the two services to use the same LiveKit deployment. Follow the [runtime integration guide](docs/runbooks/ai-runtime-integration.md) for credentials, compatibility, and media setup.
 
-Kiểm thử giao diện có fixture riêng: `go run ./cmd/ai-connector-service/tools/runtimeops-preview`, sau đó chạy `npm run dev:operations-preview` trong `../Livento-Web/apps/studio`. Chỉ lắng nghe loopback; không liên hệ AI thật. Không dùng công cụ này làm service triển khai.
+## Source and documentation
 
-## Quy ước phát triển
+- [Service catalog](docs/architecture/service-catalog.md) maps the executables in [cmd/](cmd/) and shared infrastructure in [pkg/](pkg/).
+- [OpenAPI contract](docs/openapi/livento-local.openapi.yaml) describes the HTTP interface used by clients. [Repository boundaries](docs/architecture/repository-boundaries.md) explain how the systems fit together.
+- [Documentation index](docs/README.md) covers architecture decisions and operational guides. See [contributing](CONTRIBUTING.md) for development conventions and [security](SECURITY.md) for reporting.
 
-Tên package Go viết thường; tên file `snake_case.go` theo trách nhiệm. Một service không import `internal` của service khác. `pkg` chỉ chứa năng lực thật sự dùng chung. Giữ transaction, tenant checks và idempotency ở backend; không thay bằng kiểm tra giao diện. Chia file theo ca sử dụng/adapter, không chỉ theo số dòng. Không tạo thêm lớp inference khi AI đã sở hữu chức năng đó.
+## Livento repositories
 
-Thêm endpoint phải cập nhật handler, OpenAPI, quyền, route gateway, client và kiểm thử hành vi. Cập nhật hợp đồng AI là một thay đổi cần review: đối chiếu source, cập nhật snapshot/provenance/catalog và chạy lại các gate. Script kiểm tra không tự sửa AI.
-
-## Triển khai và khôi phục
-
-Dockerfile nhận `SERVICE_NAME`, tạo binary tối giản và chạy user không đặc quyền. Frontend có Dockerfile và CI riêng trong Livento-Web. Gateway và hạ tầng tích hợp thuộc API. Các hướng dẫn preview/AWS/Kubernetes hiện có được giữ trong `docs/` và `deployments/`.
-
-Không có deployment hoặc Git push nào được thực hiện chỉ bằng việc phân tách thư mục. Trước khi chuyển production, chạy canary thật với tenant và kênh thử được phép; kiểm tra comment → AI → media → egress. Khôi phục bằng artifact frontend/backend tương thích đã lưu; checkout Livento gốc vẫn là bản đối chiếu cho lần chuyển đổi, bao gồm thay đổi chưa commit của người dùng.
-
-Xem [nghiên cứu và quyết định](docs/architecture/research-decisions.md). Kế hoạch, manifest và bằng chứng nghiệm thu chi tiết được lưu trong hồ sơ nội bộ theo quyền truy cập.
-
-## Hướng dẫn làm việc và tình trạng cấu trúc
-
-[Chỉ mục tài liệu](docs/README.md) · [Đóng góp](CONTRIBUTING.md) · [Bảo mật](SECURITY.md).
-
-Kiểm tra riêng cấu trúc bằng `python scripts/verify-repository-structure.py`; gate PowerShell đã bao gồm bước này. Binary sinh khi kiểm chứng nằm trong `build/verification/`.
+| Repository | Responsibility |
+| --- | --- |
+| [Livento API](https://github.com/YAHsaveme/Livento-API) | Business APIs, workspace policy, and session orchestration |
+| [Livento Web](https://github.com/YAHsaveme/Livento-Web) | Public site, merchant Studio, and internal Admin interface |
+| [Livento AI Runtime](https://github.com/justHman/ai-livestream-commerce-vn) | Live show execution, speech generation, and avatar media |
+| [Livento Product Specification](https://github.com/nhatanh-dev/livento-product-spec) | Product scope, business rules, and cross-repository decisions |
